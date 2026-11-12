@@ -513,6 +513,37 @@ pub(crate) fn pinned_from(paths: &HostPaths, share: &Path) -> Vec<String> {
     users
 }
 
+/// The units that pin folders of `volume` (`/volume<N>`) for an app or a
+/// project, from their kept files, those whose unit is there: started once
+/// the volume's mounts were made anew (a pool imported after a restore), so
+/// the containers find their folders before Docker starts them.
+pub(crate) fn units_pinning_on(paths: &HostPaths, volume: &Path) -> Vec<String> {
+    let mut units = Vec::new();
+    for (kind, folder) in [("app", &paths.apps), ("project", &paths.projects)] {
+        let Ok(entries) = fs::read_dir(folder) else { continue };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
+            .collect();
+        names.sort();
+        for name in names {
+            let pins = fs::read_to_string(folder.join(format!("{name}.json")))
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|normalized| pins_of(&normalized).ok())
+                .unwrap_or_default();
+            let unit = format!("zendiloos-{kind}-{name}-shares.service");
+            if pins.iter().any(|pin| Path::new(&pin.share).starts_with(volume))
+                && paths.units.join(&unit).is_file()
+            {
+                units.push(unit);
+            }
+        }
+    }
+    units
+}
+
 /// The pins in a normalized compose file's extension.
 pub(crate) fn pins_of(normalized: &serde_json::Value) -> Result<Vec<Pin>, OperationError> {
     let Some(pins) = normalized.get(crate::apps::EXTENSION).and_then(|e| e.get("pins")) else {

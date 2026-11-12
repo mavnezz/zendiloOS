@@ -1,7 +1,9 @@
 //! The configuration backup's share of the host: the files zendiloOS wrote
 //! that its database does not say again (the web interface's certificates,
-//! Samba's passwords, ZFS's host id, the IDs handed out) and the accounts'
-//! Linux users and groups with their IDs. Read whole into a backup, and
+//! Samba's passwords, ZFS's host id, the IDs handed out, the Backup
+//! plugin's SSH key, acme.sh's accounts and certificates, the projects'
+//! files as they were deployed) and the accounts' Linux users and groups
+//! with their IDs. Read whole into a backup, and
 //! written back from one on another installation. Only these places, each
 //! named by what it is, never by a path zendiloosd sends; settings the
 //! agent writes from typed values (SSH, the clock, TLS, the host name) are
@@ -11,7 +13,82 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::{GroupName, UserName};
+use crate::{AcmeCa, AcmeDomain, BACKUP_KEY, BACKUP_STATE, GroupName, ProjectName, UserName};
+
+/// What acme.sh keeps, its account's (`zendiloos-acme`).
+pub const ACME_STATE: &str = "/var/lib/zendiloos-acme";
+/// Where the agent keeps what an administrator's project was last deployed
+/// from, `<project>.json`.
+pub const PROJECT_FILES: &str = "/etc/zendiloos/projects";
+/// The most a project's file may hold in a backup: what a restore's
+/// request carries at once (a request has 2 MiB, base64 takes a third
+/// more). What Compose made of a project is at most 1 MiB itself.
+pub const PROJECT_FILE_MAX: usize = 1024 * 1024;
+
+/// What acme.sh keeps of an account, below `accounts/<n>/` of
+/// [`ACME_STATE`] (acme.sh's `--config-home`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AcmeAccountFile {
+    /// `account.conf`: acme.sh's settings of the account (its address,
+    /// what a DNS provider's script saved).
+    Settings,
+    /// `ca/<server>/directory/account.key`: the account's key at a CA.
+    Key(AcmeCa),
+    /// `ca/<server>/directory/account.json`: what the CA answered when the
+    /// account was registered.
+    Registration(AcmeCa),
+    /// `ca/<server>/directory/ca.conf`: the account's URL at the CA.
+    CaSettings(AcmeCa),
+}
+
+impl AcmeAccountFile {
+    /// Every file of an account, in the order a backup reads them.
+    pub fn all() -> Vec<Self> {
+        let mut all = vec![Self::Settings];
+        for ca in AcmeCa::ALL {
+            all.extend([Self::Key(ca), Self::Registration(ca), Self::CaSettings(ca)]);
+        }
+        all
+    }
+
+    /// Its path below the account's folder.
+    fn components(self) -> Vec<&'static str> {
+        let (ca, file) = match self {
+            Self::Settings => return vec!["account.conf"],
+            Self::Key(ca) => (ca, "account.key"),
+            Self::Registration(ca) => (ca, "account.json"),
+            Self::CaSettings(ca) => (ca, "ca.conf"),
+        };
+        let [host, path] = ca.folder();
+        vec!["ca", host, path, file]
+    }
+
+    fn parse(components: &[&str]) -> Option<Self> {
+        Self::all().into_iter().find(|file| file.components() == components)
+    }
+}
+
+/// What acme.sh keeps of a certificate, below
+/// `certificates/<n>/<main name>[_ecc]/` (its `--cert-home`), that a renewal
+/// reads again: the rest it makes anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AcmeCertificateFile {
+    /// `<name>.conf`: its names, key length and CA as acme.sh noted them.
+    Settings,
+    /// `<name>.key`: its key, which a renewal keeps.
+    Key,
+}
+
+impl AcmeCertificateFile {
+    pub const ALL: [Self; 2] = [Self::Settings, Self::Key];
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Settings => "conf",
+            Self::Key => "key",
+        }
+    }
+}
 
 /// Where a file of the configuration lives. On the wire its absolute path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -44,6 +121,20 @@ pub enum ConfigurationPath {
     /// `/etc/systemd/network/05-zendiloos-<name>.network` or `.netdev`;
     /// read only: a network from elsewhere is applied with confirmation.
     Network(String),
+    /// `/var/lib/zendiloos-backup/id_ed25519`: the Backup plugin's key for
+    /// SSH servers, which know its public half.
+    BackupKey,
+    /// `/var/lib/zendiloos-backup/id_ed25519.pub`.
+    BackupPublicKey,
+    /// `/var/lib/zendiloos-acme/accounts/<n>/…`: an account of acme.sh's.
+    AcmeAccount(u32, AcmeAccountFile),
+    /// `/var/lib/zendiloos-acme/certificates/<n>/<name>[_ecc]/<name>.conf`
+    /// or `.key`: what acme.sh keeps of an issued certificate, by its
+    /// first name and whether its key is ECDSA.
+    AcmeCertificate { certificate: u32, name: AcmeDomain, ecc: bool, file: AcmeCertificateFile },
+    /// `/etc/zendiloos/projects/<project>.json`: an administrator's
+    /// project as it was last deployed, its binds pinned.
+    Project(ProjectName),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -52,6 +143,15 @@ pub struct InvalidConfigurationPath;
 
 const CERTIFICATES: &str = "/etc/zendiloos/web/certificates/";
 const NETWORK: &str = "/etc/systemd/network/";
+
+/// A folder's number as the agent names them: digits, no leading zero.
+fn folder_number(text: &str) -> Option<u32> {
+    let valid = !text.is_empty()
+        && text.len() <= 9
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && !text.starts_with('0');
+    if valid { text.parse().ok() } else { None }
+}
 
 impl ConfigurationPath {
     /// Whether a restore writes it back as the backup has it.
@@ -65,7 +165,52 @@ impl ConfigurationPath {
             Self::SambaPasswords => 8 * 1024 * 1024,
             Self::HostId => 4,
             Self::OwnCertificate | Self::IssuedCertificate(_) => 64 * 1024,
+            Self::Project(_) => PROJECT_FILE_MAX,
             _ => 16 * 1024,
+        }
+    }
+
+    /// Its path below [`ACME_STATE`], for acme.sh's files.
+    pub fn acme_components(&self) -> Option<Vec<String>> {
+        match self {
+            Self::AcmeAccount(account, file) => Some(
+                ["accounts".to_owned(), account.to_string()]
+                    .into_iter()
+                    .chain(file.components().into_iter().map(str::to_owned))
+                    .collect(),
+            ),
+            Self::AcmeCertificate { certificate, name, ecc, file } => {
+                let folder = if *ecc { format!("{}_ecc", name.as_str()) } else { name.as_str().to_owned() };
+                Some(vec![
+                    "certificates".to_owned(),
+                    certificate.to_string(),
+                    folder,
+                    format!("{}.{}", name.as_str(), file.extension()),
+                ])
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_acme(rest: &str) -> Option<Self> {
+        let components: Vec<&str> = rest.split('/').collect();
+        match components.as_slice() {
+            ["accounts", number, file @ ..] => {
+                Some(Self::AcmeAccount(folder_number(number)?, AcmeAccountFile::parse(file)?))
+            }
+            ["certificates", number, folder, file] => {
+                let certificate = folder_number(number)?;
+                let (name, ecc) = match folder.strip_suffix("_ecc") {
+                    Some(name) => (name, true),
+                    None => (*folder, false),
+                };
+                let name = AcmeDomain::parse(name).ok()?;
+                let file = AcmeCertificateFile::ALL
+                    .into_iter()
+                    .find(|kind| *file == format!("{}.{}", name.as_str(), kind.extension()))?;
+                Some(Self::AcmeCertificate { certificate, name, ecc, file })
+            }
+            _ => None,
         }
     }
 
@@ -81,17 +226,28 @@ impl ConfigurationPath {
             "/etc/zendiloos/id-high-water" => Self::IdHighWater,
             "/etc/zendiloos/volume-backup-keys" => Self::VolumeBackupKeys,
             _ => {
-                if let Some(rest) = path.strip_prefix(CERTIFICATES) {
+                let backup = path.strip_prefix(BACKUP_STATE).and_then(|rest| rest.strip_prefix('/'));
+                let acme = path.strip_prefix(ACME_STATE).and_then(|rest| rest.strip_prefix('/'));
+                let project = path
+                    .strip_prefix(PROJECT_FILES)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .and_then(|rest| rest.strip_suffix(".json"));
+                if let Some(file) = backup {
+                    match file.strip_prefix(BACKUP_KEY) {
+                        Some("") => Self::BackupKey,
+                        Some(".pub") => Self::BackupPublicKey,
+                        _ => return Err(InvalidConfigurationPath),
+                    }
+                } else if let Some(rest) = acme {
+                    Self::parse_acme(rest).ok_or(InvalidConfigurationPath)?
+                } else if let Some(name) = project {
+                    Self::Project(ProjectName::parse(name).map_err(|_| InvalidConfigurationPath)?)
+                } else if let Some(rest) = path.strip_prefix(CERTIFICATES) {
                     let (number, file) = rest.split_once('/').ok_or(InvalidConfigurationPath)?;
-                    let valid = !number.is_empty()
-                        && number.len() <= 9
-                        && number.bytes().all(|b| b.is_ascii_digit())
-                        && !number.starts_with('0');
-                    let number: u32 =
-                        if valid { number.parse().map_err(|_| InvalidConfigurationPath)? } else { 0 };
+                    let number = folder_number(number).ok_or(InvalidConfigurationPath)?;
                     match file {
-                        "fullchain.pem" if valid => Self::IssuedCertificate(number),
-                        "key.pem" if valid => Self::IssuedKey(number),
+                        "fullchain.pem" => Self::IssuedCertificate(number),
+                        "key.pem" => Self::IssuedKey(number),
                         _ => return Err(InvalidConfigurationPath),
                     }
                 } else if let Some(name) = path.strip_prefix(NETWORK) {
@@ -121,6 +277,12 @@ impl ConfigurationPath {
             Self::IdHighWater => "/etc/zendiloos/id-high-water".into(),
             Self::VolumeBackupKeys => "/etc/zendiloos/volume-backup-keys".into(),
             Self::Network(name) => format!("{NETWORK}{name}"),
+            Self::BackupKey => format!("{BACKUP_STATE}/{BACKUP_KEY}"),
+            Self::BackupPublicKey => format!("{BACKUP_STATE}/{BACKUP_KEY}.pub"),
+            Self::AcmeAccount(..) | Self::AcmeCertificate { .. } => {
+                format!("{ACME_STATE}/{}", self.acme_components().unwrap_or_default().join("/"))
+            }
+            Self::Project(name) => format!("{PROJECT_FILES}/{}.json", name.as_str()),
         }
     }
 }
@@ -287,10 +449,31 @@ mod tests {
             "/etc/zendiloos/id-high-water",
             "/etc/systemd/network/05-zendiloos-enp1s0.network",
             "/etc/systemd/network/05-zendiloos-br0.netdev",
+            "/var/lib/zendiloos-backup/id_ed25519",
+            "/var/lib/zendiloos-backup/id_ed25519.pub",
+            "/var/lib/zendiloos-acme/accounts/1/account.conf",
+            "/var/lib/zendiloos-acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory/account.key",
+            "/var/lib/zendiloos-acme/accounts/2/ca/acme-staging-v02.api.letsencrypt.org/directory/account.json",
+            "/var/lib/zendiloos-acme/accounts/2/ca/acme-staging-v02.api.letsencrypt.org/directory/ca.conf",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org/nas.example.org.conf",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org_ecc/nas.example.org.key",
+            "/var/lib/zendiloos-acme/certificates/4/*.example.org/*.example.org.key",
+            "/etc/zendiloos/projects/teslamate.json",
         ] {
             let parsed = ConfigurationPath::parse(path).unwrap_or_else(|_| panic!("{path}"));
             assert_eq!(parsed.as_path(), path);
         }
+        assert_eq!(
+            ConfigurationPath::parse(
+                "/var/lib/zendiloos-acme/certificates/3/nas.example.org_ecc/nas.example.org.key"
+            ),
+            Ok(ConfigurationPath::AcmeCertificate {
+                certificate: 3,
+                name: AcmeDomain::parse("nas.example.org").unwrap(),
+                ecc: true,
+                file: AcmeCertificateFile::Key,
+            })
+        );
         for path in [
             "/etc/shadow",
             "/etc/zendiloos/web/certificates/../../../shadow/key.pem",
@@ -301,6 +484,22 @@ mod tests {
             "/etc/systemd/network/05-zendiloos-../x.network",
             "/etc/systemd/network/05-zendiloos-enp1s0.link",
             "/etc/hostid/",
+            "/var/lib/zendiloos-backup/id_rsa",
+            "/var/lib/zendiloos-backup/id_ed25519/",
+            "/var/lib/zendiloos-backup",
+            "/var/lib/zendiloos-acme/accounts/1/http.header",
+            "/var/lib/zendiloos-acme/accounts/01/account.conf",
+            "/var/lib/zendiloos-acme/accounts/1/ca/evil.example.org/directory/account.key",
+            "/var/lib/zendiloos-acme/accounts/1/ca/../../account.conf",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org/other.example.org.key",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org/nas.example.org.cer",
+            "/var/lib/zendiloos-acme/certificates/3/../nas.example.org.key",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org/sub/nas.example.org.key",
+            "/var/lib/zendiloos-acme/webroot/x",
+            "/etc/zendiloos/projects/Tesla.json",
+            "/etc/zendiloos/projects/../shadow.json",
+            "/etc/zendiloos/projects/teslamate.json.pull",
+            "/etc/zendiloos/apps/kuma.json",
         ] {
             assert!(ConfigurationPath::parse(path).is_err(), "{path}");
         }
@@ -309,6 +508,13 @@ mod tests {
         );
         assert!(!ConfigurationPath::SshSettings.restorable());
         assert!(!ConfigurationPath::Network("05-zendiloos-eth0.network".into()).restorable());
+        assert!(
+            ConfigurationPath::BackupKey.restorable()
+                && ConfigurationPath::AcmeAccount(1, AcmeAccountFile::Settings).restorable()
+        );
+        let project = ConfigurationPath::Project(ProjectName::parse("immich").unwrap());
+        assert!(project.restorable() && project.max_bytes() == PROJECT_FILE_MAX);
+        assert_eq!(AcmeAccountFile::all().len(), 7, "the settings and three files per CA");
     }
 
     #[test]

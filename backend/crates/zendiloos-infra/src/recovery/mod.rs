@@ -246,7 +246,8 @@ impl ConfigurationRestorer {
     /// the host id go alone, last: the agent refuses a password database
     /// that names others than the people's accounts, and keeps this
     /// machine's host id while pools are imported, and either leaves the
-    /// other files to come back.
+    /// other files to come back. So does each project's file, and the
+    /// Backup plugin's key pair, which goes together.
     async fn put_back(
         &self,
         opened: &archive::Opened,
@@ -273,14 +274,27 @@ impl ConfigurationRestorer {
             }
             Err(_) => warnings.push(format!("the machine's name {name} is not taken here")),
         }
-        let (alone, files): (Vec<ConfigurationFile>, Vec<ConfigurationFile>) = opened
+        // In requests of their own, after the others: the Backup plugin's
+        // key with its public half, each project's file (its unit is
+        // enabled here, which can fail on its own), and Samba's passwords
+        // and the host id, last.
+        let mut key_pair = Vec::new();
+        let mut alone = Vec::new();
+        let mut last = Vec::new();
+        let mut files = Vec::new();
+        let restorable = opened
             .files
             .iter()
             .filter(|(path, _)| path.restorable())
-            .filter_map(|(path, bytes)| ConfigurationFile::new(path.clone(), bytes.clone()).ok())
-            .partition(|file| {
-                matches!(file.path, ConfigurationPath::SambaPasswords | ConfigurationPath::HostId)
-            });
+            .filter_map(|(path, bytes)| ConfigurationFile::new(path.clone(), bytes.clone()).ok());
+        for file in restorable {
+            match file.path {
+                ConfigurationPath::BackupKey | ConfigurationPath::BackupPublicKey => key_pair.push(file),
+                ConfigurationPath::Project(_) => alone.push(file),
+                ConfigurationPath::SambaPasswords | ConfigurationPath::HostId => last.push(file),
+                _ => files.push(file),
+            }
+        }
         let mut batch: Vec<ConfigurationFile> = Vec::new();
         let mut size = 0;
         let mut batches = Vec::new();
@@ -300,7 +314,10 @@ impl ConfigurationRestorer {
         if !batch.is_empty() {
             batches.push(batch);
         }
-        for file in alone {
+        if !key_pair.is_empty() {
+            batches.push(key_pair);
+        }
+        for file in alone.into_iter().chain(last) {
             if file.content.as_bytes().len() > BATCH {
                 warnings.push(format!("{} is too large to put back", file.path.as_path()));
             } else {

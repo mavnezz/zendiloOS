@@ -1341,6 +1341,16 @@ impl Pools {
                 failed.push(format!("{unit} ({error})"));
             }
         }
+        // The folders apps and projects mount from it, pinned again once its
+        // mounts are back, before Docker starts their containers.
+        if !written.is_empty() && failed.is_empty() {
+            let root = self.paths.volumes.join(format!("volume{}", volume.get()));
+            for unit in crate::app_shares::units_pinning_on(&self.paths, &root) {
+                if let Err(error) = run(&self.systemctl, &["start", &unit]).await {
+                    tracing::warn!(unit, %error, "the folders an app or project mounts are not pinned");
+                }
+            }
+        }
         if docker_here
             && written.contains(&docker_unit_name(volume))
             && self.docker.path().exists()

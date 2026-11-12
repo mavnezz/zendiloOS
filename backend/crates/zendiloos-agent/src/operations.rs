@@ -28,6 +28,7 @@ use crate::network::{Network, NetworkPaths};
 use crate::packages::Packages;
 use crate::pools::{Erasable, HostPaths, Pools};
 use crate::projects::Projects;
+use crate::put_files::PutFiles;
 use crate::removable::Removable;
 use crate::sharing::Sharing;
 use crate::ssh::{Ssh, SshPaths};
@@ -129,6 +130,9 @@ impl Operations {
             id_high_water: paths.accounts.high_water.clone(),
             volume_backup_keys: paths.host.volume_backup_keys.clone(),
             network: paths.network.directory.clone(),
+            backup: paths.backup.state.clone(),
+            acme: paths.acme.state.clone(),
+            projects: paths.host.projects.clone(),
         };
         let pools = Pools::new(tools, erasable, paths.host.clone())?;
         // What lies directly in `/etc` is changed in units of its own.
@@ -142,6 +146,7 @@ impl Operations {
                 paths.accounts.clone(),
                 pools.changes(),
                 etc.clone(),
+                PutFiles::new(Program::new(&tools.systemd_run)?, paths.host.agent.clone()),
             ),
             systemctl: Program::new(&tools.systemctl)?,
             lsblk: Program::new(&tools.lsblk)?,
@@ -487,7 +492,7 @@ impl Operations {
             Request::ConfirmFirewall {} => self.firewall.confirm().await,
             Request::ReadConfiguration {} => self.configuration.read(&self.accounts).await,
             Request::RestoreConfiguration { files } => {
-                self.configuration.restore(files, &self.web_server).await
+                self.configuration.restore(files, &self.web_server, &self.projects).await
             }
             Request::RestoreAccounts { users, groups } => self.accounts.restore(users, groups).await,
             Request::HostNameState {} => self.host_names.state(),

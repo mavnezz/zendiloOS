@@ -55,8 +55,9 @@ pub use backup::{
 };
 pub use client::{AgentTransport, Report, TransportError, UnixTransport};
 pub use configuration::{
-    ConfigurationFile, ConfigurationPath, FileContent, InvalidConfigurationFile, InvalidConfigurationPath,
-    InvalidFileContent, MANAGED_IDS, RestoredGroup, RestoredUser, network_file_name,
+    ACME_STATE, AcmeAccountFile, AcmeCertificateFile, ConfigurationFile, ConfigurationPath, FileContent,
+    InvalidConfigurationFile, InvalidConfigurationPath, InvalidFileContent, MANAGED_IDS, PROJECT_FILE_MAX,
+    PROJECT_FILES, RestoredGroup, RestoredUser, network_file_name,
 };
 pub use descriptor::{MessageReader, read_message_with_file, write_message_with_file};
 pub use docker::{

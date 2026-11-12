@@ -1,7 +1,9 @@
 //! The configuration backup's files and accounts against a fake host:
 //! `systemctl`, `systemd-run`, `nginx` and the shadow tools replaced by
 //! scripts that record their arguments (the shadow tools write the account
-//! files as the real ones would), every place in a temporary directory.
+//! files as the real ones would; `systemd-run` runs what its unit would,
+//! this very binary's `put-etc-file` and `put-files` among them), every
+//! place in a temporary directory.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -10,18 +12,23 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use zendiloos_agent::config::Tools;
 use zendiloos_agent::{
-    AccountFiles, ConfigurationPlaces, Erasable, ErasePolicy, HostPaths, NetworkPaths, Operations, Paths,
-    SshPaths, TimePaths, WebPaths, WebServerPaths,
+    AccountFiles, AcmePaths, BackupPaths, ConfigurationPlaces, Erasable, ErasePolicy, HostPaths,
+    NetworkPaths, Operations, Paths, SshPaths, TimePaths, WebPaths, WebServerPaths,
 };
 use zendiloos_agent_proto::{
-    ConfigurationFile, ConfigurationPath, ErrorCode, GroupName, Request, Response, RestoredGroup,
-    RestoredUser, Role, UserName,
+    AcmeAccountFile, AcmeCa, AcmeCertificateFile, AcmeDomain, ConfigurationFile, ConfigurationPath,
+    ErrorCode, GroupName, ProjectName, Request, Response, RestoredGroup, RestoredUser, Role, UserName,
 };
 
 const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\ndebian:x:1000:1000::/home/debian:/bin/bash\n";
 const GROUP: &str = "root:x:0:\nzendiloos-users:x:990:\n";
 const PEM: &str = "-----BEGIN CERTIFICATE-----\nold\n-----END CERTIFICATE-----\n";
 const KEY: &str = "-----BEGIN PRIVATE KEY-----\nold\n-----END PRIVATE KEY-----\n";
+const OPENSSH: &str =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n";
+const PUBLIC: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv1zDdNJ6P8b8 zendiloos-backup\n";
+/// A project's file as the agent keeps it, its one bind pinned.
+const PROJECT: &str = r#"{"name":"immich","services":{"server":{"image":"immich:2","volumes":[{"type":"bind","source":"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b","target":"/data"}]}},"x-zendiloos":{"pins":[{"share":"/volume1/photos","folder":"library","at":"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b"}]}}"#;
 
 struct Host {
     _dir: TempDir,
@@ -59,6 +66,7 @@ impl Host {
                 at(file).display()
             )
         };
+        let agent_binary = PathBuf::from(env!("CARGO_BIN_EXE_zendiloos-agent"));
         let tools = Tools {
             systemctl: script("systemctl", "case \"$*\" in 'is-active --quiet smbd.service') exit 0 ;; esac"),
             // Runs the unit's command, after its options.
@@ -114,9 +122,40 @@ impl Host {
         };
         fs::write(at("passwd"), PASSWD).unwrap();
         fs::write(at("group"), GROUP).unwrap();
-        for folder in ["tls", "web/certificates/2", "network", "samba/private", "ssh"] {
+        for folder in [
+            "tls",
+            "web/certificates/2",
+            "network",
+            "samba/private",
+            "ssh",
+            "backup",
+            "acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory",
+            "acme/certificates/3/nas.example.org",
+            "acme/certificates/4",
+            "outside",
+            "projects",
+            "units",
+        ] {
             fs::create_dir_all(at(folder)).unwrap();
         }
+        fs::write(at("backup/id_ed25519"), OPENSSH).unwrap();
+        fs::write(at("backup/id_ed25519.pub"), PUBLIC).unwrap();
+        fs::write(at("acme/accounts/1/account.conf"), "ACCOUNT_EMAIL='admin@example.org'\n").unwrap();
+        fs::write(at("acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory/account.key"), KEY).unwrap();
+        fs::write(
+            at("acme/certificates/3/nas.example.org/nas.example.org.conf"),
+            "Le_Domain='nas.example.org'\n",
+        )
+        .unwrap();
+        fs::write(at("acme/certificates/3/nas.example.org/nas.example.org.key"), KEY).unwrap();
+        fs::write(at("acme/certificates/3/nas.example.org/fullchain.cer"), PEM).unwrap();
+        // acme.sh's account owns its folders: a link it put there is not followed.
+        fs::write(at("outside/account.conf"), "ACCOUNT_EMAIL='elsewhere@example.org'\n").unwrap();
+        std::os::unix::fs::symlink(at("outside"), at("acme/accounts/2")).unwrap();
+        std::os::unix::fs::symlink(at("outside"), at("acme/certificates/4/other.example.org")).unwrap();
+        fs::write(at("projects/immich.json"), PROJECT).unwrap();
+        fs::write(at("projects/immich.json.pull"), PROJECT).unwrap();
+        fs::write(at("projects/Odd.json"), PROJECT).unwrap();
         fs::write(at("tls/zendiloos.crt"), PEM).unwrap();
         fs::write(at("tls/zendiloos.key"), KEY).unwrap();
         fs::write(at("web/certificates/2/fullchain.pem"), PEM).unwrap();
@@ -159,10 +198,15 @@ impl Host {
                 samba_passwords: at("samba/private/passdb.tdb"),
                 host_id: at("hostid"),
             },
-            // The host id is written by this crate's own binary, in a unit.
+            backup: BackupPaths { state: at("backup"), ..BackupPaths::default() },
+            acme: AcmePaths { state: at("acme"), ..AcmePaths::default() },
+            // The host id, the Backup plugin's key pair and acme.sh's files
+            // are written by this crate's own binary, in a unit.
             host: HostPaths {
                 volume_backup_keys: at("volume-backup-keys"),
-                agent: PathBuf::from(env!("CARGO_BIN_EXE_zendiloos-agent")),
+                units: at("units"),
+                projects: at("projects"),
+                agent: agent_binary,
                 ..HostPaths::default()
             },
             ..Paths::default()
@@ -211,14 +255,156 @@ async fn a_backup_reads_the_files_of_the_configuration_that_are_there() {
             "/etc/ssh/sshd_config.d/00-zendiloos.conf",
             "/var/lib/samba/private/passdb.tdb",
             "/etc/hostid",
+            "/var/lib/zendiloos-backup/id_ed25519",
+            "/var/lib/zendiloos-backup/id_ed25519.pub",
             "/etc/zendiloos/web/certificates/2/fullchain.pem",
             "/etc/zendiloos/web/certificates/2/key.pem",
             "/etc/systemd/network/05-zendiloos-enp1s0.network",
+            "/var/lib/zendiloos-acme/accounts/1/account.conf",
+            "/var/lib/zendiloos-acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory/account.key",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org/nas.example.org.conf",
+            "/var/lib/zendiloos-acme/certificates/3/nas.example.org/nas.example.org.key",
+            "/etc/zendiloos/projects/immich.json",
         ],
-        "neither a link nor another's network file"
+        "neither a link, another's network file, acme.sh's certificates nor a file not a project's"
     );
     let passwords = files.iter().find(|file| file.path == ConfigurationPath::SambaPasswords).unwrap();
     assert_eq!(passwords.content.as_bytes(), b"TDB file\0\x01");
+    let project = files.iter().find(|file| matches!(file.path, ConfigurationPath::Project(_))).unwrap();
+    assert_eq!(project.content.as_bytes(), PROJECT.as_bytes());
+}
+
+#[tokio::test]
+async fn a_project_file_too_large_is_left_out_rather_than_failing_the_backup() {
+    let host = Host::new();
+    let large =
+        format!(r#"{{"services":{{}},"x":"{}"}}"#, "a".repeat(zendiloos_agent_proto::PROJECT_FILE_MAX));
+    fs::write(host.at("projects/huge.json"), large).unwrap();
+
+    let Response::Configuration { files, .. } = host.agent.execute(&Request::ReadConfiguration {}).await
+    else {
+        panic!("not read")
+    };
+
+    let projects: Vec<String> = files
+        .iter()
+        .filter(|file| matches!(file.path, ConfigurationPath::Project(_)))
+        .map(|file| file.path.as_path())
+        .collect();
+    assert_eq!(projects, ["/etc/zendiloos/projects/immich.json"]);
+}
+
+fn ca_folder(account: u32, file: AcmeAccountFile) -> ConfigurationPath {
+    ConfigurationPath::AcmeAccount(account, file)
+}
+
+#[tokio::test]
+async fn a_restore_puts_back_the_backup_key_acme_shs_files_and_the_projects_with_their_pins() {
+    let host = Host::new();
+    // As on a machine installed afresh: systemd makes the plugin's state
+    // folder for the unit, the package acme.sh's.
+    for gone in ["acme/accounts/1", "acme/certificates/3", "projects"] {
+        fs::remove_dir_all(host.at(gone)).unwrap();
+    }
+    for gone in ["backup/id_ed25519", "backup/id_ed25519.pub"] {
+        fs::remove_file(host.at(gone)).unwrap();
+    }
+    let new_public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6 zendiloos-backup\n";
+    let certificate = |file| ConfigurationPath::AcmeCertificate {
+        certificate: 3,
+        name: AcmeDomain::parse("nas.example.org").unwrap(),
+        ecc: true,
+        file,
+    };
+    let files = vec![
+        file(ConfigurationPath::BackupKey, OPENSSH.as_bytes()),
+        file(ConfigurationPath::BackupPublicKey, new_public.as_bytes()),
+        file(ca_folder(1, AcmeAccountFile::Settings), b"ACCOUNT_EMAIL='admin@example.org'\n"),
+        file(ca_folder(1, AcmeAccountFile::Key(AcmeCa::LetsEncrypt)), KEY.as_bytes()),
+        file(
+            ca_folder(1, AcmeAccountFile::CaSettings(AcmeCa::LetsEncrypt)),
+            b"ACCOUNT_URL='https://x/acct/1'\n",
+        ),
+        file(certificate(AcmeCertificateFile::Settings), b"Le_Domain='nas.example.org'\n"),
+        file(certificate(AcmeCertificateFile::Key), KEY.as_bytes()),
+        file(ConfigurationPath::Project(ProjectName::parse("immich").unwrap()), PROJECT.as_bytes()),
+    ];
+
+    let response = host.agent.execute(&Request::RestoreConfiguration { files }).await;
+
+    assert_eq!(response, Response::Done);
+    assert_eq!(host.text("backup/id_ed25519"), OPENSSH);
+    assert_eq!(host.text("backup/id_ed25519.pub"), new_public);
+    assert_eq!(
+        (mode(&host.at("backup/id_ed25519")), mode(&host.at("backup/id_ed25519.pub"))),
+        (0o600, 0o644)
+    );
+    let account = "acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory";
+    assert_eq!(host.text(&format!("{account}/account.key")), KEY);
+    assert_eq!(host.text(&format!("{account}/ca.conf")), "ACCOUNT_URL='https://x/acct/1'\n");
+    assert_eq!(mode(&host.at(&format!("{account}/account.key"))), 0o600);
+    assert_eq!(mode(&host.at("acme/accounts/1")), 0o700);
+    assert_eq!(host.text("acme/certificates/3/nas.example.org_ecc/nas.example.org.key"), KEY);
+    assert_eq!(host.text("projects/immich.json"), PROJECT);
+    assert_eq!(mode(&host.at("projects/immich.json")), 0o600);
+    let unit = host.text("units/zendiloos-project-immich-shares.service");
+    assert!(
+        unit.contains("RequiresMountsFor=/volume1/photos") && unit.contains("pin-project immich"),
+        "{unit}"
+    );
+    let calls = host.calls();
+    let unit_of =
+        |marker: &str| calls.iter().find(|call| call.starts_with("systemd-run") && call.contains(marker));
+    let key_unit = unit_of("zendiloos-restore-backup-key").expect("the key pair in a unit of its own");
+    assert!(key_unit.contains("--property=StateDirectory=zendiloos-backup"), "{key_unit}");
+    assert!(key_unit.contains("--property=CapabilityBoundingSet= "), "{key_unit}");
+    let acme_unit = unit_of("zendiloos-restore-acme").expect("acme.sh's files as its account");
+    assert!(acme_unit.contains("--uid=zendiloos-acme") && acme_unit.contains("put-files"), "{acme_unit}");
+    assert!(acme_unit.contains(&format!("--property=ReadWritePaths={} ", host.at("acme").display())));
+    // Both in the sandbox of the units that write the files directly in
+    // /etc: no other processes, an empty /run, no connect(), no secrets.
+    for unit in [key_unit, acme_unit] {
+        for property in [
+            "--property=PrivatePIDs=yes",
+            "--property=TemporaryFileSystem=/run:ro",
+            "--property=RuntimeMaxSec=50",
+            "--property=SystemCallFilter=~connect:EPERM",
+            "--property=InaccessiblePaths=-/etc/zendiloos ",
+        ] {
+            assert!(unit.contains(property), "{property}: {unit}");
+        }
+    }
+    assert!(
+        calls.contains(&"systemctl enable --no-reload zendiloos-project-immich-shares.service".to_owned())
+    );
+    assert!(calls.contains(&"systemctl daemon-reload".to_owned()));
+    assert!(!calls.iter().any(|call| call.contains("start zendiloos-project")), "started at the next boot");
+}
+
+#[tokio::test]
+async fn a_key_without_its_half_acme_shs_shell_and_projects_pinning_elsewhere_are_refused() {
+    let host = Host::new();
+    let elsewhere = PROJECT
+        .replace("\"at\":\"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b\"", "\"at\":\"/etc\"");
+    let outside = PROJECT.replace("\"share\":\"/volume1/photos\"", "\"share\":\"/\"");
+    let immich = || ConfigurationPath::Project(ProjectName::parse("immich").unwrap());
+    for bad in [
+        vec![file(ConfigurationPath::BackupKey, OPENSSH.as_bytes())],
+        vec![file(ConfigurationPath::BackupPublicKey, PUBLIC.as_bytes())],
+        vec![file(ca_folder(1, AcmeAccountFile::Settings), b"ACCOUNT_EMAIL=$(reboot)\n")],
+        vec![file(immich(), elsewhere.as_bytes())],
+        vec![file(immich(), outside.as_bytes())],
+        vec![file(immich(), b"services: {}\n")],
+        vec![file(immich(), br#"{"name":"immich"}"#)],
+    ] {
+        let mut files = vec![file(ConfigurationPath::HostId, &[9, 9, 9, 9])];
+        files.extend(bad);
+        let response = host.agent.execute(&Request::RestoreConfiguration { files }).await;
+        assert!(matches!(response, Response::Error { code: ErrorCode::Forbidden, .. }), "{response:?}");
+    }
+    assert_eq!(fs::read(host.at("hostid")).unwrap(), [0xa1, 0xb2, 0xc3, 0xd4], "nothing written");
+    assert_eq!(host.text("backup/id_ed25519.pub"), PUBLIC);
+    assert!(host.calls().is_empty());
 }
 
 #[tokio::test]

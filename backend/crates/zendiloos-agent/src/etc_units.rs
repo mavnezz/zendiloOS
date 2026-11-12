@@ -45,13 +45,15 @@ pub const ETC_FILES: [&str; 4] = ["hosts", "hostid", "resolv.conf", "resolv.conf
 const MAX_FILE: u64 = 256 * 1024;
 
 /// What the agent waits for a unit: longer than it may run.
-const LIMITS: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 64 * 1024 };
+pub(crate) const LIMITS: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 64 * 1024 };
 
 /// What both kinds of unit have: the agent's own sandbox, but no devices,
 /// no other processes (a PID namespace of their own, whose first process
 /// takes no signal it has no handler for, so they are stopped with
-/// SIGKILL), an empty read-only `/run` and less than a minute.
-const SANDBOX: [&str; 32] = [
+/// SIGKILL), an empty read-only `/run` and less than a minute. The units
+/// that put back what a configuration backup keeps in `/var`
+/// ([`crate::put_files`]) have it too.
+pub(crate) const SANDBOX: [&str; 32] = [
     "--quiet",
     "--wait",
     "--pipe",

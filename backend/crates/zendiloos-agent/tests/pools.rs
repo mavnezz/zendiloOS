@@ -1572,6 +1572,21 @@ async fn a_volumes_mounts_are_made_as_creating_them_writes_them_and_once() {
     tank_with_everything(&host);
     fs::create_dir_all(host.path("etc-docker")).unwrap();
     fs::write(host.path("etc-docker/daemon.json"), "{\"data-root\": \"/volume1/@docker\"}\n").unwrap();
+    // A project restored with its pins on this volume, another's elsewhere.
+    fs::create_dir_all(host.path("etc-projects")).unwrap();
+    fs::create_dir_all(host.path("units")).unwrap();
+    let pinned = |share: &str, name: &str| {
+        format!(
+            r#"{{"services":{{}},"x-zendiloos":{{"pins":[{{"share":"{}","folder":"library","at":"{}/{name}/0a1b"}}]}}}}"#,
+            host.path(share).display(),
+            host.path("project-shares").display()
+        )
+    };
+    fs::write(host.path("etc-projects/immich.json"), pinned("volume1/photos", "immich")).unwrap();
+    fs::write(host.path("etc-projects/other.json"), pinned("volume2/media", "other")).unwrap();
+    for name in ["immich", "other"] {
+        fs::write(host.path(&format!("units/zendiloos-project-{name}-shares.service")), "[Unit]\n").unwrap();
+    }
 
     let made = host.run(mount_volume(1, &["photos", "gone"])).await;
 
@@ -1590,8 +1605,13 @@ async fn a_volumes_mounts_are_made_as_creating_them_writes_them_and_once() {
         "systemctl daemon-reload".to_owned(),
     ];
     expected.extend(units.iter().map(|unit| format!("systemctl start {unit}")));
+    expected.push("systemctl start zendiloos-project-immich-shares.service".to_owned());
     expected.push("systemctl start docker.service".to_owned());
-    assert_eq!(host.calls(), expected, "one reload; Docker starts on its data mounted anew");
+    assert_eq!(
+        host.calls(),
+        expected,
+        "one reload; the project's folders pinned before Docker starts on its data mounted anew"
+    );
     let read = |unit: &str| fs::read_to_string(host.path("units").join(unit)).unwrap();
     assert!(read("volume1.mount").contains("What=tank\nWhere=/volume1\nType=zfs\nOptions=nosuid,nodev\n"));
     for unit in &units {

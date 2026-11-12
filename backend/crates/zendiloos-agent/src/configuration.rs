@@ -2,7 +2,9 @@
 //! [`zendiloos_agent_proto::ConfigurationPath`]): read whole into a backup,
 //! and the restorable ones written back from one. Each is a place of the
 //! agent's own; a file is read only if it is a plain file there, never
-//! through a link, and no larger than its place allows.
+//! through a link, and no larger than its place allows. acme.sh's files,
+//! which its account could swap for links, are reached folder by folder
+//! without following one.
 //!
 //! Samba's password database is put in place with the people's accounts
 //! zendiloOS made only: Samba authenticates whoever it names. A copy of it
@@ -13,19 +15,32 @@
 //! this machine's already: a pool imported carries this machine's host id
 //! in its labels, and with another one ZFS's units would take it for
 //! another machine's at the next boot and leave it out.
+//!
+//! What lies where the agent's sandbox may not write is put back by a unit
+//! of its own ([`crate::put_files`]): acme.sh's files as its account, the
+//! Backup plugin's key pair as root without capabilities. A project's file
+//! goes back with the unit that pins its binds, enabled for the next start.
 
 use std::fs;
 use std::io::{self, Read as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use zendiloos_agent_proto::{ConfigurationFile, ConfigurationPath, Response, network_file_name};
+use rustix::fs::{Dir, Mode, OFlags, open, openat};
+use rustix::io::Errno;
+use zendiloos_agent_proto::{
+    AcmeAccountFile, AcmeCertificateFile, AcmeDomain, BACKUP_KEY, ConfigurationFile, ConfigurationPath,
+    FileContent, MAX_RESPONSE_BYTES, ProjectName, Response, network_file_name,
+};
 use zendiloos_exec::{Limits, Program};
 
 use crate::accounts::{AccountFiles, USERS_GROUP};
 use crate::etc_units::{EtcFile, EtcUnits};
 use crate::operations::OperationError;
+use crate::projects::Projects;
+use crate::put_files::{PutFile, PutFiles, Writer};
 use crate::volume_archive::ManifestKeys;
 use crate::web_server::WebServer;
 
@@ -35,6 +50,10 @@ const SAMBA: &str = "smbd.service";
 /// configuration, and stops if it finds none and is told none: the agent
 /// has no network and no netlink. `pdbedit` is told one.
 const SAMBA_INTERFACES: &str = "--option=interfaces=127.0.0.1/8";
+/// The most a backup's files take in the agent's answer, which may have
+/// 16 MiB, base64 a third more: the projects' files are left out beyond it.
+const FILES_BUDGET: usize = MAX_RESPONSE_BYTES / 4 * 3 - 512 * 1024;
+const FOLDER: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
 /// Where each file of the configuration is; other than the real places in
 /// tests. Most are the places of the operations that write them.
@@ -55,6 +74,12 @@ pub struct ConfigurationPaths {
     pub volume_backup_keys: PathBuf,
     /// `/etc/systemd/network`.
     pub network: PathBuf,
+    /// The Backup plugin's state, `/var/lib/zendiloos-backup`.
+    pub backup: PathBuf,
+    /// What acme.sh keeps, `/var/lib/zendiloos-acme`.
+    pub acme: PathBuf,
+    /// The projects' files, `/etc/zendiloos/projects`.
+    pub projects: PathBuf,
 }
 
 /// The places of the configuration no operation of its own writes.
@@ -90,6 +115,14 @@ impl ConfigurationPaths {
             ConfigurationPath::IdHighWater => self.id_high_water.clone(),
             ConfigurationPath::VolumeBackupKeys => self.volume_backup_keys.clone(),
             ConfigurationPath::Network(name) => self.network.join(name),
+            ConfigurationPath::BackupKey => self.backup.join(BACKUP_KEY),
+            ConfigurationPath::BackupPublicKey => self.backup.join(format!("{BACKUP_KEY}.pub")),
+            ConfigurationPath::AcmeAccount(..) | ConfigurationPath::AcmeCertificate { .. } => path
+                .acme_components()
+                .unwrap_or_default()
+                .iter()
+                .fold(self.acme.clone(), |place, part| place.join(part)),
+            ConfigurationPath::Project(name) => self.projects.join(format!("{}.json", name.as_str())),
         }
     }
 }
@@ -106,9 +139,12 @@ pub(crate) struct Configuration {
     pool_changes: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// The unit the host id, directly in `/etc`, is written in.
     etc: EtcUnits,
+    /// The units that put back what lies in `/var`.
+    put_files: PutFiles,
 }
 
 impl Configuration {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         systemctl: Program,
         zpool: Program,
@@ -117,8 +153,9 @@ impl Configuration {
         accounts: AccountFiles,
         pool_changes: std::sync::Arc<tokio::sync::Mutex<()>>,
         etc: EtcUnits,
+        put_files: PutFiles,
     ) -> Self {
-        Self { systemctl, zpool, pdbedit, paths, accounts, pool_changes, etc }
+        Self { systemctl, zpool, pdbedit, paths, accounts, pool_changes, etc, put_files }
     }
 
     /// Every file of the configuration that is there, and the accounts.
@@ -137,6 +174,8 @@ impl Configuration {
             ConfigurationPath::HostId,
             ConfigurationPath::IdHighWater,
             ConfigurationPath::VolumeBackupKeys,
+            ConfigurationPath::BackupKey,
+            ConfigurationPath::BackupPublicKey,
         ];
         for number in numbered_folders(&self.paths.certificates)? {
             paths
@@ -157,7 +196,74 @@ impl Configuration {
                 );
             }
         }
+        files.extend(self.read_acme()?);
+        let mut taken: usize = files.iter().map(|file| file.content.as_bytes().len()).sum();
+        for name in names(&self.paths.projects)? {
+            let Some(project) = name.strip_suffix(".json").and_then(|name| ProjectName::parse(name).ok())
+            else {
+                continue;
+            };
+            let path = ConfigurationPath::Project(project);
+            let place = self.paths.place(&path);
+            match read_limited(&place, path.max_bytes())? {
+                Found::Missing => {}
+                Found::TooLarge => {
+                    tracing::warn!(file = %place.display(), "configuration backup: a project's file is too large to keep; its project is in the database")
+                }
+                Found::Read(content) if taken + content.len() > FILES_BUDGET => {
+                    tracing::warn!(file = %place.display(), "configuration backup: no room for a project's file; its project is in the database")
+                }
+                Found::Read(content) => {
+                    taken += content.len();
+                    files.extend(ConfigurationFile::new(path, content).ok());
+                }
+            }
+        }
         Ok(Response::Configuration { files, users, groups })
+    }
+
+    /// What acme.sh keeps of each account and certificate that is there,
+    /// below its state; a file of it too large is left out, as acme.sh's
+    /// account could make one so.
+    fn read_acme(&self) -> Result<Vec<ConfigurationFile>, OperationError> {
+        let base = &self.paths.acme;
+        let mut paths = Vec::new();
+        for account in numbered_below(base, &["accounts"])? {
+            paths.extend(
+                AcmeAccountFile::all().into_iter().map(|file| ConfigurationPath::AcmeAccount(account, file)),
+            );
+        }
+        for certificate in numbered_below(base, &["certificates"])? {
+            let number = certificate.to_string();
+            for folder in names_below(base, &["certificates", &number])? {
+                let (name, ecc) = match folder.strip_suffix("_ecc") {
+                    Some(name) => (name, true),
+                    None => (folder.as_str(), false),
+                };
+                let Ok(name) = AcmeDomain::parse(name) else { continue };
+                paths.extend(AcmeCertificateFile::ALL.into_iter().map(|file| {
+                    ConfigurationPath::AcmeCertificate { certificate, name: name.clone(), ecc, file }
+                }));
+            }
+        }
+        let mut files = Vec::new();
+        for path in paths {
+            let Some(parts) = path.acme_components() else { continue };
+            let Some((name, folders)) = parts.split_last() else { continue };
+            let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+            let Some(folder) = folder_below(base, &folders)? else { continue };
+            match read_at(&folder, name, path.max_bytes(), &self.paths.place(&path))? {
+                Found::Missing => {}
+                Found::TooLarge => {
+                    tracing::warn!(
+                        file = path.as_path(),
+                        "configuration backup: acme.sh's file is too large to keep"
+                    )
+                }
+                Found::Read(content) => files.extend(ConfigurationFile::new(path, content).ok()),
+            }
+        }
+        Ok(files)
     }
 
     /// See [`zendiloos_agent_proto::Request::RestoreConfiguration`]. All is
@@ -166,9 +272,23 @@ impl Configuration {
         &self,
         files: &[ConfigurationFile],
         web: &WebServer,
+        projects: &Projects,
     ) -> Result<Response, OperationError> {
         for file in files {
             check(file)?;
+        }
+        let key = files.iter().find(|file| file.path == ConfigurationPath::BackupKey);
+        let public = files.iter().find(|file| file.path == ConfigurationPath::BackupPublicKey);
+        if key.is_some() != public.is_some() {
+            return Err(OperationError::Refused(
+                "the Backup plugin's key is put back with its public half".into(),
+            ));
+        }
+        let mut pinned = Vec::new();
+        for file in files {
+            if let ConfigurationPath::Project(project) = &file.path {
+                pinned.push((project, projects.checked_pins(project, file.content.as_bytes())?));
+            }
         }
         let host_id = files.iter().find(|file| file.path == ConfigurationPath::HostId);
         // No pool is imported between the look and the write.
@@ -235,6 +355,30 @@ impl Configuration {
                 }
                 _ => {}
             }
+        }
+        if let (Some(key), Some(public)) = (key, public) {
+            let files = [
+                put(vec![BACKUP_KEY.to_owned()], 0o600, &key.content),
+                put(vec![format!("{BACKUP_KEY}.pub")], 0o644, &public.content),
+            ];
+            let writer = Writer::StateDirectory { name: "zendiloos-backup" };
+            self.put("zendiloos-restore-backup-key.service", &self.paths.backup, writer, &files).await?;
+        }
+        let acme: Vec<PutFile> = files
+            .iter()
+            .filter_map(|file| Some(put(file.path.acme_components()?, 0o600, &file.content)))
+            .collect();
+        if !acme.is_empty() {
+            let writer = Writer::Account { user: crate::acme::ACME_USER };
+            self.put("zendiloos-restore-acme.service", &self.paths.acme, writer, &acme).await?;
+        }
+        for (project, pins) in pinned {
+            let Some(file) =
+                files.iter().find(|file| file.path == ConfigurationPath::Project(project.clone()))
+            else {
+                continue;
+            };
+            projects.restore(project, file.content.as_bytes(), &pins).await?;
         }
         tracing::info!(
             files = files.len(),
@@ -361,6 +505,16 @@ impl Configuration {
         Ok(others)
     }
 
+    async fn put(
+        &self,
+        unit: &str,
+        base: &Path,
+        writer: Writer<'_>,
+        files: &[PutFile],
+    ) -> Result<(), OperationError> {
+        self.put_files.put(base, unit, writer, files).await
+    }
+
     /// Samba's passwords, with Samba stopped meanwhile (it keeps the
     /// database open) and started again if it ran.
     async fn put_samba_passwords(&self, place: &Path, bytes: &[u8]) -> Result<(), OperationError> {
@@ -394,8 +548,63 @@ impl Configuration {
     }
 }
 
+/// A file for [`crate::put_files`].
+fn put(path: Vec<String>, mode: u32, content: &FileContent) -> PutFile {
+    PutFile { path, mode, content: content.clone() }
+}
+
+fn is_pem(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| text.trim_start().starts_with("-----BEGIN "))
+}
+
+/// The Backup plugin's private key as `ssh-keygen` writes it.
+fn is_openssh_key(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| {
+        let text = text.trim();
+        text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----")
+            && text.ends_with("-----END OPENSSH PRIVATE KEY-----")
+    })
+}
+
+/// Its public half, one line: `ssh-ed25519 <key> [comment]`.
+fn is_ed25519_line(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let mut parts = line.splitn(3, ' ');
+    parts.next() == Some("ssh-ed25519")
+        && parts.next().is_some_and(|key| {
+            !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+        })
+        && parts.next().is_none_or(|comment| comment.bytes().all(|b| (0x20..0x7f).contains(&b)))
+}
+
+/// acme.sh's settings, which it reads as shell (`. account.conf`, `eval` of
+/// a line): only comments and `NAME='value'` lines as acme.sh writes them
+/// (or a plain value of safe characters), so reading one sets variables and
+/// does nothing else.
+fn is_acme_settings(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    text.lines().all(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return true;
+        }
+        let Some((name, value)) = line.split_once('=') else { return false };
+        let name = !name.is_empty()
+            && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let value = match value.strip_prefix('\'').and_then(|value| value.strip_suffix('\'')) {
+            Some(quoted) => !quoted.contains('\''),
+            None => value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/@,+=".contains(&b)),
+        };
+        name && value
+    })
+}
+
 /// What a restorable file must look like: certificates and keys are PEM,
-/// the host id four bytes, the high-water file `uid=`/`gid=` lines.
+/// the host id four bytes, the high-water file `uid=`/`gid=` lines, the
+/// Backup plugin's keys OpenSSH's, acme.sh's settings only variables, a
+/// project's file what Compose made of one with pins in its own places.
 fn check(file: &ConfigurationFile) -> Result<(), OperationError> {
     let bytes = file.content.as_bytes();
     let refused = |why: &str| Err(OperationError::Refused(format!("{}: {why}", file.path.as_path())));
@@ -404,10 +613,27 @@ fn check(file: &ConfigurationFile) -> Result<(), OperationError> {
         ConfigurationPath::OwnCertificate
         | ConfigurationPath::IssuedCertificate(_)
         | ConfigurationPath::OwnKey
-        | ConfigurationPath::IssuedKey(_) => {
-            let pem =
-                std::str::from_utf8(bytes).is_ok_and(|text| text.trim_start().starts_with("-----BEGIN "));
-            if pem { Ok(()) } else { refused("not PEM") }
+        | ConfigurationPath::IssuedKey(_)
+        | ConfigurationPath::AcmeAccount(_, AcmeAccountFile::Key(_))
+        | ConfigurationPath::AcmeCertificate { file: AcmeCertificateFile::Key, .. } => {
+            if is_pem(bytes) {
+                Ok(())
+            } else {
+                refused("not PEM")
+            }
+        }
+        ConfigurationPath::BackupKey if !is_openssh_key(bytes) => refused("not an OpenSSH key"),
+        ConfigurationPath::BackupPublicKey if !is_ed25519_line(bytes) => refused("not an Ed25519 public key"),
+        ConfigurationPath::AcmeAccount(_, AcmeAccountFile::Settings | AcmeAccountFile::CaSettings(_))
+        | ConfigurationPath::AcmeCertificate { file: AcmeCertificateFile::Settings, .. }
+            if !is_acme_settings(bytes) =>
+        {
+            refused("not acme.sh's settings")
+        }
+        ConfigurationPath::AcmeAccount(_, AcmeAccountFile::Registration(_))
+            if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(bytes).is_err() =>
+        {
+            refused("not what the CA answered")
         }
         ConfigurationPath::HostId if bytes.len() != 4 => refused("not four bytes"),
         ConfigurationPath::IdHighWater => {
@@ -444,31 +670,107 @@ fn merge_high_water(now: &str, restored: &str) -> String {
     text
 }
 
+/// What was found at a file's place.
+enum Found {
+    /// Nothing, a link or no plain file.
+    Missing,
+    TooLarge,
+    Read(Vec<u8>),
+}
+
 /// `path` if it is a plain file (not a link), at most `max` bytes.
 fn read_plain(path: &Path, max: usize) -> Result<Option<Vec<u8>>, OperationError> {
+    match read_limited(path, max)? {
+        Found::Missing => Ok(None),
+        Found::TooLarge => {
+            Err(OperationError::Refused(format!("{} is larger than {max} bytes", path.display())))
+        }
+        Found::Read(bytes) => Ok(Some(bytes)),
+    }
+}
+
+/// `path` if it is a plain file (not a link); too large if more than `max`.
+fn read_limited(path: &Path, max: usize) -> Result<Found, OperationError> {
     let file = match fs::OpenOptions::new().read(true).custom_flags(libc_nofollow()).open(path) {
         Ok(file) => file,
         Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-            return Ok(None);
+            return Ok(Found::Missing);
         }
         // A link in its place (ELOOP) is not ours to read.
-        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
-            return Ok(None);
+        Err(error) if error.raw_os_error() == Some(Errno::LOOP.raw_os_error()) => {
+            return Ok(Found::Missing);
         }
         Err(error) => return Err(OperationError::Read(path.to_owned(), error)),
     };
-    let meta = file.metadata().map_err(|e| OperationError::Read(path.to_owned(), e))?;
+    read_open(file, max, path)
+}
+
+fn read_open(file: fs::File, max: usize, shown: &Path) -> Result<Found, OperationError> {
+    let meta = file.metadata().map_err(|e| OperationError::Read(shown.to_owned(), e))?;
     if !meta.is_file() || meta.nlink() == 0 {
-        return Ok(None);
+        return Ok(Found::Missing);
     }
     let mut bytes = Vec::new();
     file.take(max as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| OperationError::Read(path.to_owned(), e))?;
-    if bytes.len() > max {
-        return Err(OperationError::Refused(format!("{} is larger than {max} bytes", path.display())));
+        .map_err(|e| OperationError::Read(shown.to_owned(), e))?;
+    Ok(if bytes.len() > max { Found::TooLarge } else { Found::Read(bytes) })
+}
+
+/// The folder `components` below `base`, each opened without following a
+/// link; none if one is missing, a link or no folder.
+fn folder_below(base: &Path, components: &[&str]) -> Result<Option<OwnedFd>, OperationError> {
+    let absent = |error: Errno| matches!(error, Errno::NOENT | Errno::NOTDIR | Errno::LOOP);
+    let mut at = match open(base, FOLDER, Mode::empty()) {
+        Ok(folder) => folder,
+        Err(error) if absent(error) => return Ok(None),
+        Err(error) => return Err(OperationError::Read(base.to_owned(), error.into())),
+    };
+    for name in components {
+        at = match openat(&at, *name, FOLDER, Mode::empty()) {
+            Ok(folder) => folder,
+            Err(error) if absent(error) => return Ok(None),
+            Err(error) => return Err(OperationError::Read(base.join(name), error.into())),
+        };
     }
-    Ok(Some(bytes))
+    Ok(Some(at))
+}
+
+/// The names in the folder `components` below `base` ([`folder_below`]),
+/// sorted; none if it is not there.
+fn names_below(base: &Path, components: &[&str]) -> Result<Vec<String>, OperationError> {
+    let Some(folder) = folder_below(base, components)? else { return Ok(Vec::new()) };
+    let listed = Dir::read_from(&folder).map_err(|e| OperationError::Read(base.to_owned(), e.into()))?;
+    let mut names: Vec<String> = listed
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().ok().map(str::to_owned))
+        .filter(|name| name != "." && name != "..")
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The numbered folders below `base` (`accounts/<n>`), by number.
+fn numbered_below(base: &Path, components: &[&str]) -> Result<Vec<u32>, OperationError> {
+    let mut numbers: Vec<u32> = names_below(base, components)?
+        .iter()
+        .filter(|name| !name.starts_with('0') && name.len() <= 9)
+        .filter_map(|name| name.parse::<u32>().ok())
+        .collect();
+    numbers.sort_unstable();
+    Ok(numbers)
+}
+
+/// The plain file `name` in `folder`, not through a link and without
+/// waiting for a writer (a pipe in its place).
+fn read_at(folder: &OwnedFd, name: &str, max: usize, shown: &Path) -> Result<Found, OperationError> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = match openat(folder, name, flags, Mode::empty()) {
+        Ok(file) => fs::File::from(file),
+        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::NXIO) => return Ok(Found::Missing),
+        Err(error) => return Err(OperationError::Read(shown.to_owned(), error.into())),
+    };
+    read_open(file, max, shown)
 }
 
 fn libc_nofollow() -> i32 {
@@ -519,5 +821,82 @@ mod tests {
         assert!(check(&file(ConfigurationPath::HostId, b"abc")).is_err());
         assert!(check(&file(ConfigurationPath::IdHighWater, b"uid=2001\nrm -rf\n")).is_err());
         assert!(check(&file(ConfigurationPath::SshSettings, b"Port 22\n")).is_err(), "through SetSsh");
+    }
+
+    const OPENSSH: &[u8] =
+        b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+
+    #[test]
+    fn the_backup_plugins_keys_are_openssh_ones() {
+        let file = |path, content: &[u8]| ConfigurationFile::new(path, content.to_vec()).unwrap();
+        assert!(check(&file(ConfigurationPath::BackupKey, OPENSSH)).is_ok());
+        assert!(check(&file(ConfigurationPath::BackupKey, b"-----BEGIN PRIVATE KEY-----\nx\n")).is_err());
+        let public = b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv1zDdNJ6P8b8 zendiloos-backup\n";
+        assert!(check(&file(ConfigurationPath::BackupPublicKey, public)).is_ok());
+        for bad in [
+            &b"ssh-rsa AAAAB3NzaC1yc2E\n"[..],
+            b"ssh-ed25519 AAAA\nssh-ed25519 BBBB\n",
+            b"ssh-ed25519 AAAA;rm\n",
+            b"ssh-ed25519 \n",
+            b"command=\"sh\" ssh-ed25519 AAAA\n",
+        ] {
+            assert!(check(&file(ConfigurationPath::BackupPublicKey, bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn acme_shs_settings_set_variables_only() {
+        let account = |content: &[u8]| {
+            ConfigurationFile::new(
+                ConfigurationPath::AcmeAccount(1, AcmeAccountFile::Settings),
+                content.to_vec(),
+            )
+            .unwrap()
+        };
+        let written = b"\n#LOG_FILE=\"/var/lib/zendiloos-acme/acme.sh.log\"\n#LOG_LEVEL=1\n\n    \nACCOUNT_EMAIL='admin@example.org'\nSAVED_IONOS_PREFIX='__ACME_BASE64__START_cHJlZml4__ACME_BASE64__END_'\nUPGRADE_HASH=4a5b6c\n";
+        assert!(check(&account(written)).is_ok());
+        for bad in [
+            &b"ACCOUNT_EMAIL='a'; rm -rf / #'\n"[..],
+            b"ACCOUNT_EMAIL=$(id)\n",
+            b"ACCOUNT_EMAIL=`id`\n",
+            b"export X='y'\n",
+            b"rm -rf /\n",
+            b"1X='y'\n",
+            b"X=\"$HOME\"\n",
+            b"\xff\n",
+        ] {
+            assert!(check(&account(bad)).is_err(), "{bad:?}");
+        }
+        let key = ConfigurationPath::AcmeAccount(
+            1,
+            AcmeAccountFile::Key(zendiloos_agent_proto::AcmeCa::LetsEncrypt),
+        );
+        assert!(
+            check(
+                &ConfigurationFile::new(key.clone(), b"-----BEGIN EC PRIVATE KEY-----\n".to_vec()).unwrap()
+            )
+            .is_ok()
+        );
+        assert!(check(&ConfigurationFile::new(key, b"#!/bin/sh\n".to_vec()).unwrap()).is_err());
+        let json = ConfigurationPath::AcmeAccount(
+            1,
+            AcmeAccountFile::Registration(zendiloos_agent_proto::AcmeCa::LetsEncrypt),
+        );
+        assert!(
+            check(&ConfigurationFile::new(json.clone(), br#"{"status":"valid"}"#.to_vec()).unwrap()).is_ok()
+        );
+        assert!(check(&ConfigurationFile::new(json, b"[1]".to_vec()).unwrap()).is_err());
+        let certificate = ConfigurationPath::AcmeCertificate {
+            certificate: 3,
+            name: AcmeDomain::parse("nas.example.org").unwrap(),
+            ecc: false,
+            file: AcmeCertificateFile::Settings,
+        };
+        let conf = b"Le_Domain='nas.example.org'\nLe_Alt='no'\nLe_Keylength='2048'\nLe_API='https://acme-v02.api.letsencrypt.org/directory'\n";
+        assert!(check(&ConfigurationFile::new(certificate.clone(), conf.to_vec()).unwrap()).is_ok());
+        assert!(
+            check(&ConfigurationFile::new(certificate, b"Le_Domain='a'\nreboot\n".to_vec()).unwrap())
+                .is_err()
+        );
     }
 }
