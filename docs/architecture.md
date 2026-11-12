@@ -3643,7 +3643,7 @@ that the newer ones go (`zfs rollback -r`; the API refuses with
 `newer_snapshots` naming them); each disk keeps the size it has, as disks
 only grow, and a disk added since stays as it is. Schedules take them
 hourly, daily, weekly or monthly and keep the newest 1 to 100 of each, as
-the shares' schedules do (`vm_snapshot_schedules`, migration 0062), looked
+the shares' schedules do (`vm_snapshot_schedules`, migration 0058), looked
 at every five minutes (not while an update installs or a configuration is
 restored), with the shares' rule for snapshots taken while the clock was
 ahead; one taken by hand is never let go by a schedule. A
@@ -3687,7 +3687,7 @@ variables, with which disks the guest encrypts with its TPM alone
 (BitLocker without a PIN) open anywhere, which the interface says. File
 modes would not keep them from the share's readers: Samba works on the
 files as root (4.4). Once
-written, the backup is recorded (`vm_backups`, migration 0062) and stays
+written, the backup is recorded (`vm_backups`, migration 0058) and stays
 recorded when its VM goes. A backup or restore can be canceled (`POST
 /vms/{id}/backups/cancel`): zendiloosd ends its request, the agent stops
 the unit and waits for it (`EndVmWork` makes sure, and waits too until a
@@ -3769,6 +3769,49 @@ canceling a VM's backup while two others run ends it at once, and the
 drive it wrote to can be ejected.
 Audited: `vms.backup`, `vms.backup_cancel`, `vms.restore`,
 `vms.backup_delete`.
+
+**Defined again from the records.** A VM's domain has a UUID, which
+libvirt hands to the guest as its machine's (SMBIOS: Windows' activation
+and licences look at it) and by which it keeps the TPM's state. zendiloosd
+gives each VM one when it is made, or restored from a backup as a new VM
+(random, version 4; `vms.uuid`, migration `0069`), the agent defines a new
+domain with it (`VmSpec.uuid`), a domain defined already keeps libvirt's,
+and the UUID of a VM made before is learnt from libvirt. Where libvirt has
+no domain of a VM recorded (after a configuration backup restored onto a
+system disk installed afresh, 4.15, or one undefined by hand), zendiloosd
+defines it again from the records: at its start once the volumes' mounts
+were made sure of, after a pool is imported (its volume's mounts back) and
+once the plugin is installed. The agent (`DefineVmAgain`) does what it
+does when a VM is made or changed, the same XML with the VM's UUID, but
+makes no disk: only while every disk's zvol is there, otherwise it says
+which are missing. What only a start needs is not checked then (the images
+in its drives, its bridges and cards, the host's devices): every start
+checks them, and the VM can be changed once it is defined; an internal
+network that is there must still keep the NAS off. What the host's devices
+it is given are is recorded as they are found then, as for a VM given them
+before such records were kept: the backup holds no record of them. It
+starts with the machine as its settings say, through the agent. Nothing is
+defined while a backup or restore of the VM runs, and a restore over it
+that was cut off is undone first (above), which gives it its domain from
+before; zendiloosd holds the VM meanwhile, so no change, deletion or start
+begins on it, and defines it as its record is then. Once a VM was defined
+again, libvirt is set up for the VMs as when their storage is chosen
+(`EnableVms` on the library's location: the consoles' folder, what cards
+through passt reach, its daemons), which a machine installed afresh has
+not been through. A VM whose
+disks are not there shows so on its card (`missing`: `disks_missing`,
+with the pools to import), one libvirt refuses with libvirt's words
+(`failed`), and where the plugin is not installed the app says how many
+VMs wait for it (`recorded_vms`, `not_installed`); each is looked at again
+the next time. A VM defined again has new UEFI variables and a new TPM on
+this machine (its boot entries, the keys its guest enrolled for Secure
+Boot, what BitLocker sealed in the TPM): its card says so
+(`defined_again_at`, kept in `vms.defined_again_at`) until dismissed
+(`DELETE /vms/{id}/defined-again`) or a backup of the VM is restored over
+it, which brings both back. Audited as `vms.define_again`. Tested in the
+agent against fake programs, by the use cases', the API's and the
+frontend's tests, and in a throwaway VM reinstalled on its spare disks
+(`just vm-pool-import-test`).
 
 **[Later]** Moving the storage to another pool, rules of the firewall for
 VMs on a bridge (what is bridged to them is not filtered), counting the
@@ -4158,11 +4201,31 @@ machine's own certificate and key, the issued certificates the web
 interface serves, Samba's passwords (`passdb.tdb`: an account's SMB
 password cannot be made from its web password's hash), ZFS's host id
 (`/etc/hostid`, by which a pool knows its machine), the IDs handed out,
-the keys the agent signs volume backups' manifests with (4.9), and for
-reference SSH's, timesyncd's and TLS's files and the network's
-(`05-zendiloos-*`). Everything else follows from the database at the next
-start, as always (1.2): Samba's and NFS's configuration, the web server's
-ports and certificate, the firewall's rules.
+the keys the agent signs volume backups' manifests with (4.9), the Backup plugin's SSH key pair (`/var/lib/zendiloos-backup/id_ed25519`
+and `.pub`: the servers of its tasks know its public half), acme.sh's
+accounts (each account's settings, `account.conf`, and per CA its key, its
+URL there, `ca.conf`, and what the CA answered, `account.json`) and what it
+keeps of each issued certificate that a renewal reads again (its settings,
+`<name>.conf`, and its key, which a renewal keeps; the rest it makes anew,
+and the certificate itself is among the web interface's), reached folder
+by folder without following a link (acme.sh's account owns them), the
+projects' files as the agent last deployed them
+(`/etc/zendiloos/projects/<project>.json`, what Compose made of the file
+with its binds pinned), and for reference SSH's, timesyncd's and TLS's
+files and the network's (`05-zendiloos-*`). Each place has a limit of its
+own: Samba's passwords 8 MiB, a certificate 64 KiB, ZFS's host id 4 bytes,
+a project's file 1 MiB (what a restore's request carries, and what
+Compose made of a project may be that large itself), the others 16 KiB.
+One of the root's files larger fails the backup; a project's file larger,
+or past 11.5 MiB of files in all (the agent's answer has 16 MiB, base64 a
+third more), and a file of acme.sh's larger, which its account could make
+so, are left out and logged: a project is in the database (what Compose
+made of it is what runs, 4.9) and comes back by a redeploy. The apps
+installed the earlier way (`/etc/zendiloos/apps`, 4.9) stay out: their
+accounts and access live in the old installation's files. Everything else
+follows from the database at the next start, as always (1.2): Samba's and
+NFS's configuration, the web server's ports and certificate, the
+firewall's rules.
 
 **Encrypted, with a passphrase the administrator gives.** The archive
 holds the password hashes, the certificates' keys, Samba's passwords and
@@ -4235,21 +4298,38 @@ taken under one lock, before what runs is looked at, so a job asked to
 start meanwhile is seen or sees the hold.
 Checked first as a whole, before anything changes: the passphrase
 (`wrong_passphrase`), the layout (only the entries above, each once,
-plain files, the manifest first; `not_a_backup`, `unsupported_backup` for
-another layout number), and the database: one of zendiloOS (its
+plain files, the manifest first, each of the host's files within its
+place's limit and all of them within 16 MiB, what the agent's answer
+carried; `not_a_backup`, `unsupported_backup` for another layout number),
+and the database: one of zendiloOS (its
 migrations' table), not newer than this release knows (`backup_too_new`:
 update first). An older one is taken as it is: the migrator brings it up
 at the next start, a copy made before, as for an update. Then the host's
 part goes back: the accounts' Linux users and groups with their IDs
 (`RestoreAccounts`: where missing, refused as a whole if a name or ID is
 another's here), the files (`RestoreConfiguration`, only those a backup
-puts back, each checked as what it is: PEM, four bytes, `uid=`/`gid=`
-lines; the certificates under the web server's lock, `nginx -t` and a
+puts back, each checked as what it is before any is written: PEM, four
+bytes, `uid=`/`gid=` lines; OpenSSH's key and one `ssh-ed25519` line, the
+pair only together, in a request of its own; acme.sh's settings only
+comments and `NAME='value'` lines, since acme.sh reads them as shell; what
+the CA answered a JSON object; a project's file what Compose makes, with
+services, its pins folders of shares on the volumes mounted at its own
+places, each in a request of its own, as Samba's passwords and the host
+id are, so one refused leaves the other files to come back; the
+certificates under the web server's lock, `nginx -t` and a
 reload, the ones before back if nginx refuses; Samba stopped while its
 passwords are written; the IDs handed out only rise; the keys the volume
 backups are signed with are added to those there, which keep signing, so
-the old machine's backups import as this one's), and the settings
-through their own requests (the machine's name, 6; the clock; SSH; TLS),
+the old machine's backups import as this one's; the Backup plugin's key
+pair written by a unit as root without capabilities into the plugin's
+state directory, acme.sh's files by one as its account with only its
+folder writable, both this binary as `put-files` in the sandbox of the
+units that write the files directly in `/etc` (4.6: no devices, network
+or other processes, an empty `/run`, none of the system's secrets),
+folders made private, nothing through a link, each file beside its place
+first; a project's file root's alone, with the unit that pins its binds
+(4.9), enabled for the next start but not started, as its pool may not be
+imported yet), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
 each that fails only named in the answer. The database is staged as
 `restore/zendiloos.db` with the restore's audit entry written into it
 (the account by name: its ID is the other database's), and zendiloosd
@@ -4260,7 +4340,9 @@ a staged one takes the place of the live one, which goes with its
 write-ahead log to `backup/zendiloos-<time>-before-restore.db`. Whoever was
 signed in signs in again, with the backup's accounts: the sessions the
 backup holds are not taken back, also not those ended since it was made.
-Audited as `configuration.restore`.
+Audited as `configuration.restore`. An archive made before the Backup
+plugin's key, acme.sh's files and the projects' files were kept restores
+as before: what it does not hold is left as it is here.
 
 **What follows a restore at the next start.** Before the staged database
 takes the live one's place, a mark is left beside it (`restore/follow-up`);
@@ -4368,14 +4450,21 @@ Docker plugin, the VMs plugin, the Backup plugin and the ACME client are
 installed again from the App Center; their settings are in the database.
 Docker's data follows its pool: its mount comes back with the pool, and
 installing Docker again onto that pool takes the dataset there as it is
-(images, containers, volumes). The virtual machines' storage follows too:
-its mount unit is what `vms_locations` reads, and libvirt's drop-in waits
-for it again; their libvirt definitions, though, are not made anew from the
-database (they are made when a VM is created or changed): after a restore
-onto another system disk a VM has to be defined again, for now by changing
-it once (a later step). The Backup plugin's SSH key and acme.sh's accounts
-stay out (servers are given the new key; certificates are issued anew at
-their renewal).
+(images, containers, volumes). The projects' containers find their folders
+again: the restored files say what is pinned, and once a volume's mounts
+are made anew (its pool imported) the agent starts the units that pin
+what apps and projects mount of it, before Docker starts their containers;
+at every boot they run before Docker anyway. The virtual machines' storage
+follows too: its mount unit is what `vms_locations` reads, and libvirt's
+drop-in waits for it again; their domains are defined again from the
+database, each with its UUID, once the plugin is installed and their
+disks' pools are imported (4.13, *Defined again from the records*). Their
+UEFI variables and TPMs are new on this machine, which each VM's card says
+until dismissed: a backup of the VM (4.13) brings them back. The Backup
+plugin's key comes back, so the servers of its tasks know the NAS again;
+so do acme.sh's accounts and what a renewal reads of each certificate, so
+a renewal keeps its account (and a CAA record that names it, RFC 8657)
+and its key (and a TLSA record pinning it).
 
 **Tested** by the domain's and use cases' tests (names, retention by
 the order written with names planted ahead and the clock behind, the
@@ -4394,12 +4483,21 @@ firewall's settings set aside once, this machine keeping none), the
 network's and the firewall's use cases (the backup's interfaces beside
 this machine's, applied and confirmed, refused where a name is missing;
 the backup's rules in force only once confirmed, the defaults back
-otherwise), the API's feature tests, the frontend's, `just
+otherwise), the agent's for what came later (the Backup plugin's key pair,
+acme.sh's files not through its account's links, the projects' files with
+their units, each refused when it is not what it should be; a file put
+back neither through a link nor out of its folder, by a unit in the
+sandbox of 4.6; a volume's mounts made anew starting the units that pin
+from it), infra's (the key pair and each project's file in a request of
+their own; an archive whose files are too large together refused), the
+VMs' use cases (*Defined again from the records*, 4.13), the API's feature tests, the frontend's, `just
 vm-config-backup-test` (VM 2 and a fresh VM 3), `just vm-pool-import-test`
 (a pool of the old installation imported after a restore on its machine
 installed afresh, its share reachable over SMB again and mounted after a
-reboot; the backup's firewall rules applied with confirmation; a throwaway
-VM 3) and `just iso-test`.
+reboot; the backup's firewall rules applied with confirmation; the Backup
+plugin's key the old one, a project's file and its pins back, a VM made
+before the backup defined again with its UUID once its pool is imported;
+a throwaway VM 3) and `just iso-test`.
 
 **Recovery mode (design; the rescue entry is built).** For a machine that
 does not start, the ISO's menus have *Rescue a zendiloOS system*: Debian's
@@ -4411,7 +4509,9 @@ built for the installed kernel loads only into that kernel, so the pools
 are not reached from there. Importing the pools of another installation
 is built (above, and section 5): a fresh installation plus a configuration
 backup is a whole recovery, the shares the database names come back on
-their pools. What is to follow, in this order:
+their pools, the VMs on theirs, and with them the Backup plugin's key,
+acme.sh's accounts and the projects' files. What is left waits, in this
+order, until the question below is decided:
 
 1. *A recovery boot entry of the installed system*: a GRUB entry
    `zendiloOS (recovery)` booting the installed kernel into
@@ -4427,9 +4527,17 @@ their pools. What is to follow, in this order:
    it imports pools read-only, finds backups as above and installs
    zendiloOS anew with the chosen backup restored at its first start
    (the installer's late command stages it in `/var/lib/zendiloos`).
-3. *The VMs' libvirt definitions made anew from the database* where a
-   VM's domain is missing, and the Backup plugin's SSH key, acme.sh's
-   accounts and the projects' files in the archive.
+
+Both wait (decided 2026-11-12): a ZFS module inside the ISO is a prebuilt
+ZFS module shipped in an image, the same question the A/B images of issue
+#58 raise (CDDL beside the kernel's GPL in one image), and the owner
+decided against shipping one there for now. Until then a machine that does
+not start is installed afresh from the ISO (ZFS built by DKMS on the
+machine) and its configuration backup restored in the first setup, as
+above. The recovery boot entry needs no prebuilt module (it boots the
+installed kernel with its own), but its setup's search of read-only pools
+for backups only pays with the live image beside it, so it follows with
+that.
 
 ### 4.16 UPS
 

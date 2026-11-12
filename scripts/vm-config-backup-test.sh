@@ -20,7 +20,9 @@
 #      zendiloosd starts again with it
 #   6. the source's administrator signs in; the test account is there with
 #      its UID and its SMB password (smbclient), the source's name, time
-#      zone and SSH's rules too; the network stays the target's own
+#      zone and SSH's rules too; the network stays the target's own; the
+#      Backup plugin's key and the projects' files are the source's, where
+#      it has them
 #   7. back on the second VM, a database newer than its release is refused:
 #      a backup of the target's after a migration row from the future
 #   8. on the second VM, a backup taken while a share was being deleted,
@@ -176,6 +178,14 @@ call "$source_vm" PUT /system/time '{"zone":"Europe/Vienna","network_time":true,
     | jq -e '.zone == "Europe/Vienna"' >/dev/null || fail "no time zone"
 source_name=$(call "$source_vm" GET /system/hostname | jq -r .name)
 check "cfgtest (UID $uid), SSH without root's login, Europe/Vienna, the machine is $source_name"
+# What the source has of these, if anything: its Backup plugin's key and
+# its projects' files (each by its digest).
+backup_key=$(call "$source_vm" GET /backup/plugin | jq -r '.public_key // empty')
+project_digests() {
+    on "$1" 'sudo sh -c "cd /etc/zendiloos/projects 2>/dev/null && sha256sum -- *.json 2>/dev/null"' || true
+}
+projects=$(project_digests "$source_vm")
+check "the Backup plugin's key: ${backup_key:-none}; projects' files: $(grep -c . <<<"$projects" || true)"
 
 say "2. A backup downloaded"
 status=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" \
@@ -269,6 +279,20 @@ call "$target_vm" GET /logs/audit | jq -e '[.. | strings | select(test("configur
     || fail "the restore is not in the audit log"
 on "$target_vm" 'sudo ls /var/lib/zendiloos/backup/ | grep -q before-restore' || fail "the database before is not kept"
 check "cfgtest (UID $uid, SMB), $source_name, Europe/Vienna, SSH's rules, audited, the database before kept, no session of the backup"
+if [[ -n $backup_key ]]; then
+    [[ $(call "$target_vm" GET /backup/plugin | jq -r '.public_key // empty') == "$backup_key" ]] \
+        || fail "the Backup plugin's key is not the source's"
+    check "the Backup plugin's key is the source's"
+else
+    check "VM $source_vm has no key of the Backup plugin's: not looked at"
+fi
+if [[ -n $projects ]]; then
+    [[ $(project_digests "$target_vm") == "$projects" ]] \
+        || fail "the projects' files differ: $(project_digests "$target_vm")"
+    check "the projects' files are the source's"
+else
+    check "VM $source_vm has no projects' files: not looked at"
+fi
 
 say "7. A database newer than the release refused"
 sign_in "$target_vm"
