@@ -44,6 +44,7 @@ const PLUGIN: VmPlugin = {
   internal_networks: ['vmnet0'],
   cards: ['enp1s0', 'bond0'],
   image_upload_max_bytes: 32 * 1024 ** 3,
+  recorded_vms: 0,
 }
 
 function vm(id: string, name: string, extra: Partial<VirtualMachine> = {}): VirtualMachine {
@@ -170,6 +171,48 @@ describe('the Virtual machines app', () => {
     expect(document.querySelector('nav')).toBeNull()
     await click(t('vms.toAppCenter'))
     expect(openApp).toHaveBeenCalledWith('apps', 'vms')
+  })
+
+  it('says that the VMs of a restored configuration wait for the plugin or their storage', async () => {
+    on('GET', '/api/v1/vms/plugin', { ...PLUGIN, installed: false, storage: null, recorded_vms: 2 })
+    await mountVms()
+    expect(page()).toContain(t('vms.restored.notInstalled', 2))
+    await click(t('vms.missing.toStorage'))
+    expect(openApp).toHaveBeenCalledWith('settings', 'storage-pools')
+  })
+
+  it('says that a VM waits for its storage once the plugin is there', async () => {
+    on('GET', '/api/v1/vms/plugin', { ...PLUGIN, storage: null, locations: [], recorded_vms: 1 })
+    await mountVms()
+    expect(document.querySelector('[data-testid="vms-waiting"]')?.textContent).toContain(
+      t('vms.restored.noStorage', 1),
+    )
+  })
+
+  it('shows a VM libvirt does not know, and one defined again whose note goes when dismissed', async () => {
+    on('GET', '/api/v1/vms', [
+      vm('0a1b2c3d4e5f', 'Debian', {
+        state: 'unknown',
+        missing: { reason: 'disks_missing', pools: ['tank'] },
+      }),
+      vm('00000000000b', 'Büro-PC', { tpm: true, defined_again_at: 1_790_000_000 }),
+      vm('00000000000c', 'Lab', {
+        state: 'unknown',
+        missing: { reason: 'failed', detail: 'no OVMF firmware' },
+      }),
+    ])
+    on('DELETE', '/api/v1/vms/00000000000b/defined-again', vm('00000000000b', 'Büro-PC'))
+    await mountVms()
+    expect(card('0a1b2c3d4e5f')).toContain(t('vms.missing.disks', { pools: 'tank' }))
+    expect(within('0a1b2c3d4e5f', t('vms.start')).disabled).toBe(true)
+    within('0a1b2c3d4e5f', t('vms.missing.toStorage')).click()
+    expect(openApp).toHaveBeenCalledWith('settings', 'storage-pools')
+    expect(card('00000000000c')).toContain('no OVMF firmware')
+    const note = document.querySelector('[data-vm="00000000000b"] [data-testid="vm-defined-again"]')
+    expect(note?.textContent).toContain(t('vms.definedAgain.uefiTpm', { at: '' }).slice(-40))
+    within('00000000000b', t('vms.definedAgain.dismiss')).click()
+    await settle()
+    expect(called('DELETE', '/api/v1/vms/00000000000b/defined-again')).toHaveLength(1)
   })
 
   it('offers to make the first VM, or to fill the library first', async () => {

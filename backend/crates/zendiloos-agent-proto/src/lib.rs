@@ -110,12 +110,13 @@ pub use ups::{
 pub use vms::{
     HostIommu, HostNeeds, HostPciDevice, HostUsbDevice, InvalidPciAddress, InvalidVmBackupSettings,
     InvalidVmCpus, InvalidVmDiskSize, InvalidVmId, InvalidVmImageId, InvalidVmMemory, InvalidVmSlot,
-    InvalidVmSpec, PciAddress, VM_BACKUP_AROUND, VM_BACKUP_MANIFEST, VM_BACKUP_PATIENCE, VM_BACKUP_WORK,
-    VM_CONSOLES, VM_DISKS_MAX, VM_DOMAIN_PREFIX, VM_DRIVES_MAX, VM_IMAGE_UPLOAD_MAX, VM_IMAGES_DIRECTORY,
-    VM_NICS_MAX, VM_PCI_MAX, VM_USB_MAX, VMS_DATASET, VMS_DIRECTORY, VmAction, VmBackupFile, VmBackupPart,
-    VmBackupSettings, VmBoot, VmConsistency, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize, VmDiskSlot,
-    VmDrive, VmDriveSlot, VmFirmware, VmId, VmImageFile, VmImageId, VmIsoSource, VmMemory, VmNetwork, VmNic,
-    VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice,
+    InvalidVmSpec, InvalidVmUuid, PciAddress, VM_BACKUP_AROUND, VM_BACKUP_MANIFEST, VM_BACKUP_PATIENCE,
+    VM_BACKUP_WORK, VM_CONSOLES, VM_DISKS_MAX, VM_DOMAIN_PREFIX, VM_DRIVES_MAX, VM_IMAGE_UPLOAD_MAX,
+    VM_IMAGES_DIRECTORY, VM_NICS_MAX, VM_PCI_MAX, VM_USB_MAX, VMS_DATASET, VMS_DIRECTORY, VmAction,
+    VmBackupFile, VmBackupPart, VmBackupSettings, VmBoot, VmConsistency, VmCpus, VmDevices, VmDisk,
+    VmDiskBus, VmDiskSize, VmDiskSlot, VmDrive, VmDriveSlot, VmFirmware, VmId, VmImageFile, VmImageId,
+    VmIsoSource, VmMemory, VmNetwork, VmNic, VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice,
+    VmUuid,
 };
 pub use web::TlsMinimum;
 
@@ -710,6 +711,17 @@ pub enum Request {
     /// Makes a new VM's disks (sparse zvols) and defines the domain
     /// `zendiloos-<id>` from XML the agent builds from `spec`.
     DefineVm {
+        spec: VmSpec,
+    },
+    /// Defines a VM's domain again from `spec` where libvirt does not know
+    /// it (a restore onto a system disk installed afresh, a domain removed
+    /// by hand), only if every disk's zvol is there; none is made. Its UUID
+    /// is the spec's. What only a start needs (the images in its drives,
+    /// its bridges and cards, the host's devices) is not looked at: libvirt
+    /// says so at the start, and the VM can be changed once it is defined;
+    /// an internal network that is there must still keep the NAS off.
+    /// Answers [`Response::VmDomainAgain`], also when the domain is there.
+    DefineVmAgain {
         spec: VmSpec,
     },
     /// Changes a VM that is shut off: disks of `spec` it does not have are
@@ -1316,6 +1328,7 @@ impl Request {
             Request::OpenVmImageUpload { .. } => "open_vm_image_upload",
             Request::FinishVmImageUpload { .. } => "finish_vm_image_upload",
             Request::DefineVm { .. } => "define_vm",
+            Request::DefineVmAgain { .. } => "define_vm_again",
             Request::UpdateVm { .. } => "update_vm",
             Request::ChangeVmMedia { .. } => "change_vm_media",
             Request::SetVmAutostart { .. } => "set_vm_autostart",
@@ -1681,6 +1694,16 @@ pub enum Response {
     VmStates {
         /// What `virsh list --all` printed.
         virsh_list: String,
+    },
+    /// What [`Request::DefineVmAgain`] found or did.
+    VmDomainAgain {
+        /// libvirt's UUID of the domain, there before or defined now; none
+        /// while disks are missing.
+        uuid: Option<VmUuid>,
+        /// Defined now, from the spec.
+        defined: bool,
+        /// The disks whose zvols are not there; then nothing is defined.
+        missing: Vec<VmDiskSlot>,
     },
     VmStats {
         /// What `virsh domstats` printed, only of domains zendiloOS made.

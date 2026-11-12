@@ -132,6 +132,8 @@ function forceOff(): void {
             @shut-down="act(vm, actions.shutDown)"
             @cancel="act(vm, backups.cancel)"
             @action="(id) => menu(vm, id)"
+            @storage="openApp?.('settings', 'storage-pools')"
+            @dismiss-note="act(vm, actions.dismissDefinedAgain)"
           />
         </li>
       </ul>

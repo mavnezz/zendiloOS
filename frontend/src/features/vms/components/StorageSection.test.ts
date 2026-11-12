@@ -48,6 +48,7 @@ const PLUGIN: VmPlugin = {
   internal_networks: [],
   cards: [],
   image_upload_max_bytes: 32 * GIB,
+  recorded_vms: 0,
 }
 
 const LOCATIONS: VmLocation[] = [

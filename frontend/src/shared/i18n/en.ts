@@ -3318,6 +3318,28 @@ const en = {
       'A VM runs another operating system on the NAS. Put its installation ISO into the library under Images, then create it.',
     notReady: 'Install the Virtual machines plugin in the App Center and choose its storage first.',
     toAppCenter: 'Open the App Center',
+    restored: {
+      notInstalled:
+        'This NAS has a virtual machine from its configuration: install the plugin, and it is defined again once the pool its disks are on is imported. | This NAS has {n} virtual machines from its configuration: install the plugin, and each is defined again once the pool its disks are on is imported.',
+      noStorage:
+        'A virtual machine of this NAS waits for its storage: import the pool its disks are on. | {n} virtual machines of this NAS wait for their storage: import the pools their disks are on.',
+    },
+    missing: {
+      disks:
+        'libvirt does not know this VM: its disks are not here. Import the pool {pools} on the Pools page, and it is defined again from its settings.',
+      failed:
+        'libvirt does not know this VM, and defining it again from its settings failed: {detail}',
+      notInstalled: 'libvirt does not know this VM: install the plugin, and it is defined again.',
+      toStorage: 'Open the pools',
+    },
+    definedAgain: {
+      uefiTpm:
+        'Defined again from its settings on {at}. Its UEFI variables (boot entries, Secure Boot keys) and its TPM (BitLocker’s keys, among others) are new on this machine: restore a backup of the VM to bring them back.',
+      uefi: 'Defined again from its settings on {at}. Its UEFI variables (boot entries, Secure Boot keys) are new on this machine: restore a backup of the VM to bring them back.',
+      tpm: 'Defined again from its settings on {at}. Its TPM (BitLocker’s keys, among others) is new on this machine: restore a backup of the VM to bring it back.',
+      nothing: 'Defined again from its settings on {at}.',
+      dismiss: 'Dismiss',
+    },
     os: { linux: 'Linux', windows: 'Windows', other: 'Other' },
     osHints: {
       linux: 'Debian, Ubuntu, Fedora …: virtio for disk and network',

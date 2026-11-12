@@ -12,10 +12,12 @@ use zendiloos_jobs::{Job, JobError, Jobs, Progress};
 use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext};
 
 use crate::domain::{
-    BackupFile, BackupPlace, BootDevice, Consistency, Disk, Drive, Firmware, Frequency, HostDevices,
-    HostLimits, Invalid, IsoChoice, Location, NewVmBackup, Nic, PowerState, SnapshotSchedule, UsbDevice, Vm,
-    VmAction, VmBackup, VmCounters, VmImage, VmSettings, VmSnapshot, check_name, is_vm_id,
+    BackupFile, BackupPlace, BootDevice, Consistency, Disk, DomainMissing, Drive, Firmware, Frequency,
+    HostDevices, HostLimits, Invalid, IsoChoice, Location, NewVmBackup, Nic, PowerState, SnapshotSchedule,
+    UsbDevice, Vm, VmAction, VmBackup, VmCounters, VmImage, VmSettings, VmSnapshot, check_name, is_vm_id,
+    is_vm_uuid,
 };
+use zendiloos_kernel::Timestamp;
 
 mod backups;
 mod images;
@@ -42,6 +44,11 @@ pub trait VmRepository: Send + Sync {
     /// Replaces its settings, devices and all. `false`: its name is taken.
     async fn update(&self, vm: &Vm) -> Result<bool, PortError>;
     async fn delete(&self, id: &str) -> Result<bool, PortError>;
+    /// The UUID libvirt has for its domain.
+    async fn set_uuid(&self, id: &str, uuid: &str) -> Result<(), PortError>;
+    /// When its domain was defined again from its settings; none, the note
+    /// of it gone.
+    async fn set_defined_again(&self, id: &str, at: Option<Timestamp>) -> Result<(), PortError>;
 }
 
 /// The image library as zendiloOS keeps it.
@@ -191,6 +198,17 @@ pub struct ConsoleSession {
     pub input: tokio::sync::mpsc::Sender<Vec<u8>>,
 }
 
+/// What the host found of a VM's domain asked to be defined again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainAgain {
+    /// libvirt knows it already, by this UUID.
+    There { uuid: Option<String> },
+    /// Defined now from its settings, with this UUID.
+    Defined { uuid: Option<String> },
+    /// Not defined: the disks in these slots have no zvol.
+    DisksMissing { slots: Vec<u8> },
+}
+
 /// Where the steps of a long piece of work go.
 pub trait Steps: Send + Sync {
     fn step(&self, step: &str, percent: Option<u8>);
@@ -255,6 +273,14 @@ pub trait VmHost: Send + Sync {
     /// Makes a new VM's disks and defines it; the images in its drives are
     /// in the library on `library`'s volume.
     async fn define(&self, vm: &Vm, library: u16, context: &RequestContext) -> Result<(), HostError>;
+    /// Defines a VM's domain again from its settings and UUID where libvirt
+    /// does not know it, only if its disks' zvols are there.
+    async fn define_again(
+        &self,
+        vm: &Vm,
+        library: u16,
+        context: &RequestContext,
+    ) -> Result<DomainAgain, HostError>;
     /// Changes a VM that is off: disks made or grown, the domain defined
     /// anew, the disks in `removed` destroyed.
     async fn update(
@@ -386,11 +412,13 @@ pub trait IsoFiles: Send + Sync {
 }
 
 /// New ids for VMs and images: twelve lowercase hexadecimal digits, at
-/// random; and MAC addresses for their network cards.
+/// random; MAC addresses for their network cards; UUIDs for their domains.
 pub trait VmIds: Send + Sync {
     fn new_id(&self) -> String;
     /// `52:54:00:xx:xx:xx`, QEMU's prefix, the rest at random.
     fn new_mac(&self) -> String;
+    /// A random UUID (version 4), as libvirt writes one.
+    fn new_uuid(&self) -> String;
 }
 
 pub struct VmsPorts {
@@ -503,6 +531,18 @@ pub struct VmPlugin {
     pub locations: Vec<Location>,
     /// Where a location can go.
     pub pools: Vec<VmPool>,
+    /// The VMs recorded here: those of a restored configuration wait for
+    /// the plugin and their storage.
+    pub recorded: usize,
+}
+
+/// What [`Vms::define_missing`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DefinedAgain {
+    /// The VMs whose domains were defined again, by name.
+    pub defined: Vec<String>,
+    /// Those still without one.
+    pub missing: usize,
 }
 
 impl VmPlugin {
@@ -517,6 +557,8 @@ impl VmPlugin {
 pub struct VmView {
     pub vm: Vm,
     pub state: PowerState,
+    /// Why libvirt has no domain for it, as the last look found.
+    pub missing: Option<DomainMissing>,
 }
 
 /// What an administrator asks for: the settings of a VM to make. Its
@@ -624,6 +666,8 @@ pub struct Vms {
     /// time: an image is never deleted while a VM is given it.
     library: Arc<tokio::sync::Mutex<()>>,
     stats: Arc<stats::Hub>,
+    /// The VMs libvirt had no domain for at the last look, and why.
+    missing: Arc<Mutex<BTreeMap<String, DomainMissing>>>,
 }
 
 impl Vms {
@@ -635,6 +679,7 @@ impl Vms {
             work: Arc::default(),
             library: Arc::default(),
             stats: Arc::default(),
+            missing: Arc::default(),
         }
     }
 
@@ -696,7 +741,8 @@ impl Vms {
         let facts = self.ports.host.facts(context).await?;
         let locations = self.ordered_locations(&facts).await?;
         let pools = self.ports.host.pools(context).await?;
-        Ok(VmPlugin { facts, locations, pools })
+        let recorded = self.ports.repository.list().await?.len();
+        Ok(VmPlugin { facts, locations, pools, recorded })
     }
 
     /// The locations in the order they were added, those the host has; one
@@ -748,6 +794,12 @@ impl Vms {
                 progress.step("packages", Some(0.05)).await;
                 let done = this.ports.host.install(&context).await;
                 this.audit("vms.install", outcome(&done), "libvirt", &who, &context).await;
+                // VMs of a restored configuration waited for it.
+                if done.is_ok()
+                    && let Err(error) = this.define_missing(&context).await
+                {
+                    tracing::warn!(%error, "vms: the VMs without a domain were not looked at");
+                }
                 done.map_err(job_error)
             })
             .await?;
@@ -785,20 +837,163 @@ impl Vms {
     pub async fn list(&self, context: &RequestContext) -> Result<Vec<VmView>, VmsError> {
         let vms = self.ports.repository.list().await?;
         let states = self.states(&vms, context).await;
-        Ok(vms
-            .into_iter()
-            .map(|vm| {
-                let state = Self::state_of(&vm, &states);
-                VmView { vm, state }
-            })
-            .collect())
+        Ok(vms.into_iter().map(|vm| self.view(vm, &states)).collect())
     }
 
     pub async fn get(&self, id: &str, context: &RequestContext) -> Result<VmView, VmsError> {
         let vm = self.find(id).await?;
         let states = self.states(std::slice::from_ref(&vm), context).await;
-        let state = Self::state_of(&vm, &states);
-        Ok(VmView { vm, state })
+        Ok(self.view(vm, &states))
+    }
+
+    /// The VM with its state and, while libvirt knows no domain of it, why.
+    fn view(&self, vm: Vm, states: &BTreeMap<String, PowerState>) -> VmView {
+        let state = Self::state_of(&vm, states);
+        let known = states.contains_key(&vm.id);
+        let missing = if known {
+            None
+        } else {
+            self.missing.lock().unwrap_or_else(PoisonError::into_inner).get(&vm.id).cloned()
+        };
+        VmView { vm, state, missing }
+    }
+
+    /// Defines the domains libvirt lacks again from the records: after a
+    /// restore onto a system disk installed afresh, or a domain removed by
+    /// hand (docs/architecture.md, 4.15). At zendiloosd's start, after a
+    /// pool was imported and once the plugin is installed. Each with its
+    /// UUID, only while its disks' zvols are there; one whose disks are
+    /// not is noted as such (its pool not imported), as is one libvirt
+    /// refuses, and each is looked at again next time. A VM being made,
+    /// changed, deleted, backed up or restored is passed by, and none of
+    /// that nor a start begins on one while it is defined again. Once one
+    /// was, libvirt is set up for the VMs as when their storage is chosen.
+    pub async fn define_missing(&self, context: &RequestContext) -> Result<DefinedAgain, VmsError> {
+        let vms: Vec<Vm> = self.ports.repository.list().await?.into_iter().filter(|vm| vm.ready).collect();
+        let mut done = DefinedAgain::default();
+        if vms.is_empty() {
+            return Ok(done);
+        }
+        let facts = self.ports.host.facts(context).await?;
+        if !facts.installed {
+            let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+            for vm in &vms {
+                missing.insert(vm.id.clone(), DomainMissing::NotInstalled);
+            }
+            done.missing = vms.len();
+            return Ok(done);
+        }
+        let _library = self.library.lock().await;
+        let locations = self.ordered_locations(&facts).await?;
+        let library = locations.first().map(|location| location.volume);
+        for listed in vms {
+            // Neither started nor changed meanwhile; defined as its record is
+            // now.
+            let Ok(_busy) = self.take_busy(&listed.id, "defined again") else { continue };
+            let Some(vm) = self.ports.repository.find(&listed.id).await?.filter(|vm| vm.ready) else {
+                continue;
+            };
+            let pools_of = |slots: Option<&[u8]>| {
+                let mut pools: Vec<String> = vm
+                    .settings
+                    .disks
+                    .iter()
+                    .filter(|disk| slots.is_none_or(|slots| slots.contains(&disk.slot)))
+                    .map(|disk| disk.location.pool.clone())
+                    .collect();
+                pools.sort();
+                pools.dedup();
+                pools
+            };
+            // No location at all: the pools of its storage are not imported.
+            let found = match library {
+                Some(library) => self.ports.host.define_again(&vm, library, context).await,
+                None => Ok(DomainAgain::DisksMissing {
+                    slots: vm.settings.disks.iter().map(|d| d.slot).collect(),
+                }),
+            };
+            let missing = match found {
+                Ok(DomainAgain::There { uuid }) => {
+                    self.learn_uuid(&vm, uuid.as_deref()).await;
+                    None
+                }
+                Ok(DomainAgain::Defined { uuid }) => {
+                    self.learn_uuid(&vm, uuid.as_deref()).await;
+                    if let Err(error) =
+                        self.ports.repository.set_defined_again(&vm.id, Some(self.ports.clock.now())).await
+                    {
+                        tracing::warn!(%error, vm = vm.settings.name, "vms: defined again, but cannot note it");
+                    }
+                    let entry = AuditEntry::new(
+                        self.ports.clock.now(),
+                        "vms.define_again",
+                        Outcome::Success,
+                        context,
+                    )
+                    .target(vm.settings.name.clone());
+                    if let Err(error) = self.ports.audit.record(entry).await {
+                        tracing::error!(%error, "vms: cannot write the audit log");
+                    }
+                    tracing::info!(
+                        vm = vm.settings.name,
+                        "vms: its domain was defined again from the records"
+                    );
+                    done.defined.push(vm.settings.name.clone());
+                    None
+                }
+                Ok(DomainAgain::DisksMissing { slots }) => {
+                    Some(DomainMissing::Disks { pools: pools_of(Some(&slots)) })
+                }
+                Err(HostError::Refused(reason) | HostError::Failed(reason)) => {
+                    tracing::warn!(vm = vm.settings.name, reason, "vms: its domain cannot be defined again");
+                    Some(DomainMissing::Failed(reason))
+                }
+                Err(HostError::Port(error)) => return Err(error.into()),
+            };
+            let mut known = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+            match missing {
+                Some(missing) => {
+                    known.insert(vm.id.clone(), missing);
+                    done.missing += 1;
+                }
+                None => {
+                    known.remove(&vm.id);
+                }
+            }
+        }
+        // A VM defined again starts as one made here: libvirt is set up for
+        // the VMs (the consoles' folder, what cards through passt reach, its
+        // daemons) as when their storage is chosen, which a machine
+        // installed afresh has not been through.
+        if !done.defined.is_empty()
+            && let Some(location) = locations.first()
+            && let Err(error) = self.ports.host.add_location(location, context).await
+        {
+            tracing::warn!(%error, "vms: libvirt is not set up for the VMs defined again; they start after a restart");
+        }
+        Ok(done)
+    }
+
+    /// Keeps the UUID libvirt has for the VM's domain, if it is new here.
+    async fn learn_uuid(&self, vm: &Vm, uuid: Option<&str>) {
+        let Some(uuid) = uuid.filter(|uuid| is_vm_uuid(uuid)) else { return };
+        if vm.uuid.as_deref() == Some(uuid) {
+            return;
+        }
+        if let Err(error) = self.ports.repository.set_uuid(&vm.id, uuid).await {
+            tracing::warn!(%error, vm = vm.settings.name, "vms: cannot keep its domain's UUID");
+        }
+    }
+
+    /// Forgets that the VM's domain was defined again: its note is gone.
+    pub async fn dismiss_defined_again(
+        &self,
+        id: &str,
+        context: &RequestContext,
+    ) -> Result<VmView, VmsError> {
+        let vm = self.ready(id).await?;
+        self.ports.repository.set_defined_again(&vm.id, None).await?;
+        self.get(&vm.id, context).await
     }
 
     async fn find(&self, id: &str) -> Result<Vm, VmsError> {
@@ -870,6 +1065,8 @@ impl Vms {
             settings: VmSettings { name, ..settings },
             created_at: self.ports.clock.now(),
             ready: false,
+            uuid: Some(self.ports.ids.new_uuid()),
+            defined_again_at: None,
         };
         if !self.ports.repository.create(&vm).await? {
             return Err(VmsError::NameTaken);
@@ -899,7 +1096,7 @@ impl Vms {
             })
             .await;
         match started {
-            Ok(job) => Ok((VmView { vm, state: PowerState::Creating }, job)),
+            Ok(job) => Ok((VmView { vm, state: PowerState::Creating, missing: None }, job)),
             Err(error) => {
                 let _ = self.ports.repository.delete(&vm.id).await;
                 Err(error.into())
@@ -1209,3 +1406,6 @@ mod tests;
 
 #[cfg(test)]
 mod backup_tests;
+
+#[cfg(test)]
+mod define_again_tests;

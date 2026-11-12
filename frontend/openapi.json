@@ -15882,6 +15882,61 @@
         ]
       }
     },
+    "/api/v1/vms/{id}/defined-again": {
+      "delete": {
+        "tags": [
+          "vms"
+        ],
+        "summary": "Dismisses the note that the VM's domain was defined again from its\nsettings. Needs `vms.manage`.",
+        "operationId": "dismiss_vm_defined_again",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VirtualMachine"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`vm_creating`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/vms/{id}/delete": {
       "post": {
         "tags": [
@@ -30012,6 +30067,14 @@
             "type": "integer",
             "format": "int64"
           },
+          "defined_again_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When its domain was defined again from its settings: its UEFI\nvariables and TPM state are new on this machine since (a backup of\nthe VM brings them back). Until dismissed or a backup is restored\nonto it."
+          },
           "disks": {
             "type": "array",
             "items": {
@@ -30035,6 +30098,17 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "missing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VmMissing",
+                "description": "Set while libvirt knows no domain of it, with why."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -30981,6 +31055,67 @@
           }
         }
       },
+      "VmMissing": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The plugin (libvirt, QEMU) is not installed.",
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "not_installed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Its disks are not there: their pools are not imported.",
+            "required": [
+              "pools",
+              "reason"
+            ],
+            "properties": {
+              "pools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "disks_missing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Defining it again failed, in libvirt's words.",
+            "required": [
+              "detail",
+              "reason"
+            ],
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Why libvirt has no domain for a VM recorded here (after a restore onto\na system disk installed afresh): it is defined again from its settings\nonce it can be, at zendiloosd's start, after a pool is imported and once\nthe plugin is installed."
+      },
       "VmNetwork": {
         "oneOf": [
           {
@@ -31186,7 +31321,8 @@
           "bridges",
           "internal_networks",
           "cards",
-          "image_upload_max_bytes"
+          "image_upload_max_bytes",
+          "recorded_vms"
         ],
         "properties": {
           "bridges": {
@@ -31246,6 +31382,11 @@
               "$ref": "#/components/schemas/VmPoolInfo"
             },
             "description": "Where a location can go."
+          },
+          "recorded_vms": {
+            "type": "integer",
+            "description": "The VMs recorded here. Those of a restored configuration wait for\nthe plugin and the pools of their storage, and are defined again\nonce both are there.",
+            "minimum": 0
           },
           "storage": {
             "oneOf": [

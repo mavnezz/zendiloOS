@@ -40,6 +40,7 @@ const PLUGIN: VmPlugin = {
   internal_networks: ['vmnet0'],
   cards: ['enp1s0', 'bond0'],
   image_upload_max_bytes: 32 * 1024 ** 3,
+  recorded_vms: 0,
 }
 
 const IMAGES: VmImage[] = [

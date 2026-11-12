@@ -44,6 +44,7 @@ const PLUGIN: VmPlugin = {
   internal_networks: [],
   cards: [],
   image_upload_max_bytes: 32 * 1024 ** 3,
+  recorded_vms: 0,
 }
 
 const ID = '0a1b2c3d4e5f'

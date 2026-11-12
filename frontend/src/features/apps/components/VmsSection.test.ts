@@ -40,6 +40,7 @@ function plugin(extra: Partial<VmPlugin> = {}): VmPlugin {
     internal_networks: [],
     cards: [],
     image_upload_max_bytes: 32 * 1024 ** 3,
+    recorded_vms: 0,
     ...extra,
   }
 }

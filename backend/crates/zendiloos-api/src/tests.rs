@@ -2265,6 +2265,7 @@ fn openapi_documents_every_route() {
             "/api/v1/vms/{id}/autostart",
             "/api/v1/vms/{id}/backups",
             "/api/v1/vms/{id}/backups/cancel",
+            "/api/v1/vms/{id}/defined-again",
             "/api/v1/vms/{id}/delete",
             "/api/v1/vms/{id}/force-off",
             "/api/v1/vms/{id}/restart",

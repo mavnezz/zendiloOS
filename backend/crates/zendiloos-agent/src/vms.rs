@@ -49,7 +49,7 @@ use zendiloos_agent_proto::{
     InterfaceName, PciAddress, PoolName, Response, VM_CONSOLES, VM_IMAGE_UPLOAD_MAX, VM_IMAGES_DIRECTORY,
     VMS_DATASET, VMS_DIRECTORY, VmAction, VmBoot, VmDisk, VmDiskBus, VmDiskSlot, VmDriveSlot, VmFirmware,
     VmId, VmImageFile, VmImageId, VmIsoSource, VmNetwork, VmNicModel, VmOs, VmSpec, VmStorage, VmUsbDevice,
-    VolumeNumber,
+    VmUuid, VolumeNumber,
 };
 use zendiloos_exec::{ExecError, Limits, Program, Surroundings};
 
@@ -1214,6 +1214,46 @@ impl Vms {
         Ok(Response::Done)
     }
 
+    /// Defines a VM's domain again where libvirt does not know it, only if
+    /// every disk's zvol is there (none is made), with the UUID the spec
+    /// carries: see [`zendiloos_agent_proto::Request::DefineVmAgain`].
+    pub(crate) async fn define_again(&self, spec: &VmSpec) -> Result<Response, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        self.require_installed()?;
+        // Not while a backup or restore of it runs; one cut off is undone
+        // first, which defines the domain it had before again.
+        self.settled(&spec.id).await?;
+        if self.defined(&spec.id).await? {
+            let uuid = VmUuid::parse(&self.domain_uuid(&spec.id).await?).ok();
+            return Ok(Response::VmDomainAgain { uuid, defined: false, missing: Vec::new() });
+        }
+        let mut missing = Vec::new();
+        for disk in spec.disks() {
+            if !self.exists(&Self::disk_zvol(spec, disk)).await? {
+                missing.push(disk.slot);
+            }
+        }
+        if !missing.is_empty() {
+            return Ok(Response::VmDomainAgain { uuid: None, defined: false, missing });
+        }
+        self.locations_of(spec).await?;
+        // What only a start needs is left to the start; the NAS must still be
+        // kept off an internal network that is there.
+        let mut asked = BTreeSet::new();
+        for nic in spec.nics() {
+            if let VmNetwork::Internal { bridge } = &nic.network
+                && asked.insert(bridge.as_str())
+                && crate::network::networkd_link(&self.tools.busctl, bridge).await.is_some()
+            {
+                self.check_internal(bridge).await?;
+            }
+        }
+        self.define_domain(spec, false, Autostart::Spec).await?;
+        let uuid = VmUuid::parse(&self.domain_uuid(&spec.id).await?).ok();
+        tracing::info!(vm = spec.id.as_str(), "vms: the domain was defined again");
+        Ok(Response::VmDomainAgain { uuid, defined: true, missing: Vec::new() })
+    }
+
     /// Changes a VM that is shut off: its disks made, grown or destroyed as
     /// `spec` and `remove` say, its domain defined anew. Nothing is changed
     /// if a disk would shrink.
@@ -1433,7 +1473,13 @@ impl Vms {
         autostart: Autostart,
     ) -> Result<(), OperationError> {
         let console = self.paths.consoles.join(format!("{}.vnc", spec.id.as_str()));
-        let uuid = if existing { Some(self.domain_uuid(&spec.id).await?) } else { None };
+        // A new domain takes the UUID zendiloosd keeps for the VM; one defined
+        // already keeps libvirt's.
+        let uuid = if existing {
+            Some(self.domain_uuid(&spec.id).await?)
+        } else {
+            spec.uuid.as_ref().map(|uuid| uuid.as_str().to_owned())
+        };
         let places = Places {
             zvols: self.paths.zvols.clone(),
             images: self.images_folder(spec.library),

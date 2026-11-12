@@ -340,6 +340,7 @@ impl Operations {
             Request::DeleteVmImage { image, volume } => self.vms.delete_image(image, *volume).await,
             Request::FinishVmImageUpload { image } => self.vms.finish_upload(image).await,
             Request::DefineVm { spec } => self.vms.define(spec).await,
+            Request::DefineVmAgain { spec } => self.vms.define_again(spec).await,
             Request::UpdateVm { spec, remove } => self.vms.update(spec, remove).await,
             Request::ChangeVmMedia { spec, drive } => self.vms.change_media(spec, *drive).await,
             Request::SetVmAutostart { id, autostart } => self.vms.set_autostart(id, *autostart).await,

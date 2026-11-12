@@ -58,6 +58,8 @@ struct Row {
     ready: bool,
     tpm: bool,
     secure_boot: bool,
+    uuid: Option<String>,
+    defined_again_at: Option<i64>,
 }
 
 struct DiskRow {
@@ -181,6 +183,8 @@ impl Devices {
             },
             created_at: Timestamp::from_unix_seconds(row.created_at),
             ready: row.ready,
+            uuid: row.uuid,
+            defined_again_at: row.defined_again_at.map(Timestamp::from_unix_seconds),
             id: row.id,
         })
     }
@@ -297,7 +301,8 @@ impl VmRepository for SqliteVms {
         let rows = sqlx::query_as!(
             Row,
             r#"SELECT id AS "id!", name, os, cpus, memory_mib, firmware, autostart AS "autostart: bool", boot,
-                      created_at, ready AS "ready: bool", tpm AS "tpm: bool", secure_boot AS "secure_boot: bool"
+                      created_at, ready AS "ready: bool", tpm AS "tpm: bool", secure_boot AS "secure_boot: bool",
+                      uuid, defined_again_at
                FROM vms ORDER BY created_at, id"#
         )
         .fetch_all(&mut *transaction)
@@ -313,7 +318,8 @@ impl VmRepository for SqliteVms {
         let row = sqlx::query_as!(
             Row,
             r#"SELECT id AS "id!", name, os, cpus, memory_mib, firmware, autostart AS "autostart: bool", boot,
-                      created_at, ready AS "ready: bool", tpm AS "tpm: bool", secure_boot AS "secure_boot: bool"
+                      created_at, ready AS "ready: bool", tpm AS "tpm: bool", secure_boot AS "secure_boot: bool",
+                      uuid, defined_again_at
                FROM vms WHERE id = ?"#,
             id
         )
@@ -334,8 +340,8 @@ impl VmRepository for SqliteVms {
         let mut transaction = self.db.pool().begin().await.map_err(db_error)?;
         let done = sqlx::query!(
             "INSERT INTO vms (id, name, os, cpus, memory_mib, firmware, autostart, boot, created_at, ready, tpm,
-                              secure_boot)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                              secure_boot, uuid)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             vm.id,
             settings.name,
             os,
@@ -347,7 +353,8 @@ impl VmRepository for SqliteVms {
             created_at,
             vm.ready,
             settings.tpm,
-            settings.secure_boot
+            settings.secure_boot,
+            vm.uuid
         )
         .execute(&mut *transaction)
         .await
@@ -415,6 +422,23 @@ impl VmRepository for SqliteVms {
             .await
             .map_err(db_error)?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn set_uuid(&self, id: &str, uuid: &str) -> Result<(), PortError> {
+        sqlx::query!("UPDATE vms SET uuid = ? WHERE id = ?", uuid, id)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn set_defined_again(&self, id: &str, at: Option<Timestamp>) -> Result<(), PortError> {
+        let at = at.map(Timestamp::unix_seconds);
+        sqlx::query!("UPDATE vms SET defined_again_at = ? WHERE id = ?", at, id)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
     }
 }
 
@@ -877,7 +901,14 @@ mod tests {
             bus: DiskBus::Virtio,
             location: Location { pool: "cold".into(), volume: 2 },
         });
-        Vm { id: id.into(), settings, created_at: Timestamp::from_unix_seconds(1_700_000_000), ready: false }
+        Vm {
+            id: id.into(),
+            settings,
+            created_at: Timestamp::from_unix_seconds(1_700_000_000),
+            ready: false,
+            uuid: Some(format!("00000000-0000-4000-8000-{id}")),
+            defined_again_at: None,
+        }
     }
 
     /// Each change of `busy` writes its record whole, its memory and its
@@ -1017,6 +1048,28 @@ mod tests {
         bios.settings.firmware = Firmware::Bios;
         bios.settings.secure_boot = true;
         assert!(vms.update(&bios).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_vm_keeps_its_domains_uuid_and_when_it_was_defined_again() {
+        let (_dir, db) = temporary_database().await;
+        let vms = SqliteVms::new(db);
+        let mut made = vm("0a1b2c3d4e5f", "web");
+        made.uuid = None;
+        assert!(vms.create(&made).await.unwrap());
+        assert_eq!(vms.find(&made.id).await.unwrap().unwrap().uuid, None, "one made before");
+        vms.set_uuid(&made.id, "8b45cec4-586f-4885-973a-9e24c63b82fe").await.unwrap();
+        vms.set_defined_again(&made.id, Some(Timestamp::from_unix_seconds(1_800_000_000))).await.unwrap();
+        // A change of its settings leaves both.
+        assert!(vms.update(&made).await.unwrap());
+        let found = vms.find(&made.id).await.unwrap().unwrap();
+        assert_eq!(found.uuid.as_deref(), Some("8b45cec4-586f-4885-973a-9e24c63b82fe"));
+        assert_eq!(found.defined_again_at, Some(Timestamp::from_unix_seconds(1_800_000_000)));
+        vms.set_defined_again(&made.id, None).await.unwrap();
+        assert_eq!(vms.list().await.unwrap()[0].defined_again_at, None);
+        // Only a UUID as libvirt writes it.
+        assert!(vms.set_uuid(&made.id, "8B45CEC4-586F-4885-973A-9E24C63B82FE").await.is_err());
+        assert!(vms.set_uuid(&made.id, "x'); DROP TABLE vms; --").await.is_err());
     }
 
     #[tokio::test]

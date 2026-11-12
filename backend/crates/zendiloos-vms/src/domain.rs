@@ -776,11 +776,41 @@ pub struct Vm {
     pub created_at: Timestamp,
     /// Defined in libvirt: false while it is being made.
     pub ready: bool,
+    /// Its domain's UUID, which the guest sees as its machine's: given when
+    /// it is made, learnt of one made before. A domain defined again from
+    /// these settings gets it.
+    pub uuid: Option<String>,
+    /// When its domain was last defined again from these settings, its UEFI
+    /// variables and TPM state new on this machine since; until the note is
+    /// dismissed or a backup of it was restored onto it.
+    pub defined_again_at: Option<Timestamp>,
 }
 
 /// Whether an id is one zendiloOS makes, of a VM or an image.
 pub fn is_vm_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `uuid` is a domain's UUID as libvirt writes it:
+/// `8b45cec4-586f-4885-973a-9e24c63b82fe`.
+pub fn is_vm_uuid(uuid: &str) -> bool {
+    let groups: Vec<&str> = uuid.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+            group.len() == length && group.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// Why a VM recorded here has no domain in libvirt, which it gets once it
+/// can be defined again (docs/architecture.md, 4.15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainMissing {
+    /// The plugin (libvirt, QEMU) is not installed.
+    NotInstalled,
+    /// Its disks' zvols are not there: the pools named are not imported.
+    Disks { pools: Vec<String> },
+    /// Defining it again failed, in libvirt's or the agent's words.
+    Failed(String),
 }
 
 /// What libvirt says a VM does.
@@ -1261,6 +1291,11 @@ mod tests {
         assert_eq!(PowerState::from_virsh("whatever"), PowerState::Unknown);
         assert!(PowerState::Running.is_on() && !PowerState::ShutOff.is_on() && !PowerState::Creating.is_on());
         assert!(is_vm_id("0a1b2c3d4e5f") && !is_vm_id("0A1B2C3D4E5F") && !is_vm_id("zendiloos-1"));
+        assert!(is_vm_uuid("8b45cec4-586f-4885-973a-9e24c63b82fe"));
+        assert!(
+            !is_vm_uuid("8B45CEC4-586F-4885-973A-9E24C63B82FE")
+                && !is_vm_uuid("8b45cec4586f4885973a9e24c63b82fe")
+        );
     }
 
     #[test]

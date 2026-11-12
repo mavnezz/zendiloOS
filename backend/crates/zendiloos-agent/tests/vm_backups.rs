@@ -1615,6 +1615,29 @@ async fn a_restore_cut_off_is_undone_only_once_its_unit_stopped_and_its_vm_is_of
     assert!(!restore_marker(&host).exists() && holds(&host, 0) == since);
 }
 
+/// A domain is defined again only once a restore over its VM that was cut
+/// off is undone: that gives the VM its domain from before back.
+#[tokio::test]
+async fn a_restore_cut_off_is_undone_before_a_domain_is_defined_again() {
+    let host = host();
+    defined(&host).await;
+    let since = cut_off_restore(&host, spec_of(ID, VmFirmware::Uefi, devices())).await;
+    // Its unit still runs as the agent starts again: nothing is undone yet.
+    fs::write(host.path("unit-stuck"), "").unwrap();
+    let again = host.restarted();
+    again.recover().await;
+    let define_again = Request::DefineVmAgain { spec: spec_of(ID, VmFirmware::Uefi, devices()) };
+    let refused = again.execute(&define_again).await;
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    assert!(restore_marker(&host).exists() && holds(&host, 0) != since, "not undone under its unit");
+    fs::remove_file(host.path("unit-stuck")).unwrap();
+    let Response::VmDomainAgain { defined, missing, .. } = again.execute(&define_again).await else {
+        panic!("not looked at")
+    };
+    assert!(!defined && missing.is_empty(), "its domain from before the restore, not one made anew");
+    assert!(!restore_marker(&host).exists() && holds(&host, 0) == since);
+}
+
 #[tokio::test]
 async fn a_restore_turns_autostart_off_before_it_marks_itself_and_gives_it_back() {
     let host = host();

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO vms (id, name, os, cpus, memory_mib, firmware, autostart, boot, created_at, ready, tpm,\n                              secure_boot, uuid)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "89f1fea1f7b3ca974ba41bb8c58ec9691516dff96556bdd9d9d9c42459b0d5df"
+}

@@ -18,7 +18,7 @@ use zendiloos_agent_proto::{
     ShareLocation, ShareName, SharePath, SnapshotFrequency, SnapshotLabel, SnapshotNote, VmBackupFile,
     VmBackupPart, VmBackupSettings, VmBoot, VmConsistency, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize,
     VmDiskSlot, VmDrive, VmDriveSlot, VmFirmware, VmId, VmImageId, VmIsoSource, VmMemory, VmNetwork, VmNic,
-    VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice, VolumeNumber,
+    VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice, VmUuid, VolumeNumber,
 };
 use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_network::application::NetworkUseCases;
@@ -26,8 +26,8 @@ use zendiloos_network::domain::{InterfaceKind, Network as HostNetwork};
 use zendiloos_storage::application::ports::ZfsSource;
 use zendiloos_storage::domain::VdevState;
 use zendiloos_vms::application::{
-    BackupWritten, ConsoleSession, DatasetUsage, HostError, HostFacts, IsoSource, Steps, VmHost, VmIds,
-    VmPool, ZvolUsage,
+    BackupWritten, ConsoleSession, DatasetUsage, DomainAgain, HostError, HostFacts, IsoSource, Steps, VmHost,
+    VmIds, VmPool, ZvolUsage,
 };
 use zendiloos_vms::domain::{
     BackupFile, BackupPart, BackupPlace, BootDevice, Consistency, DiskBus, Firmware, Frequency, HostDevices,
@@ -354,6 +354,7 @@ fn spec(vm: &Vm, library: u16) -> Result<VmSpec, HostError> {
         settings.autostart,
         volume_number(library)?,
     )
+    .map(|spec| spec.with_uuid(vm.uuid.as_deref().and_then(|uuid| VmUuid::parse(uuid).ok())))
     .map_err(|error| HostError::Port(PortError::new(WHAT, format!("not a valid VM for the agent: {error}"))))
 }
 
@@ -745,6 +746,28 @@ impl VmHost for AgentVms {
         self.done(Request::DefineVm { spec: spec(vm, library)? }, context).await
     }
 
+    async fn define_again(
+        &self,
+        vm: &Vm,
+        library: u16,
+        context: &RequestContext,
+    ) -> Result<DomainAgain, HostError> {
+        let request = Request::DefineVmAgain { spec: spec(vm, library)? };
+        match call_raw(self.transport(), request, context).await? {
+            Response::VmDomainAgain { uuid, defined, missing } => {
+                let uuid = uuid.map(String::from);
+                Ok(if !missing.is_empty() {
+                    DomainAgain::DisksMissing { slots: missing.iter().map(|slot| slot.get()).collect() }
+                } else if defined {
+                    DomainAgain::Defined { uuid }
+                } else {
+                    DomainAgain::There { uuid }
+                })
+            }
+            other => Err(host_answer(other).err().unwrap_or_else(|| invalid("answer"))),
+        }
+    }
+
     async fn update(
         &self,
         vm: &Vm,
@@ -1046,6 +1069,16 @@ impl VmIds for RandomVmIds {
         getrandom::fill(&mut bytes).expect("the system's random source is available");
         format!("52:54:00:{:02x}:{:02x}:{:02x}", bytes[0], bytes[1], bytes[2])
     }
+
+    /// Version 4 (random), RFC 9562's variant.
+    fn new_uuid(&self) -> String {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).expect("the system's random source is available");
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+    }
 }
 
 #[cfg(test)]
@@ -1111,7 +1144,14 @@ mod tests {
         settings.disks[0].location = Location { pool: "tank".into(), volume: 1 };
         settings.nics[0].mac = "52:54:00:00:00:01".into();
         settings.drives = vec![Drive { slot: 0, image: Some("00000000000a".into()) }];
-        Vm { id: id.into(), settings, created_at: Timestamp::from_unix_seconds(0), ready: false }
+        Vm {
+            id: id.into(),
+            settings,
+            created_at: Timestamp::from_unix_seconds(0),
+            ready: false,
+            uuid: None,
+            defined_again_at: None,
+        }
     }
 
     /// The network's use cases over `source` and zendiloOS's files making

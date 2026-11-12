@@ -238,6 +238,8 @@ async fn a_vm_whose_making_was_cut_off_can_be_deleted_and_one_being_made_cannot(
         settings: small("cut").settings,
         created_at: Timestamp::from_unix_seconds(0),
         ready: false,
+        uuid: None,
+        defined_again_at: None,
     };
     assert!(test.repository.create(&cut).await.unwrap());
     test.host.set_state(&cut.id, PowerState::ShutOff);
@@ -263,6 +265,8 @@ async fn vms_cut_off_while_being_made_go_when_zendiloosd_starts_again() {
         settings: small("cut").settings,
         created_at: Timestamp::from_unix_seconds(0),
         ready: false,
+        uuid: None,
+        defined_again_at: None,
     };
     let stuck = Vm { id: "0000000000ab".into(), settings: small("stuck").settings, ..cut.clone() };
     for vm in [&cut, &stuck] {

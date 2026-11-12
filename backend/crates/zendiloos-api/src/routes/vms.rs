@@ -34,6 +34,7 @@ pub(super) fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(restart_vm))
         .routes(routes!(set_vm_autostart))
         .routes(routes!(delete_vm))
+        .routes(routes!(dismiss_vm_defined_again))
         .routes(routes!(list_vm_locations, add_vm_location))
         .routes(routes!(remove_vm_location))
         .merge(super::vm_images::routes())
@@ -166,6 +167,10 @@ pub struct VmPlugin {
     pub cards: Vec<String>,
     /// The largest image a browser uploads into the library.
     pub image_upload_max_bytes: u64,
+    /// The VMs recorded here. Those of a restored configuration wait for
+    /// the plugin and the pools of their storage, and are defined again
+    /// once both are there.
+    pub recorded_vms: usize,
 }
 
 fn plugin_dto(plugin: vms::VmPlugin) -> VmPlugin {
@@ -192,6 +197,7 @@ fn plugin_dto(plugin: vms::VmPlugin) -> VmPlugin {
         internal_networks: facts.limits.internal,
         cards: facts.limits.cards,
         image_upload_max_bytes: domain::IMAGE_UPLOAD_MAX,
+        recorded_vms: plugin.recorded,
     }
 }
 
@@ -331,6 +337,21 @@ pub enum VmPowerState {
     Unknown,
 }
 
+/// Why libvirt has no domain for a VM recorded here (after a restore onto
+/// a system disk installed afresh): it is defined again from its settings
+/// once it can be, at zendiloosd's start, after a pool is imported and once
+/// the plugin is installed.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum VmMissing {
+    /// The plugin (libvirt, QEMU) is not installed.
+    NotInstalled,
+    /// Its disks are not there: their pools are not imported.
+    DisksMissing { pools: Vec<String> },
+    /// Defining it again failed, in libvirt's words.
+    Failed { detail: String },
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VirtualMachine {
     /// Twelve hexadecimal digits.
@@ -356,6 +377,13 @@ pub struct VirtualMachine {
     pub secure_boot: bool,
     pub created_at: i64,
     pub state: VmPowerState,
+    /// Set while libvirt knows no domain of it, with why.
+    pub missing: Option<VmMissing>,
+    /// When its domain was defined again from its settings: its UEFI
+    /// variables and TPM state are new on this machine since (a backup of
+    /// the VM brings them back). Until dismissed or a backup is restored
+    /// onto it.
+    pub defined_again_at: Option<i64>,
 }
 
 fn os_dto(os: domain::OsPreset) -> VmOs {
@@ -449,6 +477,12 @@ fn vm_dto(view: vms::VmView) -> VirtualMachine {
         secure_boot: settings.secure_boot,
         created_at: vm.created_at.unix_seconds(),
         state: state_dto(view.state),
+        missing: view.missing.map(|missing| match missing {
+            domain::DomainMissing::NotInstalled => VmMissing::NotInstalled,
+            domain::DomainMissing::Disks { pools } => VmMissing::DisksMissing { pools },
+            domain::DomainMissing::Failed(detail) => VmMissing::Failed { detail },
+        }),
+        defined_again_at: vm.defined_again_at.map(zendiloos_kernel::Timestamp::unix_seconds),
     }
 }
 
@@ -938,6 +972,30 @@ async fn delete_vm(
     auth.require(Permission::VmsManage)?;
     state.vms.delete(&id, &request.confirm, &auth.0.actor(), &client).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Dismisses the note that the VM's domain was defined again from its
+/// settings. Needs `vms.manage`.
+#[utoipa::path(
+    delete,
+    path = "/vms/{id}/defined-again",
+    tag = "vms",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    responses(
+        (status = OK, body = VirtualMachine),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`vm_creating`"),
+    )
+)]
+async fn dismiss_vm_defined_again(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<Json<VirtualMachine>, ApiError> {
+    auth.require(Permission::VmsManage)?;
+    Ok(Json(vm_dto(state.vms.dismiss_defined_again(&id, &client).await?)))
 }
 
 /// A VM's disks on a location, and what they take there.

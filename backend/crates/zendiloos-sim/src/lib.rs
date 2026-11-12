@@ -466,6 +466,12 @@ impl SimulatedAgent {
         self
     }
 
+    /// As a machine whose system disk was installed afresh: libvirt knows
+    /// none of the VMs' domains, their zvols are still there.
+    pub fn forget_vm_domains(&self) {
+        self.vms.lock().unwrap_or_else(PoisonError::into_inner).forget_domains();
+    }
+
     /// Takes the pool `name` out of those imported, as a machine installed
     /// afresh finds it on its disks; `other_host`: another machine used it
     /// last, so it is imported only by force.
@@ -936,6 +942,7 @@ impl AgentTransport for SimulatedAgent {
             | Request::DeleteVmImage { .. }
             | Request::OpenVmImageUpload { .. }
             | Request::DefineVm { .. }
+            | Request::DefineVmAgain { .. }
             | Request::UpdateVm { .. }
             | Request::ChangeVmMedia { .. }
             | Request::SetVmAutostart { .. }

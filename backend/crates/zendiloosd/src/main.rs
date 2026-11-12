@@ -224,12 +224,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let agent_storage = Arc::new(AgentStorage::new(agent.clone()));
     let agent_storage_for_sharing = agent_storage.clone();
     let docker = Docker::new(agent_storage.clone(), audit.clone(), Arc::new(SystemClock), jobs.clone());
-    // Samba and NFS follow a volume whose mounts came back; Sharing is made
-    // below.
+    // Samba and NFS follow a volume whose mounts came back, and the VMs on
+    // it are defined again where libvirt lacks them; Sharing and Vms are
+    // made below.
     let volumes_followed = SharingFollowsVolumes::new();
     // A drive a backup or restore works on is not ejected; the backup
     // plugin and the VMs are made below.
     let drive_users = DriveUsersElsewhere::new();
+    let vms_followed = zendiloos_infra::vms::VmsFollowVolumes::new();
     let storage = StorageUseCases::new(StoragePorts {
         devices: agent_storage.clone(),
         smart: agent_storage.clone(),
@@ -237,7 +239,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         zfs: agent_storage.clone(),
         occupants: Arc::new(Occupants::new(database.clone(), agent_storage.clone())),
         known: Arc::new(Occupants::new(database.clone(), agent_storage.clone())),
-        volumes: Arc::new(volumes_followed.clone()),
+        volumes: Arc::new(zendiloos_storage::application::ports::VolumeObservers(vec![
+            Arc::new(volumes_followed.clone()),
+            Arc::new(vms_followed.clone()),
+        ])),
         removable: agent_storage.clone(),
         machine: agent_storage.clone(),
         locator: agent_storage.clone(),
@@ -334,7 +339,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // The mounts of every pool the configuration names, made where they
     // are missing (a restore on a machine installed afresh); pools not
     // imported are told, to be imported on the Storage page.
-    spawn_volume_reconcile(storage.imports.clone());
+    let volumes_reconciled = spawn_volume_reconcile(storage.imports.clone());
 
     let ip = IpNetworkReader::new(config.network.ip.as_deref());
     match ip.path() {
@@ -455,6 +460,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         clock: Arc::new(SystemClock),
     });
     drive_users.follow_vms(vms.clone());
+    vms_followed.follow(vms.clone());
+    // VMs libvirt has no domain for (a restore onto a system disk installed
+    // afresh) are defined again once the volumes' mounts were looked at.
+    spawn_vm_domains(volumes_reconciled, vms.clone());
     // Images being copied or uploaded when zendiloosd stopped were cut off,
     // and so were VMs being made or restored as new ones: what of them is
     // on the host goes, with their records.
@@ -854,6 +863,34 @@ fn spawn_volume_reconcile(imports: zendiloos_storage::application::imports::Pool
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
         tracing::warn!("storage: the volumes' mounts were not looked at");
+    })
+}
+
+/// Defines the VMs' domains libvirt lacks again, once the volumes' mounts
+/// were made sure of; tried for a few minutes while the agent does not
+/// answer.
+fn spawn_vm_domains(volumes_reconciled: JoinHandle<()>, vms: Vms) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let _ = volumes_reconciled.await;
+        for _ in 0..20 {
+            match vms.define_missing(&RequestContext::default()).await {
+                Ok(done) => {
+                    if !done.defined.is_empty() {
+                        tracing::info!(
+                            defined = done.defined.join(", "),
+                            "vms: defined again from the records"
+                        );
+                    }
+                    if done.missing > 0 {
+                        tracing::warn!(missing = done.missing, "vms: virtual machines without a domain wait");
+                    }
+                    return;
+                }
+                Err(error) => tracing::info!(%error, "vms: the VMs' domains cannot be looked at yet"),
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        tracing::warn!("vms: the VMs' domains were not looked at");
     })
 }
 

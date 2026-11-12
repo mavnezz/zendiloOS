@@ -1,9 +1,10 @@
 //! Adapters of the Virtual machines context besides the agent's: the ISOs
-//! administrators pick in shares, read as they may read them; and, for
-//! the Network context, the VMs on a device it would remove or take into a
-//! bridge or bond.
+//! administrators pick in shares, read as they may read them; for the
+//! Network context, the VMs on a device it would remove or take into a
+//! bridge or bond; and, for the Storage context, the VMs' domains defined
+//! again once a volume's mounts came back.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use zendiloos_kernel::{Actor, PortError, RequestContext};
@@ -11,8 +12,54 @@ use zendiloos_network::application::DeviceUsers;
 use zendiloos_sharing::application::SharingUseCases;
 use zendiloos_sharing::application::{FilesError, FilesUseCases};
 use zendiloos_sharing::domain::{FilePath, ShareId};
-use zendiloos_vms::application::{BackupShare, BackupShares, IsoError, IsoFiles, IsoSource, VmRepository};
+use zendiloos_storage::application::ports::VolumeObserver;
+use zendiloos_storage::domain::VolumeNumber;
+use zendiloos_vms::application::{
+    BackupShare, BackupShares, IsoError, IsoFiles, IsoSource, VmRepository, Vms,
+};
 use zendiloos_vms::domain::IsoChoice;
+
+/// [`VolumeObserver`] for the Vms context: once a volume's mounts came back
+/// (a pool of the old installation imported, its mounts made at the
+/// start), the VMs libvirt has no domain for are defined again where their
+/// disks are there now (docs/architecture.md, 4.15). Vms is made after
+/// Storage, so it is handed over once it is there
+/// ([`VmsFollowVolumes::follow`]); before, nothing follows, and the start
+/// looks at them itself.
+#[derive(Clone, Default)]
+pub struct VmsFollowVolumes {
+    vms: Arc<OnceLock<Vms>>,
+}
+
+impl VmsFollowVolumes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn follow(&self, vms: Vms) {
+        let _ = self.vms.set(vms);
+    }
+}
+
+#[async_trait]
+impl VolumeObserver for VmsFollowVolumes {
+    async fn volume_back(&self, volume: VolumeNumber, context: &RequestContext) {
+        let Some(vms) = self.vms.get() else { return };
+        match vms.define_missing(context).await {
+            Ok(done) if !done.defined.is_empty() => tracing::info!(
+                volume = volume.get(),
+                defined = done.defined.join(", "),
+                "vms: defined again once the volume was back"
+            ),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(volume = volume.get(), %error, "vms: cannot follow a volume back"),
+        }
+    }
+
+    /// The VMs wait for the volume's mounts: their disks are zvols of the
+    /// pool, which [`Self::volume_back`] looks at.
+    async fn pool_imported(&self, _: &str, _: &RequestContext) {}
+}
 
 pub mod settings;
 
@@ -122,6 +169,33 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn the_vms_follow_a_volume_back_once_they_are_there() {
+        let test = zendiloos_vms::testing::TestVms::new(zendiloos_vms::testing::FakeVmHost::ready());
+        let made = test
+            .repository
+            .create(&Vm {
+                id: "0a1b2c3d4e5f".into(),
+                settings: VmSettings::preset("web", OsPreset::Linux),
+                created_at: zendiloos_kernel::Timestamp::from_unix_seconds(0),
+                ready: true,
+                uuid: None,
+                defined_again_at: None,
+            })
+            .await
+            .unwrap();
+        assert!(made);
+        let followed = VmsFollowVolumes::new();
+        let volume = VolumeNumber::new(1).unwrap();
+        followed.volume_back(volume, &RequestContext::default()).await;
+        assert!(test.host.calls().is_empty(), "nothing follows before Vms is there");
+
+        followed.follow(test.vms.clone());
+        followed.volume_back(volume, &RequestContext::default()).await;
+
+        assert_eq!(test.host.calls(), ["define again 0a1b2c3d4e5f 1"]);
+    }
+
+    #[tokio::test]
     async fn a_bridge_is_used_by_the_vms_on_it() {
         let vms = Arc::new(MemoryVms::default());
         let vm = |id: &str, name: &str, network: Network| Vm {
@@ -133,6 +207,8 @@ mod tests {
             },
             created_at: zendiloos_kernel::Timestamp::from_unix_seconds(0),
             ready: true,
+            uuid: None,
+            defined_again_at: None,
         };
         vms.create(&vm("0a1b2c3d4e5f", "web", Network::Bridge("br0".into()))).await.unwrap();
         vms.create(&vm("0a1b2c3d4e60", "mail", Network::User)).await.unwrap();

@@ -23,6 +23,8 @@ const { t } = useI18n()
 const openApp = useOpenApp()
 const { data: plugin, error } = useVmPlugin()
 const ready = computed(() => Boolean(plugin.value?.installed && plugin.value.storage))
+/** VMs of a restored configuration wait for the plugin or their storage. */
+const waiting = computed(() => (plugin.value?.recorded_vms ?? 0) > 0)
 const { data: vms } = useVms(() => ready.value)
 const { data: images } = useVmImages(() => ready.value)
 const section = useWindowSection(() => [...SECTIONS])
@@ -68,9 +70,26 @@ const groups = computed<NavGroup[]>(() => [
     >
       <MonitorCog class="size-8 text-muted-foreground" />
       <p class="text-muted-foreground">{{ t('vms.notReady') }}</p>
-      <Button v-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'vms')">
-        {{ t('vms.toAppCenter') }}
-      </Button>
+      <p v-if="waiting" class="text-muted-foreground" data-testid="vms-waiting">
+        {{
+          plugin.installed
+            ? t('vms.restored.noStorage', plugin.recorded_vms)
+            : t('vms.restored.notInstalled', plugin.recorded_vms)
+        }}
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <Button v-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'vms')">
+          {{ t('vms.toAppCenter') }}
+        </Button>
+        <Button
+          v-if="openApp && waiting"
+          size="sm"
+          variant="outline"
+          @click="openApp('settings', 'storage-pools')"
+        >
+          {{ t('vms.missing.toStorage') }}
+        </Button>
+      </div>
     </div>
     <template v-else-if="plugin">
       <ImagesSection v-if="section === 'images'" :plugin="plugin" />

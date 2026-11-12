@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name, os, cpus, memory_mib, firmware, autostart AS \"autostart: bool\", boot,\n                      created_at, ready AS \"ready: bool\", tpm AS \"tpm: bool\", secure_boot AS \"secure_boot: bool\"\n               FROM vms WHERE id = ?",
+  "query": "SELECT id AS \"id!\", name, os, cpus, memory_mib, firmware, autostart AS \"autostart: bool\", boot,\n                      created_at, ready AS \"ready: bool\", tpm AS \"tpm: bool\", secure_boot AS \"secure_boot: bool\",\n                      uuid, defined_again_at\n               FROM vms ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -134,10 +134,32 @@
             "name": "secure_boot"
           }
         }
+      },
+      {
+        "name": "uuid",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vms",
+            "name": "uuid"
+          }
+        }
+      },
+      {
+        "name": "defined_again_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vms",
+            "name": "defined_again_at"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 0
     },
     "nullable": [
       false,
@@ -151,8 +173,10 @@
       false,
       false,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "c5ff1b70bb30e7960fb0edf5c46e5f4ac09e619c6eb8afb47aeeb36cfb22f126"
+  "hash": "8e93bdc0a434b9309fb54ebc9df207edf010b27d195f1fc9638602698d768654"
 }

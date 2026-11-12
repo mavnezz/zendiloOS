@@ -161,7 +161,9 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   the state directory), with the checks of any start. What a VM's cards
 #   through passt reach (QEMU's account's traffic) is held by nftables
 #   rules in /etc/zendiloos/network, loaded by
-#   zendiloos-passt.service outside this sandbox.
+#   zendiloos-passt.service outside this sandbox. A VM whose domain is
+#   missing (a restore onto a system disk installed afresh) is defined
+#   again as when it is made, only while its zvols are there.
 #   Snapshots of a VM's disks are taken with zfs; a VM's backups and
 #   restores run in transient units (this binary as back-up-vm,
 #   restore-vm and remove-vm-backup) that may open the VM's own zvols'
