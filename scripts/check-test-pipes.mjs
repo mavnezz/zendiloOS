@@ -20,7 +20,17 @@
 
 import { readFileSync } from 'node:fs'
 
-const EARLY = /^\|\s*grep\s+(?:-[A-Za-z]*[qm]|--quiet|--silent|--max-count)/
+const EARLY = /^\|\s*grep\s+(?:-[A-Za-z]+\s+)*(?:-[A-Za-z]*[qm]|--quiet|--silent|--max-count)/
+
+// The commands whose string arguments are code this shell runs: `wait_for
+// WHAT CHECK [SECONDS]`, `eval CODE`, after `if`, `!` or `(`, and across
+// continued lines.
+const EVALUATES = /^(?:(?:if|while|until|!|\()\s*)*(?:wait_for\s+(?:"[^"]*"|'[^']*'|\S+)\s+|(?:\S+\s+)?eval\s+)$/
+
+/** Whether a quoted string beginning after `command` is code to scan. */
+function evaluated(command) {
+  return EVALUATES.test(command.replace(/\\\n/g, ' ').trimStart())
+}
 
 /** Scans `text` as shell code; reports offsets of early-exit pipes. */
 function scan(text, base, report) {
@@ -49,7 +59,10 @@ function scan(text, base, report) {
       continue
     }
     if (top.kind === 'S') {
-      if (c === "'") stack.pop()
+      if (c === "'") {
+        stack.pop()
+        if (top.evaluated) scan(text.slice(top.start, i), base + top.start, () => report(base + top.start, base + top.start))
+      }
       i += 1
       continue
     }
@@ -86,20 +99,19 @@ function scan(text, base, report) {
       i = next === -1 ? text.length : next
       continue
     }
-    if (c === "'") {
-      stack.push({ kind: 'S' })
+    if (c === "'" || c === '"') {
+      const command = text.slice(commandStart, i)
+      stack.push({ kind: c === "'" ? 'S' : 'D', start: i + 1, evaluated: evaluated(command) })
       i += 1
       continue
     }
-    if (c === '"') {
-      const command = text.slice(commandStart, i).trimStart()
-      const evaluated = /^(?:!\s*)?(?:wait_for\s+(?:"[^"]*"|'[^']*'|\S+)\s+|eval\s+)$/.test(command)
-      stack.push({ kind: 'D', start: i + 1, evaluated })
-      i += 1
+    if (text.startsWith('<<<', i)) {
+      // A here-string, not a heredoc.
+      i += 3
       continue
     }
     const heredoc = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z_0-9]*)\1/.exec(text.slice(i, i + 64))
-    if (heredoc && !text.startsWith('<<<', i)) {
+    if (heredoc) {
       heredocs.push(heredoc[2])
       i += heredoc[0].length
       continue
