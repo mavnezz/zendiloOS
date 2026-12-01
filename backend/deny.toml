@@ -15,6 +15,11 @@ ignore = [
     # opens. The fixed libsqlite3-sys 0.39 needs an sqlx newer than 0.9.0,
     # which allows < 0.38; drop this once sqlx takes it.
     { id = "RUSTSEC-2026-0459", reason = "only our own database is opened; fixed libsqlite3-sys needs a newer sqlx" },
+    # curve25519-dalek's AVX-512 backend miscomputes scalar multiplication.
+    # 4.x (through age's x25519-dalek 2) selects that backend only when
+    # built with a nightly compiler; rust-toolchain.toml pins a stable one
+    # for every build. The fix is in 5.1, which x25519-dalek 2 does not take.
+    { id = "RUSTSEC-2026-0620", reason = "4.x uses the AVX-512 backend only on nightly; every build uses the pinned stable compiler" },
     # Unmaintained, not vulnerable: both come with age (configuration
     # backups, 4.15) through i18n-embed, which words age's errors.
     # proc-macro-error2 runs only while compiling (i18n-embed-fl's macro),
