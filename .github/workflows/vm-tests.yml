@@ -109,12 +109,12 @@ jobs:
 
       - name: QEMU and tools
         run: |
-          sudo apt-get update -q
+          sudo apt-get -o Acquire::Retries=5 update -q
           # ipxe-qemu: the cards' option ROMs (efi-virtio.rom), which QEMU
           # loads even when nothing boots from the network; xorriso makes
           # cloud-init's seed; netcat talks to QEMU's monitor; the file
           # systems are those of the removable drives the tests plug in.
-          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ipxe-qemu xorriso \
+          sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends qemu-system-x86 qemu-utils ipxe-qemu xorriso \
             netcat-openbsd jq curl openssh-client dosfstools exfatprogs ntfs-3g e2fsprogs
           # GitHub's x86 runners have KVM; /dev/kvm is root's until a rule
           # gives it to everyone.

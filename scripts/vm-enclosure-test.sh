@@ -196,7 +196,7 @@ sleep 4
 during=$(reads "$disk")
 (( during > before_reads + 3 )) || fail "$disk was hardly read: $before_reads, then $during"
 [[ $(writes "$disk") == "$before_writes" ]] || fail "$disk was written to"
-vm "sudo journalctl -u zendiloos-agent --since -1min --no-pager" | grep -q read_burst \
+grep -q read_burst <<<"$(vm "sudo journalctl -u zendiloos-agent --since -1min --no-pager")" \
     || fail "no burst in the agent's log"
 [[ $(status DELETE "/storage/disks/$disk/locate") == 204 ]] || fail "stop: $(cat "$work/last")"
 call GET /storage/locate | jq -e --arg d "$disk" 'map(select(.disk == $d)) | length == 0' >/dev/null \

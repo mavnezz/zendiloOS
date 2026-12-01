@@ -323,8 +323,9 @@ stop_background grow
 # Cut short: 18 over HTTP/1.1, 92 when nginx resets the HTTP/2 stream.
 [[ $code == 18 || $code == 92 ]] \
     || fail "the archive of a growing file: curl's exit $code, $(stat -c %s "$work/growing.tar") bytes"
-vm "sudo journalctl -u zendiloos-files -u zendiloos-agent --since -2min --no-pager" \
-    | grep -q 'entries changed while it was written' || fail "the files agent did not say why"
+grep -q 'entries changed while it was written' \
+    <<<"$(vm "sudo journalctl -u zendiloos-files -u zendiloos-agent --since -2min --no-pager")" \
+    || fail "the files agent did not say why"
 delete_share
 
 say "3. Eject: not while in use, then gone"
@@ -337,7 +338,7 @@ jq -e '.code == "drive_in_use"' "$work/last" >/dev/null || fail "$(cat "$work/la
 mounted ZEXFAT >/dev/null || fail "a refused eject unmounted it"
 wait_for "the file to be closed" "! vm \"sudo fuser -m '$place' 2>/dev/null | grep -q '[0-9]'\"" 40
 [[ $(status POST "/storage/removable/$id/eject" '{"power_off":true}') =~ ^20 ]] || fail "eject: $(cat "$work/last")"
-wait_for "the disk to go" "! vm 'lsblk -dno NAME' | grep -qx '$disk'" 30
+wait_for "the disk to go" "! vm 'lsblk -dno NAME | grep -qx $disk'" 30
 vm "! findmnt '$place' >/dev/null && test ! -e '$place'" || fail "the place is left behind"
 pull zexfat
 
@@ -375,7 +376,7 @@ drive ZFAT | jq -e '.state == "ejected"' >/dev/null || fail "after the restarts:
 vm "! findmnt '$place' >/dev/null" || fail "mounted again after the restarts"
 # Pulled out and plugged in again, not necessarily while anyone looked.
 pull zfat
-wait_for "the disk to go" "! vm 'lsblk -dno NAME' | grep -qx '$disk'" 30
+wait_for "the disk to go" "! vm 'lsblk -dno NAME | grep -qx $disk'" 30
 plug "$work/fat.img" zfatagain
 wait_for "ZFAT to be mounted again" "mounted ZFAT" 90
 

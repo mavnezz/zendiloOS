@@ -221,7 +221,7 @@ passphrase="iso test passphrase"
 curl -skf -b "$work/jar" -H "Origin: $base" -H "X-CSRF-Token: $(cat "$work/csrf")" \
     -H 'Content-Type: application/json' -d "$(jq -n --arg p "$passphrase" '{passphrase: $p}')" \
     -o "$work/backup.tar.zst.age" "$api/configuration/backup/download" || fail "no backup"
-head -c 22 "$work/backup.tar.zst.age" | grep -q 'age-encryption.org/v1' || fail "the backup is not age's"
+grep -q 'age-encryption.org/v1' <<<"$(head -c 22 "$work/backup.tar.zst.age")" || fail "the backup is not age's"
 echo "  $(du -h "$work/backup.tar.zst.age" | cut -f1) encrypted"
 restored=$(curl -sk -b "$work/jar" -H "Origin: $base" -H "X-CSRF-Token: $(cat "$work/csrf")" \
     -H 'Content-Type: application/octet-stream' -H "X-Zendiloos-Passphrase: $(printf %s "$passphrase" | base64)" \

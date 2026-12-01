@@ -301,9 +301,9 @@ policy=$(vm 'sudo iptables -S FORWARD | head -1')
 note "iptables: $policy; $(vm 'sudo iptables -V')"
 [[ $policy == '-P FORWARD DROP' ]] || note "Docker did not set FORWARD's policy to DROP here; the frames pass anyway"
 check "br_netfilter loaded, bridged frames go through iptables"
-vm 'sudo iptables -S DOCKER-USER' | grep -qx -- '-A DOCKER-USER -j ZENDILOOS-BRIDGES' \
+grep -qx -- '-A DOCKER-USER -j ZENDILOOS-BRIDGES' <<<"$(vm 'sudo iptables -S DOCKER-USER')" \
     || fail "no jump to zendiloOS's chain: $(vm 'sudo iptables -S DOCKER-USER')"
-vm 'sudo iptables -S ZENDILOOS-BRIDGES' | grep -qx -- "-A ZENDILOOS-BRIDGES -i $bridge -o $bridge -j ACCEPT" \
+grep -qx -- "-A ZENDILOOS-BRIDGES -i $bridge -o $bridge -j ACCEPT" <<<"$(vm 'sudo iptables -S ZENDILOOS-BRIDGES')" \
     || fail "zendiloOS's chain: $(vm 'sudo iptables -S ZENDILOOS-BRIDGES')"
 check "DOCKER-USER jumps to ZENDILOOS-BRIDGES, which accepts what stays within $bridge"
 docker_before=$(docker_tables)
@@ -341,11 +341,11 @@ if [[ $policy == '-P FORWARD DROP' ]]; then
 fi
 vm 'sudo systemctl restart docker.service'
 wait_for "Docker after its restart" "vm 'sudo docker info >/dev/null'" 120
-wait_for "the jump after Docker's restart" "vm 'sudo iptables -S DOCKER-USER' | grep -qx -- '-A DOCKER-USER -j ZENDILOOS-BRIDGES'" 60
+wait_for "the jump after Docker's restart" "vm 'sudo iptables -S DOCKER-USER | grep -qx -- \"-A DOCKER-USER -j ZENDILOOS-BRIDGES\"'" 60
 reaches || fail "the stand-in does not reach its gateway after Docker restarted"
 [[ $(vm 'sudo iptables -S DOCKER-USER' | grep -c ZENDILOOS-BRIDGES) == 1 ]] || fail "more than one jump"
 check "after Docker restarted, the jump is back (once) and the frames pass"
-vm "sudo nft list chain inet zendiloos_firewall forward" | grep -q 'meta oifkind "bridge"' \
+grep -q 'meta oifkind "bridge"' <<<"$(vm "sudo nft list chain inet zendiloos_firewall forward")" \
     || fail "the firewall's forward chain is not in force"
 check "zendiloOS's own forward chain is in force and lets them pass too"
 
@@ -395,7 +395,7 @@ vm "sudo ip netns del $netns; sudo ip link del ${netns}h 2>/dev/null || true"
 say "4. A bond of $spare1 and $spare2 with a VLAN on it"
 change POST /network/devices "$(jq -cn --arg b "$bond" --arg one "$spare1" --arg two "$spare2" \
     '{kind: "bond", name: $b, members: [$one, $two], mode: "active_backup"}')"
-wait_for "$bond with both members" "vm 'grep -c \"^Slave Interface\" /proc/net/bonding/$bond' | grep -qx 2" 60
+wait_for "$bond with both members" "[[ \$(vm 'grep -c \"^Slave Interface\" /proc/net/bonding/$bond') == 2 ]]" 60
 confirm
 vm "grep -q 'Bonding Mode: fault-tolerance (active-backup)' /proc/net/bonding/$bond" || fail "$bond: $(vm "cat /proc/net/bonding/$bond")"
 vm "grep -q 'MII Status: up' /proc/net/bonding/$bond" || fail "$bond's links are down: $(vm "cat /proc/net/bonding/$bond")"

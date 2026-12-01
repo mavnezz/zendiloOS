@@ -89,6 +89,16 @@ cloud_init_seed() {
     local hostname=zendiloos-vm
     [[ $instance == 1 ]] || hostname=zendiloos-vm$instance
     printf 'instance-id: zendiloos-vm-%s\nlocal-hostname: %s\n' "$instance" "$hostname" > "$seed/meta-data"
+    # ZENDILOOS_VM_REGISTRY_MIRROR: Docker fetches Docker Hub's images
+    # through this mirror (Docker Hub limits fetches without an account per
+    # address, and a CI runner shares its address). zendiloOS keeps the
+    # setting: it adds its own to daemon.json.
+    local docker_mirror=''
+    if [[ -n ${ZENDILOOS_VM_REGISTRY_MIRROR:-} ]]; then
+        docker_mirror="  - path: /etc/docker/daemon.json
+    content: |
+      {\"registry-mirrors\": [\"$ZENDILOOS_VM_REGISTRY_MIRROR\"]}"
+    fi
     cat > "$seed/user-data" <<USERDATA
 #cloud-config
 ssh_pwauth: false
@@ -101,6 +111,11 @@ write_files:
     content: |
       [Resolve]
       DNS=1.1.1.1 9.9.9.9
+# A mirror that drops a connection now and then fails no test.
+  - path: /etc/apt/apt.conf.d/80-zendiloos-vm-retries
+    content: |
+      Acquire::Retries "5";
+$docker_mirror
 runcmd:
   - systemctl restart systemd-resolved
 USERDATA

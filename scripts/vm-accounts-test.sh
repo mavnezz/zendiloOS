@@ -182,8 +182,8 @@ call PUT /homes "{\"pool\":\"$pool\"}" | jq -e --arg pool "$pool" '.location.poo
     || fail "personal folders not on"
 call PUT "/homes/$carl" '{"enabled":true,"quota_bytes":1073741824}' | jq -e '.quota_bytes == 1073741824' >/dev/null \
     || fail "carl got no personal folder"
-vm "sudo stat -c '%U %a' /volume$volume/@homes/carl" | grep -qx 'carl 700' || fail "carl's folder is not his alone"
-vm "sudo zfs get -H -o value userquota@carl $pool/zendiloos.homes" | grep -qx '1G' || fail "no quota for carl"
+grep -qx 'carl 700' <<<"$(vm "sudo stat -c '%U %a' /volume$volume/@homes/carl")" || fail "carl's folder is not his alone"
+grep -qx '1G' <<<"$(vm "sudo zfs get -H -o value userquota@carl $pool/zendiloos.homes")" || fail "no quota for carl"
 vm "echo hello > /tmp/hello.txt"
 smb_ok home carl "$carl_secret" 'put /tmp/hello.txt hello.txt; ls'
 smb_refused home dora "$dora_secret" 'ls'

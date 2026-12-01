@@ -115,7 +115,7 @@ vm "grep -qw '$new' /etc/hosts && ! grep -qw '$original' /etc/hosts" \
 vm "getent hosts '$new' >/dev/null" || fail "$new does not resolve on the VM"
 [[ $(netbios) == "${new^^}" ]] || fail "Samba's NetBIOS name is $(netbios)"
 if vm "systemctl is-active --quiet avahi-daemon"; then
-    wait_for "$new.local through Avahi" "vm \"avahi-resolve -4 -n '$new.local'\" | grep -q '$new.local'"
+    wait_for "$new.local through Avahi" "vm \"avahi-resolve -4 -n '$new.local' | grep -q '$new.local'\""
     old_answer=$(vm "avahi-resolve -4 -n '$original.local' 2>/dev/null" || true)
     [[ -z $old_answer ]] || fail "Avahi still answers for $original.local: $old_answer"
     # Read whole first: grep -q stops at the first match, and avahi-browse
@@ -132,9 +132,9 @@ for unit in smbd wsdd2; do
 done
 if jq -e '.own_certificate_served' <<<"$renamed" >/dev/null; then
     jq -e '.certificate_renewed' <<<"$renamed" >/dev/null || fail "the certificate was not made anew"
-    served_names | grep -q "DNS:$new, DNS:$new.local" || fail "nginx serves: $(served_names)"
+    grep -q "DNS:$new, DNS:$new.local" <<<"$(served_names)" || fail "nginx serves: $(served_names)"
 fi
-vm "sudo openssl x509 -noout -subject -in /etc/zendiloos/tls/zendiloos.crt" | grep -q "CN *= *$new" \
+grep -q "CN *= *$new" <<<"$(vm "sudo openssl x509 -noout -subject -in /etc/zendiloos/tls/zendiloos.crt")" \
     || fail "the own certificate names $(vm 'sudo openssl x509 -noout -subject -in /etc/zendiloos/tls/zendiloos.crt')"
 [[ $(vm "sudo stat -c %a /etc/zendiloos/tls/zendiloos.key") == 600 ]] || fail "the key is not private"
 call GET /system/info | jq -e --arg name "$new" '.hostname == $name' >/dev/null \

@@ -36,8 +36,8 @@ jobs:
         run: |
           scripts/install-tools.sh just
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends xorriso
+          sudo apt-get -o Acquire::Retries=5 update -q
+          sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends xorriso
 
       - name: just deb
         env:
@@ -76,10 +76,10 @@ jobs:
             amd64) machine=(qemu-system-x86) ;;
             arm64) machine=(qemu-system-arm qemu-efi-aarch64) ;;
           esac
-          sudo apt-get update -q
+          sudo apt-get -o Acquire::Retries=5 update -q
           # ipxe-qemu: the cards' option ROMs (efi-virtio.rom), which QEMU
           # loads even when nothing boots from the network.
-          sudo apt-get install -y -q --no-install-recommends "${machine[@]}" ipxe-qemu qemu-utils xorriso jq curl
+          sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends "${machine[@]}" ipxe-qemu qemu-utils xorriso jq curl
           # GitHub's x86 runners have KVM; /dev/kvm is root's until a rule
           # gives it to everyone.
           if [ -e /dev/kvm ]; then

@@ -20,7 +20,12 @@ test:
     cargo test --workspace --locked
 
 # Everything CI checks; the tests run measured, against the coverage thresholds
-check: version-check release-notes-test iso-network-test swtpm-localca-test lint deny coverage-backend sqlx-check api-check web-check licences-check
+check: version-check test-pipes-check release-notes-test iso-network-test swtpm-localca-test lint deny coverage-backend sqlx-check api-check web-check licences-check
+
+# Pipes into `grep -q` that the scripts' own shell runs: under pipefail
+# they fail at random (scripts/check-test-pipes.mjs).
+test-pipes-check:
+    node scripts/check-test-pipes.mjs scripts/*.sh
 
 # The TPM CA's permissions on a new installation and after an update.
 swtpm-localca-test:

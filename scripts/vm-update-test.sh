@@ -310,7 +310,7 @@ fi
 # Whatever writes GRUB's configuration next lists the new kernel first;
 # GRUB without zendiloOS's default would start it.
 vm 'sudo update-grub >/dev/null 2>&1' || fail "update-grub failed"
-vm "grep -m 1 -E '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg" | grep -q "vmlinuz-$new " \
+grep -q "vmlinuz-$new " <<<"$(vm "grep -m 1 -E '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg")" \
     || fail "GRUB's first entry does not start $new: $(vm "grep -m 1 -E '^[[:space:]]*linux' /boot/grub/grub.cfg")"
 [[ $(grub_default) == *"$(grub_entry_of "$kept")"* ]] || fail "GRUB's default left $kept: $(grub_default)"
 check_now
