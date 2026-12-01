@@ -78,8 +78,9 @@ with one group or all. CI runs all groups for every push to main and every
 release tag, with the amd64 package it built, and publishes that release or
 the development build only once they passed (docs/releases.md). One job
 builds the commit's package (or takes CI's), and once more with a newer
-version (`<version>.vmtest1`) that `vm-update-test` offers as an update. Then each group runs on a runner of its own (4 vCPUs, 16 GB,
-KVM with nested virtualization), in test VMs made afresh there:
+version (`<version>.vmtest1`, a release's `<version>.1`) that
+`vm-update-test` offers as an update. Then each group runs on a runner of
+its own (4 vCPUs, 16 GB, KVM with nested virtualization), in test VMs made afresh there:
 `scripts/vm-ci.sh <group>` creates and starts them, installs the package,
 sets zendiloOS up (`admin`, "correct horse battery") with the setup code,
 makes what the group's tests need and runs the tests in order, stopping at

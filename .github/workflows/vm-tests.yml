@@ -86,23 +86,33 @@ jobs:
           path: ${{ runner.temp }}/tested
 
       # The commit's package as CI builds it (or CI's own), and the same
-      # once more with a newer version, which vm-update-test offers the VM
-      # as an update; it goes first and aside, so the second build only
+      # once more with a newer version (<version>.vmtest1, a release's
+      # <version>.1), which vm-update-test offers the VM as an update; it goes first and aside, so the second build only
       # compiles what the version changes.
       - name: just deb
         env:
           PACKAGE: ${{ inputs.package }}
           TESTED_DIR: ${{ runner.temp }}/tested
         run: |
-          version=$(scripts/release-version.sh)
           if [ -n "$PACKAGE" ]; then
-            tested=$(dpkg-deb -f "$TESTED_DIR"/zendiloos_*_amd64.deb Version)
-            if [ "$tested" != "$version" ]; then
-              echo "::error::$PACKAGE holds $tested, this commit is $version"
-              exit 1
-            fi
+            # The version CI gave it, which must be this commit's: on main
+            # its base is the last tag when CI counted, and a tag pushed
+            # since would change what release-version.sh says now.
+            version=$(dpkg-deb -f "$TESTED_DIR"/zendiloos_*_amd64.deb Version)
+            case "$GITHUB_REF_TYPE" in
+              tag) [ "$version" = "$(scripts/release-version.sh)" ] ;;
+              *) [[ $version == *".g$(git rev-parse --short=7 HEAD)" ]] ;;
+            esac || { echo "::error::$PACKAGE holds $version, not this commit's"; exit 1; }
+          else
+            version=$(scripts/release-version.sh)
           fi
-          ZENDILOOS_VERSION="$version.vmtest1" just deb amd64
+          # The newer one is of the same kind, which the update test's
+          # channel takes: a release's is numbers and dots as well.
+          case $version in
+            *[!0-9.]*) next=$version.vmtest1 ;;
+            *) next=$version.1 ;;
+          esac
+          ZENDILOOS_VERSION="$next" just deb amd64
           mkdir -p dist/next
           mv dist/zendiloos_*_amd64.deb dist/next/
           if [ -n "$PACKAGE" ]; then
@@ -118,7 +128,9 @@ jobs:
             dist/zendiloos_*_amd64.deb
             dist/next/zendiloos_*_amd64.deb
           if-no-files-found: error
-          retention-days: 3
+          # A release waits for these tests: its failed groups may be run
+          # again days later (Re-run failed jobs), with this artifact.
+          retention-days: ${{ inputs.package && 30 || 3 }}
 
   test:
     name: ${{ matrix.group }}
