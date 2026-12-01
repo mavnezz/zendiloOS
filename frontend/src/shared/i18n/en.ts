@@ -423,7 +423,7 @@ const en = {
     plan: {
       title: 'Back up on a schedule',
       intro:
-        'Writes a backup into a folder of a share or of a USB drive, as the administrator who sets this up, and keeps the newest. The Backup plugin is not needed.',
+        'Writes a backup into a folder of a share or of a USB drive, as the administrator who sets this up, and keeps the last ones it wrote. The Backup plugin is not needed.',
       enabled: 'On',
       when: 'When',
       daily: 'Daily',
@@ -436,7 +436,8 @@ const en = {
       folder: 'Folder',
       folderHint: 'Within the share or drive, made if missing; empty: its top.',
       keep: 'Keep',
-      keepHint: 'The newest {count} backups stay in the folder; older ones of zendiloOS go.',
+      keepHint:
+        'The last {count} backups this plan wrote stay in the folder; older ones it wrote go. Other files are never removed, whatever their names.',
       save: 'Save',
       runNow: 'Back up now into the folder',
       started: 'The backup runs; the job list shows it.',
@@ -462,7 +463,7 @@ const en = {
       submit: 'Restore…',
       confirmTitle: 'Restore this backup?',
       confirm:
-        'Everything set here since is replaced by the backup’s; the database before is kept beside it. zendiloOS starts again and everyone signs in anew.',
+        'Everything set here since is replaced by the backup’s; the database before is kept beside it. What was under way when the backup was made (a share being deleted, a VM being made) is not finished. zendiloOS starts again and everyone signs in anew.',
       confirmLabel: 'Restore',
       done: 'The backup of {name} made {time} by zendiloOS {version} is restored.',
       port: 'The web interface answers on port {port} once zendiloOS started again.',
@@ -4611,7 +4612,7 @@ const en = {
     nothing_to_update: 'There is nothing to update.',
     update_busy: 'An update or a look for updates is going on already.',
     update_running:
-      'The system is being updated. Background tasks start once the update is done; scheduled ones run then by themselves.',
+      'The system is being updated, or its configuration restored. Background tasks start once that is done; scheduled ones run then by themselves.',
     password_locked: 'The password of this account cannot be changed here; ask an administrator.',
     delivery_failed: 'The message did not go out',
     change_pending: 'Another change waits for confirmation.',

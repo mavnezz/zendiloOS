@@ -200,6 +200,8 @@ pub(crate) struct Pool {
     pub scan: Option<ScanRun>,
     /// Datasets of shares below the root dataset.
     pub shares: Vec<String>,
+    /// Their GUIDs: each dataset made gets one of its own.
+    pub share_guids: std::collections::BTreeMap<String, u64>,
     pub snapshots: Vec<SimSnapshot>,
 }
 
@@ -506,6 +508,7 @@ impl Host {
             used,
             scan: None,
             shares: Vec::new(),
+            share_guids: std::collections::BTreeMap::new(),
             snapshots: Vec::new(),
         });
     }
@@ -554,6 +557,8 @@ impl Host {
 pub(crate) enum Refusal {
     Refused(String),
     Conflict,
+    /// Not there (any more); nothing was done.
+    Gone(String),
 }
 
 impl Host {
@@ -768,12 +773,42 @@ impl Host {
             return Err(Refusal::Conflict);
         }
         pool.shares.push(name.to_owned());
+        // Each dataset made gets another GUID, also one made again under a name.
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        pool.share_guids.insert(name.to_owned(), pool.guid ^ made.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         Ok(())
     }
 
-    pub fn destroy_share(&mut self, pool: &str, volume: u16, name: &str) -> Result<(), Refusal> {
-        self.managed_pool(pool, volume)?.shares.retain(|share| share != name);
+    /// With `guid`, only the dataset that carries it.
+    pub fn destroy_share(
+        &mut self,
+        pool: &str,
+        volume: u16,
+        name: &str,
+        guid: Option<u64>,
+    ) -> Result<(), Refusal> {
+        let pool = self.managed_pool(pool, volume)?;
+        if let (Some(wanted), Some(found)) = (guid, pool.share_guids.get(name))
+            && wanted != *found
+        {
+            return Err(Refusal::Gone(format!("{}/{name} is not the share's dataset", pool.name)));
+        }
+        pool.shares.retain(|share| share != name);
+        pool.share_guids.remove(name);
         Ok(())
+    }
+
+    /// Like `zfs list -H -p -t filesystem -d 1 -o name,guid`.
+    pub fn share_guids(&self) -> String {
+        let mut text = String::new();
+        for pool in &self.pools {
+            text.push_str(&format!("{}\t{}\n", pool.name, pool.guid));
+            for (share, guid) in &pool.share_guids {
+                text.push_str(&format!("{}/{share}\t{guid}\n", pool.name));
+            }
+        }
+        text
     }
 
     pub fn create_snapshot(

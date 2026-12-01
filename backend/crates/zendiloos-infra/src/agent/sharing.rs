@@ -35,7 +35,12 @@ async fn change(
     request: Request,
     context: &RequestContext,
 ) -> Result<(), HostError> {
-    match call_raw(transport, request, context).await? {
+    answered(call_raw(transport, request, context).await?)
+}
+
+/// What the agent answered a change.
+fn answered(response: Response) -> Result<(), HostError> {
+    match response {
         Response::Done => Ok(()),
         Response::Error { code: ErrorCode::Forbidden, message } => Err(HostError::Refused(refusal(&message))),
         Response::Error { code: ErrorCode::Conflict, .. } => Err(HostError::Conflict),
@@ -130,6 +135,17 @@ pub fn parse_snapshots(text: &str) -> Vec<Snapshot> {
         });
     }
     snapshots
+}
+
+/// `zfs list -H -p -t filesystem -d 1 -o name,guid`: the pools and the
+/// datasets directly below them, each with its GUID.
+pub fn parse_guids(text: &str) -> Vec<(String, u64)> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, guid) = line.split_once('\t')?;
+            Some((name.to_owned(), guid.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 /// `zfs list -H -p -t filesystem -d 1 -o name,used,available`: the
@@ -279,11 +295,30 @@ impl ShareHost for AgentSharing {
         pool_name: &str,
         number: u16,
         name: &ShareName,
+        guid: Option<u64>,
         context: &RequestContext,
     ) -> Result<(), HostError> {
-        let request =
-            Request::DestroyShare { pool: pool(pool_name)?, volume: volume(number)?, name: share(name)? };
-        change(self.system.as_ref(), request, context).await
+        let request = Request::DestroyShare {
+            pool: pool(pool_name)?,
+            volume: volume(number)?,
+            name: share(name)?,
+            guid,
+        };
+        // Not the share's dataset (any more): nothing was done.
+        match call_raw(self.system.as_ref(), request, context).await? {
+            Response::Error { code: ErrorCode::NotFound, message } if guid.is_some() => {
+                Err(HostError::Gone(message.strip_prefix("not there: ").unwrap_or(&message).to_owned()))
+            }
+            response => answered(response),
+        }
+    }
+
+    async fn dataset_guids(&self, context: &RequestContext) -> Result<Vec<(String, u64)>, HostError> {
+        match call_raw(self.system.as_ref(), Request::ShareGuids {}, context).await? {
+            Response::ShareGuids { zfs_list } => Ok(parse_guids(&zfs_list)),
+            Response::Error { code, message } => Err(agent_error(code, &message).into()),
+            other => Err(unexpected(other).into()),
+        }
     }
 
     async fn apply(
@@ -482,10 +517,22 @@ mod tests {
         let error = host(&taken, &taken).create_dataset("tank", 1, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Conflict)), "{error:?}");
         let failed = Arc::new(Scripted::refusing(ErrorCode::Failed, "zfs failed"));
-        let error = host(&failed, &failed).destroy_dataset("tank", 1, &photos(), &context).await;
+        let error = host(&failed, &failed).destroy_dataset("tank", 1, &photos(), None, &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "{error:?}");
+        let gone = Arc::new(Scripted::refusing(
+            ErrorCode::NotFound,
+            "not there: tank/photos is not the share's dataset",
+        ));
+        let error = host(&gone, &gone).destroy_dataset("tank", 1, &photos(), Some(42), &context).await;
+        assert!(
+            matches!(error, Err(HostError::Gone(ref why)) if why == "tank/photos is not the share's dataset"),
+            "{error:?}"
+        );
+        let gone = Arc::new(Scripted::refusing(ErrorCode::NotFound, "no such dataset"));
+        let error = host(&gone, &gone).destroy_dataset("tank", 1, &photos(), None, &context).await;
+        assert!(matches!(error, Err(HostError::Port(_))), "without a GUID, a failure: {error:?}");
         let odd = Arc::new(Scripted::answering([Response::ShareUsage { zfs_list: String::new() }]));
-        let error = host(&odd, &odd).destroy_dataset("tank", 1, &photos(), &context).await;
+        let error = host(&odd, &odd).destroy_dataset("tank", 1, &photos(), None, &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "{error:?}");
         let error = host(&odd, &odd).create_dataset("not a pool!", 1, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "an odd name is not sent: {error:?}");
@@ -508,7 +555,7 @@ mod tests {
             sharing.set_properties("tank", 1, &photos(), &settings, &context).await.unwrap();
         }
         sharing.create_dataset("tank", 1, &photos(), &context).await.unwrap();
-        sharing.destroy_dataset("tank", 1, &photos(), &context).await.unwrap();
+        sharing.destroy_dataset("tank", 1, &photos(), Some(42), &context).await.unwrap();
         let schedules = [Frequency::Hourly, Frequency::Daily, Frequency::Weekly, Frequency::Monthly];
         sharing
             .create_snapshot("tank", 1, &photos(), &label, &schedules, Some("before"), &context)
@@ -526,7 +573,7 @@ mod tests {
                 if *q == 1 << 30
         ));
         assert!(matches!(&asked[3], Request::CreateShare { name, .. } if name.as_str() == "photos"));
-        assert!(matches!(&asked[4], Request::DestroyShare { .. }));
+        assert!(matches!(&asked[4], Request::DestroyShare { guid: Some(42), .. }));
         assert!(
             matches!(&asked[5], Request::CreateSnapshot { schedules, note: Some(_), .. } if schedules.len() == 4)
         );
@@ -554,6 +601,21 @@ mod tests {
         assert_eq!(sharing.snapshots(&context).await.unwrap()[0].share.as_str(), "photos");
         assert!(sharing.usage(&context).await.is_err());
         assert!(sharing.snapshots(&context).await.is_err(), "another answer");
+    }
+
+    #[tokio::test]
+    async fn the_datasets_guids_are_read_from_the_agents_answer() {
+        let context = RequestContext::default();
+        let system = Arc::new(Scripted::answering([
+            Response::ShareGuids { zfs_list: "tank\t11\ntank/photos\t18446744073709551615\nodd\tx\n".into() },
+            Response::Error { code: ErrorCode::Failed, message: "zfs".into() },
+        ]));
+        let sharing = host(&system, &system);
+        assert_eq!(
+            sharing.dataset_guids(&context).await.unwrap(),
+            [("tank".to_owned(), 11), ("tank/photos".to_owned(), u64::MAX)]
+        );
+        assert!(sharing.dataset_guids(&context).await.is_err());
     }
 
     #[tokio::test]

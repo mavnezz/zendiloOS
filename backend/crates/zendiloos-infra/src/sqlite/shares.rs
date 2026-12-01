@@ -218,6 +218,31 @@ impl ShareRepository for SqliteShares {
         Ok(self.list().await?.into_iter().find(|share| share.id == id))
     }
 
+    async fn dataset_guids(&self) -> Result<HashMap<ShareId, u64>, PortError> {
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", dataset_guid AS "guid!" FROM shares WHERE dataset_guid IS NOT NULL"#
+        )
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        rows.into_iter()
+            .map(|row| {
+                let guid =
+                    row.guid.parse().map_err(|_| PortError::new("stored shares", "a dataset's GUID"))?;
+                Ok((ShareId::new(row.id), guid))
+            })
+            .collect()
+    }
+
+    async fn set_dataset_guid(&self, id: ShareId, guid: u64) -> Result<(), PortError> {
+        let (id, guid) = (id.get(), guid.to_string());
+        sqlx::query!("UPDATE shares SET dataset_guid = ? WHERE id = ?", guid, id)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     async fn add_upload(&self, user: &str, at: &FileLocation, started: Timestamp) -> Result<i64, PortError> {
         // A removable drive as `removable:<id>`: a share's name has no `:`.
         let share = match &at.root {

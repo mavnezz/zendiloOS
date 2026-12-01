@@ -435,7 +435,7 @@ const de: Messages = {
     plan: {
       title: 'Nach Zeitplan sichern',
       intro:
-        'Schreibt eine Sicherung in einen Ordner einer Freigabe oder eines USB-Laufwerks, mit den Rechten des Administrators, der dies einrichtet, und behält die neuesten. Das Sicherungs-Plugin ist nicht nötig.',
+        'Schreibt eine Sicherung in einen Ordner einer Freigabe oder eines USB-Laufwerks, mit den Rechten des Administrators, der dies einrichtet, und behält die zuletzt geschriebenen. Das Sicherungs-Plugin ist nicht nötig.',
       enabled: 'An',
       when: 'Wann',
       daily: 'Täglich',
@@ -450,7 +450,7 @@ const de: Messages = {
         'In der Freigabe oder auf dem Laufwerk, wird bei Bedarf angelegt; leer: ganz oben.',
       keep: 'Behalten',
       keepHint:
-        'Die neuesten {count} Sicherungen bleiben im Ordner; ältere von zendiloOS werden entfernt.',
+        'Die letzten {count} Sicherungen, die dieser Plan geschrieben hat, bleiben im Ordner; ältere davon werden entfernt. Andere Dateien bleiben, wie auch immer sie heißen.',
       save: 'Speichern',
       runNow: 'Jetzt in den Ordner sichern',
       started: 'Die Sicherung läuft; die Aufgabenliste zeigt sie.',
@@ -476,7 +476,7 @@ const de: Messages = {
       submit: 'Wiederherstellen …',
       confirmTitle: 'Diese Sicherung wiederherstellen?',
       confirm:
-        'Alles, was hier seitdem eingestellt wurde, wird durch die Sicherung ersetzt; die Datenbank von vorher wird daneben aufbewahrt. zendiloOS startet neu, und alle melden sich neu an.',
+        'Alles, was hier seitdem eingestellt wurde, wird durch die Sicherung ersetzt; die Datenbank von vorher wird daneben aufbewahrt. Was beim Sichern gerade lief (eine Freigabe, die gelöscht wurde, eine VM, die angelegt wurde), wird nicht zu Ende geführt. zendiloOS startet neu, und alle melden sich neu an.',
       confirmLabel: 'Wiederherstellen',
       done: 'Die Sicherung von {name} vom {time}, erstellt mit zendiloOS {version}, ist wiederhergestellt.',
       port: 'Die Weboberfläche antwortet nach dem Neustart auf Port {port}.',
@@ -4698,7 +4698,7 @@ const de: Messages = {
     nothing_to_update: 'Es gibt nichts zu aktualisieren.',
     update_busy: 'Es läuft bereits ein Update oder eine Suche nach Updates.',
     update_running:
-      'Das System wird gerade aktualisiert. Aufgaben im Hintergrund starten, sobald das Update fertig ist; geplante laufen dann von selbst.',
+      'Das System wird gerade aktualisiert oder seine Konfiguration wiederhergestellt. Aufgaben im Hintergrund starten, sobald das fertig ist; geplante laufen dann von selbst.',
     password_locked:
       'Das Passwort dieses Kontos lässt sich hier nicht ändern; wenden Sie sich an einen Administrator.',
     not_testing: 'Die Platte testet sich gerade nicht.',

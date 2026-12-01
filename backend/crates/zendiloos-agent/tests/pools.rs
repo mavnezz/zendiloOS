@@ -135,6 +135,8 @@ fn host(erasable: Erasable) -> Host {
             "case \"$*\" in\n\
              *'-s local -d 0'*) echo 1 ;;\n\
              *'-o name -d 1 tank') printf 'tank\\ntank/photos\\n' ;;\n\
+             *'-o name,guid -d 1 tank') printf 'tank\\t11\\ntank/photos\\t42\\n' ;;\n\
+             *'-d 1 -o name,guid') printf 'tank\\t11\\ntank/photos\\t42\\n' ;;\n\
              *' tank') echo 1 ;;\n\
              *) echo - ;;\n\
              esac",
@@ -521,6 +523,7 @@ async fn shares_are_datasets_with_their_own_mount_unit() {
         pool: PoolName::parse("tank").unwrap(),
         volume: VolumeNumber::new(1).unwrap(),
         name: share("my-photos"),
+        guid: None,
     };
     assert_eq!(host.run(destroy).await, Response::Done);
     let calls = host.calls();
@@ -533,6 +536,42 @@ async fn shares_are_datasets_with_their_own_mount_unit() {
         calls.iter().position(|c| c.starts_with("systemctl disable --no-reload --now volume1-my")).unwrap();
     assert!(flushed < unmounted, "{calls:#?}");
     assert!(!host.path("units/volume1-my\\x2dphotos.mount").exists());
+}
+
+#[tokio::test]
+async fn a_share_is_destroyed_only_as_the_dataset_it_was_made_with() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let destroy = |name: &str, guid| Request::DestroyShare {
+        pool: PoolName::parse("tank").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+        name: share(name),
+        guid: Some(guid),
+    };
+    fs::write(host.path("units/volume1-photos.mount"), "[Mount]\n").unwrap();
+
+    // tank/photos is another dataset now (GUID 42): not touched, its mount stays.
+    assert_refused(host.run(destroy("photos", 7)).await, ErrorCode::NotFound, "not the share's dataset");
+    assert!(!host.calls().iter().any(|call| call.starts_with("zfs destroy") || call.contains("disable")));
+    assert!(host.path("units/volume1-photos.mount").exists());
+
+    assert_eq!(host.run(destroy("photos", 42)).await, Response::Done);
+    assert_eq!(host.calls().last().unwrap(), "zfs destroy -r tank/photos");
+
+    // No dataset of the name: only its mount goes.
+    fs::write(host.path("units/volume1-media.mount"), "[Mount]\n").unwrap();
+    let before = host.calls().len();
+    assert_eq!(host.run(destroy("media", 5)).await, Response::Done);
+    assert!(
+        !host.calls()[before..].iter().any(|call| call.starts_with("zfs destroy")),
+        "{:#?}",
+        host.calls()
+    );
+    assert!(!host.path("units/volume1-media.mount").exists());
+
+    let Response::ShareGuids { zfs_list } = host.run(Request::ShareGuids {}).await else {
+        panic!("no GUIDs")
+    };
+    assert!(zfs_list.contains("tank/photos\t42"), "{zfs_list}");
 }
 
 #[tokio::test]

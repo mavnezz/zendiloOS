@@ -86,9 +86,12 @@ impl Schedule {
         self.around(now, offsets).1
     }
 
-    /// Whether a backup is due at `now` for a plan noted at `since`.
+    /// Whether a backup is due at `now` for a plan noted at `since`. A
+    /// `since` later than now was noted while the clock was ahead: due at
+    /// once, so that the plan is noted anew at the time that holds, rather
+    /// than wait until the clock reaches it.
     pub fn is_due(&self, since: Timestamp, now: Timestamp, offsets: UtcOffsets<'_>) -> bool {
-        self.latest(now, offsets) > since
+        since > now || self.latest(now, offsets) > since
     }
 }
 
@@ -122,6 +125,15 @@ mod tests {
         assert!(!daily.is_due(set, at(11, 10, 2, 59), &utc));
         assert!(daily.is_due(set, at(11, 13, 9, 0), &utc), "off for days: due once");
         assert!(!daily.is_due(at(11, 13, 9, 0), at(11, 13, 9, 1), &utc));
+    }
+
+    #[test]
+    fn noted_while_the_clock_was_ahead_is_due_at_once() {
+        let daily = Schedule::default();
+        let ahead =
+            UtcTime { year: 2027, month: 11, day: 12, hour: 3, minute: 0, second: 0 }.timestamp().unwrap();
+        assert!(daily.is_due(ahead, at(11, 12, 12, 0), &utc), "not a year later");
+        assert!(!daily.is_due(at(11, 12, 12, 0), at(11, 12, 12, 1), &utc), "then on its schedule again");
     }
 
     #[test]

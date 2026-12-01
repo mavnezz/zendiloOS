@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_recovery::application::BackupFolders;
-use zendiloos_recovery::domain::Target;
+use zendiloos_recovery::domain::{FolderFile, Target};
 use zendiloos_sharing::application::ports::{FileHost, FileHostError};
 use zendiloos_sharing::domain::{EntryKind, FileLocation, FilePath, FileRoot, ShareName, is_drive_id};
 
@@ -120,19 +120,19 @@ impl BackupFolders for AgentBackupFolders {
         Ok(())
     }
 
-    async fn names(
+    async fn files(
         &self,
         target: &Target,
         user: &str,
         context: &RequestContext,
-    ) -> Result<Vec<String>, PortError> {
+    ) -> Result<Vec<FolderFile>, PortError> {
         let folder = self.location(target, None).await?;
         let listing = self.host.list(user, &folder, context).await.map_err(files)?;
         Ok(listing
             .entries
             .into_iter()
             .filter(|entry| entry.kind == EntryKind::File && !entry.unreadable)
-            .map(|entry| entry.name)
+            .map(|entry| FolderFile { name: entry.name, bytes: entry.size })
             .collect())
     }
 

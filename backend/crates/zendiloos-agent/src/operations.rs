@@ -506,6 +506,7 @@ impl Operations {
                     .await
             }
             Request::ShareUsage {} => self.pools.share_usage().await,
+            Request::ShareGuids {} => self.pools.share_guids().await,
             Request::ShowOnConsole { setup_code, open_setup } => {
                 match crate::console::show(&self.console_issue, setup_code.as_ref(), *open_setup) {
                     Ok(shown) => {
@@ -516,8 +517,8 @@ impl Operations {
                 }
             }
             Request::CreateShare { pool, volume, name } => self.pools.create_share(pool, *volume, name).await,
-            Request::DestroyShare { pool, volume, name } => {
-                self.pools.destroy_share(pool, *volume, name).await
+            Request::DestroyShare { pool, volume, name, guid } => {
+                self.pools.destroy_share(pool, *volume, name, *guid).await
             }
             Request::ApplySharing { smb, nfs, services, homes, close } => {
                 self.sharing.apply(smb, nfs, services, homes.as_ref(), close).await
@@ -698,6 +699,9 @@ pub(crate) enum OperationError {
     /// The request did not get its turn (see `waiting`): not carried out.
     #[error("not carried out: {0}")]
     NotNow(String),
+    /// What the request names is not there (any more): nothing was done.
+    #[error("not there: {0}")]
+    Gone(String),
 }
 
 impl OperationError {
@@ -705,6 +709,7 @@ impl OperationError {
         match self {
             OperationError::Conflict | OperationError::Busy(_) => ErrorCode::Conflict,
             OperationError::NotManaged(_) | OperationError::Refused(_) => ErrorCode::Forbidden,
+            OperationError::Gone(_) => ErrorCode::NotFound,
             OperationError::File(error) => match error {
                 FileError::NotFound => ErrorCode::NotFound,
                 FileError::Denied => ErrorCode::Denied,
@@ -742,6 +747,7 @@ mod tests {
             (OperationError::File(FileError::Io(io())), ErrorCode::Failed),
             (OperationError::Credentials(io()), ErrorCode::Failed),
             (OperationError::NotNow("later".into()), ErrorCode::Failed),
+            (OperationError::Gone("tank/media".into()), ErrorCode::NotFound),
         ] {
             assert_eq!(error.code(), code, "{error}");
         }

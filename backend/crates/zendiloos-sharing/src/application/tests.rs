@@ -386,6 +386,89 @@ async fn data_that_cannot_go_now_goes_when_zendiloos_starts_again() {
 }
 
 #[tokio::test]
+async fn a_deletion_left_over_never_destroys_another_dataset_of_its_name() {
+    let s = setup();
+    let request = RequestContext::default();
+    let share = s.sharing.create(input("media", "tank"), &alice(), &request).await.unwrap();
+    assert_eq!(s.shares.dataset_guids().await.unwrap().get(&share.id), Some(&1001), "noted when made");
+    s.host.refuse_destroy.store(true, std::sync::atomic::Ordering::Relaxed);
+    let job = s.sharing.delete(share.id, "media", &alice(), &request).await.unwrap();
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Failed);
+    s.host.refuse_destroy.store(false, std::sync::atomic::Ordering::Relaxed);
+    // Meanwhile its dataset went and another `media` was made, as when a
+    // configuration from before is restored onto today's pool.
+    s.host.datasets.lock().unwrap().insert("tank/media".into(), 2002);
+    let before = s.host.calls().len();
+
+    assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 0);
+
+    assert_eq!(&s.host.calls()[before..], ["left tank/media"], "not destroyed");
+    assert_eq!(s.host.datasets.lock().unwrap().get("tank/media"), Some(&2002));
+    assert!(s.shares.deleting().await.unwrap().is_empty(), "the share is forgotten");
+}
+
+#[tokio::test]
+async fn a_deletion_left_over_from_before_destroys_the_dataset_of_its_name_once_noted() {
+    let s = setup();
+    let request = RequestContext::default();
+    let photos = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    let gone = s.sharing.create(input("gone", "tank"), &alice(), &request).await.unwrap();
+    for id in [photos.id, gone.id] {
+        s.shares.set_deleting(id, true).await.unwrap();
+    }
+    // Deleted before GUIDs were noted; `gone`'s dataset went already.
+    s.shares.9.lock().unwrap().clear();
+    s.host.datasets.lock().unwrap().remove("tank/gone");
+
+    assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 0);
+
+    assert!(s.host.calls().contains(&"destroy tank 1 photos".to_owned()));
+    assert!(!s.host.calls().contains(&"destroy tank 1 gone".to_owned()));
+    assert!(s.shares.deleting().await.unwrap().is_empty());
+
+    // Its pool not there now: it may come back, so the share waits.
+    let later = s.sharing.create(input("later", "tank"), &alice(), &request).await.unwrap();
+    s.shares.set_deleting(later.id, true).await.unwrap();
+    s.shares.9.lock().unwrap().clear();
+    s.host.tank_gone.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 1);
+    assert_eq!(s.shares.deleting().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn shares_get_their_datasets_noted_at_the_start() {
+    let s = setup();
+    let request = RequestContext::default();
+    let photos = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    let media = s.sharing.create(input("media", "tank"), &alice(), &request).await.unwrap();
+    s.shares.9.lock().unwrap().clear();
+    s.host.datasets.lock().unwrap().remove("tank/media");
+
+    assert_eq!(s.sharing.note_datasets(&request).await.unwrap(), 1);
+
+    let noted = s.shares.dataset_guids().await.unwrap();
+    assert_eq!((noted.get(&photos.id), noted.get(&media.id)), (Some(&1001), None));
+    assert_eq!(s.sharing.note_datasets(&request).await.unwrap(), 0, "media's is noted once it is there");
+    s.host.refuse_guids.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.sharing.note_datasets(&request).await.is_err());
+}
+
+#[tokio::test]
+async fn a_share_whose_dataset_is_another_is_deleted_without_touching_it() {
+    let s = setup();
+    let request = RequestContext::default();
+    let share = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    s.host.datasets.lock().unwrap().insert("tank/photos".into(), 3003);
+
+    let job = s.sharing.delete(share.id, "photos", &alice(), &request).await.unwrap();
+
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+    assert!(!s.host.calls().iter().any(|call| call.starts_with("destroy")), "{:?}", s.host.calls());
+    assert!(s.sharing.list().await.unwrap().is_empty());
+    assert!(s.shares.deleting().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_share_a_project_uses_stays() {
     let s = setup();
     let request = RequestContext::default();

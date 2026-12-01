@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE shares SET dataset_guid = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d52baa9f9a2c4fddba3f9abd415fab243fda9b400bfc28b5dd8e1c6e2c4f674d"
+}

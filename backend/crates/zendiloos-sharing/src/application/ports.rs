@@ -36,6 +36,12 @@ pub trait ShareRepository: Send + Sync {
     /// Shares hidden for deletion whose data has not gone yet.
     async fn deleting(&self) -> Result<Vec<Share>, PortError>;
 
+    /// The GUID of each share's dataset that is noted, also of those
+    /// being deleted: their deletion destroys only that dataset.
+    async fn dataset_guids(&self) -> Result<HashMap<ShareId, u64>, PortError>;
+
+    async fn set_dataset_guid(&self, id: ShareId, guid: u64) -> Result<(), PortError>;
+
     /// Remembers an upload under way, its hidden file at `at` written as
     /// `user`, so that what one left when zendiloosd stopped in the middle
     /// is removed when it starts again. Returns the record's id.
@@ -174,6 +180,9 @@ pub enum HostError {
     Refused(String),
     #[error("it exists already")]
     Conflict,
+    /// What was asked for is not there (any more); nothing was done.
+    #[error("not there: {0}")]
+    Gone(String),
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -190,13 +199,22 @@ pub trait ShareHost: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), HostError>;
 
+    /// Unmounts the share and destroys its dataset. With `guid`, only the
+    /// dataset that carries it: one of the name that does not is not
+    /// touched ([`HostError::Gone`]), and with none of the name only the
+    /// mount goes.
     async fn destroy_dataset(
         &self,
         pool: &str,
         volume: u16,
         name: &ShareName,
+        guid: Option<u64>,
         context: &RequestContext,
     ) -> Result<(), HostError>;
+
+    /// The datasets directly below the pools (`tank`, `tank/photos`), each
+    /// with its GUID.
+    async fn dataset_guids(&self, context: &RequestContext) -> Result<Vec<(String, u64)>, HostError>;
 
     /// Replaces what the SMB and NFS servers offer; then the open SMB
     /// connections of `close` end, so that clients connect again under the

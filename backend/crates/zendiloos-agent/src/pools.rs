@@ -444,15 +444,29 @@ impl Pools {
         Ok(Response::Done)
     }
 
-    /// Unmounts a share and destroys its dataset with all files.
+    /// Unmounts a share and destroys its dataset with all files; with
+    /// `guid`, only the dataset that carries it: one of the name with
+    /// another is not the share's (a share made anew under the name since)
+    /// and is left as it is, and none of the name leaves only the mount to
+    /// go.
     pub(crate) async fn destroy_share(
         &self,
         pool: &PoolName,
         volume: VolumeNumber,
         name: &ShareName,
+        guid: Option<u64>,
     ) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         self.require_managed(pool, Some(volume)).await?;
+        let dataset = format!("{}/{}", pool.as_str(), name.as_str());
+        let there = match guid {
+            None => true,
+            Some(guid) => match self.dataset_guid(pool, &dataset).await? {
+                Some(found) if found == guid => true,
+                Some(_) => return Err(OperationError::Gone(format!("{dataset} is not the share's dataset"))),
+                None => false,
+            },
+        };
         // Its mount's stop would stop theirs, and their containers lose
         // what they mount.
         let share = self.paths.volumes.join(format!("volume{}", volume.get())).join(name.as_str());
@@ -462,9 +476,34 @@ impl Pools {
         }
         self.release_nfs().await?;
         self.remove_unit(&share_unit_name(volume, name)).await?;
-        let dataset = format!("{}/{}", pool.as_str(), name.as_str());
-        run(&self.zfs, &["destroy", "-r", &dataset]).await?;
+        if there {
+            run(&self.zfs, &["destroy", "-r", &dataset]).await?;
+        }
         Ok(Response::Done)
+    }
+
+    /// The GUID of `dataset`, directly below `pool`, if there is one.
+    async fn dataset_guid(&self, pool: &PoolName, dataset: &str) -> Result<Option<u64>, OperationError> {
+        let listed =
+            output(&self.zfs, &["list", "-H", "-p", "-o", "name,guid", "-d", "1", pool.as_str()]).await?;
+        for line in listed.lines() {
+            if let Some((name, guid)) = line.split_once('\t')
+                && name == dataset
+            {
+                return guid
+                    .trim()
+                    .parse()
+                    .map(Some)
+                    .map_err(|_| OperationError::Failed(format!("zfs lists {dataset} without a GUID")));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The datasets directly below the pools, with their GUIDs.
+    pub(crate) async fn share_guids(&self) -> Result<Response, OperationError> {
+        let args = ["list", "-H", "-p", "-t", "filesystem", "-d", "1", "-o", "name,guid"];
+        Ok(Response::ShareGuids { zfs_list: output(&self.zfs, &args).await? })
     }
 
     /// `<pool>/<share>`, if that dataset exists directly below the pool.

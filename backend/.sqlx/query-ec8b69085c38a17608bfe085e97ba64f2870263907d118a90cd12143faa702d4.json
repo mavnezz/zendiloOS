@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO configuration_backup_files (target_kind, share_id, drive, folder, name, bytes)\n             VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "ec8b69085c38a17608bfe085e97ba64f2870263907d118a90cd12143faa702d4"
+}

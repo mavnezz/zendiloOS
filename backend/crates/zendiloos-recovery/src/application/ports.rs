@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use zendiloos_kernel::{AuditEntry, PortError, RequestContext};
 
-use crate::domain::{LastRun, Manifest, Passphrase, Plan, Target};
+use crate::domain::{FolderFile, LastRun, Manifest, Passphrase, Plan, Target, WrittenBackup};
 
 /// A backup, made.
 #[derive(Debug, Clone)]
@@ -75,13 +75,22 @@ pub trait Restart: Send + Sync {
     fn restart(&self);
 }
 
-/// The plan, one.
+/// The plan, one, and the backups it wrote.
 #[async_trait]
 pub trait PlanRepository: Send + Sync {
     async fn get(&self) -> Result<Plan, PortError>;
     /// Everything but the last run.
     async fn save(&self, plan: &Plan) -> Result<(), PortError>;
     async fn record(&self, run: &LastRun) -> Result<(), PortError>;
+
+    /// The backups recorded as written into `target`, in the order they
+    /// were written.
+    async fn written(&self, target: &Target) -> Result<Vec<WrittenBackup>, PortError>;
+
+    /// Records `file` as written into `target`, after those before.
+    async fn add_written(&self, target: &Target, file: &FolderFile) -> Result<(), PortError>;
+
+    async fn forget_written(&self, id: i64) -> Result<(), PortError>;
 }
 
 /// The folder backups are written into, with `user`'s access to it.
@@ -98,13 +107,13 @@ pub trait BackupFolders: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), PortError>;
 
-    /// The names in the folder.
-    async fn names(
+    /// The files in the folder, with their sizes.
+    async fn files(
         &self,
         target: &Target,
         user: &str,
         context: &RequestContext,
-    ) -> Result<Vec<String>, PortError>;
+    ) -> Result<Vec<FolderFile>, PortError>;
 
     async fn remove(
         &self,

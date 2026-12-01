@@ -1,5 +1,6 @@
 //! Use cases of the Recovery context and the ports they need.
 
+mod hold;
 mod ports;
 
 use std::sync::Arc;
@@ -10,11 +11,15 @@ use zendiloos_kernel::{
 };
 use zendiloos_notify::{Level, NewNotification, Notifier};
 
+pub use hold::{RESTORE_WORK, Restoring};
 pub use ports::{
     Archive, BackupFolders, Operators, PlanRepository, Restart, RestoreError, Restored, Restorer, Snapshots,
 };
 
-use crate::domain::{InvalidPassphrase, InvalidPlan, LastRun, Passphrase, Plan, Schedule, Target, to_remove};
+use crate::domain::{
+    FolderFile, InvalidPassphrase, InvalidPlan, LastRun, Passphrase, Plan, Schedule, Target, adoptable,
+    retention,
+};
 
 /// An error with what caused it, for the administrator: a port's error
 /// names only what failed, its source why.
@@ -40,6 +45,9 @@ pub struct RecoveryPorts {
     pub restart: Arc<dyn Restart>,
     /// What runs in the background, which a restore would cut off.
     pub work: Arc<dyn RunningWork>,
+    /// A restore under way, which holds new work back until zendiloosd
+    /// starts again; the jobs, reboots and updates are told of it too.
+    pub restoring: Restoring,
     pub jobs: Jobs,
     pub notifier: Notifier,
     pub audit: Arc<dyn AuditLog>,
@@ -229,6 +237,11 @@ impl Recovery {
         if !plan.enabled || !plan.schedule.is_due(plan.since, self.ports.clock.now(), &offsets) {
             return None;
         }
+        // An update installing or a restore: due once it is done.
+        if let Some(why) = self.ports.jobs.held().await {
+            tracing::info!(why, "configuration backup: what is due waits until it is done");
+            return None;
+        }
         match self.start(plan, None).await {
             Ok(job) => Some(job),
             Err(error) => {
@@ -276,8 +289,9 @@ impl Recovery {
             .await
     }
 
-    /// Writes a backup into the plan's folder, then removes the oldest
-    /// beyond those kept. The file written.
+    /// Writes a backup into the plan's folder and records it, then removes
+    /// those written before beyond those kept, in the order they were
+    /// written ([`retention`]). The file written.
     async fn back_up(&self, plan: &Plan) -> Result<String, RecoveryError> {
         let (Some(target), Some(secret), Some(account)) = (&plan.target, &plan.passphrase, plan.account_id)
         else {
@@ -292,15 +306,59 @@ impl Recovery {
         let context = RequestContext::default();
         let passphrase = Passphrase::new(secret.expose())?;
         let archive = self.ports.snapshots.create(&passphrase, &context).await?;
+        let written = FolderFile { name: archive.name.clone(), bytes: archive.bytes.len() as u64 };
         self.ports.folders.write(target, &user, &archive.name, archive.bytes, &context).await?;
-        let names = self.ports.folders.names(target, &user, &context).await?;
-        for old in to_remove(&names, usize::from(plan.keep)) {
-            if let Err(error) = self.ports.folders.remove(target, &user, &old, &context).await {
-                tracing::warn!(%error, file = old, "configuration backup: cannot remove an old one");
+        tracing::info!(file = archive.name, "configuration backup: written");
+        let files = self.ports.folders.files(target, &user, &context).await;
+        if let Ok(files) = &files {
+            self.adopt(target, files, &written.name).await;
+        }
+        if let Err(error) = self.ports.plans.add_written(target, &written).await {
+            tracing::warn!(%error, file = written.name, "configuration backup: cannot record it; it is kept");
+        }
+        let files = files?;
+        let recorded = self.ports.plans.written(target).await?;
+        let retention = retention(&recorded, &files, usize::from(plan.keep), &written.name);
+        for old in retention.remove {
+            match self.ports.folders.remove(target, &user, &old.name, &context).await {
+                Ok(()) => self.forget(&old).await,
+                Err(error) => {
+                    tracing::warn!(%error, file = old.name, "configuration backup: cannot remove an old one");
+                }
             }
         }
-        tracing::info!(file = archive.name, "configuration backup: written");
+        for gone in retention.forget {
+            tracing::info!(
+                file = gone.name,
+                "configuration backup: no longer in the folder as written; forgotten"
+            );
+            self.forget(&gone).await;
+        }
         Ok(archive.name)
+    }
+
+    /// Takes on this machine's backups in a folder nothing was recorded
+    /// for yet: those written before records were kept, or before it was
+    /// set up anew or restored ([`adoptable`]); before the one just
+    /// written, in the order of their times.
+    async fn adopt(&self, target: &Target, files: &[FolderFile], just_written: &str) {
+        match self.ports.plans.written(target).await {
+            Ok(recorded) if recorded.is_empty() => {}
+            Ok(_) => return,
+            Err(error) => return tracing::warn!(%error, "configuration backup: cannot read what it wrote"),
+        }
+        for file in adoptable(files, just_written) {
+            if let Err(error) = self.ports.plans.add_written(target, &file).await {
+                return tracing::warn!(%error, file = file.name, "configuration backup: cannot take on an older one");
+            }
+            tracing::info!(file = file.name, "configuration backup: an older one taken on");
+        }
+    }
+
+    async fn forget(&self, backup: &crate::domain::WrittenBackup) {
+        if let Err(error) = self.ports.plans.forget_written(backup.id).await {
+            tracing::warn!(%error, file = backup.name, "configuration backup: cannot forget an old one");
+        }
     }
 
     /// Restores a backup on this installation: checked whole first (the
@@ -316,6 +374,12 @@ impl Recovery {
         request: &RequestContext,
     ) -> Result<Restored, RecoveryError> {
         let passphrase = Passphrase::new(passphrase)?;
+        // Held before looking at what runs, as an update is: a job asked to
+        // start meanwhile is seen here or sees the hold. Another restore is
+        // refused at once; this one holds until zendiloosd starts again.
+        let Some(held) = self.ports.restoring.take() else {
+            return Err(RecoveryError::JobsRunning(vec![RESTORE_WORK.to_owned()]));
+        };
         let running = self.ports.work.running().await;
         if !running.is_empty() {
             return Err(RecoveryError::JobsRunning(running));
@@ -342,6 +406,7 @@ impl Recovery {
             "configuration restored: zendiloosd restarts with it"
         );
         self.ports.restart.restart();
+        held.keep();
         Ok(restored)
     }
 }

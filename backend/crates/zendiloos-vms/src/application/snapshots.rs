@@ -169,7 +169,9 @@ impl Vms {
 
     /// Takes the snapshots that are due and lets go of those the schedules
     /// no longer keep; called every few minutes. A VM being changed,
-    /// backed up or restored waits for the next look.
+    /// backed up or restored waits for the next look, and so does all
+    /// while an update of the system installs or a configuration is
+    /// restored.
     pub async fn take_due_snapshots(&self) {
         let context = RequestContext::default();
         let all = match self.ports.schedules.all().await {
@@ -177,6 +179,9 @@ impl Vms {
             Ok(_) => return,
             Err(error) => return tracing::warn!(%error, "vms: cannot read the snapshots' schedules"),
         };
+        if let Some(why) = self.ports.jobs.held().await {
+            return tracing::info!(why, "vms: the snapshots due wait until it is done");
+        }
         let snapshots = match self.ports.host.snapshots(&context).await {
             Ok(snapshots) => snapshots,
             Err(error) => return tracing::warn!(%error, "vms: cannot read the snapshots"),
@@ -223,7 +228,7 @@ impl Vms {
                 }
             }
         }
-        for old in domain::prunable(schedules, &taken) {
+        for old in domain::prunable(schedules, &taken, now) {
             if let Err(error) = self.ports.host.destroy_snapshot(&vm.id, &old.label, context).await {
                 tracing::warn!(%error, vm = vm.settings.name, label = old.label, "vms: cannot let a snapshot go");
             }

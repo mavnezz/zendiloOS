@@ -163,14 +163,16 @@ const EARLY: Duration = Duration::from_secs(120);
 
 /// The schedules of one share due at `now`, given its snapshots. A schedule
 /// that never took one is due at once; one that missed its time (the
-/// machine was off) is due on the next look.
+/// machine was off) is due on the next look. A snapshot taken later than
+/// `now` was taken while the clock was ahead: it counts for nothing here,
+/// so that a clock put right does not stop the schedule until it catches up.
 pub fn due(schedules: &[SnapshotSchedule], snapshots: &[Snapshot], now: Timestamp) -> Vec<Frequency> {
     schedules
         .iter()
         .filter(|schedule| {
             let last = snapshots
                 .iter()
-                .filter(|s| s.schedules.contains(&schedule.frequency))
+                .filter(|s| s.schedules.contains(&schedule.frequency) && s.taken_at <= now)
                 .map(|s| s.taken_at)
                 .max();
             last.is_none_or(|last| now.duration_since(last) + EARLY >= schedule.frequency.period())
@@ -179,15 +181,22 @@ pub fn due(schedules: &[SnapshotSchedule], snapshots: &[Snapshot], now: Timestam
         .collect()
 }
 
-/// The snapshots of one share its schedules no longer keep. Each schedule
-/// keeps its newest `keep`; a snapshot taken for several schedules goes
-/// only when all of them let it go. Snapshots taken by hand, and those of a
-/// schedule that was removed, are never deleted here.
-pub fn prunable<'a>(schedules: &[SnapshotSchedule], snapshots: &'a [Snapshot]) -> Vec<&'a Snapshot> {
+/// The snapshots of one share its schedules no longer keep at `now`. Each
+/// schedule keeps its newest `keep`; a snapshot taken for several schedules
+/// goes only when all of them let it go. Snapshots taken by hand, and those
+/// of a schedule that was removed, are never deleted here. One taken later
+/// than `now` (while the clock was ahead) counts as older than every other:
+/// it was taken before those of the clock put right, which it would
+/// otherwise crowd out.
+pub fn prunable<'a>(
+    schedules: &[SnapshotSchedule],
+    snapshots: &'a [Snapshot],
+    now: Timestamp,
+) -> Vec<&'a Snapshot> {
     let kept = |snapshot: &Snapshot, frequency: Frequency| -> bool {
         let Some(schedule) = schedules.iter().find(|s| s.frequency == frequency) else { return true };
         let mut own: Vec<&Snapshot> = snapshots.iter().filter(|s| s.schedules.contains(&frequency)).collect();
-        own.sort_by_key(|s| std::cmp::Reverse(s.taken_at));
+        own.sort_by_key(|s| std::cmp::Reverse((s.taken_at <= now, s.taken_at)));
         own.iter().take(schedule.keep as usize).any(|s| s.label == snapshot.label)
     };
     snapshots
@@ -283,13 +292,35 @@ mod tests {
         ];
         let plans = [schedule(Hourly, 1), schedule(Daily, 7)];
 
-        let gone: Vec<&str> = prunable(&plans, &snapshots).iter().map(|s| s.label.as_str()).collect();
+        let gone: Vec<&str> =
+            prunable(&plans, &snapshots, at(DAY)).iter().map(|s| s.label.as_str()).collect();
 
         // The first is beyond the one hourly kept, but the daily
         // schedule still keeps it; the one taken by hand and the weekly one
         // (its schedule is gone) stay.
         assert_eq!(gone, [label_at(at(HOUR)).as_str()]);
         let none: [SnapshotSchedule; 0] = [];
-        assert!(prunable(&none, &snapshots).is_empty());
+        assert!(prunable(&none, &snapshots, at(DAY)).is_empty());
+    }
+
+    #[test]
+    fn snapshots_taken_while_the_clock_was_ahead_neither_stop_nor_crowd_out_the_schedule() {
+        use Frequency::Hourly;
+        let plans = [schedule(Hourly, 2)];
+        // Three taken while the clock was a year ahead; then it was put right.
+        let ahead: Vec<Snapshot> = (0..3).map(|n| snapshot(365 * DAY + n * HOUR, &[Hourly])).collect();
+        let now = at(5 * HOUR);
+
+        assert_eq!(due(&plans, &ahead, now), [Hourly], "due at once, not in a year");
+
+        let mut taken = ahead.clone();
+        taken.push(snapshot(5 * HOUR, &[Hourly]));
+        assert_eq!(due(&plans, &taken, at(5 * HOUR + 30 * 60)), [], "then once an hour again");
+        let gone: Vec<&str> = prunable(&plans, &taken, now).iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(gone, [ahead[0].label.as_str(), ahead[1].label.as_str()], "the one just taken stays");
+        taken.push(snapshot(6 * HOUR, &[Hourly]));
+        let gone = prunable(&plans, &taken, at(6 * HOUR));
+        assert_eq!(gone.len(), 3, "those taken ahead go before those taken since");
+        assert!(gone.iter().all(|s| s.taken_at > at(6 * HOUR)));
     }
 }

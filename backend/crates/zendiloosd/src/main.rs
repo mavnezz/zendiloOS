@@ -60,11 +60,11 @@ use zendiloos_infra::sqlite::{
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
-use zendiloos_kernel::{AllWork, AuditLog, Clock, RequestContext};
+use zendiloos_kernel::{AllWork, AnyHold, AuditLog, Clock, RequestContext};
 use zendiloos_network::application::{ConfigureNetwork, Looked, NetworkPorts, NetworkUseCases};
 use zendiloos_notify::Notifier;
 use zendiloos_notify::channels::{ChannelPorts, Channels};
-use zendiloos_recovery::application::{Recovery, RecoveryPorts};
+use zendiloos_recovery::application::{Recovery, RecoveryPorts, Restoring};
 use zendiloos_sharing::application::{FilesUseCases, SharingPorts, SharingUseCases};
 use zendiloos_sim::SimulatedAgent;
 use zendiloos_storage::application::inventory::DiskInventory;
@@ -140,6 +140,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let channel_store = SqliteChannels::new(database.clone());
     let notifier = Notifier::new(Arc::new(SqliteNotifications::new(database.clone())), Arc::new(SystemClock))
         .routed(Arc::new(channel_store.clone()));
+    // A restore of the configuration, from the moment it is decided until
+    // zendiloosd stops to start again with it (docs/architecture.md, 4.15).
+    let restoring = Restoring::default();
     let updates = Updates::new(
         UpdatesPorts {
             releases: Arc::new(GitHubReleases::new(
@@ -150,7 +153,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             host: Arc::new(AgentUpdates::new(agent.clone())),
             store: Arc::new(SqliteSystemUpdates::new(database.clone())),
             notifier: notifier.clone(),
-            work: Arc::new(jobs.clone()),
+            work: Arc::new(AllWork(vec![Arc::new(jobs.clone()), Arc::new(restoring.clone())])),
             audit: audit.clone(),
             clock: Arc::new(SystemClock),
         },
@@ -158,8 +161,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     )
     .with_current_notes(installed_notes(&config.updates.notes));
     // An update starts only while no job runs, and no job starts while it
-    // is started or installs (docs/architecture.md, 4.10).
-    jobs.hold_while(Arc::new(updates.clone()));
+    // is started or installs (docs/architecture.md, 4.10), nor while a
+    // configuration is restored.
+    jobs.hold_while(Arc::new(AnyHold(vec![Arc::new(updates.clone()), Arc::new(restoring.clone())])));
     // Notifications also go out by email and to webhooks, named after the host.
     // The one /etc/hostname holds, which follows a rename (as Channels do).
     let host_name = zendiloos_infra::host::host_name().unwrap_or_else(|| "zendiloOS".to_owned());
@@ -179,8 +183,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         info: Arc::new(HostSystemInfo),
         metrics: Arc::new(metrics),
         power: Arc::new(AgentPowerControl::new(agent.clone())),
-        // A reboot waits for jobs and for an update being installed.
-        work: Arc::new(AllWork(vec![Arc::new(jobs.clone()), Arc::new(updates.clone())])),
+        // A reboot waits for jobs, an update being installed and a restore.
+        work: Arc::new(AllWork(vec![
+            Arc::new(jobs.clone()),
+            Arc::new(updates.clone()),
+            Arc::new(restoring.clone()),
+        ])),
         time: Arc::new(AgentTime::new(agent.clone())),
         host_name: Arc::new(AgentHostName::new(agent.clone())),
         host_name_observer: Arc::new(ChannelsFollowHostName(channels.clone())),
@@ -254,9 +262,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     };
     let sharing = SharingUseCases::new(sharing_ports.clone());
     volumes_followed.follow(sharing.clone());
-    // Shares whose data could not go before (busy, or zendiloosd stopped).
+    // The datasets of shares not noted yet (made before they were, or a
+    // restore), then shares whose data could not go before (busy, or
+    // zendiloosd stopped).
     let unfinished = sharing.clone();
     tokio::spawn(async move {
+        match unfinished.note_datasets(&RequestContext::default()).await {
+            Ok(0) => {}
+            Ok(noted) => tracing::info!(noted, "the datasets of shares noted"),
+            Err(error) => tracing::info!(%error, "the datasets of shares are noted at a later start"),
+        }
         match unfinished.finish_deletions(&RequestContext::default()).await {
             Ok(0) => {}
             Ok(left) => tracing::warn!(
@@ -493,8 +508,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         )),
         operators: Arc::new(SqliteOperators::new(database.clone())),
         restart: Arc::new(restart.clone()),
-        // A restore restarts zendiloosd: not while jobs or an update run.
+        // A restore restarts zendiloosd: not while jobs or an update run;
+        // from then on it holds them back itself.
         work: Arc::new(AllWork(vec![Arc::new(jobs.clone()), Arc::new(updates.clone())])),
+        restoring,
         jobs: jobs.clone(),
         notifier: notifier.clone(),
         audit: audit.clone(),
@@ -1115,16 +1132,25 @@ async fn open_database(config: &Config) -> anyhow::Result<Database> {
     Ok(database)
 }
 
-/// At the first start after a restore, before anything puts the network's
-/// or the firewall's settings in force: the restored database's are the
-/// backed-up machine's, so they are set aside, to be applied with
-/// confirmation on the Network page and the Firewall tab
-/// (docs/architecture.md, 4.15). This machine keeps its network files as
-/// they are and starts with the firewall's defaults.
+/// At the first start after a restore, before anything acts on the
+/// restored database: what the backed-up machine was in the middle of is
+/// forgotten, never finished here (shares being deleted, containers to
+/// start again, VMs and images being made), and so are its sessions; the
+/// network's and the firewall's settings, the backed-up machine's, are set
+/// aside, to be applied with confirmation on the Network page and the
+/// Firewall tab (docs/architecture.md, 4.15). This machine keeps its
+/// network files as they are and starts with the firewall's defaults.
 async fn follow_up_restore(config: &Config, database: &Database) -> anyhow::Result<()> {
     if !zendiloos_infra::recovery::restore_to_follow_up(&config.state_dir) {
         return Ok(());
     }
+    let forgotten = zendiloos_infra::recovery::forget_unfinished_work(database)
+        .await
+        .context("cannot forget the backed-up machine's unfinished work")?;
+    tracing::warn!(
+        ?forgotten,
+        "restore: the backed-up machine's unfinished work is forgotten, not finished here"
+    );
     let now = SystemClock.now();
     let network = SqliteNetworkSettings::new(database.clone())
         .set_restored_aside(now)

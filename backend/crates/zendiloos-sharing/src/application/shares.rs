@@ -71,10 +71,32 @@ pub enum SharingError {
 impl From<HostError> for SharingError {
     fn from(error: HostError) -> Self {
         match error {
-            HostError::Refused(reason) => SharingError::Refused(reason),
+            HostError::Refused(reason) | HostError::Gone(reason) => SharingError::Refused(reason),
             HostError::Conflict => SharingError::NameTaken,
             HostError::Port(error) => SharingError::Port(error),
         }
+    }
+}
+
+/// What the pools say of a share's dataset (`<pool>/<name>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dataset {
+    /// It is there, with this GUID.
+    Carries(u64),
+    /// Its pool is there, a dataset of its name not.
+    Missing,
+    /// Its pool is not there (not imported): nothing can be said.
+    Unknown,
+}
+
+fn dataset_of(found: &[(String, u64)], pool: &str, name: &ShareName) -> Dataset {
+    let dataset = format!("{pool}/{name}");
+    if let Some((_, guid)) = found.iter().find(|(listed, _)| *listed == dataset) {
+        Dataset::Carries(*guid)
+    } else if found.iter().any(|(listed, _)| listed == pool) {
+        Dataset::Missing
+    } else {
+        Dataset::Unknown
     }
 }
 
@@ -496,6 +518,7 @@ impl SharingUseCases {
         match stored {
             Ok(share) => {
                 self.audit("sharing.share_create", Outcome::Success, name.as_str(), actor, request).await;
+                self.note_dataset(&share, request).await;
                 Ok(share)
             }
             Err(error) => {
@@ -510,7 +533,7 @@ impl SharingUseCases {
                     }
                 }
                 if let Err(cleanup) =
-                    self.ports.host.destroy_dataset(&input.pool, volume, &name, request).await
+                    self.ports.host.destroy_dataset(&input.pool, volume, &name, None, request).await
                 {
                     tracing::error!(share = name.as_str(), error = %cleanup, "cannot remove the dataset of a failed share");
                 }
@@ -651,6 +674,12 @@ impl SharingUseCases {
         if !projects.is_empty() {
             return Err(SharingError::UsedByProjects(projects.join(", ")));
         }
+        // The dataset it is served from now is the one that goes, then or
+        // later: noted if it was not.
+        let guid = match self.ports.shares.dataset_guids().await?.get(&id) {
+            Some(guid) => Some(*guid),
+            None => self.note_dataset(&share, request).await,
+        };
         // Offered no more before its data goes, but recorded until it has
         // gone: if applying fails, the share is back as it was; if its data
         // cannot go, that is tried again (finish_deletions). Its open
@@ -672,8 +701,11 @@ impl SharingUseCases {
                 Some(actor),
                 move |progress| async move {
                     progress.step("destroying", None).await;
-                    let destroyed =
-                        this.ports.host.destroy_dataset(&share.pool, share.volume, &share.name, &request_owned).await;
+                    let destroyed = this
+                        .ports
+                        .host
+                        .destroy_dataset(&share.pool, share.volume, &share.name, guid, &request_owned)
+                        .await;
                     // Refused before anything went (something still uses it):
                     // the share is offered again, not left to be deleted later.
                     if let Err(HostError::Refused(reason)) = &destroyed {
@@ -686,6 +718,15 @@ impl SharingUseCases {
                             tracing::error!(share = share.name.as_str(), %error, reason, "a share whose deletion was refused is not offered again");
                         }
                     }
+                    // Its dataset is not there any more: nothing of it is left
+                    // to destroy, and a dataset of its name is another's.
+                    let destroyed = match destroyed {
+                        Err(HostError::Gone(reason)) => {
+                            tracing::warn!(share = share.name.as_str(), reason, "the share's dataset is gone; forgotten");
+                            Ok(())
+                        }
+                        other => other,
+                    };
                     let mut outcome = destroyed.map_err(SharingError::from);
                     if outcome.is_ok() {
                         outcome = this.ports.shares.delete(share.id).await.map_err(SharingError::from);
@@ -709,12 +750,64 @@ impl SharingUseCases {
     /// Destroys the data of shares whose deletion did not finish (their
     /// dataset was busy, or zendiloOS stopped in between) and forgets them;
     /// zendiloosd calls it when it starts. Says how many are still left.
+    ///
+    /// Only the dataset each was served from goes, as its GUID says: a
+    /// dataset of its name that does not carry it (a share made anew under
+    /// the name) is never touched, and the share is forgotten. One deleted
+    /// before GUIDs were noted is noted from the dataset of its name now,
+    /// which no other share can have taken while it keeps the name.
     pub async fn finish_deletions(&self, request: &RequestContext) -> Result<usize, SharingError> {
         let _changes = self.changes.lock().await;
+        let deleting = self.ports.shares.deleting().await?;
+        if deleting.is_empty() {
+            return Ok(0);
+        }
+        let noted = self.ports.shares.dataset_guids().await?;
         let mut left = 0;
-        for share in self.ports.shares.deleting().await? {
-            match self.ports.host.destroy_dataset(&share.pool, share.volume, &share.name, request).await {
+        for share in deleting {
+            let guid = match noted.get(&share.id) {
+                Some(guid) => *guid,
+                None => match self.ports.host.dataset_guids(request).await {
+                    Ok(found) => match dataset_of(&found, &share.pool, &share.name) {
+                        Dataset::Carries(guid) => {
+                            self.ports.shares.set_dataset_guid(share.id, guid).await?;
+                            guid
+                        }
+                        Dataset::Missing => {
+                            tracing::info!(
+                                share = share.name.as_str(),
+                                "the data of a deleted share is gone"
+                            );
+                            self.ports.shares.delete(share.id).await?;
+                            continue;
+                        }
+                        Dataset::Unknown => {
+                            left += 1;
+                            continue;
+                        }
+                    },
+                    Err(error) => {
+                        left += 1;
+                        tracing::warn!(share = share.name.as_str(), %error, "cannot tell a deleted share's dataset");
+                        continue;
+                    }
+                },
+            };
+            match self
+                .ports
+                .host
+                .destroy_dataset(&share.pool, share.volume, &share.name, Some(guid), request)
+                .await
+            {
                 Ok(()) => self.ports.shares.delete(share.id).await?,
+                Err(HostError::Gone(reason)) => {
+                    tracing::warn!(
+                        share = share.name.as_str(),
+                        reason,
+                        "a deleted share's dataset is gone; the dataset of its name is another's and stays"
+                    );
+                    self.ports.shares.delete(share.id).await?;
+                }
                 Err(error) => {
                     left += 1;
                     tracing::warn!(share = share.name.as_str(), %error, "the data of a deleted share is still there");
@@ -722,5 +815,46 @@ impl SharingUseCases {
             }
         }
         Ok(left)
+    }
+
+    /// Notes the GUID of every share's dataset not noted yet, from the
+    /// dataset of its name: those made before GUIDs were noted, and all
+    /// after a restore of the configuration; zendiloosd calls it when it
+    /// starts. A share whose pool is not there is noted at a later start.
+    /// Says how many were noted.
+    pub async fn note_datasets(&self, request: &RequestContext) -> Result<usize, SharingError> {
+        let _changes = self.changes.lock().await;
+        let noted = self.ports.shares.dataset_guids().await?;
+        let shares: Vec<Share> =
+            self.ports.shares.list().await?.into_iter().filter(|s| !noted.contains_key(&s.id)).collect();
+        if shares.is_empty() {
+            return Ok(0);
+        }
+        let found = self.ports.host.dataset_guids(request).await?;
+        let mut count = 0;
+        for share in shares {
+            if let Dataset::Carries(guid) = dataset_of(&found, &share.pool, &share.name) {
+                self.ports.shares.set_dataset_guid(share.id, guid).await?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Notes the GUID of `share`'s dataset as it is now; one not found now
+    /// is noted at the next start ([`Self::note_datasets`]).
+    async fn note_dataset(&self, share: &Share, request: &RequestContext) -> Option<u64> {
+        let found = match self.ports.host.dataset_guids(request).await {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(share = share.name.as_str(), %error, "cannot note the share's dataset now");
+                return None;
+            }
+        };
+        let Dataset::Carries(guid) = dataset_of(&found, &share.pool, &share.name) else { return None };
+        if let Err(error) = self.ports.shares.set_dataset_guid(share.id, guid).await {
+            tracing::warn!(share = share.name.as_str(), %error, "cannot note the share's dataset");
+        }
+        Some(guid)
     }
 }
