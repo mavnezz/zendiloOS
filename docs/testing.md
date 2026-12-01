@@ -74,9 +74,11 @@ checks and how to run it.
 
 The workflow *VM tests* (`.github/workflows/vm-tests.yml`) runs the VM
 tests every night on main, and by hand: Actions → VM tests → Run workflow,
-with one group or all. One job builds the commit's package, and once more
-with a newer version (`<version>.vmtest1`) that `vm-update-test` offers as
-an update. Then each group runs on a runner of its own (4 vCPUs, 16 GB,
+with one group or all. CI runs all groups for every push to main and every
+release tag, with the amd64 package it built, and publishes that release or
+the development build only once they passed (docs/releases.md). One job
+builds the commit's package (or takes CI's), and once more with a newer
+version (`<version>.vmtest1`) that `vm-update-test` offers as an update. Then each group runs on a runner of its own (4 vCPUs, 16 GB,
 KVM with nested virtualization), in test VMs made afresh there:
 `scripts/vm-ci.sh <group>` creates and starts them, installs the package,
 sets zendiloOS up (`admin`, "correct horse battery") with the setup code,
