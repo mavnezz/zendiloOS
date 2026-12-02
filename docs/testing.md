@@ -39,7 +39,7 @@ checks and how to run it.
 | `vm-storage-test` | pools: create a mirror from a plan, a disk pulled out, the degraded pool reported, the disk replaced, resilver, scrub, delete |
 | `vm-pool-delete-test` | deleting pools: refused while shares, Docker's data or VMs' storage are on them |
 | `vm-enclosure-test` | where each disk sits: bays bound by port or serial number, a disk made to blink, the inventory |
-| `vm-removable-test` | removable drives (FAT, exFAT, NTFS, ext4) plugged in, used, ejected (not while a unit holds one with mounts of its own or a folder of it bound in) and pulled out |
+| `vm-removable-test` | removable drives (FAT, exFAT, NTFS, ext4) plugged in, used, ejected (not while a unit holds one with mounts of its own or a folder of it bound in; beside the host's root bound in with `rslave`, as monitoring containers have it) and pulled out |
 | `vm-sharing-test` | shares with real SMB and NFS clients inside the VM, snapshots and previous versions, the recycle bin |
 | `vm-permissions-test` | share-level access: Samba, the file manager and NFS hold each account to its rule; one ACL on disk |
 | `vm-services-test` | the file services' settings reaching Samba and NFS |

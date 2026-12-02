@@ -241,13 +241,15 @@ fn mounted(mountinfo: &str, place: &str) -> Option<String> {
 }
 
 /// A line of a mountinfo: the mount's id and its parent's (fields 1 and 2),
-/// the device number of its file system (3, `major:minor`), its mount
-/// point (5), and whether it shares or follows another's (`shared:` or
-/// `master:` among the optional fields up to `-`).
+/// the device number of its file system (3, `major:minor`), the folder of
+/// the file system it shows (4, `/` for all of it), its mount point (5),
+/// and whether it shares or follows another's (`shared:` or `master:`
+/// among the optional fields up to `-`).
 struct MountLine<'a> {
     id: &'a str,
     parent: &'a str,
     device: &'a str,
+    root: &'a str,
     point: &'a str,
     propagated: bool,
 }
@@ -255,11 +257,11 @@ struct MountLine<'a> {
 fn mount_line(line: &str) -> Option<MountLine<'_>> {
     let mut fields = line.split_whitespace();
     let (id, parent, device) = (fields.next()?, fields.next()?, fields.next()?);
-    let point = fields.nth(1)?;
+    let (root, point) = (fields.next()?, fields.next()?);
     // Its options, then the optional fields up to `-`.
     let mut optional = fields.skip(1).take_while(|field| *field != "-");
     let propagated = optional.any(|field| field.starts_with("shared:") || field.starts_with("master:"));
-    Some(MountLine { id, parent, device, point, propagated })
+    Some(MountLine { id, parent, device, root, point, propagated })
 }
 
 /// Where a mount of a drive's file system is looked for.
@@ -274,18 +276,25 @@ enum Reach<'a> {
 
 /// Whether a namespace's mounts (its mountinfo) have the file system of
 /// the device `number` mounted where `reach` says. The host's unmounting
-/// reaches a copy of its mount at the drive's own place that shares or
-/// follows it (`shared:`, `master:`) and has nothing mounted on or below
-/// it; it leaves alone a copy with mounts below it (a folder of the drive
-/// bound in for a unit, `BindPaths=`, `ReadWritePaths=`), and such a bind
-/// mount itself, although both are marked as following the host's, a copy
-/// that follows none (`MountFlags=private`), and one anywhere else.
+/// reaches a copy of its mount, all of the drive, that shares or follows it
+/// (`shared:`, `master:`) and has nothing mounted on or below it: at the
+/// drive's own place (a sandboxed service's), or at that place below
+/// another folder, in a copy of the host's folders that follows them too
+/// (the host's root bound in with `rslave`, as monitoring containers have
+/// it: `/host/root/run/zendiloos-removable/…`). It leaves alone a copy with
+/// mounts below it (a folder of the drive bound in for a unit,
+/// `BindPaths=`, `ReadWritePaths=`), and such a bind mount itself,
+/// although both are marked as following the host's, a copy that follows
+/// none (`MountFlags=private`), and one anywhere else.
 fn holds_drive(mountinfo: &str, number: &str, reach: Reach<'_>) -> bool {
     let mounts: Vec<MountLine<'_>> = mountinfo.lines().filter_map(mount_line).collect();
+    let follows = |id: &str| mounts.iter().any(|other| other.id == id && other.propagated);
     mounts.iter().filter(|mount| mount.device == number).any(|mount| match reach {
         Reach::Anywhere => true,
         Reach::Beyond(place) => {
-            let reached = mount.point == place
+            let at_place = mount.point == place || (mount.point.ends_with(place) && follows(mount.parent));
+            let reached = at_place
+                && mount.root == "/"
                 && mount.propagated
                 && !mounts.iter().any(|other| other.parent == mount.id && other.id != mount.id);
             !reached
@@ -804,6 +813,39 @@ mod tests {
         // At another place, as in a namespace with a root of its own.
         let moved = "415 380 8:81 / /media/stick rw master:61 - vfat /dev/sdf1 rw\n";
         assert!(holds_drive(&format!("{root}{moved}"), "8:81", beyond));
+    }
+
+    /// A container with the host's root bound in with `rslave` (netdata,
+    /// node-exporter: `/:/host/root:ro,rslave`) sees the drive at its place
+    /// below `/host/root`, its copy following the host's mount below a copy
+    /// of `/run` that follows the host's too: the host's `umount` reaches
+    /// it, and it holds nothing. A folder of the drive bound so, a copy
+    /// with something mounted below it, or one whose folder above follows
+    /// nothing, still holds the drive.
+    #[test]
+    fn the_hosts_root_bound_into_a_container_does_not_hold_a_drive() {
+        let beyond = Reach::Beyond(PLACE);
+        let root = "600 550 0:60 / / rw,relatime - overlay overlay rw\n";
+        let host_root = "610 600 0:21 / /host/root ro,relatime master:1 - ext4 /dev/vda2 rw\n";
+        let run = "611 610 0:25 / /host/root/run ro,nosuid master:5 - tmpfs tmpfs rw\n";
+        let drive = "612 611 8:81 / /host/root/run/zendiloos-removable/1A2B-3C4D ro,nosuid master:61 - vfat /dev/sdf1 rw\n";
+        let reached = format!("{root}{host_root}{run}{drive}");
+        assert!(holds_drive(&reached, "8:81", Reach::Anywhere), "it is there until the host's umount");
+        assert!(!holds_drive(&reached, "8:81", beyond), "the host's umount reaches it");
+
+        let private_run = "611 610 0:25 / /host/root/run ro,nosuid - tmpfs tmpfs rw\n";
+        assert!(holds_drive(&format!("{root}{host_root}{private_run}{drive}"), "8:81", beyond));
+        let own =
+            "612 611 8:81 / /host/root/run/zendiloos-removable/1A2B-3C4D ro,nosuid - vfat /dev/sdf1 rw\n";
+        assert!(holds_drive(&format!("{root}{host_root}{run}{own}"), "8:81", beyond));
+        let below = "613 612 0:99 / /host/root/run/zendiloos-removable/1A2B-3C4D/tmp rw - tmpfs tmpfs rw\n";
+        assert!(holds_drive(&format!("{reached}{below}"), "8:81", beyond));
+        let folder =
+            "614 611 8:81 /nas /data/run/zendiloos-removable/1A2B-3C4D ro master:61 - vfat /dev/sdf1 rw\n";
+        assert!(holds_drive(&format!("{root}{host_root}{run}{folder}"), "8:81", beyond));
+        let other_place =
+            "615 611 8:81 / /host/root/run/zendiloos-removable/9F ro master:61 - vfat /dev/sdf1 rw\n";
+        assert!(holds_drive(&format!("{root}{host_root}{run}{other_place}"), "8:81", beyond));
     }
 
     #[test]

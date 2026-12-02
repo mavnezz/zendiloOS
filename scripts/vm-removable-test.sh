@@ -23,7 +23,8 @@
 #      the drive stays mounted and usable; a drive with a file open is not
 #      ejected; then it is, and is gone; one ejected without powering off
 #      stays so when zendiloosd and the agent restart, until it is plugged
-#      in again
+#      in again; a program with the host's root bound in with rslave (as
+#      monitoring containers have it) keeps no drive from being ejected
 #   4. a drive pulled out unannounced is cleaned up and reported
 #   5. a disk that was part of a pool is never offered
 #
@@ -146,6 +147,7 @@ mounted() { drive "$1" | jq -e '.state == "mounted"'; }
 
 cleanup() {
     set +e
+    vm "sudo systemctl stop zendiloos-hold-test.service; sudo rmdir /run/zendiloos-hostroot" >/dev/null 2>&1
     for name in "${background[@]}"; do stop_background "$name"; done
     delete_share
     for id in "${plugged[@]}"; do "$root/scripts/vm.sh" removable-detach "$id" 2>/dev/null; done
@@ -411,11 +413,26 @@ wait_for "the disk to go" "! vm 'lsblk -dno NAME | grep -qx $disk'" 30
 plug "$work/fat.img" zfatagain
 wait_for "ZFAT to be mounted again" "mounted ZFAT" 90
 
+say "3c. Eject: the host's root bound in with rslave keeps no drive"
+# As netdata or node-exporter have it (`-v /:/host/root:ro,rslave`): each
+# drive's copy in that namespace lies below /host/root (here
+# /run/zendiloos-hostroot), follows the host's mount below a copy of /run
+# that follows the host's too, and goes with the host's umount.
+hostroot=/run/zendiloos-hostroot
+vm "sudo mkdir -p $hostroot"
+vm "sudo systemd-run --quiet --unit=$hold --collect unshare --mount --propagation slave \
+    sh -c 'mount --rbind / $hostroot && mount --make-rslave $hostroot && exec sleep 3600'"
+place=$(drive ZFAT | jq -er .path)
+wait_for "the host's root to be bound in" \
+    "vm \"sudo grep -q ' $hostroot$place ' /proc/\\\$(systemctl show -p MainPID --value $hold.service)/mountinfo\"" 30
+
 say "Back as before"
 for label in ZFAT ZEXT4 ZREADONLY; do
     id=$(drive "$label" | jq -er .id)
-    [[ $(status POST "/storage/removable/$id/eject" '{"power_off":true}') =~ ^20 ]] || fail "eject $label: $(cat "$work/last")"
+    [[ $(status POST "/storage/removable/$id/eject" '{"power_off":true}') =~ ^20 ]] \
+        || fail "eject $label beside the host's root bound in: $(cat "$work/last")"
 done
+vm "sudo systemctl stop $hold.service; sudo rmdir $hostroot" || true
 pull zfatagain; pull zext4; pull zro
 
 say "All removable drive tests passed"
