@@ -17,9 +17,13 @@
 #      there leaves what differs and replaces nothing; one whose source is
 #      renamed meanwhile is not done; a folder downloaded while a file in it
 #      grows ends short, and the files agent says why
-#   3. a drive with a file open is not ejected; then it is, and is gone; one
-#      ejected without powering off stays so when zendiloosd and the agent
-#      restart, until it is plugged in again
+#   3. a drive a unit holds with mounts of its own (MountFlags=private,
+#      BindPaths=) or with a folder of it bound in (ReadWritePaths=, as a
+#      VM's backup has it) is not ejected: the refusal names the unit, and
+#      the drive stays mounted and usable; a drive with a file open is not
+#      ejected; then it is, and is gone; one ejected without powering off
+#      stays so when zendiloosd and the agent restart, until it is plugged
+#      in again
 #   4. a drive pulled out unannounced is cleaned up and reported
 #   5. a disk that was part of a pool is never offered
 #
@@ -329,8 +333,34 @@ grep -q 'entries changed while it was written' \
     || fail "the files agent did not say why"
 delete_share
 
-say "3. Eject: not while in use, then gone"
+say "3. Eject: not while a unit holds the drive"
 id=$(drive ZEXFAT | jq -er .id) place=$(drive ZEXFAT | jq -er .path)
+vm "sudo mkdir -p '$place/held'"
+# Mounts of its own, a folder bound in: the kernel keeps the drive's file
+# system alive in the unit's namespace although the host's umount succeeds
+# (with a folder bound in, the copies there follow the host's mount all the
+# same). The agent refuses before it unmounts anything.
+hold=zendiloos-hold-test
+for props in "-p MountFlags=private -p BindPaths=$place/held" \
+             "-p ProtectSystem=strict -p ReadWritePaths=$place/held"; do
+    vm "sudo rm -f '$place/held/clock'"
+    vm "sudo systemd-run --quiet --unit=$hold --collect $props \
+        sh -c 'while :; do date >\"$place/held/clock\"; sleep 1; done'"
+    wait_for "the unit to write to the drive" "vm \"sudo test -s '$place/held/clock'\"" 30
+    [[ $(status POST "/storage/removable/$id/eject" '{"power_off":true}') == 409 ]] \
+        || fail "ejected while a unit held it ($props): $(cat "$work/last")"
+    [[ $(jq -r .code "$work/last") == drive_in_use && $(jq -r .detail "$work/last") == *"$hold.service"* ]] \
+        || fail "the refusal does not name the unit ($props): $(cat "$work/last")"
+    vm "findmnt -n '$place' >/dev/null" || fail "a refused eject unmounted the drive ($props)"
+    mounted ZEXFAT >/dev/null || fail "the drive is not listed as mounted ($props): $(drive ZEXFAT)"
+    vm "echo usable | sudo tee '$place/usable.txt' >/dev/null && sudo grep -qx usable '$place/usable.txt'" \
+        || fail "the drive cannot be used after the refusal ($props)"
+    vm "sudo rm -f '$place/usable.txt'; sudo systemctl stop $hold.service"
+    wait_for "the unit to end" "! vm 'systemctl is-active --quiet $hold.service'" 30
+done
+vm "sudo rm -rf '$place/held'"
+
+say "3. Eject: not while in use, then gone"
 disk=$(drive ZEXFAT | jq -er .disk)
 vm "sudo touch '$place/open.txt'; sudo nohup sh -c 'exec 3<\"$place/open.txt\"; sleep 25' >/dev/null 2>&1 &"
 sleep 1
