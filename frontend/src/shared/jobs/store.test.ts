@@ -8,14 +8,26 @@ import { useJobsStore } from './store'
 
 const calls = vi.hoisted(() => ({
   list: [] as unknown[],
+  /** Jobs asked for one by one, by id. */
+  one: new Map<number, unknown>(),
+  asked: [] as number[],
   live: null as ((job: unknown) => void) | null,
   reconnected: null as (() => void) | null,
   resynced: new Map<string, () => void>(),
 }))
 
 vi.mock('@/shared/api/client', () => ({
-  api: { GET: () => Promise.resolve(calls.list) },
-  unwrap: (value: unknown) => Promise.resolve(value),
+  api: {
+    GET: (path: string, options: { params: { path?: { id: number } } }) => {
+      if (path === '/api/v1/jobs') return Promise.resolve(calls.list)
+      const id = options.params.path!.id
+      calls.asked.push(id)
+      return calls.one.has(id)
+        ? Promise.resolve(calls.one.get(id))
+        : Promise.reject(new Error('not found'))
+    },
+  },
+  unwrap: (value: Promise<unknown>) => value,
 }))
 
 vi.mock('@/shared/api/live', () => ({
@@ -55,6 +67,8 @@ function job(id: number, state: Job['state']): Job {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  calls.one.clear()
+  calls.asked = []
   calls.live = null
   calls.reconnected = null
 })
@@ -88,5 +102,28 @@ describe('jobs', () => {
 
     jobs.stop()
     expect(calls.resynced.has('jobs')).toBe(false)
+  })
+
+  it('asks for a job it knows as running that more recent ones pushed out of the list', async () => {
+    calls.list = [job(1, 'running'), job(2, 'running')]
+    const jobs = useJobsStore()
+    await jobs.start()
+
+    // While the connection lagged, job 1 ended and 50 more started.
+    calls.list = Array.from({ length: 50 }, (_, n) => job(100 - n, 'running'))
+    calls.one.set(1, job(1, 'succeeded'))
+    calls.resynced.get('jobs')?.()
+    await vi.waitFor(() => expect(jobs.jobs.get(1)?.state).toBe('succeeded'))
+    expect(useNotifications().items.map((item) => item.kind)).toEqual(['success'])
+    // Job 2 could not be asked for: it stays as it was, asked for again next time.
+    expect(calls.asked.sort()).toEqual([1, 2])
+    expect(jobs.jobs.get(2)?.state).toBe('running')
+    // Those in the list are not asked for one by one.
+    calls.asked = []
+    calls.list = [...calls.list, job(2, 'failed')]
+    calls.reconnected?.()
+    await vi.waitFor(() => expect(jobs.jobs.get(2)?.state).toBe('failed'))
+    expect(calls.asked).toEqual([])
+    jobs.stop()
   })
 })

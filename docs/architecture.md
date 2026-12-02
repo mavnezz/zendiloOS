@@ -400,7 +400,9 @@ frontend/src/
   laptop's lid closed without the connection dropping) loses the oldest,
   and is told so (`resync` with the topic): the page loads the jobs or the
   notifications again, as after a reconnect, so a job whose end was among
-  those lost is not shown as running. `vm_stats`, for `vms.manage` only, is sampled
+  those lost is not shown as running; a job the page knows as running that
+  is no longer among the 50 most recent (more started meanwhile) is asked
+  for by itself. `vm_stats`, for `vms.manage` only, is sampled
   every 3 s by one task that runs only while someone is subscribed (4.13). A terminal in a container uses a WebSocket of
   its own (`/api/v1/docker/containers/{id}/terminal`).
 - In production `zendiloosd` listens on `/run/zendiloos/api.sock`, during
