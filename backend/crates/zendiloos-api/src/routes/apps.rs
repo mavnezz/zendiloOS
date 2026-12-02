@@ -16,7 +16,7 @@ use zendiloos_apps::application::{AppProjectView, AppsError, FillRequest, Instal
 use zendiloos_apps::domain as apps;
 use zendiloos_identity::domain::Permission;
 
-use crate::auth::Auth;
+use crate::auth::{Auth, LinkAuth, LinkToken};
 use crate::error::{ApiError, Problem};
 use crate::extract::{ApiJson, Client};
 use crate::routes::jobs::Job;
@@ -417,7 +417,7 @@ async fn catalog_app(
     path = "/apps/catalog/{source}/{app}/icon",
     tag = "apps",
     security(("session" = [])),
-    params(("source" = i64, Path), ("app" = String, Path)),
+    params(("source" = i64, Path), ("app" = String, Path), LinkToken),
     responses(
         (status = OK, content_type = "image/png", body = Vec<u8>),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
@@ -425,7 +425,7 @@ async fn catalog_app(
     )
 )]
 async fn catalog_icon(
-    auth: Auth,
+    LinkAuth(auth): LinkAuth,
     State(state): State<ApiState>,
     Path((source, app)): Path<(i64, String)>,
 ) -> Result<Response, ApiError> {

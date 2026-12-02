@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 65,
-            applied: (1..=65).collect(),
+            schema_after: 68,
+            applied: (1..=68).collect(),
             backup: None
         }
     );
@@ -186,8 +186,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(65),
-            schema_after: 65,
+            schema_before: Some(68),
+            schema_after: 68,
             applied: vec![],
             backup: None
         }
@@ -351,6 +351,33 @@ fn migrations_up_to(version: i64) -> Vec<(String, String)> {
     files
 }
 
+/// Sessions from before the link token: the interface knows neither of
+/// their secrets any more, so they end with the update.
+#[tokio::test]
+async fn the_sessions_of_before_the_link_token_end() {
+    let env = Env::new();
+    let before = migrations_up_to(65);
+    let pairs: Vec<(&str, &str)> = before.iter().map(|(name, sql)| (name.as_str(), sql.as_str())).collect();
+    let v65 = env.migrator("v65", &pairs).await;
+    let (db, _) = Database::open_with(&env.db(), &env.backups(), &v65, SystemTime::now()).await.unwrap();
+    let id = insert_account(db.pool(), "alice", "admin").await.unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, account_id, csrf_token, created_at, last_seen_at, expires_at) \
+         VALUES (zeroblob(32), ?, 'csrf', 0, 0, 4000000000)",
+    )
+    .bind(id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.close().await;
+
+    let (db, report) = open(&env).await;
+    assert!(report.applied.contains(&66), "{:?}", report.applied);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(left, 0);
+    db.close().await;
+}
+
 /// The VMs of the proof of concept: their ISO's copies become the library's
 /// images, of the same ids; their disk, card and a drive the devices.
 #[tokio::test]
@@ -475,8 +502,10 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // And the notifications' queue, the backup tasks', the network's
     // settings, the configuration backup's, and the VMs' TPM, Secure Boot,
     // host devices, snapshot schedules and backups, the settings a
-    // restored backup brought after it, the UPS's, and the pools' GUIDs.
-    assert_eq!(report.applied, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
+    // restored backup brought after it, the UPS's, the pools' GUIDs, the
+    // configuration backups written, the shares' datasets, the sessions'
+    // link tokens, and HSTS and since when it is off.
+    assert_eq!(report.applied, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68]);
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
     let locations = super::SqliteVmLocations::new(db.clone()).list().await.unwrap();

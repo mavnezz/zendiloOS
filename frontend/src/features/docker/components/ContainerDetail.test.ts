@@ -67,7 +67,10 @@ class FakeSocket {
   onopen: (() => void) | null = null
   onmessage: ((event: { data: unknown }) => void) | null = null
   onclose: (() => void) | null = null
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    readonly protocols: string[] = [],
+  ) {
     FakeSocket.made.push(this)
   }
   send(data: unknown): void {
@@ -345,6 +348,8 @@ describe('a container’s page', () => {
     expect(socket.url).toContain(
       '/api/v1/docker/containers/tesla-web/terminal?command=%2Fbin%2Fbash',
     )
+    // The protocol the server answers with (and the CSRF token, signed in).
+    expect(socket.protocols[0]).toBe('zendiloos')
     expect(socket.binaryType).toBe('arraybuffer')
 
     socket.onopen?.()

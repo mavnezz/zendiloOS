@@ -1,3 +1,4 @@
+import { socketProtocols } from './session-secrets'
 import type {
   Job,
   LiveMessage,
@@ -52,7 +53,9 @@ export class LiveClient {
 
   constructor(
     private readonly url: () => string,
-    private readonly open: (url: string) => SocketLike = (url) => new WebSocket(url),
+    // The CSRF token goes as a protocol: a browser's WebSocket takes no headers.
+    private readonly open: (url: string) => SocketLike = (url) =>
+      new WebSocket(url, socketProtocols('zendiloos')),
   ) {}
 
   connect(): void {

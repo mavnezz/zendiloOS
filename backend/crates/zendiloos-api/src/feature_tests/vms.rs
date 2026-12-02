@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
 use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
+    Harness, Reply, Session, assert_problem, changing, empty, get, json, socket_request, with_csrf,
 };
 
 pub(super) async fn finished(h: &Harness, job: &Value) -> zendiloos_jobs::Job {
@@ -34,7 +34,7 @@ pub(super) async fn send(h: &Harness, session: &Session, method: Method, uri: &s
 }
 
 pub(super) async fn read(h: &Harness, session: &Session, uri: &str) -> Reply {
-    h.send(empty(with_cookie(get(uri), session))).await
+    h.send(empty(with_csrf(get(uri), session))).await
 }
 
 /// Installed and set up on `tank`.
@@ -392,7 +392,7 @@ async fn the_library_takes_isos_from_shares_and_uploads_and_keeps_those_in_use()
 #[tokio::test]
 async fn the_load_of_running_vms_comes_on_the_live_websocket_for_administrators() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use tokio_tungstenite::tungstenite::Message;
 
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
@@ -407,9 +407,8 @@ async fn the_load_of_running_vms_comes_on_the_live_websocket_for_administrators(
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
     let connect = async |session: &Session| {
-        let mut request = format!("ws://{address}/api/v1/ws").into_client_request().unwrap();
-        request.headers_mut().insert(header::COOKIE, session.cookie.parse().unwrap());
-        request.headers_mut().insert(header::ORIGIN, format!("http://{address}").parse().unwrap());
+        let url = format!("ws://{address}/api/v1/ws");
+        let request = socket_request(&url, session, &format!("http://{address}"), "zendiloos");
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let subscribe = json!({ "type": "subscribe", "topic": "vm_stats" }).to_string();
         socket.send(Message::Text(subscribe.into())).await.unwrap();
@@ -440,7 +439,7 @@ async fn the_load_of_running_vms_comes_on_the_live_websocket_for_administrators(
 #[tokio::test]
 async fn the_console_relays_rfb_over_a_websocket_of_the_same_origin() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use tokio_tungstenite::tungstenite::Message;
 
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
@@ -453,11 +452,7 @@ async fn the_console_relays_rfb_over_a_websocket_of_the_same_origin() {
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
     let open = |origin: &str| {
-        let mut request = format!("ws://{address}/api/v1/vms/{id}/console").into_client_request().unwrap();
-        request.headers_mut().insert(header::COOKIE, admin.cookie.parse().unwrap());
-        request.headers_mut().insert(header::ORIGIN, origin.parse().unwrap());
-        request.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, "binary".parse().unwrap());
-        request
+        socket_request(&format!("ws://{address}/api/v1/vms/{id}/console"), &admin, origin, "binary")
     };
     // Another site cannot open it with the visitor's cookie.
     assert!(tokio_tungstenite::connect_async(open("https://evil.example")).await.is_err());

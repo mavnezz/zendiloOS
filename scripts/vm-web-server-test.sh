@@ -4,7 +4,10 @@
 # port reaches only 443, which step 1 moves away from), with nginx and a
 # stand-in for acme.sh:
 #
-#   1. a new HTTPS port, confirmed, is saved. Had zendiloosd stopped before
+#   1. a new HTTPS port waits five minutes to be confirmed (other changes a
+#      minute and a half) and is confirmed as a browser does it: signed in
+#      again at the new port, whose page holds no session yet. Confirmed, it
+#      is saved. Had zendiloosd stopped before
 #      the agent heard of the confirmation, the host would have gone back to
 #      the settings before: with https.conf put back by hand (and nginx
 #      reloaded), a restart of zendiloosd brings the file and nginx back to
@@ -16,12 +19,22 @@
 #      here: a good chain is put in place; one with a block that is no
 #      certificate, and one whose second certificate did not issue the
 #      first, are refused, and the pair served stays as it was
-#   4. the web interface shows that certificate. With nginx's reload made to
-#      fail (a drop-in, ExecReload=/bin/false), issuing it again fails as not
-#      taken: the certificate shows why, nginx still serves the one before,
-#      and a notification tells. Without the drop-in, the daily look takes
-#      it: nginx serves the new one, the error is gone, and a notification
-#      says it was renewed
+#   4. the web interface shows that certificate, first without HSTS, which
+#      sends no header at all where HSTS was never on (not even max-age=0,
+#      which would clear what an app on another port of the name set), then
+#      with HSTS, which the own
+#      certificate never gets: the header is sent, also after zendiloosd
+#      started again. With nginx's reload made to fail (a drop-in,
+#      ExecReload=/bin/false), issuing it again fails as not taken: the
+#      certificate shows why, nginx still serves the one before, and a
+#      notification tells. Without the drop-in, the daily look takes it:
+#      nginx serves the new one, the error is gone, and a notification says
+#      it was renewed
+#   5. with HSTS on, the own certificate is refused until HSTS is off, and
+#      the certificate in use may not lose its name; off, with the issued
+#      certificate still in use, nginx sends max-age=0 so that browsers
+#      forget it, the page says until when, and the own certificate is
+#      taken again
 #
 # Nothing starts the daily look but zendiloosd's start, five minutes before
 # the first one: step 4 restarts zendiloosd and waits for it, so the test
@@ -40,7 +53,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 user=${ZENDILOOS_USER:-admin}
 password=${ZENDILOOS_PASSWORD:-correct horse battery}
 work=$(mktemp -d)
-default='{"http_port":80,"https_port":443,"certificate_id":null}'
+default='{"http_port":80,"https_port":443,"certificate_id":null,"hsts":false}'
 domain=nas.example.test
 # In the VM: the administrator's cookies and CSRF token, where acme.sh is
 # looked for, what the stand-in hands over, and the drop-in for nginx.
@@ -90,12 +103,22 @@ status() { inside "$@" | tail -1; }
 body() { inside "$@" | sed '$d'; }
 
 # Applies web interface settings at port FROM and confirms them at port TO,
-# once nginx serves it there, as the browser does.
+# once nginx serves it there, as the browser does: the page at a new port
+# holds no session (its secrets are kept per origin), so it signs in there
+# first. A new port waits five minutes for that, anything else a minute and
+# a half.
 change() {
-    local from=$1 to=$2 settings=$3 reply
+    local from=$1 to=$2 settings=$3 reply now left within=90
+    now=$(vm 'date +%s')
     reply=$(inside "$from" PUT /system/web-server "$settings")
     [[ $(tail -1 <<<"$reply") == 202 ]] || fail "applying $settings: $reply"
+    [[ $from == "$to" ]] || within=300
+    left=$(( $(sed '$d' <<<"$reply" | jq -r .pending.revert_at) - now ))
+    (( left > within - 30 && left <= within + 2 )) || fail "$settings waits $left seconds, not $within"
     wait_for "the web interface at port $to" "serves $to" 30
+    if [[ $from != "$to" ]]; then
+        sign_in "$to" || fail "cannot sign in at port $to"
+    fi
     [[ $(status "$to" POST /system/web-server/confirm) == 204 ]] || fail "confirming $settings"
 }
 
@@ -105,6 +128,8 @@ saved() {
 }
 
 conf() { vm "sudo cat /etc/zendiloos/web/$1"; }
+# The Strict-Transport-Security header nginx sends at 443, if any.
+hsts() { vm "curl -sk -m 5 -D - -o /dev/null https://127.0.0.1/api/v1/health" | tr -d '\r' | grep -i '^strict-transport-security:' || true; }
 no_previous() { vm "! sudo ls /etc/zendiloos/web/ | grep -q previous"; }
 
 # The chain the stand-in hands over next: the files of $made named, in order.
@@ -215,13 +240,25 @@ cleanup() {
     serves 443 || at=8443
     if sign_in "$at" >/dev/null 2>&1; then
         if [[ ${changed:-no} == yes ]] && ! saved "$at" "$default" >/dev/null 2>&1; then
-            # A change still waiting goes back by itself first.
-            for _ in $(seq 1 24); do
-                [[ $(status "$at" PUT /system/web-server "$default") == 202 ]] && break
-                sleep 5
+            local settings steps=() current
+            # With HSTS on, the own certificate waits until HSTS is off.
+            current=$(body "$at" GET /system/web-server | jq -c .current)
+            [[ $(jq -r .hsts <<<"$current") == true ]] && steps+=("$(jq -c '.hsts = false' <<<"$current")")
+            steps+=("$default")
+            for settings in "${steps[@]}"; do
+                # A change still waiting goes back by itself first, after
+                # five minutes at most.
+                for _ in $(seq 1 66); do
+                    [[ $(status "$at" PUT /system/web-server "$settings") == 202 ]] && break
+                    sleep 5
+                done
+                local to
+                to=$(jq -r .https_port <<<"$settings")
+                for _ in $(seq 1 30); do serves "$to" && break; sleep 1; done
+                [[ $to == "$at" ]] || sign_in "$to" >/dev/null 2>&1
+                status "$to" POST /system/web-server/confirm >/dev/null
+                at=$to
             done
-            for _ in $(seq 1 30); do serves 443 && break; sleep 1; done
-            status 443 POST /system/web-server/confirm >/dev/null
         fi
         [[ -n ${certificate:-} ]] && status 443 DELETE "/certificates/$certificate" >/dev/null
         [[ -n ${challenge:-} ]] && status 443 DELETE "/certificates/challenges/$challenge" >/dev/null
@@ -242,7 +279,7 @@ https_before=$(conf https.conf)
 
 say "1. Settings saved while confirming are in force again after a restart"
 changed=yes
-moved='{"http_port":80,"https_port":8443,"certificate_id":null}'
+moved='{"http_port":80,"https_port":8443,"certificate_id":null,"hsts":false}'
 change 443 8443 "$moved"
 saved 8443 "$moved" >/dev/null || fail "not saved: $(body 8443 GET /system/web-server)"
 https_moved=$(conf https.conf)
@@ -262,7 +299,7 @@ saved 8443 "$moved" >/dev/null || fail "the settings saved changed: $(body 8443 
 change 8443 443 "$default"
 
 say "2. Two confirmations at once: one is taken, and the settings saved agree with the files"
-other_http='{"http_port":8081,"https_port":443,"certificate_id":null}'
+other_http='{"http_port":8081,"https_port":443,"certificate_id":null,"hsts":false}'
 reply=$(inside 443 PUT /system/web-server "$other_http")
 [[ $(tail -1 <<<"$reply") == 202 ]] || fail "applying: $reply"
 both=$(vm "for _ in 1 2; do
@@ -310,9 +347,22 @@ job=$(issue)
 vm "! sudo test -e $served/$certificate.zendiloos-new" || fail "a pair checked is left beside the one served"
 vm 'sudo nginx -t -q' || fail "nginx -t fails"
 
-say "4. A renewal nginx does not take is told so, and taken at the next daily look"
-change 443 443 "$(jq -cn --argjson c "$certificate" '{http_port: 80, https_port: 443, certificate_id: $c}')"
+say "4. HSTS with that certificate; a renewal nginx does not take is told so, and taken at the next daily look"
+[[ -z $(hsts) ]] || fail "HSTS with the own certificate: $(hsts)"
+[[ $(status 443 PUT /system/web-server '{"http_port":80,"https_port":443,"certificate_id":null,"hsts":true}') == 422 ]] \
+    || fail "HSTS was taken with the own certificate"
+# Where HSTS was never on (in this VM, within a year), not even max-age=0.
+if [[ $(body 443 GET /system/web-server | jq -r .hsts_held_until) == null ]]; then
+    change 443 443 "$(jq -cn --argjson c "$certificate" '{http_port: 80, https_port: 443, certificate_id: $c, hsts: false}')"
+    [[ -z $(hsts) ]] || fail "a Strict-Transport-Security header where HSTS never was on: $(hsts)"
+fi
+change 443 443 "$(jq -cn --argjson c "$certificate" '{http_port: 80, https_port: 443, certificate_id: $c, hsts: true}')"
 [[ $(serial_served) == serial=02 ]] || fail "nginx serves $(serial_served), not the certificate issued"
+wait_for "nginx to send HSTS" "[[ \$(hsts) == *'max-age=31536000'* ]]" 30
+grep -qx 'add_header Strict-Transport-Security "max-age=31536000" always;' <<<"$(conf https.conf)" \
+    || fail "https.conf: $(conf https.conf)"
+grep -qi '^content-security-policy:' <<<"$(vm "curl -sk -m 5 -D - -o /dev/null https://127.0.0.1/")" \
+    || fail "the site's other headers are gone beside HSTS"
 since=$(vm 'date +%s')
 vm "sudo mkdir -p ${dropin%/*} && printf '[Service]\nExecReload=\nExecReload=/bin/false\n' | sudo tee $dropin >/dev/null \
     && sudo systemctl daemon-reload"
@@ -335,5 +385,25 @@ wait_for "the daily look" "body 443 GET /certificates | jq -e --argjson id $cert
     '.[] | select(.id == \$id) | .last_error == null'" 420
 [[ $(serial_served) == serial=03 ]] || fail "nginx serves $(serial_served) after the daily look"
 told certificate_renewed "$since" >/dev/null || fail "no notification that it was renewed"
+[[ $(hsts) == *'max-age=31536000'* ]] || fail "no HSTS after zendiloosd started again: $(conf https.conf)"
+
+say "5. With HSTS on, the own certificate waits until HSTS is off; off, browsers are told to forget it"
+reply=$(inside 443 PUT /system/web-server "$default")
+[[ $(tail -1 <<<"$reply") == 422 && $reply == *"Turn HSTS off first"* ]] \
+    || fail "the own certificate was not refused while HSTS was on: $reply"
+renamed=$(jq -cn --argjson a "$acme_account" --argjson c "$challenge" \
+    '{domains: ["other.example.test"], account_id: $a, challenge_id: $c}')
+reply=$(inside 443 PUT "/certificates/$certificate" "$renamed")
+[[ $(tail -1 <<<"$reply") == 422 && $reply == *"for $domain would refuse"* ]] \
+    || fail "the certificate in use lost its name while HSTS was on: $reply"
+change 443 443 "$(jq -cn --argjson c "$certificate" '{http_port: 80, https_port: 443, certificate_id: $c, hsts: false}')"
+wait_for "nginx to tell browsers to forget HSTS" "[[ \$(hsts) == *'max-age=0'* ]]" 30
+grep -qx 'add_header Strict-Transport-Security "max-age=0" always;' <<<"$(conf https.conf)" \
+    || fail "https.conf: $(conf https.conf)"
+held=$(( $(body 443 GET /system/web-server | jq -r .hsts_held_until) - $(vm 'date +%s') ))
+(( held > 31536000 - 120 && held <= 31536000 )) || fail "HSTS is held for $held more seconds, not a year"
+change 443 443 "$default"
+wait_for "nginx to send no HSTS with the own certificate" "[[ -z \$(hsts) ]]" 30
+saved 443 "$default" >/dev/null || fail "the own certificate again: $(body 443 GET /system/web-server)"
 
 say "The web interface's settings and certificates work."

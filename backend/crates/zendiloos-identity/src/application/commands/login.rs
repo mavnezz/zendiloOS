@@ -41,7 +41,7 @@ impl Login {
         };
         // Against the account only when it exists: made-up names must not
         // fill the throttle with fake accounts.
-        let keys = Context::throttle_keys(request, account.as_ref().map(|a| &a.name));
+        let keys = c.throttle_keys(request, account.as_ref().map(|a| &a.name)).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
         // Runs for unknown names too, so the response time does not reveal
         // which accounts exist.

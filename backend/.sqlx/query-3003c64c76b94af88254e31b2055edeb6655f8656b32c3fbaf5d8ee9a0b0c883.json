@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT http_port, https_port, certificate_id FROM web_server WHERE id = 1",
+  "query": "SELECT http_port, https_port, certificate_id, hsts AS \"hsts: bool\", hsts_off_at\n               FROM web_server WHERE id = 1",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,28 @@
             "name": "certificate_id"
           }
         }
+      },
+      {
+        "name": "hsts: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "web_server",
+            "name": "hsts"
+          }
+        }
+      },
+      {
+        "name": "hsts_off_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "web_server",
+            "name": "hsts_off_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +65,10 @@
     "nullable": [
       true,
       false,
+      true,
+      false,
       true
     ]
   },
-  "hash": "85afc07280fd583772fa27d6938e814c9fe2eb8d1baf261b7b83aa61c9eefe2f"
+  "hash": "3003c64c76b94af88254e31b2055edeb6655f8656b32c3fbaf5d8ee9a0b0c883"
 }

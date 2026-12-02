@@ -5,7 +5,12 @@ import { nextTick } from 'vue'
 
 import { deviceName } from '@/features/auth/device'
 import { useSessionStore } from '@/features/auth/store'
-import type { SessionInfo } from '@/shared/api/types'
+import {
+  keepSessionSecrets,
+  rereadSessionSecrets,
+  sessionSecrets,
+} from '@/shared/api/session-secrets'
+import type { SessionInfo, StartedSession } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
 import { staleBuild } from '@/shared/lib/stale-build'
 
@@ -13,7 +18,7 @@ import App from './App.vue'
 import { installNavigationGuard } from './navigation'
 import { createAppRouter } from './router'
 
-const session: SessionInfo = {
+const session: StartedSession = {
   account: {
     id: 1,
     name: 'admin',
@@ -25,8 +30,11 @@ const session: SessionInfo = {
     created_at: 1_700_000_000,
   },
   csrf_token: 'csrf-1',
+  link_token: 'link-1',
   expires_at: 0,
 }
+/** What `GET /auth/session` says: the account, never the secrets. */
+const info: SessionInfo = { account: session.account, expires_at: session.expires_at }
 
 beforeEach(() => cleanup())
 
@@ -61,9 +69,12 @@ describe('the way to each page', () => {
 
   it('sends a signed-in account to choose its password, or to the desktop', async () => {
     answer('GET', '/api/v1/auth/session', {
-      ...session,
+      ...info,
       account: { ...session.account, password_change_required: true },
     })
+    // Signed in before, in this tab or another: the secrets are kept.
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
+    rereadSessionSecrets()
     mountApp(App)
     const router = await start('/login')
     expect(router.currentRoute.value.name).toBe('password')
@@ -71,8 +82,37 @@ describe('the way to each page', () => {
     expect(useSessionStore().can('users.manage')).toBe(false)
   })
 
+  it('asks nobody about a session whose secrets this browser does not hold', async () => {
+    // A cookie from before the secrets were kept, or one another port of
+    // the name set: no request goes out with it.
+    let asked = false
+    on('GET', '/api/v1/auth/session', () => {
+      asked = true
+      return problem(401, 'unauthenticated')
+    })
+    answer('GET', '/api/v1/setup', { required: false })
+    mountApp(App)
+    const router = await start('/')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(asked).toBe(false)
+  })
+
+  it('forgets the secrets of a session that ended', async () => {
+    on('GET', '/api/v1/auth/session', () => problem(401, 'unauthenticated'))
+    answer('GET', '/api/v1/setup', { required: false })
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
+    rereadSessionSecrets()
+    mountApp(App)
+    const router = await start('/')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(sessionSecrets()).toBeNull()
+    rereadSessionSecrets()
+    expect(sessionSecrets()).toBeNull()
+  })
+
   it('shows the sign-in when the server cannot be reached', async () => {
     on('GET', '/api/v1/auth/session', () => problem(502, 'bad_gateway'))
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
     mountApp(App)
     const router = await start('/')
     expect(router.currentRoute.value.name).toBe('login')
@@ -93,7 +133,9 @@ describe('the way to each page', () => {
     mountApp(App)
     const store = useSessionStore()
     store.start(session)
+    expect(sessionSecrets()).toEqual({ csrf: 'csrf-1', link: 'link-1' })
     await expect(store.signOut()).rejects.toThrow()
     expect(store.signedIn).toBe(false)
+    expect(sessionSecrets()).toBeNull()
   })
 })

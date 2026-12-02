@@ -49,6 +49,7 @@ interface Draft {
   productId: string
   serial: string
   address: string
+  /** Empty: the one kept stays. */
   community: string
   version: 'v1' | 'v2c'
   host: string
@@ -97,7 +98,8 @@ function toDraft(from: UpsOverview): Draft {
     draft.serial = source.serial ?? ''
   } else if (source?.kind === 'snmp') {
     draft.address = source.address
-    draft.community = source.community
+    // Never shown: left empty, the one kept stays.
+    draft.community = ''
     draft.version = source.version
   } else if (source?.kind === 'server') {
     draft.host = source.host
@@ -123,7 +125,7 @@ function toRequest(value: Draft): UpsRequest {
     source = {
       kind: 'snmp',
       address: value.address.trim(),
-      community: value.community.trim(),
+      community: value.community.trim() || null,
       version: value.version,
     }
   else if (value.kind === 'server')
@@ -187,12 +189,16 @@ watch(
   },
 )
 
-/** The passwords kept, each for the account (and host) it belongs to. */
+/** The secrets kept, each for the card, account (and host) it belongs to. */
 const kept = computed(() => {
   const settings = overview.value?.settings
   const source = settings?.source
   const value = draft.value
   return {
+    snmp:
+      source?.kind === 'snmp' &&
+      source.community_set &&
+      source.address.toLowerCase() === value?.address.trim().toLowerCase(),
     server:
       source?.kind === 'server' &&
       source.password_set &&
@@ -211,7 +217,8 @@ const problem = computed(() => {
   if (!value || value.kind === 'none') return null
   if (value.kind === 'snmp') {
     if (!overview.value?.snmp) return t('errors.ups_snmp_missing')
-    if (!(value.address.trim() && value.community.trim())) return t('ups.problems.address')
+    if (!value.address.trim()) return t('ups.problems.address')
+    if (!value.community.trim() && !kept.value.snmp) return t('ups.problems.community')
   }
   if (value.kind === 'server') {
     if (!(value.host.trim() && value.ups.trim() && value.user.trim()))
@@ -481,8 +488,11 @@ const hint = 'text-xs text-muted-foreground'
               id="ups-community"
               v-model="draft.community"
               :class="['max-w-xs', mono]"
+              :placeholder="kept.snmp ? t('ups.passwordKept') : ''"
+              autocomplete="off"
               :disabled="!canManage"
             />
+            <p :class="hint">{{ t('ups.snmp.communityHint') }}</p>
           </SettingRow>
           <SettingRow :label="t('ups.snmp.version')" for="ups-version">
             <NativeSelect

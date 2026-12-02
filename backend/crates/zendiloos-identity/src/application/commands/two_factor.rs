@@ -71,7 +71,7 @@ impl CompleteSignIn {
             c.end_sign_in(&key);
             IdentityError::SignInExpired
         })?;
-        let keys = Context::throttle_keys(request, Some(&checked.name));
+        let keys = c.throttle_keys(request, Some(&checked.name)).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
 
         // With changes to accounts held: the sign-in still waits (another
@@ -162,7 +162,7 @@ impl BeginTwoFactor {
         if auth.account.password_locked {
             return Err(IdentityError::PasswordLocked);
         }
-        let keys = Context::throttle_keys(request, Some(&auth.account.name));
+        let keys = c.session_throttle_keys(request, &auth.account.name).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
         let Some(account) = password_checked(c, auth, password).await? else {
             attempt.failed(request).await?;
@@ -302,7 +302,7 @@ impl DisableTwoFactor {
         if !c.ports.two_factor.find(auth.account.id).await?.is_some_and(|t| t.is_on()) {
             return Err(IdentityError::TwoFactorOff);
         }
-        let keys = Context::throttle_keys(request, Some(&auth.account.name));
+        let keys = c.session_throttle_keys(request, &auth.account.name).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
         let Some(account) = password_checked(c, auth, password).await? else {
             attempt.failed(request).await?;
@@ -364,7 +364,7 @@ impl RenewRecoveryCodes {
         if !c.ports.two_factor.find(auth.account.id).await?.is_some_and(|t| t.is_on()) {
             return Err(IdentityError::TwoFactorOff);
         }
-        let keys = Context::throttle_keys(request, Some(&auth.account.name));
+        let keys = c.session_throttle_keys(request, &auth.account.name).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
         let Some(account) = password_checked(c, auth, password).await? else {
             attempt.failed(request).await?;

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
 
 import { ApiProblem, api, csrfToken, unwrap } from '@/shared/api/client'
+import { sessionHeaders } from '@/shared/api/session-secrets'
 import { live } from '@/shared/api/live'
 import type {
   CreateVmRequest,
@@ -178,7 +179,10 @@ export function uploadImage(
     }
     // A long upload is the person's doing: it keeps the session alive.
     const alive = setInterval(() => {
-      void fetch('/api/v1/auth/session', { credentials: 'same-origin' }).catch(() => undefined)
+      void fetch('/api/v1/auth/session', {
+        credentials: 'same-origin',
+        headers: sessionHeaders(),
+      }).catch(() => undefined)
     }, KEEP_ALIVE_MS)
     const done = (settle: () => void) => () => {
       clearInterval(alive)

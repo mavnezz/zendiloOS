@@ -35,6 +35,7 @@ struct SessionRow {
     account_id: i64,
     token_hash: Vec<u8>,
     csrf_token: String,
+    link_token: String,
     created_at: i64,
     last_seen_at: i64,
     expires_at: i64,
@@ -53,6 +54,7 @@ impl TryFrom<SessionRow> for Session {
             account_id: AccountId::new(row.account_id),
             token_hash: TokenHash::new(digest),
             csrf_token: Secret::new(row.csrf_token),
+            link_token: Secret::new(row.link_token),
             created_at: Timestamp::from_unix_seconds(row.created_at),
             last_seen_at: Timestamp::from_unix_seconds(row.last_seen_at),
             expires_at: Timestamp::from_unix_seconds(row.expires_at),
@@ -66,18 +68,21 @@ impl SessionRepository for SqliteSessions {
         let token_hash = &session.token_hash.as_bytes()[..];
         let account_id = session.account_id.get();
         let csrf_token = session.csrf_token.expose();
+        let link_token = session.link_token.expose();
         let client_ip = session.client_ip.map(|ip| ip.to_string());
         let user_agent =
             session.user_agent.map(|ua| ua.chars().take(MAX_USER_AGENT_CHARS).collect::<String>());
         let (created_at, expires_at) = (session.created_at.unix_seconds(), session.expires_at.unix_seconds());
         let id = sqlx::query_scalar!(
             r#"INSERT INTO sessions
-                   (token_hash, account_id, csrf_token, client_ip, user_agent, created_at, last_seen_at, expires_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
+                   (token_hash, account_id, csrf_token, link_token, client_ip, user_agent, created_at,
+                    last_seen_at, expires_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
                RETURNING id AS "id!""#,
             token_hash,
             account_id,
             csrf_token,
+            link_token,
             client_ip,
             user_agent,
             created_at,
@@ -93,7 +98,7 @@ impl SessionRepository for SqliteSessions {
         let hash = &hash.as_bytes()[..];
         sqlx::query_as!(
             SessionRow,
-            "SELECT id, account_id, token_hash, csrf_token, created_at, last_seen_at, expires_at
+            "SELECT id, account_id, token_hash, csrf_token, link_token, created_at, last_seen_at, expires_at
              FROM sessions WHERE token_hash = ?",
             hash
         )
@@ -204,6 +209,7 @@ mod tests {
             account_id,
             token_hash: TokenHash::new([hash_byte; 32]),
             csrf_token: Secret::new(format!("csrf-{hash_byte}")),
+            link_token: Secret::new(format!("link-{hash_byte}")),
             client_ip: Some("192.0.2.1".parse().unwrap()),
             user_agent: Some("x".repeat(1000)),
             created_at: Timestamp::from_unix_seconds(created),
@@ -223,6 +229,7 @@ mod tests {
         let found = sessions.find_by_token_hash(&TokenHash::new([7; 32])).await.unwrap().unwrap();
         assert_eq!((found.id, found.account_id), (id, alice));
         assert_eq!(found.csrf_token.expose(), "csrf-7");
+        assert_eq!(found.link_token.expose(), "link-7");
         assert_eq!(found.last_seen_at, Timestamp::from_unix_seconds(1100));
         assert_eq!(found.expires_at, Timestamp::from_unix_seconds(4600));
         assert!(sessions.find_by_token_hash(&TokenHash::new([8; 32])).await.unwrap().is_none());

@@ -32,6 +32,7 @@ const setup = (pending: WebServerSetup['pending'] = null): WebServerSetup => ({
   current: { http_port: 80, https_port: 443, certificate_id: null },
   pending,
   confirm_within: 90,
+  confirm_moved_within: 300,
 })
 
 beforeEach(() => {
@@ -74,6 +75,7 @@ describe('the web interface page', () => {
       http_port: null,
       https_port: 8443,
       certificate_id: 3,
+      hsts: false,
     })
     expect(page()).toContain(t('webServer.pending.title'))
     expect(document.querySelector<HTMLAnchorElement>('[role="status"] a')?.href).toBe(
@@ -86,6 +88,116 @@ describe('the web interface page', () => {
     await click(t('webServer.pending.confirm'))
     expect(called('POST', '/api/v1/system/web-server/confirm')).toHaveLength(1)
     expect(page()).not.toContain(t('webServer.pending.title'))
+  })
+
+  it('tells browsers to use HTTPS only, with a certificate they trust alone', async () => {
+    on('PUT', '/api/v1/system/web-server', setup())
+    await mountApp(WebInterfacePage, { props: { canManage: true } })
+    const hsts = () => document.querySelector<HTMLButtonElement>('#web-hsts')!
+    expect(hsts().disabled).toBe(true)
+    expect(page()).toContain(t('webServer.hstsOwn'))
+
+    await type('#web-certificate', '3')
+    expect(hsts().disabled).toBe(false)
+    expect(page()).toContain(t('webServer.hstsHint'))
+    hsts().click()
+    await settle()
+    expect(page()).toContain(t('webServer.hstsOn'))
+    // Back to the own certificate: off again.
+    await type('#web-certificate', '0')
+    expect(hsts().disabled).toBe(true)
+    expect(page()).not.toContain(t('webServer.hstsOn'))
+    await type('#web-certificate', '3')
+    hsts().click()
+    await settle()
+    await apply()
+    expect(called('PUT', '/api/v1/system/web-server')[0]?.body).toEqual({
+      http_port: 80,
+      https_port: 443,
+      certificate_id: 3,
+      hsts: true,
+    })
+  })
+
+  describe('offers the own certificate', () => {
+    const issued = { http_port: 80, https_port: 443, certificate_id: 3, hsts: true }
+    const own = () =>
+      document.querySelector<HTMLOptionElement>('#web-certificate option[value="0"]')!
+
+    it('not while HSTS is on', async () => {
+      on('GET', '/api/v1/system/web-server', { ...setup(), current: issued })
+      await mountApp(WebInterfacePage, { props: { canManage: true } })
+      expect(own().disabled).toBe(true)
+      expect(page()).toContain(t('webServer.ownAfterHsts'))
+    })
+
+    it('once HSTS is off, which tells browsers to forget it', async () => {
+      on('GET', '/api/v1/system/web-server', { ...setup(), current: { ...issued, hsts: false } })
+      await mountApp(WebInterfacePage, { props: { canManage: true } })
+      expect(own().disabled).toBe(false)
+      expect(page()).not.toContain(t('webServer.ownAfterHsts'))
+    })
+
+    it('once the certificate in use expired, which those browsers refuse anyway', async () => {
+      on('GET', '/api/v1/system/web-server', {
+        ...setup(),
+        current: { ...issued, certificate_id: 4 },
+      })
+      await mountApp(WebInterfacePage, { props: { canManage: true } })
+      expect(own().disabled).toBe(false)
+    })
+  })
+
+  describe('offers another certificate only with every name of the one in use', () => {
+    const names = (id: number, domains: string[]) => ({
+      ...certificate(id, domains[0]!, now + 30 * 24 * 3600),
+      domains,
+    })
+    const offered = () =>
+      [...document.querySelectorAll<HTMLOptionElement>('#web-certificate option')]
+        .filter((o) => o.value !== '0')
+        .map((o) => [o.value, o.disabled])
+    beforeEach(() => {
+      on('GET', '/api/v1/certificates', [
+        names(3, ['nas.example.org']),
+        names(6, ['nas.other.org']),
+        names(7, ['*.example.org']),
+        names(8, ['nas.other.org', 'nas.example.org']),
+      ])
+    })
+    const current = { http_port: 80, https_port: 443, certificate_id: 3 }
+
+    it('while HSTS is on', async () => {
+      on('GET', '/api/v1/system/web-server', { ...setup(), current: { ...current, hsts: true } })
+      await mountApp(WebInterfacePage, { props: { canManage: true } })
+      expect(offered()).toEqual([
+        ['3', false],
+        ['6', true],
+        ['7', false],
+        ['8', false],
+      ])
+      expect(page()).toContain(t('webServer.namesUnderHsts', { names: 'nas.example.org' }))
+    })
+
+    it('while browsers may still hold it, turned off less than a year ago', async () => {
+      on('GET', '/api/v1/system/web-server', {
+        ...setup(),
+        current,
+        hsts_held_until: now + 3600,
+      })
+      await mountApp(WebInterfacePage, { props: { canManage: true } })
+      expect(offered()).toContainEqual(['6', true])
+    })
+
+    it('not once a year has passed, nor if it never was on', async () => {
+      for (const held of [now - 3600, null]) {
+        on('GET', '/api/v1/system/web-server', { ...setup(), current, hsts_held_until: held })
+        await mountApp(WebInterfacePage, { props: { canManage: true } })
+        expect(offered()).toContainEqual(['6', false])
+        expect(page()).not.toContain(t('webServer.namesUnderHsts', { names: 'nas.example.org' }))
+        document.body.innerHTML = ''
+      }
+    })
   })
 
   it('refuses ports it cannot use before asking, and says what the server refused', async () => {

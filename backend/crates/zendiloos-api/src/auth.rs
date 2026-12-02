@@ -1,24 +1,46 @@
-//! Session cookies, CSRF protection and the extractors that authenticate a
-//! request.
+//! Session cookies, the session's second secret, CSRF protection and the
+//! extractors that authenticate a request.
 //!
-//! A handler is protected by taking [`Auth`] (or [`AuthAllowPending`]) as
-//! its first argument. A test checks that every route not explicitly public
-//! answers 401 without a session.
+//! A handler is protected by taking [`Auth`] (or [`AuthAllowPending`], or
+//! [`LinkAuth`] for what the browser loads by its address) as its first
+//! argument. A test checks that every route not explicitly public answers
+//! 401 without a session.
+//!
+//! The cookie alone is no credential: browsers send it to every port of the
+//! host name, so a service on another port of the NAS (an app's web
+//! interface) gets it too. Every request also shows the session's CSRF
+//! token, which only the page that signed in knows (it keeps it per origin,
+//! scheme, host and port): in the `X-CSRF-Token` header, or on a WebSocket
+//! upgrade, which takes no headers from a browser, as the protocol
+//! `zendiloos.csrf.<token>`. Addresses the browser loads itself carry the
+//! session's link token instead, which only reads take.
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, Method, header};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
-use zendiloos_identity::application::{AuthContext, SignedIn};
+use serde::Deserialize;
+use utoipa::IntoParams;
+use zendiloos_identity::application::{AuthContext, Credentials, SessionProof, SignedIn};
 use zendiloos_identity::domain::Permission;
-use zendiloos_kernel::{Secret, constant_time_eq};
+use zendiloos_kernel::Secret;
 
 use crate::error::ApiError;
 use crate::state::ApiState;
 
-/// Header carrying the session's CSRF token on state-changing requests.
+/// Header carrying the session's CSRF token, with every request of a
+/// session.
 pub const CSRF_HEADER: &str = "x-csrf-token";
+
+/// The WebSocket protocol that carries the CSRF token on an upgrade, before
+/// the token: `zendiloos.csrf.<token>`. The server answers with another
+/// protocol the page names along with it: [`SOCKET_PROTOCOL`], or `binary`
+/// for the VM console.
+pub const CSRF_PROTOCOL_PREFIX: &str = "zendiloos.csrf.";
+
+/// The protocol the live and terminal sockets answer with.
+pub const SOCKET_PROTOCOL: &str = "zendiloos";
 
 /// With `Secure`, the `__Host-` prefix makes browsers refuse the cookie
 /// unless it is host-only, `Secure` and for path `/`.
@@ -66,30 +88,83 @@ pub(crate) fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
 }
 
 /// The session token from the request's cookie, if any.
-pub(crate) fn session_token(headers: &HeaderMap, secure: bool) -> Option<Secret> {
+fn session_token(headers: &HeaderMap, secure: bool) -> Option<Secret> {
     CookieJar::from_headers(headers).get(cookie_name(secure)).map(|cookie| Secret::new(cookie.value()))
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    headers.get(header::UPGRADE).is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
+/// The CSRF token the request carries: the header, or on a WebSocket
+/// upgrade the protocol named after it.
+fn csrf_token(headers: &HeaderMap) -> Option<Secret> {
+    if let Some(sent) = headers.get(CSRF_HEADER) {
+        return sent.to_str().ok().map(Secret::new);
+    }
+    if !is_websocket_upgrade(headers) {
+        return None;
+    }
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .find_map(|protocol| protocol.trim().strip_prefix(CSRF_PROTOCOL_PREFIX))
+        .map(Secret::new)
+}
+
+/// The query parameter of the routes [`LinkAuth`] guards, for the OpenAPI
+/// document.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct LinkToken {
+    /// The session's link token, as the sign-in gave it, in an address the
+    /// browser loads by itself; otherwise the `X-CSRF-Token` header.
+    #[param(format = Password)]
+    pub link_token: Option<String>,
+}
+
+/// What the request shows of its session: the cookie and the CSRF token.
+pub(crate) fn credentials(headers: &HeaderMap, secure: bool) -> Option<Credentials> {
+    let token = session_token(headers, secure)?;
+    Some(Credentials { token, proof: SessionProof::CsrfToken(csrf_token(headers)?) })
+}
+
+/// The cookie and the link token in the address, for a read.
+fn link_credentials(parts: &Parts, secure: bool) -> Option<Credentials> {
+    if !matches!(parts.method, Method::GET | Method::HEAD) {
+        return None;
+    }
+    let token = session_token(&parts.headers, secure)?;
+    let axum::extract::Query(query) = axum::extract::Query::<LinkToken>::try_from_uri(&parts.uri).ok()?;
+    Some(Credentials { token, proof: SessionProof::LinkToken(Secret::new(query.link_token?)) })
 }
 
 /// Set by the web interface on reads nobody asked for just now.
 const BACKGROUND_HEADER: &str = "x-zendiloos-background";
 
-async fn authenticate(parts: &Parts, state: &ApiState, allow_pending: bool) -> Result<AuthContext, ApiError> {
-    let token = session_token(&parts.headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
+async fn authenticate(
+    parts: &Parts,
+    state: &ApiState,
+    allow_pending: bool,
+    link: bool,
+) -> Result<AuthContext, ApiError> {
+    let secure = state.secure_cookies;
+    let credentials = credentials(&parts.headers, secure)
+        .or_else(|| if link { link_credentials(parts, secure) } else { None })
+        .ok_or(ApiError::Unauthenticated)?;
     // A read the page made on its own (polling, nobody at it for a while)
     // does not count as activity: an open window alone keeps no session.
     let background = parts.method.is_safe() && parts.headers.contains_key(BACKGROUND_HEADER);
     let auth = if background {
-        state.identity.authenticate.verify(&token).await?
+        state.identity.authenticate.verify(&credentials).await?
     } else {
-        state.identity.authenticate.execute(&token).await?
+        state.identity.authenticate.execute(&credentials).await?
     };
 
     if !parts.method.is_safe() {
         check_same_origin(&parts.headers)?;
-        let sent = parts.headers.get(CSRF_HEADER).map(|value| value.as_bytes()).unwrap_or_default();
-        if !constant_time_eq(sent, auth.csrf_token.expose().as_bytes()) {
-            return Err(ApiError::CsrfRejected);
-        }
     }
     if auth.account.password_change_required && !allow_pending {
         return Err(ApiError::PasswordChangeRequired);
@@ -98,8 +173,8 @@ async fn authenticate(parts: &Parts, state: &ApiState, allow_pending: bool) -> R
 }
 
 /// The signed-in caller. Rejects the request unless it carries a valid
-/// session, a valid CSRF token if it changes state, and the account has no
-/// pending password change.
+/// session and its CSRF token, and the account has no pending password
+/// change.
 pub struct Auth(pub AuthContext);
 
 impl Auth {
@@ -112,7 +187,21 @@ impl FromRequestParts<ApiState> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self, Self::Rejection> {
-        authenticate(parts, state, false).await.map(Self)
+        authenticate(parts, state, false, false).await.map(Self)
+    }
+}
+
+/// Like [`Auth`], for routes that read what the browser loads by its
+/// address (a download, a preview, an icon) and so cannot send the CSRF
+/// token: the session's link token in the `link_token` query parameter
+/// does instead. Only for `GET` routes that change nothing.
+pub struct LinkAuth(pub Auth);
+
+impl FromRequestParts<ApiState> for LinkAuth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self, Self::Rejection> {
+        authenticate(parts, state, false, true).await.map(|auth| Self(Auth(auth)))
     }
 }
 
@@ -125,7 +214,7 @@ impl FromRequestParts<ApiState> for AuthAllowPending {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self, Self::Rejection> {
-        authenticate(parts, state, true).await.map(Self)
+        authenticate(parts, state, true, false).await.map(Self)
     }
 }
 
@@ -157,6 +246,19 @@ mod tests {
             check_same_origin(&headers(&[("host", "nas.local"), ("origin", "https://nas.local")])).is_ok()
         );
         assert!(check_same_origin(&headers(&[("sec-fetch-site", "same-origin")])).is_ok());
+    }
+
+    #[test]
+    fn the_csrf_token_comes_as_a_header_or_on_an_upgrade_as_a_protocol() {
+        let token = |pairs: &[(&'static str, &'static str)]| {
+            csrf_token(&headers(pairs)).map(|token| token.expose().to_owned())
+        };
+        assert_eq!(token(&[("x-csrf-token", "a")]), Some("a".into()));
+        let upgrade = [("upgrade", "websocket"), ("sec-websocket-protocol", "binary, zendiloos.csrf.b")];
+        assert_eq!(token(&upgrade), Some("b".into()));
+        assert_eq!(token(&[("sec-websocket-protocol", "zendiloos.csrf.b")]), None, "only on an upgrade");
+        assert_eq!(token(&[("upgrade", "websocket"), ("sec-websocket-protocol", "binary")]), None);
+        assert_eq!(token(&[]), None);
     }
 
     #[test]

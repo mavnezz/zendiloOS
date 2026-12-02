@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, account_id, token_hash, csrf_token, created_at, last_seen_at, expires_at\n             FROM sessions WHERE token_hash = ?",
+  "query": "SELECT id, account_id, token_hash, csrf_token, link_token, created_at, last_seen_at, expires_at\n             FROM sessions WHERE token_hash = ?",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "link_token",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "link_token"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "last_seen_at",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "expires_at",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -91,8 +102,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "c38acf4e5201f99dd42e833e23574358d7c85793567f4c6bbaadd4f0385e05e2"
+  "hash": "6af6b96ad3e6a0d6b31b5e3cce90a6c238ee539a8f92c495bfb43c769e5e11c7"
 }

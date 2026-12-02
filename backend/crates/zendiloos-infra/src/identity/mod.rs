@@ -3,12 +3,14 @@
 //! the Sharing context follow groups and accounts.
 
 mod groups;
+mod local_networks;
 mod one_time_codes;
 mod password;
 mod setup_code;
 mod tokens;
 
 pub use groups::{SharingFollowsAccounts, SharingFollowsGroups};
+pub use local_networks::ProcLocalNetworks;
 pub use one_time_codes::TotpCodes;
 pub use password::Argon2PasswordHasher;
 pub use setup_code::FileSetupCodes;

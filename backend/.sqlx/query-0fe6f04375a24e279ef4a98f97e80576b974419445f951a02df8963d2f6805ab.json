@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO web_server (id, http_port, https_port, certificate_id, hsts, hsts_off_at)\n                 VALUES (1, ?, ?, ?, ?, ?)\n             ON CONFLICT (id) DO UPDATE SET http_port = excluded.http_port, https_port = excluded.https_port,\n                 certificate_id = excluded.certificate_id, hsts = excluded.hsts,\n                 hsts_off_at = excluded.hsts_off_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0fe6f04375a24e279ef4a98f97e80576b974419445f951a02df8963d2f6805ab"
+}

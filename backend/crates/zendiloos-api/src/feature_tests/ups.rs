@@ -10,9 +10,7 @@ use zendiloos_identity::domain::Role;
 use zendiloos_ups::application::HostFacts;
 use zendiloos_ups::domain::{Found, Source};
 
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
 
 async fn send(h: &Harness, session: &Session, method: Method, uri: &str, body: Value) -> Reply {
     let builder = with_csrf(changing(method, uri), session);
@@ -20,7 +18,7 @@ async fn send(h: &Harness, session: &Session, method: Method, uri: &str, body: V
 }
 
 async fn read(h: &Harness, session: &Session) -> Reply {
-    h.send(empty(with_cookie(get("/api/v1/ups"), session))).await
+    h.send(empty(with_csrf(get("/api/v1/ups"), session))).await
 }
 
 fn usb() -> Value {
@@ -209,6 +207,42 @@ async fn another_devices_ups_is_followed_with_an_account_whose_password_stays_he
     });
     let refused = send(&h, &admin, Method::PUT, "/api/v1/ups", serve).await;
     assert_problem(&refused, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+}
+
+/// The community of a network card is as much a secret as a password: it
+/// may switch the UPS off. Nobody reads it back, also not an account that
+/// may see the system.
+#[tokio::test]
+async fn a_network_cards_community_is_kept_and_never_shown() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let viewer = h.sign_in("bob", Role::User).await;
+    h.ups_link.says("OL");
+    let snmp = |community: Option<&str>| {
+        let mut source = json!({ "kind": "snmp", "address": "192.168.1.30", "version": "v1" });
+        if let Some(community) = community {
+            source["community"] = json!(community);
+        }
+        json!({ "source": source, "shutdown": { "kind": "low_battery" }, "cut_power": true })
+    };
+
+    let needed = send(&h, &admin, Method::PUT, "/api/v1/ups", snmp(None)).await;
+    assert_problem(&needed, StatusCode::UNPROCESSABLE_ENTITY, "ups_community_needed");
+    let set = send(&h, &admin, Method::PUT, "/api/v1/ups", snmp(Some("private"))).await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    let shown = json!({ "kind": "snmp", "address": "192.168.1.30", "community_set": true, "version": "v1" });
+    assert_eq!(set.body["settings"]["source"], shown);
+    let read = read(&h, &viewer).await;
+    assert_eq!(read.body["settings"]["source"], shown);
+    assert!(!read.body.to_string().contains("private"), "{}", read.body);
+
+    let kept = send(&h, &admin, Method::PUT, "/api/v1/ups", snmp(None)).await;
+    assert_eq!(kept.status, StatusCode::OK, "{:?}", kept.body);
+    let applied = h.ups_host.applied.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        matches!(&applied.settings.source, Some(Source::Snmp { community, .. }) if community == "private"),
+        "NUT goes on with the community kept"
+    );
 }
 
 #[tokio::test]

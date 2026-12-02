@@ -9,8 +9,24 @@ use super::AccountName;
 /// What failed attempts are counted against.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ThrottleKey {
+    /// A client: an address, or the network of addresses it counts as.
     Address(IpAddr),
+    /// The /64 of an IPv6 client counted by its own address, on the NAS's
+    /// own network: a device there can take one address after another, so
+    /// the /64 is counted too, with [`NETWORK_FACTOR`] times an address's
+    /// attempts since every device of the LAN is in it.
+    Network(IpAddr),
     Account(AccountName),
+}
+
+/// How many times an address's failures a [`ThrottleKey::Network`] gets.
+pub const NETWORK_FACTOR: usize = 5;
+
+impl ThrottleKey {
+    /// Whether it stands for where attempts come from, not for an account.
+    fn is_address(&self) -> bool {
+        matches!(self, Self::Address(_) | Self::Network(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +76,7 @@ impl LoginThrottle {
     fn limit(&self, key: &ThrottleKey) -> usize {
         match key {
             ThrottleKey::Address(_) => self.policy.max_failures_per_address,
+            ThrottleKey::Network(_) => self.policy.max_failures_per_address.saturating_mul(NETWORK_FACTOR),
             ThrottleKey::Account(_) => self.policy.max_failures_per_account,
         }
     }
@@ -134,9 +151,8 @@ impl LoginThrottle {
     }
 
     fn bound_memory(&mut self, now: Timestamp) {
-        let addresses = |failures: &HashMap<ThrottleKey, _>| {
-            failures.keys().filter(|k| matches!(k, ThrottleKey::Address(_))).count()
-        };
+        let addresses =
+            |failures: &HashMap<ThrottleKey, _>| failures.keys().filter(|k| k.is_address()).count();
         if addresses(&self.failures) <= self.policy.max_tracked_addresses {
             return;
         }
@@ -148,7 +164,7 @@ impl LoginThrottle {
             let stalest = self
                 .failures
                 .iter()
-                .filter(|(k, _)| matches!(k, ThrottleKey::Address(_)))
+                .filter(|(k, _)| k.is_address())
                 .min_by_key(|(_, times)| times.back().copied())
                 .map(|(k, _)| k.clone());
             match stalest {
@@ -252,6 +268,19 @@ mod tests {
         assert!(throttle.failures.is_empty() && throttle.under_way.is_empty());
         throttle.end(&account("alice"), true, at(0));
         assert_eq!(throttle.recent(&account("alice"), at(0)).count(), 1);
+    }
+
+    #[test]
+    fn a_network_gets_five_times_an_address_attempts() {
+        let mut throttle = LoginThrottle::new(ThrottlePolicy::default());
+        let network = ThrottleKey::Network("2001:db8:1::".parse().unwrap());
+        for t in 0..99 {
+            throttle.record_failure(network.clone(), at(t));
+        }
+        assert_eq!(throttle.check(&network, at(100)), Ok(()));
+        throttle.record_failure(network.clone(), at(100));
+        assert!(throttle.check(&network, at(101)).is_err());
+        assert!(throttle.reached(&network, at(101)));
     }
 
     #[test]

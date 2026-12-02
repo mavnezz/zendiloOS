@@ -351,27 +351,37 @@ impl CertificateRepository for SqliteCertificates {
     }
 
     async fn web_server(&self) -> Result<WebServer, PortError> {
-        let row = sqlx::query!("SELECT http_port, https_port, certificate_id FROM web_server WHERE id = 1")
-            .fetch_optional(self.db.pool())
-            .await
-            .map_err(db_error)?;
+        let row = sqlx::query!(
+            r#"SELECT http_port, https_port, certificate_id, hsts AS "hsts: bool", hsts_off_at
+               FROM web_server WHERE id = 1"#
+        )
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(db_error)?;
         let Some(row) = row else { return Ok(WebServer::default()) };
         Ok(WebServer {
             http_port: row.http_port.map(port).transpose()?,
             https_port: port(row.https_port)?,
             certificate_id: row.certificate_id,
+            hsts: row.hsts,
+            hsts_off_at: row.hsts_off_at.map(Timestamp::from_unix_seconds),
         })
     }
 
     async fn save_web_server(&self, web: &WebServer) -> Result<(), PortError> {
         let (http, https) = (web.http_port.map(i64::from), i64::from(web.https_port));
+        let off_at = web.hsts_off_at.map(|at| at.unix_seconds());
         sqlx::query!(
-            "INSERT INTO web_server (id, http_port, https_port, certificate_id) VALUES (1, ?, ?, ?)
+            "INSERT INTO web_server (id, http_port, https_port, certificate_id, hsts, hsts_off_at)
+                 VALUES (1, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET http_port = excluded.http_port, https_port = excluded.https_port,
-                 certificate_id = excluded.certificate_id",
+                 certificate_id = excluded.certificate_id, hsts = excluded.hsts,
+                 hsts_off_at = excluded.hsts_off_at",
             http,
             https,
-            web.certificate_id
+            web.certificate_id,
+            web.hsts,
+            off_at
         )
         .execute(self.db.pool())
         .await
@@ -458,9 +468,25 @@ mod tests {
         assert_eq!(repository.certificates().await.unwrap()[0].domains, ["nas.example.org"]);
 
         assert_eq!(repository.web_server().await.unwrap(), WebServer::default());
-        let web = WebServer { http_port: None, https_port: 8443, certificate_id: Some(certificate.id) };
+        let web = WebServer {
+            http_port: None,
+            https_port: 8443,
+            certificate_id: Some(certificate.id),
+            hsts: true,
+            hsts_off_at: None,
+        };
         repository.save_web_server(&web).await.unwrap();
         assert_eq!(repository.web_server().await.unwrap(), web);
+        let own = WebServer { hsts: true, ..WebServer::default() };
+        assert!(
+            repository.save_web_server(&own).await.is_err(),
+            "HSTS never with the machine's own certificate"
+        );
+        let off = WebServer { hsts: false, hsts_off_at: Some(later), ..web };
+        repository.save_web_server(&off).await.unwrap();
+        assert_eq!(repository.web_server().await.unwrap(), off);
+        let both = WebServer { hsts: true, ..off };
+        assert!(repository.save_web_server(&both).await.is_err(), "off since when only while off");
         // Shown by the web interface: not removed under it.
         assert!(repository.delete_certificate(certificate.id).await.is_err());
         repository.save_web_server(&WebServer::default()).await.unwrap();

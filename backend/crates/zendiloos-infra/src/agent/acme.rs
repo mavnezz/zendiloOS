@@ -84,12 +84,14 @@ fn order(order: &Order) -> Result<AcmeOrder, HostError> {
     })
 }
 
-fn web_config(web: &WebServer) -> Result<WebServerConfig, HostError> {
+fn web_config(web: &WebServer, forget_hsts: bool) -> Result<WebServerConfig, HostError> {
     let port = |port: u16| WebPort::new(port).map_err(|_| invalid("port"));
     Ok(WebServerConfig {
         http: web.http_port.map(port).transpose()?,
         https: port(web.https_port)?,
         certificate: web.certificate_id.map(|id| number(id, "certificate number")).transpose()?,
+        hsts: web.hsts,
+        forget_hsts: forget_hsts && !web.hsts,
     })
 }
 
@@ -187,13 +189,14 @@ impl AcmeHost for AgentAcme {
     async fn apply_web(
         &self,
         web: &WebServer,
+        forget_hsts: bool,
         confirm_within: u16,
         context: &RequestContext,
     ) -> Result<(), HostError> {
         let confirm_within =
             ConfirmWithin::seconds(confirm_within).map_err(|_| invalid("time to confirm"))?;
-        let request =
-            Request::ApplyWebServer { config: web_config(web)?, confirm_within: Some(confirm_within) };
+        let config = web_config(web, forget_hsts)?;
+        let request = Request::ApplyWebServer { config, confirm_within: Some(confirm_within) };
         match call_raw(self.transport(), request, context).await? {
             Response::Done => Ok(()),
             other => Err(host_error(other)),
@@ -207,8 +210,13 @@ impl AcmeHost for AgentAcme {
         }
     }
 
-    async fn keep_web(&self, web: &WebServer, context: &RequestContext) -> Result<(), HostError> {
-        let request = Request::ApplyWebServer { config: web_config(web)?, confirm_within: None };
+    async fn keep_web(
+        &self,
+        web: &WebServer,
+        forget_hsts: bool,
+        context: &RequestContext,
+    ) -> Result<(), HostError> {
+        let request = Request::ApplyWebServer { config: web_config(web, forget_hsts)?, confirm_within: None };
         match call_raw(self.transport(), request, context).await? {
             Response::Done => Ok(()),
             other => Err(host_error(other)),
@@ -258,8 +266,8 @@ mod tests {
         let sneaky = ChallengeMethod::Dns { provider: "dns_ionos".into(), values };
         assert!(order(&ordered(&["nas.example.org"], sneaky)).is_err());
         assert!(order(&ordered(&["--server=x"], ChallengeMethod::Http)).is_err());
-        let web = WebServer { http_port: Some(0), https_port: 443, certificate_id: None };
-        assert!(web_config(&web).is_err());
+        let web = WebServer { http_port: Some(0), ..WebServer::default() };
+        assert!(web_config(&web, false).is_err());
         assert!(number(-1, "certificate number").is_err());
     }
 
@@ -284,19 +292,25 @@ mod tests {
             acme.issue(&ordered(&["nas.example.invalid"], ChallengeMethod::Http), &kept, &context).await;
         assert!(matches!(failed, Err(HostError::Failed(reason)) if reason.contains("Verify error")));
 
-        let web = WebServer { http_port: None, https_port: 8443, certificate_id: Some(3) };
-        acme.apply_web(&web, 90, &context).await.unwrap();
+        let web = WebServer {
+            http_port: None,
+            https_port: 8443,
+            certificate_id: Some(3),
+            hsts: true,
+            hsts_off_at: None,
+        };
+        acme.apply_web(&web, false, 90, &context).await.unwrap();
         assert!(acme.web_state(&context).await.unwrap().pending_until.is_some());
-        assert!(matches!(acme.apply_web(&web, 90, &context).await, Err(HostError::Conflict)));
+        assert!(matches!(acme.apply_web(&web, false, 90, &context).await, Err(HostError::Conflict)));
         acme.confirm_web(&context).await.unwrap();
         assert!(matches!(acme.confirm_web(&context).await, Err(HostError::Refused(_))));
         acme.reload_certificate(&context).await.unwrap();
         // Settings confirmed before stay at once.
-        acme.keep_web(&web, &context).await.unwrap();
+        acme.keep_web(&web, false, &context).await.unwrap();
         assert!(acme.web_state(&context).await.unwrap().pending_until.is_none());
         acme.remove(3, &context).await.unwrap();
-        let gone = acme.apply_web(&web, 90, &context).await;
+        let gone = acme.apply_web(&web, false, 90, &context).await;
         assert!(matches!(gone, Err(HostError::Refused(_))), "{gone:?}");
-        assert!(matches!(acme.apply_web(&web, 5, &context).await, Err(HostError::Port(_))));
+        assert!(matches!(acme.apply_web(&web, false, 5, &context).await, Err(HostError::Port(_))));
     }
 }

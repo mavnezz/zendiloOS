@@ -190,6 +190,8 @@ pub trait SessionTokens: Send + Sync {
     fn digest(&self, token: &Secret) -> TokenHash;
 
     fn csrf_token(&self) -> Secret;
+
+    fn link_token(&self) -> Secret;
 }
 
 /// Where the setup code lives while the initial setup is pending, and
@@ -315,4 +317,13 @@ pub trait AccountObserver: Send + Sync {
         noted: &[String],
         context: &RequestContext,
     ) -> Result<(), PortError>;
+}
+
+/// The networks the NAS is on itself.
+#[async_trait]
+pub trait LocalNetworks: Send + Sync {
+    /// The IPv6 networks it is on (on-link): those of the addresses on its
+    /// interfaces and those it reaches without a gateway: the LAN's /64, a
+    /// ULA network, the link-local one.
+    async fn ipv6_on_link(&self) -> Result<Vec<AddressRange>, PortError>;
 }

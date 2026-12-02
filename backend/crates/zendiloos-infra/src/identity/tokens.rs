@@ -35,6 +35,10 @@ impl SessionTokens for RandomSessionTokens {
     fn csrf_token(&self) -> Secret {
         random_token()
     }
+
+    fn link_token(&self) -> Secret {
+        random_token()
+    }
 }
 
 #[cfg(test)]
@@ -50,6 +54,7 @@ mod tests {
         assert!(value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
         assert_ne!(value, second.token.expose());
         assert_ne!(RandomSessionTokens.csrf_token().expose(), RandomSessionTokens.csrf_token().expose());
+        assert_ne!(RandomSessionTokens.link_token().expose(), RandomSessionTokens.link_token().expose());
     }
 
     #[test]

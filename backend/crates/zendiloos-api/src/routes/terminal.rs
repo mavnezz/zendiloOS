@@ -28,11 +28,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use zendiloos_containers::application::ContainersError;
 use zendiloos_containers::application::ports::TerminalInput;
-use zendiloos_identity::application::AuthContext;
+use zendiloos_identity::application::{AuthContext, Credentials};
 use zendiloos_identity::domain::Permission;
-use zendiloos_kernel::{RequestContext, Secret};
+use zendiloos_kernel::RequestContext;
 
-use crate::auth::{Auth, check_same_origin, session_token};
+use crate::auth::{Auth, check_same_origin, credentials};
 use crate::error::ApiError;
 use crate::extract::{ApiPath as Path, Client};
 use crate::state::ApiState;
@@ -108,10 +108,11 @@ async fn upgrade(
     check_same_origin(&headers)?;
     auth.require(Permission::ContainersManage)?;
     let upgrade = upgrade.map_err(|rejection| ApiError::BadRequest(rejection.body_text()))?;
-    let token = session_token(&headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
+    let credentials = credentials(&headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
     Ok(upgrade
+        .protocols([crate::auth::SOCKET_PROTOCOL])
         .max_message_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| serve(socket, state, token, auth.0, client, id, params)))
+        .on_upgrade(move |socket| serve(socket, state, credentials, auth.0, client, id, params)))
 }
 
 async fn say(socket: &mut WebSocket, message: &TerminalMessage) -> bool {
@@ -136,7 +137,7 @@ enum Event {
 async fn serve(
     mut socket: WebSocket,
     state: ApiState,
-    token: Secret,
+    credentials: Credentials,
     viewer: AuthContext,
     client: RequestContext,
     id: String,
@@ -213,7 +214,7 @@ async fn serve(
                     break;
                 }
             }
-            Event::CheckSession => match state.identity.authenticate.verify(&token).await {
+            Event::CheckSession => match state.identity.authenticate.verify(&credentials).await {
                 Ok(fresh) if fresh.can(Permission::ContainersManage) => {}
                 _ => {
                     end(&mut socket, TerminalEnd::Session).await;

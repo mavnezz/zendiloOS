@@ -68,8 +68,13 @@ pub struct Session {
     pub id: SessionId,
     pub account_id: AccountId,
     pub token_hash: TokenHash,
-    /// Must accompany every state-changing request of this session.
+    /// Must accompany every request of this session: the cookie alone does
+    /// not authenticate. Browsers also send the cookie to the other ports of
+    /// the host name, this token only our page knows.
     pub csrf_token: Secret,
+    /// Takes the place of the CSRF token in the address of what the browser
+    /// loads by itself (a download, a preview, an icon), for reads only.
+    pub link_token: Secret,
     pub created_at: Timestamp,
     pub last_seen_at: Timestamp,
     pub expires_at: Timestamp,
@@ -109,6 +114,7 @@ pub struct NewSession {
     pub account_id: AccountId,
     pub token_hash: TokenHash,
     pub csrf_token: Secret,
+    pub link_token: Secret,
     pub client_ip: Option<IpAddr>,
     pub user_agent: Option<String>,
     pub created_at: Timestamp,
@@ -129,6 +135,7 @@ mod tests {
             account_id: AccountId::new(1),
             token_hash: TokenHash::new([0; 32]),
             csrf_token: Secret::new("csrf"),
+            link_token: Secret::new("link"),
             created_at: at(0),
             last_seen_at: at(last_seen),
             expires_at: at(expires),

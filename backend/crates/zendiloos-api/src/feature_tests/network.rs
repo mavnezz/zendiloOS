@@ -10,9 +10,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
 
 async fn finished(h: &Harness, job: &Value) -> zendiloos_jobs::Job {
     let id = zendiloos_jobs::JobId::new(job["id"].as_i64().unwrap());
@@ -27,7 +25,7 @@ async fn finished(h: &Harness, job: &Value) -> zendiloos_jobs::Job {
 }
 
 async fn setup(h: &Harness, session: &Session) -> Value {
-    let reply = h.send(empty(with_cookie(get("/api/v1/network/setup"), session))).await;
+    let reply = h.send(empty(with_csrf(get("/api/v1/network/setup"), session))).await;
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     reply.body
 }
@@ -428,7 +426,7 @@ async fn a_restored_backups_network_is_applied_where_its_names_match() {
         |name: &str, text: &str| NetworkdFile { name: format!("05-zendiloos-{name}"), text: text.into() };
     let admin = h.sign_in("alice", Role::Admin).await;
     let viewer = h.sign_in("bob", Role::ReadOnly).await;
-    let restored = |session| h.send(empty(with_cookie(get("/api/v1/network/restored"), session)));
+    let restored = |session| h.send(empty(with_csrf(get("/api/v1/network/restored"), session)));
     assert_problem(&restored(&viewer).await, StatusCode::FORBIDDEN, "forbidden");
     assert_eq!(restored(&admin).await.body, Value::Null, "no restore");
 

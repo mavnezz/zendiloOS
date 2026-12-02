@@ -106,6 +106,9 @@ pub enum UpsError {
     /// No password is kept for this account: it has to be typed.
     #[error("the password is needed")]
     PasswordNeeded,
+    /// No community is kept for this address: it has to be typed.
+    #[error("the community is needed")]
+    CommunityNeeded,
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -124,12 +127,12 @@ impl From<HostError> for UpsError {
     }
 }
 
-/// Where the UPS is, as an administrator sets it: a password left out
-/// stays the one that is kept.
+/// Where the UPS is, as an administrator sets it: a password or community
+/// left out stays the one that is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceInput {
     Usb { driver: String, vendor_id: Option<String>, product_id: Option<String>, serial: Option<String> },
-    Snmp { address: String, community: String, version: SnmpVersion },
+    Snmp { address: String, community: Option<String>, version: SnmpVersion },
     Server { host: String, port: u16, ups: String, user: String, password: Option<String> },
     Simulated,
 }
@@ -174,9 +177,10 @@ pub fn target(settings: &Settings) -> Option<Target> {
     }
 }
 
-/// The settings `input` asks for, with the passwords it left out taken
-/// from `kept`: a server's if host and account are the same, the account's
-/// for other devices if its name is.
+/// The settings `input` asks for, with the secrets it left out taken from
+/// `kept`: a network card's community if its address is the same, a
+/// server's password if host and account are, the account's for other
+/// devices if its name is.
 fn merged(input: SettingsInput, kept: &Settings) -> Result<Settings, UpsError> {
     let source = match input.source {
         None => None,
@@ -184,6 +188,17 @@ fn merged(input: SettingsInput, kept: &Settings) -> Result<Settings, UpsError> {
             Some(Source::Usb { driver, vendor_id, product_id, serial })
         }
         Some(SourceInput::Snmp { address, community, version }) => {
+            let community = match community.filter(|community| !community.is_empty()) {
+                Some(community) => community,
+                None => match &kept.source {
+                    Some(Source::Snmp { address: kept_address, community, .. })
+                        if kept_address.eq_ignore_ascii_case(&address) =>
+                    {
+                        community.clone()
+                    }
+                    _ => return Err(UpsError::CommunityNeeded),
+                },
+            };
             Some(Source::Snmp { address, community, version })
         }
         Some(SourceInput::Simulated) => Some(Source::Simulated),

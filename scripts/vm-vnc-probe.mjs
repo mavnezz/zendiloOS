@@ -4,16 +4,19 @@
 // and the security types offered. Exits 0 once both came, 1 otherwise,
 // printing why the socket closed if it did.
 //
-//   node scripts/vm-vnc-probe.mjs <wss url> <cookie> <origin>
+//   node scripts/vm-vnc-probe.mjs <wss url> <cookie> <origin> <csrf token>
 //
-// The VM's certificate is its own: run with NODE_TLS_REJECT_UNAUTHORIZED=0.
-const [url, cookie, origin] = process.argv.slice(2)
-if (!url || !cookie || !origin) {
-  console.error('usage: vm-vnc-probe.mjs <wss url> <cookie> <origin>')
+// The CSRF token goes as the browser sends it, as a protocol next to
+// `binary`; `-` sends none, as a client with the cookie alone would. The
+// VM's certificate is its own: run with NODE_TLS_REJECT_UNAUTHORIZED=0.
+const [url, cookie, origin, csrf] = process.argv.slice(2)
+if (!url || !cookie || !origin || !csrf) {
+  console.error('usage: vm-vnc-probe.mjs <wss url> <cookie> <origin> <csrf token | ->')
   process.exit(2)
 }
 
-const socket = new WebSocket(url, { protocols: ['binary'], headers: { Cookie: cookie, Origin: origin } })
+const protocols = csrf === '-' ? ['binary'] : ['binary', `zendiloos.csrf.${csrf}`]
+const socket = new WebSocket(url, { protocols, headers: { Cookie: cookie, Origin: origin } })
 socket.binaryType = 'arraybuffer'
 let received = new Uint8Array(0)
 let greeting = null

@@ -213,7 +213,8 @@ call GET "/docker/containers/$box/processes" | jq -e '[.. | strings | select(tes
     || fail "its processes: $(call GET "/docker/containers/$box/processes" | jq -c .)"
 session=$(awk '$6 ~ /zendiloos_session$/ { print $6 "=" $7 }' "$work/admin.jar")
 wss="wss://${base#https://}/api/v1/docker/containers/$box/terminal?command=/bin/sh&columns=80&rows=24"
-NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-terminal-probe.mjs" "$wss" "$session" "$base" >"$work/terminal" 2>&1 \
+NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-terminal-probe.mjs" "$wss" "$session" "$base" \
+    "$(cat "$work/admin.csrf")" >"$work/terminal" 2>&1 \
     || fail "the terminal: $(cat "$work/terminal")"
 # Closing it hangs up the terminal, which ends what ran in it.
 wait_for "the terminal's program to end" "! vm 'pgrep -f \"docker exec .*$box\"'" 30

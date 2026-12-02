@@ -12,7 +12,8 @@ use super::{AccountSummary, AuthContext, IdentityConfig, IdentityError, Identity
 use crate::domain::{
     Account, AccountId, AccountName, AddressRange, AuditAction, BlockedAddress, FailureLimit, LoginThrottle,
     NewSession, PasswordHash, Permission, Role, SecuritySettings, SessionId, SessionPolicy, ThrottleKey,
-    ThrottlePolicy, TokenHash, TotpSecret, TwoFactor, TypedCode, is_blocked, matching_step, time_step,
+    ThrottlePolicy, TokenHash, TotpSecret, TwoFactor, TypedCode, is_blocked, matching_step, refuses_requests,
+    time_step,
 };
 
 /// How long a sign-in waits for its second factor.
@@ -81,8 +82,14 @@ pub(crate) struct Defences {
 }
 
 impl Defences {
+    /// Whether sign-ins (and other passwords given) from `ip` are refused.
     pub(crate) fn blocks(&self, ip: Option<IpAddr>, now: Timestamp) -> bool {
         ip.is_some_and(|ip| is_blocked(ip, &self.blocked, &self.settings, now))
+    }
+
+    /// Whether every request from `ip` is refused.
+    pub(crate) fn refuses_requests(&self, ip: Option<IpAddr>, now: Timestamp) -> bool {
+        ip.is_some_and(|ip| refuses_requests(ip, &self.blocked, &self.settings, now))
     }
 }
 
@@ -126,10 +133,12 @@ impl Attempts {
         }
     }
 
-    /// The throttles an attempt for `key` counts against.
+    /// The throttles an attempt for `key` counts against. A network
+    /// ([`ThrottleKey::Network`]) is never blocked, only throttled.
     fn throttles(&self, key: &ThrottleKey) -> [Option<&LoginThrottle>; 2] {
         match key {
             ThrottleKey::Address(_) => [Some(&self.addresses), self.blocking.as_ref().map(|(_, t)| t)],
+            ThrottleKey::Network(_) => [Some(&self.addresses), None],
             ThrottleKey::Account(_) => [self.accounts.as_ref().map(|(_, t)| t), None],
         }
     }
@@ -137,6 +146,7 @@ impl Attempts {
     fn throttles_mut(&mut self, key: &ThrottleKey) -> [Option<&mut LoginThrottle>; 2] {
         match key {
             ThrottleKey::Address(_) => [Some(&mut self.addresses), self.blocking.as_mut().map(|(_, t)| t)],
+            ThrottleKey::Network(_) => [Some(&mut self.addresses), None],
             ThrottleKey::Account(_) => [self.accounts.as_mut().map(|(_, t)| t), None],
         }
     }
@@ -519,11 +529,68 @@ impl Context {
         Ok(SessionPolicy { idle_timeout, ..self.config.sessions })
     }
 
-    /// The keys an attempt from `request` for `account` counts against.
-    pub(crate) fn throttle_keys(request: &RequestContext, account: Option<&AccountName>) -> Vec<ThrottleKey> {
-        let address = request.client_ip.map(|ip| ThrottleKey::Address(AddressRange::client(ip).network()));
-        let account = account.cloned().map(ThrottleKey::Account);
-        address.into_iter().chain(account).collect()
+    /// What a client from `ip` counts as, for the throttle and blocks: see
+    /// [`AddressRange::client_near`]. Should the NAS's own networks not be
+    /// known, an IPv6 client is its /64, as anywhere else.
+    async fn client_range(&self, ip: IpAddr) -> AddressRange {
+        if ip.to_canonical().is_ipv4() {
+            return AddressRange::client(ip);
+        }
+        let on_link = self.ports.networks.ipv6_on_link().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the NAS's own IPv6 networks are unknown");
+            Vec::new()
+        });
+        AddressRange::client_near(ip, &on_link)
+    }
+
+    /// The keys a sign-in from `request` for `account` counts against (or
+    /// the setup's code, without an account): the client, and for an IPv6
+    /// client counted by its own address also its /64, so that a device on
+    /// the LAN taking one address after another is still throttled there.
+    /// Not for an allowed address: one device stepping through addresses
+    /// must not keep the allowed ones in its /64 from signing in.
+    pub(crate) async fn throttle_keys(
+        &self,
+        request: &RequestContext,
+        account: Option<&AccountName>,
+    ) -> Vec<ThrottleKey> {
+        let allowed = match (request.client_ip, self.defences().await) {
+            (Some(ip), Ok(defences)) => defences.settings.is_allowed(ip),
+            // Refused by `begin_attempt` anyway, on reading them again.
+            _ => false,
+        };
+        self.keys(request, account, !allowed).await
+    }
+
+    /// The keys a password check of a session signed in as `account`
+    /// counts against: the client and the account, never the /64, which a
+    /// device stepping through addresses could hold at its limit for every
+    /// device of the LAN.
+    pub(crate) async fn session_throttle_keys(
+        &self,
+        request: &RequestContext,
+        account: &AccountName,
+    ) -> Vec<ThrottleKey> {
+        self.keys(request, Some(account), false).await
+    }
+
+    async fn keys(
+        &self,
+        request: &RequestContext,
+        account: Option<&AccountName>,
+        with_network: bool,
+    ) -> Vec<ThrottleKey> {
+        let mut keys = Vec::with_capacity(3);
+        if let Some(ip) = request.client_ip {
+            let client = self.client_range(ip).await;
+            keys.push(ThrottleKey::Address(client.network()));
+            let network = AddressRange::client(ip);
+            if with_network && network != client {
+                keys.push(ThrottleKey::Network(network.network()));
+            }
+        }
+        keys.extend(account.cloned().map(ThrottleKey::Account));
+        keys
     }
 
     /// Starts an attempt to give a secret for `keys` (a password, the setup
@@ -571,7 +638,7 @@ impl Context {
         }
         let release = |days: u16| now.saturating_add(Duration::from_secs(u64::from(days) * 86_400));
         let block = BlockedAddress {
-            range: AddressRange::client(ip),
+            range: self.client_range(ip).await,
             blocked_at: now,
             until: auto.release_after_days.map(release),
             automatic: true,
@@ -586,7 +653,7 @@ impl Context {
     pub(crate) fn clear_throttle(&self, key: &ThrottleKey) {
         let mut attempts = self.attempts();
         match key {
-            ThrottleKey::Address(_) => attempts.addresses.clear(key),
+            ThrottleKey::Address(_) | ThrottleKey::Network(_) => attempts.addresses.clear(key),
             ThrottleKey::Account(_) => {
                 if let Some((_, throttle)) = attempts.accounts.as_mut() {
                     throttle.clear(key);
@@ -629,6 +696,7 @@ impl Context {
     ) -> Result<SignedIn, IdentityError> {
         let issued = self.ports.tokens.issue();
         let csrf_token = self.ports.tokens.csrf_token();
+        let link_token = self.ports.tokens.link_token();
         let expires_at = now.saturating_add(self.config.sessions.lifetime);
         let session_id = self
             .ports
@@ -637,6 +705,7 @@ impl Context {
                 account_id: account.id,
                 token_hash: issued.hash,
                 csrf_token: csrf_token.clone(),
+                link_token: link_token.clone(),
                 client_ip: request.client_ip,
                 user_agent: request.user_agent.clone(),
                 created_at: now,
@@ -645,7 +714,9 @@ impl Context {
             .await?;
         Ok(SignedIn {
             token: issued.token,
-            session: AuthContext { session_id, csrf_token, expires_at, account: summary(account) },
+            csrf_token,
+            link_token,
+            session: AuthContext { session_id, expires_at, account: summary(account) },
         })
     }
 }

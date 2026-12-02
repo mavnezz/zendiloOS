@@ -32,7 +32,7 @@ impl ChangePassword {
     ) -> Result<(), IdentityError> {
         let c = &self.context;
         let now = c.now();
-        let keys = Context::throttle_keys(request, Some(&auth.account.name));
+        let keys = c.session_throttle_keys(request, &auth.account.name).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
 
         let account =

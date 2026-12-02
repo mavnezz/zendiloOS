@@ -12,13 +12,13 @@ use zendiloos_identity::application::{
 };
 use zendiloos_identity::domain::{AccountId, AccountName, NewAccount, Role, SessionId};
 use zendiloos_identity::testing::{
-    FakeCodes, FakeHasher, FakeSystemAccounts, FakeTokens, InMemoryAccounts, InMemoryGroups,
+    FakeCodes, FakeHasher, FakeSystemAccounts, FakeTokens, FixedNetworks, InMemoryAccounts, InMemoryGroups,
     InMemoryPreferences, InMemorySecurity, InMemorySessions, InMemoryTwoFactor, ManualClock, MemoryAudit,
     MemorySetupCodes,
 };
 use zendiloos_jobs::Jobs;
 use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
-use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext, Secret, Timestamp};
+use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext, Timestamp};
 use zendiloos_notify::Notifier;
 use zendiloos_notify::testing::MemoryNotifications;
 use zendiloos_sharing::application::ports::{Directory, Names};
@@ -113,6 +113,7 @@ fn world() -> World {
             hasher: Arc::new(FakeHasher::default()),
             tokens: Arc::new(FakeTokens::default()),
             setup_codes: Arc::new(MemorySetupCodes::default()),
+            networks: Arc::new(FixedNetworks::default()),
             two_factor: Arc::new(InMemoryTwoFactor::default()),
             codes: Arc::new(FakeCodes::default()),
             audit: Arc::new(MemoryAudit::default()),
@@ -137,7 +138,6 @@ fn world() -> World {
     add("bob", Role::User);
     let admin = AuthContext {
         session_id: SessionId::new(1),
-        csrf_token: Secret::new("csrf".to_owned()),
         expires_at: Timestamp::from_unix_seconds(1_900_000_000),
         account: AccountSummary {
             id: alice.id,

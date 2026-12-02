@@ -3,16 +3,21 @@
 // has a CPU share (which takes two looks). Prints that sample as JSON and
 // exits 0; exits 1 after 45 s without one, printing what came.
 //
-//   node scripts/vm-stats-probe.mjs <wss url> <cookie> <origin> <vm id>
+//   node scripts/vm-stats-probe.mjs <wss url> <cookie> <origin> <csrf token> <vm id>
 //
-// The VM's certificate is its own: run with NODE_TLS_REJECT_UNAUTHORIZED=0.
-const [url, cookie, origin, id] = process.argv.slice(2)
-if (!url || !cookie || !origin || !id) {
-  console.error('usage: vm-stats-probe.mjs <wss url> <cookie> <origin> <vm id>')
+// The CSRF token goes as the browser sends it, as a protocol next to the
+// one the server answers with. The VM's certificate is its own: run with
+// NODE_TLS_REJECT_UNAUTHORIZED=0.
+const [url, cookie, origin, csrf, id] = process.argv.slice(2)
+if (!url || !cookie || !origin || !csrf || !id) {
+  console.error('usage: vm-stats-probe.mjs <wss url> <cookie> <origin> <csrf token> <vm id>')
   process.exit(2)
 }
 
-const socket = new WebSocket(url, { headers: { Cookie: cookie, Origin: origin } })
+const socket = new WebSocket(url, {
+  protocols: ['zendiloos', `zendiloos.csrf.${csrf}`],
+  headers: { Cookie: cookie, Origin: origin },
+})
 let last = 'nothing'
 const done = (code, message) => {
   console.log(message)

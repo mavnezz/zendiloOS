@@ -426,6 +426,14 @@ pub struct WebServerConfig {
     /// An issued certificate by its number; none: the machine's own,
     /// self-signed one.
     pub certificate: Option<u32>,
+    /// Browsers are told to use only HTTPS for the name for a year (HSTS);
+    /// only with an issued certificate.
+    #[serde(default)]
+    pub hsts: bool,
+    /// With HSTS off, browsers are told to forget it (`max-age=0`): it was
+    /// on less than a year ago. Only with an issued certificate.
+    #[serde(default)]
+    pub forget_hsts: bool,
 }
 
 /// A change of the web server that waits to be confirmed.

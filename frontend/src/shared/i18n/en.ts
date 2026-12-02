@@ -767,7 +767,8 @@ const en = {
     releaseAfter: 'Lift the block after',
     releaseDays: 'Days',
     days: 'days',
-    blockHint: 'For the web interface. This device itself and allowed addresses are never blocked.',
+    blockHint:
+      'For the web interface: an address blocked after failed logins can no longer sign in, while who is signed in from there carries on; one you block by hand is refused everything. An IPv6 address on a network of this NAS is blocked alone, any other with its /64 network, which a provider gives one connection whole. This device itself and allowed addresses are never blocked.',
     manageBlocks: 'Manage blocked addresses',
     tls: 'TLS version',
     tls12: 'TLS 1.2 and newer (recommended)',
@@ -1828,14 +1829,25 @@ const en = {
     noCertificates: 'Certificates browsers trust come from the ACME client in the App Center.',
     invalidPort: 'A port is a number from 1 to 65535.',
     samePorts: 'HTTP and HTTPS need different ports.',
+    hsts: 'HTTPS only (HSTS)',
+    hstsOn: 'Browsers use nothing but HTTPS for this name',
+    hstsOff: 'Off',
+    hstsHint:
+      "Browsers that opened the web interface once use nothing but HTTPS for its name for a year, so that nobody on the network can answer a first plain request in its place. This holds for every port of that name: apps opened over plain HTTP under it no longer open; open them by another name or by the address. Should the certificate expire, for instance because its renewal fails, those browsers refuse the web interface by that name, with no way past their warning, until a valid certificate is in use; it still opens by the NAS's address. Turned off, the web interface tells browsers to forget it whenever they open it within a year; until then another certificate must hold every name of the one in use.",
+    hstsOwn:
+      "Only with a certificate browsers trust: the warning about this NAS's own certificate could no longer be accepted, nor the one about an issued certificate that expired.",
+    namesUnderHsts:
+      "While HTTPS only (HSTS) is on, or was within the last year, another certificate must hold every name of the one in use ({names}): browsers that saw HSTS for one of them would refuse a certificate without it for up to a year, with no way past their warning. Certificates that lack one can't be chosen, and the certificate in use keeps its names.",
+    ownAfterHsts:
+      "This NAS's own certificate can be chosen once HTTPS only (HSTS) is off: browsers that saw it would refuse it for up to a year, with no way past their warning. Turn it off first, keep this certificate, and open the web interface once in each browser that used it.",
     pending: {
       title: 'The web interface answers with new settings',
       hint: 'Confirm them, or the old settings return in {seconds} seconds.',
       elsewhere:
-        'It answers at a new address now. Open it, sign in and confirm there, on this page:',
+        'It answers at a new address now. Open it and sign in there; this page then opens by itself to confirm:',
       confirm: 'Keep the new settings',
     },
-    help: 'A change applies at once. If the browser cannot reach the web interface afterwards, it goes back by itself after a minute and a half.',
+    help: 'A change applies at once. If the browser cannot reach the web interface afterwards, it goes back by itself after a minute and a half, or after five minutes when the HTTPS port changes, as the browser signs in again at the new address.',
   },
   network: {
     kinds: {
@@ -4008,6 +4020,8 @@ const en = {
       address: 'Address',
       addressHint: "The host name or IPv4 address of the UPS's network card.",
       community: 'Community',
+      communityHint:
+        'Kept on the NAS and never shown again: whoever knows it can change the settings of the card, or switch the UPS off.',
       version: 'Version',
     },
     server: {
@@ -4051,6 +4065,7 @@ const en = {
       address: 'Fill in the address and the names.',
       port: 'A port is a number from 1 to 65535.',
       password: 'Enter the password.',
+      community: 'Enter the community.',
       account: 'Name the account.',
       percent: 'The charge to shut down at is from 5 to 95 percent.',
       minutes: 'The time on battery is from 1 to 720 minutes.',
@@ -4713,6 +4728,7 @@ const en = {
     ups_installed: 'The Network UPS Tools are installed already.',
     ups_snmp_missing: "NUT's SNMP driver is not installed (the package nut-snmp).",
     ups_password_needed: 'Enter the password.',
+    ups_community_needed: 'Enter the community.',
     folder_taken: 'Another task backs up into that folder',
     task_running: 'The task is running; wait until it has ended, or stop it.',
     task_not_running: 'The task is not running.',

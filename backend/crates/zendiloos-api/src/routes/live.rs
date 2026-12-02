@@ -24,16 +24,15 @@ use futures_util::SinkExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use utoipa::ToSchema;
-use zendiloos_kernel::Secret;
 use zendiloos_system::application::ports::MetricsSubscription;
 use zendiloos_system::domain::MetricsSample;
 
-use zendiloos_identity::application::{AuthContext, IdentityError};
+use zendiloos_identity::application::{AuthContext, Credentials, IdentityError};
 use zendiloos_identity::domain::Permission;
 use zendiloos_vms::application::VmStatsSubscription;
 use zendiloos_vms::domain::VmStatsSample;
 
-use crate::auth::{Auth, check_same_origin, session_token};
+use crate::auth::{Auth, SOCKET_PROTOCOL, check_same_origin, credentials};
 use crate::error::ApiError;
 use crate::routes::jobs::{sees_job, sees_notifications};
 use crate::state::ApiState;
@@ -243,10 +242,11 @@ async fn upgrade(
     // any page could open a socket with the visitor's cookie.
     check_same_origin(&headers)?;
     let upgrade = upgrade.map_err(|rejection| ApiError::BadRequest(rejection.body_text()))?;
-    let token = session_token(&headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
+    let credentials = credentials(&headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
     Ok(upgrade
+        .protocols([SOCKET_PROTOCOL])
         .max_message_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| serve(socket, state, token, auth.0)))
+        .on_upgrade(move |socket| serve(socket, state, credentials, auth.0)))
 }
 
 enum Event {
@@ -306,7 +306,7 @@ async fn send(socket: &mut WebSocket, message: &LiveMessage) -> bool {
     socket.send(Message::Text(text.into())).await.is_ok()
 }
 
-async fn serve(mut socket: WebSocket, state: ApiState, token: Secret, mut viewer: AuthContext) {
+async fn serve(mut socket: WebSocket, state: ApiState, credentials: Credentials, mut viewer: AuthContext) {
     let mut metrics: Option<Box<dyn MetricsSubscription>> = None;
     let mut jobs: Option<broadcast::Receiver<zendiloos_jobs::Job>> = None;
     let mut notifications: Option<broadcast::Receiver<zendiloos_notify::Notification>> = None;
@@ -418,7 +418,7 @@ async fn serve(mut socket: WebSocket, state: ApiState, token: Secret, mut viewer
                 vm_stats = None;
                 true
             }
-            Event::CheckSession => match state.identity.authenticate.verify(&token).await {
+            Event::CheckSession => match state.identity.authenticate.verify(&credentials).await {
                 // What the account may see now: a role taken away also ends
                 // what it was subscribed to.
                 Ok(fresh) => {

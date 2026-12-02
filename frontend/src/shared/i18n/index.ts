@@ -167,6 +167,7 @@ const KNOWN_PROBLEMS = [
   'ups_installed',
   'ups_snmp_missing',
   'ups_password_needed',
+  'ups_community_needed',
   'folder_taken',
   'task_running',
   'task_not_running',

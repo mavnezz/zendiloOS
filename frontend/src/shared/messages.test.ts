@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
-import { ApiProblem, configureApi, csrfToken } from '@/shared/api/client'
+import { ApiProblem, csrfToken } from '@/shared/api/client'
 import { LiveClient, type SocketLike } from '@/shared/api/live'
+import { forgetSessionSecrets, keepSessionSecrets } from '@/shared/api/session-secrets'
 import { i18n, problemMessage } from '@/shared/i18n'
 import { useNotifications } from '@/shared/lib/notifications'
 import { wording } from '@/shared/notices/store'
@@ -58,10 +59,11 @@ describe('the live connection', () => {
 })
 
 describe('the API client', () => {
-  it('reads the CSRF token from the session it was given', () => {
-    configureApi({ csrfToken: () => 'csrf-7', onUnauthenticated: () => undefined })
+  it('reads the CSRF token from the session kept', () => {
+    keepSessionSecrets({ csrf: 'csrf-7', link: 'link-7' })
     expect(csrfToken()).toBe('csrf-7')
-    configureApi({ csrfToken: () => undefined, onUnauthenticated: () => undefined })
+    forgetSessionSecrets()
+    expect(csrfToken()).toBeUndefined()
   })
 })
 

@@ -40,8 +40,8 @@ use zendiloos_infra::enclosure::BuiltInCatalog;
 use zendiloos_infra::firewall::ServicesForFirewall;
 use zendiloos_infra::host::{HostSystemInfo, IpNetworkReader, JournalctlReader, MetricsHub, ProcListening};
 use zendiloos_infra::identity::{
-    Argon2PasswordHasher, FileSetupCodes, RandomSessionTokens, SharingFollowsAccounts, SharingFollowsGroups,
-    TotpCodes,
+    Argon2PasswordHasher, FileSetupCodes, ProcLocalNetworks, RandomSessionTokens, SharingFollowsAccounts,
+    SharingFollowsGroups, TotpCodes,
 };
 use zendiloos_infra::notify::NetworkChannels;
 use zendiloos_infra::recovery::{
@@ -734,6 +734,7 @@ fn identity(
         setup_codes: Arc::new(
             FileSetupCodes::new(config.setup_code_path()).with_open_marker(config.setup_open_path()),
         ),
+        networks: Arc::new(ProcLocalNetworks::default()),
         two_factor: Arc::new(SqliteTwoFactor::new(database.clone())),
         codes: Arc::new(TotpCodes),
         audit,
@@ -952,7 +953,9 @@ fn spawn_update_checks(updates: Updates) -> JoinHandle<()> {
 /// First brings the web server in step with the settings saved (see
 /// [`Certificates::bring_web_server_in_step`]); then renews certificates a
 /// month before they end, looked at daily (the first time five minutes
-/// after the start); acme.sh's own renewal is never set up.
+/// after the start); acme.sh's own renewal is never set up. A year after
+/// HSTS was turned off, the web interface stops telling browsers to forget
+/// it, looked at daily too.
 fn spawn_certificate_renewal(certificates: Certificates) -> JoinHandle<()> {
     tokio::spawn(async move {
         let started = tokio::time::Instant::now();
@@ -966,6 +969,9 @@ fn spawn_certificate_renewal(certificates: Certificates) -> JoinHandle<()> {
                 Ok(jobs) if !jobs.is_empty() => tracing::info!(count = jobs.len(), "certificates: renewing"),
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "certificates: cannot look for renewals"),
+            }
+            if let Err(error) = certificates.hsts_forgotten().await {
+                tracing::warn!(%error, "certificates: cannot stop telling browsers to forget HSTS");
             }
         }
     })

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, type Ref } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
+import { withLinkToken } from '@/shared/api/session-secrets'
 import type { CatalogApp, FillTemplateRequest } from '@/shared/api/types'
 
 export function useCatalog() {
@@ -41,7 +42,9 @@ export function useSources() {
 /** Where the browser loads an app's icon; a new version is a new address. */
 export function iconUrl(app: Pick<CatalogApp, 'source_id' | 'id' | 'digest'>): string {
   const version = encodeURIComponent(app.digest)
-  return `/api/v1/apps/catalog/${app.source_id}/${encodeURIComponent(app.id)}/icon?v=${version}`
+  return withLinkToken(
+    `/api/v1/apps/catalog/${app.source_id}/${encodeURIComponent(app.id)}/icon?v=${version}`,
+  )
 }
 
 /** Changes to the sources; each reads the sources and the catalog again. */

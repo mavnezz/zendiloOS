@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { keepSessionSecrets } from '@/shared/api/session-secrets'
 import { i18n } from '@/shared/i18n'
 import { button, click, mountApp, page, settle } from '@/shared/test-support/mount'
 
@@ -56,11 +57,13 @@ afterEach(() => {
 
 describe('a VM console', () => {
   it('connects noVNC to the console socket, scaled to the window', async () => {
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
     await mountApp(VmConsole, { props: { vm: '0a1b2c3d4e5f' } })
     await settle()
     expect(FakeSocket.opened).toHaveLength(1)
     expect(FakeSocket.opened[0]!.url).toMatch(/^ws:\/\/[^/]+\/api\/v1\/vms\/0a1b2c3d4e5f\/console$/)
-    expect(FakeSocket.opened[0]!.protocols).toEqual(['binary'])
+    // The CSRF token as a protocol: a browser's WebSocket takes no headers.
+    expect(FakeSocket.opened[0]!.protocols).toEqual(['binary', 'zendiloos.csrf.csrf-1'])
     const client = clients[0]!
     expect(client.channel).toBe(FakeSocket.opened[0])
     expect(client.scaleViewport && !client.resizeSession).toBe(true)

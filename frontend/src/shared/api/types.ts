@@ -4,6 +4,7 @@ import type { components } from './schema'
 type Schemas = components['schemas']
 
 export type SessionInfo = Schemas['SessionInfo']
+export type StartedSession = Schemas['StartedSession']
 export type SecondFactorChallenge = Schemas['SecondFactorChallenge']
 export type TwoFactorStatus = Schemas['TwoFactorStatus']
 export type TwoFactorSetup = Schemas['TwoFactorSetup']

@@ -19,7 +19,7 @@ use super::{
     SearchQuery, SearchResults, TransferRequest, UploadQuery, UploadedFile, archive_of, deleted,
     download_from, drive, facts_in, folder_in, folder_made, renamed, search_in, transferred, upload_into,
 };
-use crate::auth::Auth;
+use crate::auth::{Auth, LinkAuth, LinkToken};
 use crate::error::{ApiError, Problem};
 use crate::extract::ApiPath as Path;
 use crate::extract::{ApiJson, ApiQuery, Client};
@@ -123,7 +123,7 @@ async fn drive_search(
     path = "/files/removable/{drive}/download",
     tag = "files",
     security(("session" = [])),
-    params(("drive" = String, Path), FileQuery),
+    params(("drive" = String, Path), FileQuery, LinkToken),
     responses(
         (status = OK, content_type = "application/octet-stream", body = Vec<u8>),
         (status = PARTIAL_CONTENT, content_type = "application/octet-stream", body = Vec<u8>),
@@ -133,7 +133,7 @@ async fn drive_search(
     )
 )]
 async fn drive_download(
-    auth: Auth,
+    LinkAuth(auth): LinkAuth,
     State(state): State<ApiState>,
     Client(client): Client,
     Path(id): Path<String>,
@@ -151,7 +151,7 @@ async fn drive_download(
     path = "/files/removable/{drive}/archive",
     tag = "files",
     security(("session" = [])),
-    params(("drive" = String, Path), FolderQuery),
+    params(("drive" = String, Path), FolderQuery, LinkToken),
     responses(
         (status = OK, content_type = "application/x-tar", body = Vec<u8>),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
@@ -160,7 +160,7 @@ async fn drive_download(
     )
 )]
 async fn drive_archive(
-    auth: Auth,
+    LinkAuth(auth): LinkAuth,
     State(state): State<ApiState>,
     Client(client): Client,
     Path(id): Path<String>,

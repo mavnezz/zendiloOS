@@ -466,7 +466,8 @@ wss="wss://${base#https://}/api/v1/vms/$id/console"
 vm "sudo test -S /run/zendiloos-vms/$id.vnc" || fail "no console socket in the VM"
 greeting=""
 for attempt in 1 2 3; do
-    if greeting=$(NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-vnc-probe.mjs" "$wss" "$session" "$base" 2>&1); then
+    if greeting=$(NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-vnc-probe.mjs" "$wss" "$session" "$base" \
+        "$(cat "$work/admin.csrf")" 2>&1); then
         break
     fi
     note "attempt $attempt: $greeting"
@@ -474,8 +475,14 @@ for attempt in 1 2 3; do
 done
 [[ $greeting =~ RFB\ 003\.00[0-9] ]] || fail "the console: $greeting"
 note "$greeting"
-if NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-vnc-probe.mjs" "$wss" "$session" "https://evil.example" >/dev/null 2>&1; then
+if NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-vnc-probe.mjs" "$wss" "$session" "https://evil.example" \
+    "$(cat "$work/admin.csrf")" >/dev/null 2>&1; then
     fail "a console was opened from another origin"
+fi
+# The cookie alone, as a service on another port of the host name gets it.
+if NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-vnc-probe.mjs" "$wss" "$session" "$base" - \
+    >/dev/null 2>&1; then
+    fail "a console was opened with the cookie alone"
 fi
 call GET /logs/audit | jq -e '[.. | strings | select(test("vms.console"))] | length > 0' >/dev/null \
     || fail "no audit entry for the console"
@@ -625,7 +632,7 @@ say "11. Its load comes on the live WebSocket"
 sample=""
 for attempt in 1 2; do
     if sample=$(NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-stats-probe.mjs" \
-        "wss://${base#https://}/api/v1/ws" "$session" "$base" "$big_id" 2>&1); then
+        "wss://${base#https://}/api/v1/ws" "$session" "$base" "$(cat "$work/admin.csrf")" "$big_id" 2>&1); then
         break
     fi
     note "attempt $attempt: $sample"

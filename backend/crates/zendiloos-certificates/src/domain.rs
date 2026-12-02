@@ -759,6 +759,22 @@ impl Certificate {
         self.issued_at.is_some() && self.not_after.is_some_and(|until| until > now)
     }
 
+    /// The first of its names that `names` do not hold, as a browser
+    /// matches them: a wildcard holds one label in its place, and only the
+    /// same wildcard holds a wildcard, as any name under it may be the one a
+    /// browser opened.
+    pub fn name_not_in(&self, names: &[String]) -> Option<&str> {
+        let holds = |name: &str| {
+            names.iter().any(|given| {
+                given == name
+                    || given.strip_prefix("*.").is_some_and(|parent| {
+                        name.split_once('.').is_some_and(|(label, rest)| rest == parent && label != "*")
+                    })
+            })
+        };
+        self.domains.iter().map(String::as_str).find(|name| !holds(name))
+    }
+
     /// To be renewed now: renewing is on, it was issued, it expires within
     /// [`RENEW_BEFORE_SECONDS`], and no try failed in the last
     /// [`RETRY_AFTER_SECONDS`]. One never issued is issued by hand first.
@@ -781,6 +797,10 @@ pub struct Attempt {
     pub output: Vec<String>,
 }
 
+/// How long browsers keep HSTS after they last saw it, in seconds: the
+/// `max-age` the web interface sends.
+pub const HSTS_SECONDS: i64 = 31_536_000;
+
 /// Host ports zendiloOS or the NAS's file services use, also while they
 /// are stopped (nginx would not start once they run); the web interface
 /// takes none of them (80 and 443 are its own): SSH, rpcbind, SMB, NFS,
@@ -800,11 +820,20 @@ pub struct WebServer {
     pub https_port: u16,
     /// `None`: the self-signed certificate made at installation.
     pub certificate_id: Option<i64>,
+    /// Browsers that saw the interface once use nothing but HTTPS for its
+    /// name for a year (HSTS), on every port of it: nobody on the way can
+    /// answer a first plain request in its place. Only with a certificate
+    /// from an authority, as the browser's warning about the self-signed one
+    /// could then no longer be clicked through.
+    pub hsts: bool,
+    /// When HSTS was last turned off, while it is off; `None` if it never
+    /// was on. Set by [`following`](Self::following).
+    pub hsts_off_at: Option<Timestamp>,
 }
 
 impl Default for WebServer {
     fn default() -> Self {
-        Self { http_port: Some(80), https_port: 443, certificate_id: None }
+        Self { http_port: Some(80), https_port: 443, certificate_id: None, hsts: false, hsts_off_at: None }
     }
 }
 
@@ -822,6 +851,9 @@ impl WebServer {
         if self.http_port == Some(self.https_port) {
             return Err(invalid("HTTP and HTTPS need ports of their own"));
         }
+        if self.hsts && self.certificate_id.is_none() {
+            return Err(invalid("HSTS needs a certificate from an authority"));
+        }
         if let Some(id) = self.certificate_id {
             let certificate = certificates
                 .iter()
@@ -832,6 +864,99 @@ impl WebServer {
             }
         }
         Ok(())
+    }
+
+    /// These settings as they follow `before`, applied at `now`: since when
+    /// HSTS is off.
+    #[must_use]
+    pub fn following(self, before: &WebServer, now: Timestamp) -> WebServer {
+        let hsts_off_at = match (before.hsts, self.hsts) {
+            (_, true) => None,
+            (true, false) => Some(now),
+            (false, false) => before.hsts_off_at,
+        };
+        WebServer { hsts_off_at, ..self }
+    }
+
+    /// Until when browsers that saw HSTS may still hold it although it is
+    /// off: a year after it was turned off.
+    pub fn hsts_held_until(&self) -> Option<Timestamp> {
+        let off_at = self.hsts_off_at.filter(|_| !self.hsts)?;
+        Some(Timestamp::from_unix_seconds(off_at.unix_seconds().saturating_add(HSTS_SECONDS)))
+    }
+
+    /// Whether browsers may hold HSTS for the names of the certificate
+    /// shown: it is on, or was turned off less than a year ago.
+    pub fn hsts_held(&self, now: Timestamp) -> bool {
+        self.hsts || self.hsts_held_until().is_some_and(|until| until > now)
+    }
+
+    /// Whether the web interface tells browsers to forget HSTS
+    /// (`max-age=0`): it is off, but was on less than a year ago. Never if
+    /// it never was: HSTS holds for a name, not a port, and the header
+    /// would also clear what an app on another port of the name, or a proxy
+    /// in front of it, told browsers.
+    pub fn forgets_hsts(&self, now: Timestamp) -> bool {
+        !self.hsts && self.hsts_held(now)
+    }
+
+    /// Checks a change from `before` as [`check`](Self::check) does, and
+    /// keeps a certificate browsers that saw HSTS would refuse out while the
+    /// one in use holds: they would refuse it for up to a year with no way
+    /// past their warning. That is the machine's own certificate while HSTS
+    /// is on (it is turned off first, so that the interface tells browsers
+    /// to forget it), and while HSTS is on or was so within a year, one that
+    /// lacks a name of the certificate in use. Once that certificate
+    /// expired, those browsers refuse it anyway, and any may take its place.
+    pub fn check_change(
+        &self,
+        before: &WebServer,
+        certificates: &[Certificate],
+        now: Timestamp,
+    ) -> Result<(), Invalid> {
+        self.check(certificates, now)?;
+        let Some(in_use) = before
+            .certificate_id
+            .and_then(|id| certificates.iter().find(|c| c.id == id))
+            .filter(|certificate| certificate.is_valid(now))
+        else {
+            return Ok(());
+        };
+        if before.hsts && self.certificate_id.is_none() {
+            return Err(invalid(
+                "HSTS is on: browsers that saw it would refuse this NAS's own certificate for up to a year, \
+                 with no way past the warning. Turn HSTS off first and open the web interface once in each \
+                 browser that used it, so that it forgets HSTS; then switch",
+            ));
+        }
+        if let Some(next) = self.certificate_id.and_then(|id| certificates.iter().find(|c| c.id == id)) {
+            before.check_names(in_use, &next.domains, now)?;
+        }
+        Ok(())
+    }
+
+    /// While browsers may hold HSTS for the names of `in_use`, the
+    /// certificate shown, and it holds: `names` (of the certificate to take
+    /// its place, or its own after a change) must hold every one of them.
+    pub fn check_names(&self, in_use: &Certificate, names: &[String], now: Timestamp) -> Result<(), Invalid> {
+        if self.certificate_id != Some(in_use.id) || !in_use.is_valid(now) || !self.hsts_held(now) {
+            return Ok(());
+        }
+        match in_use.name_not_in(names) {
+            None => Ok(()),
+            Some(name) => Err(invalid(format!(
+                "HSTS is on, or was within the last year: browsers that saw it for {name} would refuse a \
+                 certificate without that name for up to a year, with no way past the warning. Keep {name} \
+                 among the names; others can take their place once HSTS has been off for a year, or once the \
+                 certificate in use has expired"
+            ))),
+        }
+    }
+
+    /// Whether the interface answers at another address afterwards (its
+    /// HTTPS port changed), where the browser must sign in again.
+    pub fn moves_from(&self, before: &WebServer) -> bool {
+        self.https_port != before.https_port
     }
 
     /// The authority fetches HTTP challenges from port 80.
@@ -1010,7 +1135,12 @@ mod tests {
         let issued = certificate(Some(200));
         assert!(WebServer::default().check(&[], now).is_ok());
         assert!(WebServer::default().answers_http_challenges());
-        let moved = WebServer { http_port: Some(8080), https_port: 8443, certificate_id: Some(1) };
+        let moved = WebServer {
+            http_port: Some(8080),
+            https_port: 8443,
+            certificate_id: Some(1),
+            ..WebServer::default()
+        };
         assert!(moved.check(std::slice::from_ref(&issued), now).is_ok());
         assert!(!moved.answers_http_challenges());
         assert_eq!(moved.new_ports(&WebServer::default()), [8080, 8443]);
@@ -1034,5 +1164,108 @@ mod tests {
             let http = WebServer { http_port: Some(port), ..WebServer::default() };
             assert!(https.check(&[], now).is_err() && http.check(&[], now).is_err(), "{port}");
         }
+    }
+
+    #[test]
+    fn the_own_certificate_waits_until_hsts_is_off() {
+        let now = at(100);
+        let issued = certificate(Some(200));
+        let certificates = std::slice::from_ref(&issued);
+        let hsts = WebServer { hsts: true, certificate_id: Some(1), ..WebServer::default() };
+        let off = WebServer { hsts: false, ..hsts };
+        let own = WebServer::default();
+        let refused = own.check_change(&hsts, certificates, now);
+        assert!(refused.is_err_and(|Invalid(why)| why.contains("Turn HSTS off first")));
+        assert!(off.check_change(&hsts, certificates, now).is_ok());
+        assert!(own.check_change(&off, certificates, now).is_ok());
+        // Expired, the issued certificate is refused by those browsers anyway.
+        assert!(own.check_change(&hsts, certificates, at(300)).is_ok());
+        let moved = WebServer { https_port: 8443, ..hsts };
+        assert!(moved.check_change(&hsts, certificates, now).is_ok());
+        assert!(moved.moves_from(&hsts) && !off.moves_from(&hsts));
+        assert!(!WebServer { http_port: Some(8080), ..hsts }.moves_from(&hsts));
+    }
+
+    #[test]
+    fn hsts_is_forgotten_for_a_year_after_it_was_turned_off_and_never_if_it_was_never_on() {
+        let year = HSTS_SECONDS;
+        let never = WebServer { certificate_id: Some(1), ..WebServer::default() };
+        let on = WebServer { hsts: true, ..never }.following(&never, at(10));
+        assert_eq!(on.hsts_off_at, None);
+        assert!(on.hsts_held(at(10)) && !on.forgets_hsts(at(10)));
+        let off = WebServer { hsts: false, ..on }.following(&on, at(100));
+        assert_eq!(off.hsts_off_at, Some(at(100)));
+        assert_eq!(off.hsts_held_until(), Some(at(100 + year)));
+        // A later change keeps when it was turned off.
+        let moved = WebServer { https_port: 8443, ..off }.following(&off, at(500));
+        assert_eq!(moved.hsts_off_at, Some(at(100)));
+        assert!(moved.forgets_hsts(at(100 + year - 1)));
+        assert!(!moved.forgets_hsts(at(100 + year)), "a year on, browsers forgot it");
+        assert!(!never.forgets_hsts(at(100)) && !never.hsts_held(at(100)), "never on: nothing to forget");
+        assert_eq!(never.following(&never, at(100)).hsts_off_at, None);
+        let again = WebServer { hsts: true, ..moved }.following(&moved, at(600));
+        assert_eq!((again.hsts_off_at, again.hsts_held_until()), (None, None));
+    }
+
+    #[test]
+    fn under_hsts_another_certificate_keeps_every_name_of_the_one_in_use() {
+        let now = at(100);
+        let with = |id: i64, names: &[&str], not_after: i64| Certificate {
+            id,
+            domains: names.iter().map(|&name| name.to_owned()).collect(),
+            ..certificate(Some(not_after))
+        };
+        let certificates = [
+            with(1, &["nas.example.org"], 200),
+            with(2, &["nas.other.org"], 200),
+            with(3, &["*.example.org"], 200),
+            with(4, &["nas.other.org", "nas.example.org"], 200),
+            with(5, &["*.a.example.org", "example.org"], 200),
+        ];
+        let hsts = WebServer { hsts: true, certificate_id: Some(1), ..WebServer::default() };
+        let to = |before: &WebServer, id: i64| WebServer { certificate_id: Some(id), ..*before };
+        let refused = to(&hsts, 2).check_change(&hsts, &certificates, now);
+        assert!(
+            refused.is_err_and(|Invalid(why)| why.contains("for nas.example.org would refuse")),
+            "another name"
+        );
+        assert!(to(&hsts, 3).check_change(&hsts, &certificates, now).is_ok(), "a wildcard holds it");
+        assert!(to(&hsts, 4).check_change(&hsts, &certificates, now).is_ok(), "the name kept");
+        assert!(to(&hsts, 5).check_change(&hsts, &certificates, now).is_err(), "one label only");
+
+        let off = WebServer { hsts: false, ..hsts }.following(&hsts, at(50));
+        assert!(to(&off, 2).check_change(&off, &certificates, now).is_err(), "off for less than a year");
+        let year_on = at(50 + HSTS_SECONDS);
+        let renewed = [
+            with(1, &["nas.example.org"], year_on.unix_seconds() + 9),
+            with(2, &["nas.other.org"], year_on.unix_seconds() + 9),
+        ];
+        assert!(to(&off, 2).check_change(&off, &renewed, year_on).is_ok(), "off for a year");
+        let never = WebServer { certificate_id: Some(1), ..WebServer::default() };
+        assert!(to(&never, 2).check_change(&never, &certificates, now).is_ok(), "never on");
+        let expired = [with(1, &["nas.example.org"], 90), with(2, &["nas.other.org"], 200)];
+        assert!(to(&hsts, 2).check_change(&hsts, &expired, now).is_ok(), "the one in use expired");
+
+        // A wildcard in use is held only by the same wildcard.
+        let wildcard = WebServer { certificate_id: Some(3), ..hsts };
+        assert!(to(&wildcard, 1).check_change(&wildcard, &certificates, now).is_err());
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        assert!(wildcard.check_names(&certificates[2], &names(&["*.example.org", "x.org"]), now).is_ok());
+        // The names of the certificate in use, changed: the same rule.
+        assert!(hsts.check_names(&certificates[0], &names(&["nas.other.org"]), now).is_err());
+        assert!(
+            hsts.check_names(&certificates[0], &names(&["nas.example.org", "nas.other.org"]), now).is_ok()
+        );
+        assert!(hsts.check_names(&certificates[1], &names(&["x.org"]), now).is_ok(), "not the one in use");
+    }
+
+    #[test]
+    fn hsts_only_with_a_certificate_from_an_authority() {
+        let now = at(100);
+        let issued = certificate(Some(200));
+        let own = WebServer { hsts: true, ..WebServer::default() };
+        assert!(own.check(std::slice::from_ref(&issued), now).is_err());
+        let authority = WebServer { hsts: true, certificate_id: Some(1), ..WebServer::default() };
+        assert!(authority.check(std::slice::from_ref(&issued), now).is_ok());
     }
 }

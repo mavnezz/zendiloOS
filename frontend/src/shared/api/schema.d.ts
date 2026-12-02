@@ -488,7 +488,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The signed-in account and the CSRF token of this session. */
+        /**
+         * The signed-in account. Needs the session's CSRF token like every other
+         *     route, and does not tell it: whoever has only the cookie learns nothing.
+         */
         get: operations["session"];
         put?: never;
         post?: never;
@@ -1125,8 +1128,9 @@ export interface paths {
         };
         get?: never;
         /**
-         * Changes a certificate; it takes effect at its next issuance. Needs
-         *     `system.manage`.
+         * Changes a certificate; it takes effect at its next issuance. The one the
+         *     web interface shows keeps its names while it holds and browsers may hold
+         *     HSTS for them (it is on, or was within a year). Needs `system.manage`.
          */
         put: operations["update_certificate"];
         post?: never;
@@ -4512,9 +4516,13 @@ export interface paths {
         get: operations["web_server"];
         /**
          * Applies new ports or another certificate at once; nginx is checked and
-         *     reloaded. Unless they are confirmed within `confirm_within` seconds
+         *     reloaded. Unless they are confirmed within `confirm_within` seconds, or
+         *     `confirm_moved_within` if the HTTPS port changed
          *     (`POST /system/web-server/confirm`, from the new address), the old ones
-         *     return by themselves. Needs `system.manage`.
+         *     return by themselves. While the issued certificate in use holds, the
+         *     machine's own certificate is refused while HSTS is on, and a certificate
+         *     without one of its names while HSTS is on or was within a year (see
+         *     `hsts_held_until`). Needs `system.manage`.
          */
         put: operations["apply_web_server"];
         post?: never;
@@ -8878,13 +8886,12 @@ export interface components {
              */
             utc_offset_seconds: number;
         };
+        /**
+         * @description The signed-in account. Has none of the session's secrets: those come
+         *     only with the answer that starts the session ([`StartedSession`]).
+         */
         SessionInfo: {
             account: components["schemas"]["CurrentAccount"];
-            /**
-             * @description Send in the `X-CSRF-Token` header with every request that changes
-             *     something.
-             */
-            csrf_token: string;
             /**
              * Format: int64
              * @description When the session ends at the latest, as Unix time in seconds.
@@ -9213,6 +9220,31 @@ export interface components {
         StarPromptAnswer: "later" | "starred" | "declined";
         StartSelfTestRequest: {
             kind: components["schemas"]["SelfTestKind"];
+        };
+        /**
+         * @description A session that was just started, with its secrets. They are given out
+         *     this once: keep them where only this page's origin (scheme, host and
+         *     port) reads them. The cookie alone authenticates nothing, as browsers
+         *     send it to every port of the host name.
+         */
+        StartedSession: {
+            account: components["schemas"]["CurrentAccount"];
+            /**
+             * @description Send in the `X-CSRF-Token` header with every request of this
+             *     session; on a WebSocket, name the protocol `zendiloos.csrf.<token>`.
+             */
+            csrf_token: string;
+            /**
+             * Format: int64
+             * @description When the session ends at the latest, as Unix time in seconds.
+             */
+            expires_at: number;
+            /**
+             * @description Put in the `link_token` query parameter of an address the browser
+             *     loads by itself (a download, a preview, an app's icon), which cannot
+             *     carry the header. Only those reads take it.
+             */
+            link_token: string;
         };
         /** @description What the storage is and what is wrong with it. */
         StorageOverview: {
@@ -9736,7 +9768,11 @@ export interface components {
             vendor_id?: string | null;
         } | {
             address: string;
-            community: string;
+            /**
+             * @description A community is kept; it is never shown, as it lets whoever knows
+             *     it change the card's settings or switch the UPS off.
+             */
+            community_set: boolean;
             /** @enum {string} */
             kind: "snmp";
             version: components["schemas"]["UpsSnmpVersion"];
@@ -9765,7 +9801,11 @@ export interface components {
             vendor_id?: string | null;
         } | {
             address: string;
-            community: string;
+            /**
+             * Format: password
+             * @description Left out or empty: the one kept stays, for the same address.
+             */
+            community?: string | null;
             /** @enum {string} */
             kind: "snmp";
             version: components["schemas"]["UpsSnmpVersion"];
@@ -10461,6 +10501,14 @@ export interface components {
              */
             certificate_id?: number | null;
             /**
+             * @description Send `Strict-Transport-Security: max-age=31536000`: browsers that
+             *     saw it use nothing but HTTPS for the name for a year, on every port,
+             *     so apps opened over plain HTTP under that name no longer open. Only
+             *     with an issued certificate; off unless given. Turned off, `max-age=0`
+             *     is sent with an issued certificate for a year, so browsers forget it.
+             */
+            hsts?: boolean;
+            /**
              * Format: int32
              * @description Plain HTTP, which points to HTTPS and answers HTTP challenges;
              *     none: not served.
@@ -10472,10 +10520,25 @@ export interface components {
         WebServerSetup: {
             /**
              * Format: int32
+             * @description How long a change of the HTTPS port waits, in seconds: the browser
+             *     signs in again at the new address first.
+             */
+            confirm_moved_within: number;
+            /**
+             * Format: int32
              * @description How long a change waits for confirmation, in seconds.
              */
             confirm_within: number;
             current: components["schemas"]["WebServer"];
+            /**
+             * Format: int64
+             * @description HSTS is off, but browsers that saw it may hold it until then (a year
+             *     after it was turned off), in Unix seconds; meanwhile the web
+             *     interface tells them to forget it, and the names of the certificate
+             *     in use, while it holds, are kept by another one or a change of its
+             *     names. None while HSTS is on, or if it never was.
+             */
+            hsts_held_until?: number | null;
             pending?: components["schemas"]["PendingWebServer"] | null;
         };
         WebTls: {
@@ -10900,7 +10963,13 @@ export interface operations {
     };
     catalog_icon: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description The session's link token, as the sign-in gave it, in an address the
+                 *     browser loads by itself; otherwise the `X-CSRF-Token` header.
+                 */
+                link_token?: string;
+            };
             header?: never;
             path: {
                 source: number;
@@ -11440,7 +11509,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionInfo"];
+                    "application/json": components["schemas"]["StartedSession"];
                 };
             };
             /** @description The password checked out; a code from the authenticator app is asked for. */
@@ -11500,7 +11569,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionInfo"];
+                    "application/json": components["schemas"]["StartedSession"];
                 };
             };
             /** @description `sign_in_expired`: sign in with the password again */
@@ -13049,7 +13118,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `invalid_input` */
+            /** @description `invalid_input`, also a name of the certificate in use left out while browsers may hold HSTS for it */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -15516,6 +15585,11 @@ export interface operations {
                 path?: string;
                 /** @description In this snapshot of the share, read only (its label). */
                 snapshot?: string;
+                /**
+                 * @description The session's link token, as the sign-in gave it, in an address the
+                 *     browser loads by itself; otherwise the `X-CSRF-Token` header.
+                 */
+                link_token?: string;
             };
             header?: never;
             path: {
@@ -15626,6 +15700,11 @@ export interface operations {
                 inline?: boolean;
                 /** @description From this snapshot of the share (its label). */
                 snapshot?: string;
+                /**
+                 * @description The session's link token, as the sign-in gave it, in an address the
+                 *     browser loads by itself; otherwise the `X-CSRF-Token` header.
+                 */
+                link_token?: string;
             };
             header?: never;
             path: {
@@ -16068,6 +16147,11 @@ export interface operations {
                 path?: string;
                 /** @description In this snapshot of the share, read only (its label). */
                 snapshot?: string;
+                /**
+                 * @description The session's link token, as the sign-in gave it, in an address the
+                 *     browser loads by itself; otherwise the `X-CSRF-Token` header.
+                 */
+                link_token?: string;
             };
             header?: never;
             path: {
@@ -16178,6 +16262,11 @@ export interface operations {
                 inline?: boolean;
                 /** @description From this snapshot of the share (its label). */
                 snapshot?: string;
+                /**
+                 * @description The session's link token, as the sign-in gave it, in an address the
+                 *     browser loads by itself; otherwise the `X-CSRF-Token` header.
+                 */
+                link_token?: string;
             };
             header?: never;
             path: {
@@ -18601,7 +18690,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionInfo"];
+                    "application/json": components["schemas"]["StartedSession"];
                 };
             };
             /** @description `setup_not_local`: an open setup from outside the NAS's own network */
@@ -20885,7 +20974,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `invalid_input`: a reserved port, the same port twice, a certificate that does not hold */
+            /** @description `invalid_input`: a reserved port, the same port twice, a certificate that does not hold, the own certificate while HSTS is on, a certificate without a name of the one in use while browsers may hold HSTS */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -20999,7 +21088,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `invalid_input`; `ups_password_needed`: no password is kept for that account */
+            /** @description `invalid_input`; `ups_password_needed`: no password is kept for that account; `ups_community_needed`: no community is kept for that address */
             422: {
                 headers: {
                     [name: string]: unknown;

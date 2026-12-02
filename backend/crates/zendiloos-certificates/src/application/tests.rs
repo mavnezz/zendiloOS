@@ -6,7 +6,7 @@ use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
 use zendiloos_notify::testing::MemoryNotifications;
 
 use super::*;
-use crate::domain::{AcmeServer, KeyType};
+use crate::domain::{AcmeServer, HSTS_SECONDS, KeyType};
 use crate::testing::{FakeAcmeHost, FakePorts, MemoryCertificates};
 
 #[derive(Default)]
@@ -282,7 +282,13 @@ async fn an_http_challenge_needs_plain_http_on_port_80() {
     let context = RequestContext::default();
     let made = certificate(&s, false, &["nas.example.org"]).await;
     s.repository
-        .save_web_server(&WebServer { http_port: None, https_port: 443, certificate_id: None })
+        .save_web_server(&WebServer {
+            http_port: None,
+            https_port: 443,
+            certificate_id: None,
+            hsts: false,
+            hsts_off_at: None,
+        })
         .await
         .unwrap();
     let refused = s.certificates.issue(made.id, Some(&alice()), &context).await;
@@ -348,7 +354,13 @@ async fn a_renewal_that_cannot_start_tells_too() {
     let made = certificate(&s, false, &["nas.example.org"]).await;
     due(&s, made.id).await;
     s.repository
-        .save_web_server(&WebServer { http_port: None, https_port: 443, certificate_id: None })
+        .save_web_server(&WebServer {
+            http_port: None,
+            https_port: 443,
+            certificate_id: None,
+            hsts: false,
+            hsts_off_at: None,
+        })
         .await
         .unwrap();
     assert!(s.certificates.renew_due().await.unwrap().is_empty());
@@ -362,7 +374,13 @@ async fn web_settings_are_kept_only_once_confirmed() {
     let s = setup();
     let context = RequestContext::default();
     let made = certificate(&s, true, &["nas.example.org"]).await;
-    let web = WebServer { http_port: None, https_port: 8443, certificate_id: Some(made.id) };
+    let web = WebServer {
+        http_port: None,
+        https_port: 8443,
+        certificate_id: Some(made.id),
+        hsts: false,
+        hsts_off_at: None,
+    };
     // Not issued yet.
     let invalid = s.certificates.apply_web_server(web, &alice(), &context).await;
     assert!(matches!(invalid, Err(CertificatesError::Invalid(_))), "{invalid:?}");
@@ -398,7 +416,13 @@ async fn web_settings_are_kept_only_once_confirmed() {
 async fn web_settings_not_confirmed_go_back() {
     let s = setup();
     let context = RequestContext::default();
-    let web = WebServer { http_port: Some(8081), https_port: 443, certificate_id: None };
+    let web = WebServer {
+        http_port: Some(8081),
+        https_port: 443,
+        certificate_id: None,
+        hsts: false,
+        hsts_off_at: None,
+    };
     s.certificates.apply_web_server(web, &alice(), &context).await.unwrap();
     assert_eq!(s.host.in_force(), web);
     s.host.roll_back();
@@ -408,7 +432,13 @@ async fn web_settings_not_confirmed_go_back() {
     assert!(matches!(late, Err(CertificatesError::Refused(_))), "{late:?}");
     // Ports the web server holds now are not in the way.
     s.ports.0.lock().unwrap().insert(8081);
-    let same = WebServer { http_port: Some(80), https_port: 443, certificate_id: None };
+    let same = WebServer {
+        http_port: Some(80),
+        https_port: 443,
+        certificate_id: None,
+        hsts: false,
+        hsts_off_at: None,
+    };
     s.certificates.apply_web_server(same, &alice(), &context).await.unwrap();
     let reserved = WebServer { http_port: Some(445), ..same };
     s.host.roll_back();
@@ -511,13 +541,146 @@ async fn a_renewal_nginx_did_not_take_is_recorded_and_taken_at_the_next_look() {
     assert!(stored(&s, made.id).await.served);
 }
 
+/// A new HTTPS port waits five minutes for its confirmation, since the
+/// browser at the new address signs in first; a change that leaves the
+/// interface where it is waits a minute and a half.
+#[tokio::test]
+async fn a_new_https_port_waits_longer_to_be_confirmed() {
+    let s = setup();
+    let context = RequestContext::default();
+    let started = Timestamp::from_unix_seconds(1_800_000_000);
+    s.host.set_now(started);
+    let (s, context) = (&s, &context);
+    let waits = |web: WebServer| async move {
+        s.certificates.apply_web_server(web, &alice(), context).await.unwrap();
+        let until = s.certificates.web_server(context).await.unwrap().pending.unwrap().1;
+        s.host.roll_back();
+        until.unix_seconds() - started.unix_seconds()
+    };
+
+    assert_eq!(waits(WebServer { https_port: 8444, ..WebServer::default() }).await, 300);
+    assert_eq!(waits(WebServer { http_port: Some(8081), ..WebServer::default() }).await, 90);
+}
+
+/// While HSTS is on with an issued certificate that holds, the machine's
+/// own certificate is refused: HSTS is turned off first.
+#[tokio::test]
+async fn the_own_certificate_waits_until_hsts_is_off() {
+    let s = setup();
+    let context = RequestContext::default();
+    let made = certificate(&s, true, &["nas.example.org"]).await;
+    let job = s.certificates.issue(made.id, Some(&alice()), &context).await.unwrap();
+    finished(&s.jobs, job).await;
+    let hsts = WebServer { certificate_id: Some(made.id), hsts: true, ..WebServer::default() };
+    s.repository.save_web_server(&hsts).await.unwrap();
+
+    let own = s.certificates.apply_web_server(WebServer::default(), &alice(), &context).await;
+    assert!(matches!(&own, Err(CertificatesError::Invalid(why)) if why.0.contains("HSTS")), "{own:?}");
+    let off = WebServer { hsts: false, ..hsts };
+    s.certificates.apply_web_server(off, &alice(), &context).await.unwrap();
+    s.certificates.confirm_web_server(&alice(), &context).await.unwrap();
+    s.certificates.apply_web_server(WebServer::default(), &alice(), &context).await.unwrap();
+}
+
+/// A certificate for `domains`, issued.
+async fn issued(s: &Setup, domains: &[&str]) -> Certificate {
+    let made = certificate(s, true, domains).await;
+    let job = s.certificates.issue(made.id, Some(&alice()), &RequestContext::default()).await.unwrap();
+    finished(&s.jobs, job).await;
+    s.host.forget_calls();
+    stored(s, made.id).await
+}
+
+/// Turned off, HSTS is to be forgotten by the browsers that saw it: the
+/// interface tells them so for a year, and not at all if it never was on,
+/// as that would clear what an app on another port of the name set.
+#[tokio::test]
+async fn browsers_are_told_to_forget_hsts_for_a_year_after_it_was_turned_off() {
+    let s = setup();
+    let context = RequestContext::default();
+    let made = issued(&s, &["nas.example.org"]).await;
+    let plain = WebServer { certificate_id: Some(made.id), ..WebServer::default() };
+    let hsts = WebServer { hsts: true, ..plain };
+    for web in [plain, hsts, plain] {
+        s.certificates.apply_web_server(web, &alice(), &context).await.unwrap();
+        s.certificates.confirm_web_server(&alice(), &context).await.unwrap();
+    }
+
+    let id = made.id;
+    let applied: Vec<String> = s.host.calls().into_iter().filter(|call| call.starts_with("apply")).collect();
+    let apply = format!("apply Some(80) 443 Some({id})");
+    assert_eq!(applied, [apply.clone(), apply.clone(), format!("{apply} forgetting HSTS")]);
+    let saved = s.repository.web_server().await.unwrap();
+    assert_eq!(saved.hsts_off_at, Some(now()));
+    // Started again within that year, it still tells them.
+    s.host.forget_calls();
+    assert_eq!(restarted(&s).bring_web_server_in_step(&context).await.unwrap(), InStep::Done);
+    s.certificates.hsts_forgotten().await.unwrap();
+    assert_eq!(s.host.calls(), [format!("keep Some(80) 443 Some({id}) forgetting HSTS")]);
+
+    // A year on, browsers forgot it: the daily look stops telling them.
+    s.host.forget_calls();
+    let year_ago = Timestamp::from_unix_seconds(now().unix_seconds() - HSTS_SECONDS);
+    s.repository.save_web_server(&WebServer { hsts_off_at: Some(year_ago), ..saved }).await.unwrap();
+    s.certificates.hsts_forgotten().await.unwrap();
+    s.certificates.hsts_forgotten().await.unwrap();
+    assert_eq!(s.host.calls(), [format!("keep Some(80) 443 Some({id})")]);
+    assert_eq!(s.repository.web_server().await.unwrap(), plain);
+}
+
+/// While browsers may hold HSTS for the names of the certificate shown
+/// (it is on, or was within a year), neither another certificate nor a
+/// change of its names may leave one of them out.
+#[tokio::test]
+async fn under_hsts_the_names_of_the_certificate_shown_are_kept() {
+    let s = setup();
+    let context = RequestContext::default();
+    let actor = alice();
+    let shown = issued(&s, &["nas.example.org"]).await;
+    let other = issued(&s, &["nas.other.org"]).await;
+    let hsts = WebServer { certificate_id: Some(shown.id), hsts: true, ..WebServer::default() };
+    s.repository.save_web_server(&hsts).await.unwrap();
+    let names = |certificate: &Certificate, names: &[&str]| NewCertificate {
+        domains: names.iter().map(|&name| name.to_owned()).collect(),
+        ..new_from(certificate)
+    };
+    let lacks = |result: &Result<(), CertificatesError>| matches!(result, Err(CertificatesError::Invalid(why)) if why.0.contains("for nas.example.org"));
+
+    let switched = WebServer { certificate_id: Some(other.id), ..hsts };
+    let refused = s.certificates.apply_web_server(switched, &actor, &context).await;
+    assert!(lacks(&refused), "{refused:?}");
+    let renamed = names(&shown, &["nas.other.org"]);
+    let renamed = s.certificates.update_certificate(shown.id, renamed, &actor, &context).await;
+    assert!(lacks(&renamed), "{renamed:?}");
+    assert_eq!(stored(&s, shown.id).await.domains, ["nas.example.org"]);
+    let more = names(&shown, &["nas.example.org", "nas.other.org"]);
+    s.certificates.update_certificate(shown.id, more, &actor, &context).await.unwrap();
+    let free = names(&other, &["files.other.org"]);
+    s.certificates.update_certificate(other.id, free, &actor, &context).await.unwrap();
+
+    let off = WebServer { hsts: false, hsts_off_at: Some(now()), ..hsts };
+    s.repository.save_web_server(&off).await.unwrap();
+    let refused =
+        s.certificates.apply_web_server(WebServer { hsts: false, ..switched }, &actor, &context).await;
+    assert!(lacks(&refused), "off for less than a year: {refused:?}");
+    s.repository.save_web_server(&WebServer { hsts_off_at: None, ..off }).await.unwrap();
+    let never = WebServer { hsts: false, ..switched };
+    s.certificates.apply_web_server(never, &actor, &context).await.unwrap();
+}
+
 /// Confirming saves the settings first, and takes them back if the host
 /// cannot keep the change.
 #[tokio::test]
 async fn web_settings_the_host_cannot_keep_are_not_saved() {
     let s = setup();
     let context = RequestContext::default();
-    let moved = WebServer { http_port: Some(8081), https_port: 8444, certificate_id: None };
+    let moved = WebServer {
+        http_port: Some(8081),
+        https_port: 8444,
+        certificate_id: None,
+        hsts: false,
+        hsts_off_at: None,
+    };
     s.certificates.apply_web_server(moved, &alice(), &context).await.unwrap();
     s.host.fail_confirm();
     assert!(s.certificates.confirm_web_server(&alice(), &context).await.is_err());
@@ -531,7 +694,13 @@ async fn web_settings_the_host_cannot_keep_are_not_saved() {
 async fn two_confirmations_at_once_leave_the_database_as_the_host_keeps_it() {
     let s = setup();
     let context = RequestContext::default();
-    let moved = WebServer { http_port: Some(8081), https_port: 8444, certificate_id: None };
+    let moved = WebServer {
+        http_port: Some(8081),
+        https_port: 8444,
+        certificate_id: None,
+        hsts: false,
+        hsts_off_at: None,
+    };
     s.certificates.apply_web_server(moved, &alice(), &context).await.unwrap();
     let alice = alice();
     let (first, second) = tokio::join!(
@@ -551,7 +720,13 @@ async fn two_confirmations_at_once_leave_the_database_as_the_host_keeps_it() {
 async fn settings_saved_while_confirming_are_in_force_again_after_a_restart() {
     let s = setup();
     let context = RequestContext::default();
-    let moved = WebServer { http_port: Some(8081), https_port: 8444, certificate_id: None };
+    let moved = WebServer {
+        http_port: Some(8081),
+        https_port: 8444,
+        certificate_id: None,
+        hsts: false,
+        hsts_off_at: None,
+    };
     s.certificates.apply_web_server(moved, &alice(), &context).await.unwrap();
     // Saved, then gone before the host was told; the host waits still.
     s.repository.save_web_server(&moved).await.unwrap();

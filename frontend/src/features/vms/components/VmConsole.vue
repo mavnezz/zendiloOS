@@ -4,6 +4,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type RFB from '@novnc/novnc'
+import { socketProtocols } from '@/shared/api/session-secrets'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 
@@ -31,7 +32,8 @@ async function connect(): Promise<void> {
   const target = screen.value
   if (!target) return
   const { default: Client } = await import('@novnc/novnc')
-  const socket = new WebSocket(consoleUrl(props.vm), ['binary'])
+  // The CSRF token goes as a protocol: a browser's WebSocket takes no headers.
+  const socket = new WebSocket(consoleUrl(props.vm), socketProtocols('binary'))
   socket.addEventListener('close', (event) => {
     // 1000: the console ended (the VM stopped); 4000 and up: zendiloOS's reasons.
     if (event.code >= 4000 && event.reason) reason.value = event.reason

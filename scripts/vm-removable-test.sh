@@ -260,7 +260,8 @@ curl -sk -b "$work/rmuser.jar" -c "$work/rmuser.jar" -X POST -H "Origin: $base" 
     -H 'Content-Type: application/json' -d '{"current_password":"third secret phrase","new_password":"fourth secret phrase"}' \
     "$api/auth/password" >/dev/null
 for path in /storage/removable "/files/removable/$fat_id/folder"; do
-    code=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/rmuser.jar" -H "Origin: $base" "$api$path")
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/rmuser.jar" -H "Origin: $base" \
+        -H "X-CSRF-Token: $(cat "$work/rmuser.csrf")" "$api$path")
     [[ $code == 403 ]] || fail "a user got $code for $path"
 done
 
@@ -317,7 +318,7 @@ n=0
 while [ \$n -lt 3000 ]; do head -c 4096 /dev/zero >>'$shared/growing/log.bin'; n=\$((n + 1)); sleep 0.01; done
 EOF
 code=0
-curl -sk -o "$work/growing.tar" -b "$work/admin.jar" -H "Origin: $base" \
+curl -sk -o "$work/growing.tar" -b "$work/admin.jar" -H "Origin: $base" -H "X-CSRF-Token: $(cat "$work/admin.csrf")" \
     "$api/files/shares/$share_id/archive?path=growing" || code=$?
 stop_background grow
 # Cut short: 18 over HTTP/1.1, 92 when nginx resets the HTTP/2 stream.

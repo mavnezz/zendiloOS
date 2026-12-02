@@ -24,7 +24,7 @@ use zendiloos_sharing::application::{
 };
 use zendiloos_sharing::domain::{self as sharing, FilePath, PlaceId, ShareId};
 
-use crate::auth::Auth;
+use crate::auth::{Auth, LinkAuth, LinkToken};
 use crate::error::{ApiError, Problem};
 use crate::extract::{ApiJson, ApiQuery, Client};
 use crate::routes::jobs::Job;
@@ -574,7 +574,7 @@ pub struct FileQuery {
     path = "/files/shares/{id}/download",
     tag = "files",
     security(("session" = [])),
-    params(("id" = i64, Path), FileQuery),
+    params(("id" = i64, Path), FileQuery, LinkToken),
     responses(
         (status = OK, content_type = "application/octet-stream", body = Vec<u8>),
         (status = PARTIAL_CONTENT, content_type = "application/octet-stream", body = Vec<u8>),
@@ -585,7 +585,7 @@ pub struct FileQuery {
     )
 )]
 async fn download(
-    auth: Auth,
+    LinkAuth(auth): LinkAuth,
     State(state): State<ApiState>,
     Client(client): Client,
     Path(id): Path<i64>,
@@ -658,7 +658,7 @@ async fn download_from(
     path = "/files/shares/{id}/archive",
     tag = "files",
     security(("session" = [])),
-    params(("id" = i64, Path), FolderQuery),
+    params(("id" = i64, Path), FolderQuery, LinkToken),
     responses(
         (status = OK, content_type = "application/x-tar", body = Vec<u8>),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
@@ -667,7 +667,7 @@ async fn download_from(
     )
 )]
 async fn download_folder(
-    auth: Auth,
+    LinkAuth(auth): LinkAuth,
     State(state): State<ApiState>,
     Client(client): Client,
     Path(id): Path<i64>,

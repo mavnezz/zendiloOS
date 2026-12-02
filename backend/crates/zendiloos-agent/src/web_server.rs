@@ -98,12 +98,28 @@ pub(crate) fn http_file(config: &WebServerConfig, paths: &WebServerPaths) -> Str
     )
 }
 
-/// The HTTPS server's ports and certificate, inside its `server` block.
+/// The HTTPS server's ports and certificate, inside its `server` block;
+/// with an issued certificate, HSTS: asked for, the header that tells
+/// browsers to use nothing but HTTPS for the name, on any port, for a year;
+/// turned off less than a year ago, `max-age=0`, which tells browsers that
+/// saw it before to forget it, so the machine's own certificate can take
+/// over later. Not otherwise: HSTS holds for a name, not a port, and
+/// `max-age=0` would also clear what an app on another port of the name,
+/// or a proxy in front of it, told browsers. Never with the own
+/// certificate: its warning could no longer be clicked through, and
+/// browsers ignore the header over a certificate they do not trust. The
+/// server's other headers are set beside it, at the same level, so every
+/// location keeps all of them.
 pub(crate) fn https_file(config: &WebServerConfig, paths: &WebServerPaths) -> String {
     let (certificate, key) = paths.certificate(config);
+    let hsts = match (config.certificate, config.hsts, config.forget_hsts) {
+        (Some(_), true, _) => "add_header Strict-Transport-Security \"max-age=31536000\" always;\n",
+        (Some(_), false, true) => "add_header Strict-Transport-Security \"max-age=0\" always;\n",
+        (Some(_), false, false) | (None, ..) => "",
+    };
     format!(
         "{HEADER}listen {port} ssl default_server;\nlisten [::]:{port} ssl default_server;\n\
-         ssl_certificate     {};\nssl_certificate_key {};\n",
+         ssl_certificate     {};\nssl_certificate_key {};\n{hsts}",
         certificate.display(),
         key.display(),
         port = config.https.get(),
@@ -577,6 +593,8 @@ mod tests {
             http: http.map(|p| WebPort::new(p).unwrap()),
             https: WebPort::new(https).unwrap(),
             certificate,
+            hsts: false,
+            forget_hsts: false,
         }
     }
 
@@ -607,6 +625,36 @@ mod tests {
         assert!(https.contains("ssl_certificate_key /etc/zendiloos/web/certificates/3/key.pem;"));
         let own = https_file(&config(None, 443, None), &paths);
         assert!(own.contains("ssl_certificate     /etc/zendiloos/tls/zendiloos.crt;"), "{own}");
+        assert!(!https.contains("Strict-Transport-Security"), "{https}");
+        assert!(!own.contains("Strict-Transport-Security"));
+    }
+
+    #[test]
+    fn hsts_is_sent_only_with_an_issued_certificate() {
+        let paths = WebServerPaths::default();
+        let issued = WebServerConfig { hsts: true, ..config(Some(80), 443, Some(3)) };
+        let https = https_file(&issued, &paths);
+        assert!(
+            https.ends_with("add_header Strict-Transport-Security \"max-age=31536000\" always;\n"),
+            "{https}"
+        );
+        assert!(!http_file(&issued, &paths).contains("Strict-Transport-Security"), "not over plain HTTP");
+        let own = WebServerConfig { hsts: true, ..config(Some(80), 443, None) };
+        assert!(!https_file(&own, &paths).contains("Strict-Transport-Security"));
+    }
+
+    /// `max-age=0` only after HSTS was on: an app on another port of the
+    /// name keeps the HSTS it set.
+    #[test]
+    fn browsers_are_told_to_forget_hsts_only_when_it_was_on() {
+        let paths = WebServerPaths::default();
+        let never = https_file(&config(Some(80), 443, Some(3)), &paths);
+        assert!(!never.contains("Strict-Transport-Security"), "{never}");
+        let off = WebServerConfig { forget_hsts: true, ..config(Some(80), 443, Some(3)) };
+        let https = https_file(&off, &paths);
+        assert!(https.ends_with("add_header Strict-Transport-Security \"max-age=0\" always;\n"), "{https}");
+        let own = WebServerConfig { forget_hsts: true, ..config(Some(80), 443, None) };
+        assert!(!https_file(&own, &paths).contains("Strict-Transport-Security"));
     }
 
     /// The settings in `dir`; nginx -t fails while `fail` is there, and

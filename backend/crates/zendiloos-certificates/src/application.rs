@@ -115,17 +115,25 @@ pub trait AcmeHost: Send + Sync {
     /// Removes what acme.sh kept of an account: its key and settings.
     async fn remove_account(&self, account_id: i64, context: &RequestContext) -> Result<(), PortError>;
     async fn web_state(&self, context: &RequestContext) -> Result<WebServerState, PortError>;
-    /// Applies the settings; they go back unless confirmed in time.
+    /// Applies the settings; they go back unless confirmed in time. With
+    /// `forget_hsts` and HSTS off, the web interface tells browsers to
+    /// forget it ([`WebServer::forgets_hsts`]).
     async fn apply_web(
         &self,
         web: &WebServer,
+        forget_hsts: bool,
         confirm_within: u16,
         context: &RequestContext,
     ) -> Result<(), HostError>;
     async fn confirm_web(&self, context: &RequestContext) -> Result<(), HostError>;
     /// Puts settings confirmed before in force for good, at once; nothing
     /// changes while they are. Refused (`Conflict`) while a change waits.
-    async fn keep_web(&self, web: &WebServer, context: &RequestContext) -> Result<(), HostError>;
+    async fn keep_web(
+        &self,
+        web: &WebServer,
+        forget_hsts: bool,
+        context: &RequestContext,
+    ) -> Result<(), HostError>;
     /// The certificate the web interface shows (or a change waiting would)
     /// was renewed: nginx takes the new one.
     async fn reload_certificate(&self, context: &RequestContext) -> Result<(), HostError>;
@@ -173,9 +181,14 @@ impl From<HostError> for CertificatesError {
     }
 }
 
-/// How long a change of the web server waits to be confirmed from the
-/// browser at its new address before it goes back.
+/// How long a change of the web server waits to be confirmed before it
+/// goes back, where the interface stays at its address.
 pub const CONFIRM_WITHIN_SECONDS: u16 = 90;
+
+/// How long a change of the HTTPS port waits to be confirmed: the browser
+/// at the new address holds no session yet and signs in first (password,
+/// second factor, maybe accepting the certificate).
+pub const CONFIRM_MOVED_WITHIN_SECONDS: u16 = 300;
 
 /// Lines acme.sh wrote kept with a certificate.
 pub const OUTPUT_KEPT: usize = 200;
@@ -484,7 +497,9 @@ impl Certificates {
         Ok(made)
     }
 
-    /// Takes effect at the next issuance or renewal.
+    /// Takes effect at the next issuance or renewal. The certificate the web
+    /// interface shows keeps its names while browsers may hold HSTS for
+    /// them ([`WebServer::check_names`]).
     pub async fn update_certificate(
         &self,
         id: i64,
@@ -493,6 +508,11 @@ impl Certificates {
         context: &RequestContext,
     ) -> Result<(), CertificatesError> {
         let certificate = self.checked(certificate).await?;
+        let _web = self.web.lock().await;
+        let web = self.ports.repository.web_server().await?;
+        if let Some(in_use) = self.ports.repository.certificates().await?.iter().find(|c| c.id == id) {
+            web.check_names(in_use, &certificate.domains, self.now())?;
+        }
         if !self.ports.repository.update_certificate(id, &certificate).await? {
             return Err(CertificatesError::NotFound);
         }
@@ -771,7 +791,8 @@ impl Certificates {
     }
 
     /// Applies new settings; they go back by themselves unless confirmed
-    /// within [`CONFIRM_WITHIN_SECONDS`] from the browser at the new address.
+    /// within [`CONFIRM_WITHIN_SECONDS`], or [`CONFIRM_MOVED_WITHIN_SECONDS`]
+    /// from the browser at the new address if the HTTPS port changed.
     pub async fn apply_web_server(
         &self,
         web: WebServer,
@@ -780,14 +801,18 @@ impl Certificates {
     ) -> Result<(), CertificatesError> {
         let _web = self.web.lock().await;
         let before = self.ports.repository.web_server().await?;
-        web.check(&self.ports.repository.certificates().await?, self.now())?;
+        let now = self.now();
+        let web = web.following(&before, now);
+        web.check_change(&before, &self.ports.repository.certificates().await?, now)?;
         for port in web.new_ports(&before) {
             if self.ports.listening.is_listening(port).await? {
                 return Err(CertificatesError::PortBusy(port));
             }
         }
         // Another change waiting on the host is refused there (`Pending`).
-        let applied = self.ports.host.apply_web(&web, CONFIRM_WITHIN_SECONDS, context).await;
+        let within =
+            if web.moves_from(&before) { CONFIRM_MOVED_WITHIN_SECONDS } else { CONFIRM_WITHIN_SECONDS };
+        let applied = self.ports.host.apply_web(&web, web.forgets_hsts(now), within, context).await;
         let outcome = if applied.is_ok() { Outcome::Success } else { Outcome::Failure };
         self.record("certificates.web_apply", outcome, &describe(&web), actor, context).await;
         applied?;
@@ -841,8 +866,27 @@ impl Certificates {
             return Ok(InStep::WaitUntil(until));
         }
         let web = self.ports.repository.web_server().await?;
-        self.ports.host.keep_web(&web, context).await?;
+        self.ports.host.keep_web(&web, web.forgets_hsts(self.now()), context).await?;
         Ok(InStep::Done)
+    }
+
+    /// The daily look at HSTS: a year after it was turned off, browsers
+    /// that saw it have forgotten it, and the web interface stops telling
+    /// them to. Left to the next day while a change waits.
+    pub async fn hsts_forgotten(&self) -> Result<(), CertificatesError> {
+        let _web = self.web.lock().await;
+        let context = RequestContext::default();
+        let mut web = self.ports.repository.web_server().await?;
+        if web.hsts_off_at.is_none() || web.hsts_held(self.now()) {
+            return Ok(());
+        }
+        if self.ports.host.web_state(&context).await?.pending_until.is_some() {
+            return Ok(());
+        }
+        web.hsts_off_at = None;
+        self.ports.host.keep_web(&web, false, &context).await?;
+        self.ports.repository.save_web_server(&web).await?;
+        Ok(())
     }
 }
 
@@ -851,7 +895,8 @@ fn describe(web: &WebServer) -> String {
     let http = web.http_port.map_or_else(|| "none".to_owned(), |port| port.to_string());
     let certificate =
         web.certificate_id.map_or_else(|| "self-signed".to_owned(), |id| format!("certificate {id}"));
-    format!("http {http}, https {}, {certificate}", web.https_port)
+    let hsts = if web.hsts { ", HSTS" } else { "" };
+    format!("http {http}, https {}, {certificate}{hsts}", web.https_port)
 }
 
 fn job_error(error: HostError) -> JobError {

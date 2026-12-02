@@ -51,7 +51,7 @@ call_as() {
     curl "${args[@]}" "$api$path"
 }
 call() { call_as admin "$@"; }
-status() { curl -sk -o /dev/null -w '%{http_code}' -b "$work/admin.jar" "$api$1"; }
+status() { curl -sk -o /dev/null -w '%{http_code}' -b "$work/admin.jar" -H "X-CSRF-Token: $(cat "$work/admin.csrf")" "$api$1"; }
 
 sign_in() { # session name password
     curl -sk -c "$work/$1.jar" -H "Origin: $base" -H 'Content-Type: application/json' \

@@ -3,11 +3,14 @@
 # HTTPS API and nginx:
 #
 #   1. TLS 1.3 only: a TLS 1.2 client is refused, then accepted again
-#   2. an address that fails too often is blocked from everything but the
-#      health check; the block is lifted from the VM itself
+#   2. an address that fails too often can no longer sign in, while the
+#      session signed in from there goes on; one blocked by hand is refused
+#      everything but the health check; blocks are lifted from the VM itself
 #   3. an allowed address is never blocked; one's own address cannot be
 #   4. an account locks after failed logins and is free again a minute later
 #   5. an administrator ends another session
+#   6. the session cookie alone opens nothing, reads included: browsers
+#      send it to every port of the host name
 #
 # The host's requests reach the VM from QEMU's gateway (10.0.2.2); that is
 # the address that gets blocked. Requests from inside the VM come from this
@@ -111,20 +114,25 @@ handshake -tls1_3 || fail "TLS 1.3 refused"
 [[ $(status admin PUT /system/tls '{"minimum":"tls1_2"}') == 200 ]] || fail "back to 1.2"
 eventually handshake -tls1_2 || fail "TLS 1.2 still refused"
 
-say "2. Blocked after failed logins, the health check stays open"
+say "2. Blocked after failed logins from signing in; by hand from everything"
 [[ $(status admin PUT /security/settings \
     '{"idle_minutes":30,"account_lock":null,"auto_block":{"failures":3,"window_minutes":5,"release_after_days":1}}') == 200 ]] \
     || fail "settings"
 for _ in 1 2 3; do attempt nobody wrong >/dev/null; done
 code=$(attempt "$user" "$password")
 [[ $code == 403 ]] || fail "a blocked address signed in: $code"
-[[ $(status admin GET /system/info) == 403 ]] || fail "the admin's session from that address still works"
-[[ $(curl -sk -o /dev/null -w '%{http_code}' "$api/health") == 200 ]] || fail "health check"
+# The block may hold a whole LAN: who is signed in from there goes on.
+[[ $(status admin GET /system/info) == 200 ]] || fail "the admin's session from that address was refused"
 [[ $(inside GET /security/blocked) == 200 ]] || fail "the VM itself is refused"
 [[ $(inside POST /security/unblock '{"address":"10.0.2.2"}') == 204 ]] || fail "cannot lift the block"
-[[ $(status admin GET /system/info) == 200 ]] || fail "still blocked after lifting"
+[[ $(attempt "$user" "$password") == 200 ]] || fail "still blocked after lifting"
 body admin GET '/logs/audit?action=identity.address_block&limit=1' \
     | jq -e '.entries[0].target == "10.0.2.2"' >/dev/null || fail "no audit entry"
+[[ $(inside POST /security/blocked '{"address":"10.0.2.2"}') == 201 ]] || fail "cannot block by hand"
+[[ $(status admin GET /system/info) == 403 ]] || fail "the session from an address blocked by hand still works"
+[[ $(curl -sk -o /dev/null -w '%{http_code}' "$api/health") == 200 ]] || fail "health check"
+[[ $(inside POST /security/unblock '{"address":"10.0.2.2"}') == 204 ]] || fail "cannot lift the block"
+[[ $(status admin GET /system/info) == 200 ]] || fail "still blocked after lifting"
 
 say "3. Allowed addresses stay, one's own cannot be blocked"
 [[ $(status admin PUT /security/settings \
@@ -154,5 +162,18 @@ id=$(body admin GET /security/sessions | jq -er '[.[] | select(.account == "lock
 [[ $(status other GET /system/info) == 401 ]] || fail "the ended session still works"
 id=$(body admin GET /accounts | jq -r '.[] | select(.name == "locktest") | .id')
 [[ $(status admin DELETE "/accounts/$id") == 204 ]] || fail "cleanup"
+
+say "6. The session cookie alone opens nothing"
+# What a service on another port of the host name gets from the browser.
+alone() { curl -sk -o "$work/alone" -w '%{http_code}' -b "$work/admin.jar" "$api$1"; }
+[[ $(alone /auth/session) == 401 ]] || fail "the cookie alone read the session: $(cat "$work/alone")"
+[[ $(alone /system/info) == 401 ]] || fail "the cookie alone read the system"
+[[ $(curl -sk -o /dev/null -w '%{http_code}' -b "$work/admin.jar" -H 'X-CSRF-Token: guessed' "$api/auth/session") == 401 ]] \
+    || fail "a guessed token was taken"
+[[ $(curl -sk -o /dev/null -w '%{http_code}' -b "$work/admin.jar" "$api/auth/session?link_token=guessed") == 401 ]] \
+    || fail "a link token was taken where none goes"
+[[ $(status admin GET /auth/session) == 200 ]] || fail "the session with its token"
+body admin GET /auth/session | jq -e 'has("csrf_token") or has("link_token") | not' >/dev/null \
+    || fail "the session route told its secrets"
 
 say "All security tests passed"
