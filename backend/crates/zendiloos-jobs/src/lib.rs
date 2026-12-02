@@ -233,7 +233,15 @@ struct Inner {
 #[derive(Default)]
 struct Running {
     next: u64,
-    jobs: BTreeMap<u64, (String, Option<String>)>,
+    jobs: BTreeMap<u64, RunningJob>,
+}
+
+/// A job this process runs: its kind and target, and whether it may be cut
+/// off ([`Jobs::start_resumable`]).
+struct RunningJob {
+    kind: String,
+    target: Option<String>,
+    resumable: bool,
 }
 
 /// Takes a job off [`Inner::running`] once its work ended, or it did not
@@ -383,13 +391,49 @@ impl Jobs {
         F: FnOnce(Progress) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
+        self.begin(kind, target, actor, false, work).await
+    }
+
+    /// As [`Jobs::start`], for work that may be cut off at any point and is
+    /// done again by itself afterwards (a share's walk to share-level
+    /// permissions, which stays owed until it ended). It is not counted as
+    /// running work ([`RunningWork`]): a reboot, an update or a restore of
+    /// the configuration does not wait for it, and cuts it off. It is in
+    /// [`Jobs::running`] all the same.
+    pub async fn start_resumable<F, Fut>(
+        &self,
+        kind: &str,
+        target: Option<String>,
+        actor: Option<&Actor>,
+        work: F,
+    ) -> Result<Job, PortError>
+    where
+        F: FnOnce(Progress) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
+    {
+        self.begin(kind, target, actor, true, work).await
+    }
+
+    async fn begin<F, Fut>(
+        &self,
+        kind: &str,
+        target: Option<String>,
+        actor: Option<&Actor>,
+        resumable: bool,
+        work: F,
+    ) -> Result<Job, PortError>
+    where
+        F: FnOnce(Progress) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
+    {
         // Counted as running before the hold is asked: an update starting
         // meanwhile sees it, or this one sees the update.
         let turn = {
             let mut running = self.inner.running.lock().unwrap_or_else(PoisonError::into_inner);
             running.next += 1;
             let turn = running.next;
-            running.jobs.insert(turn, (kind.to_owned(), target.clone()));
+            let job = RunningJob { kind: kind.to_owned(), target: target.clone(), resumable };
+            running.jobs.insert(turn, job);
             turn
         };
         let ended = Ended { jobs: self.clone(), turn };
@@ -458,21 +502,27 @@ impl Jobs {
         self.inner.repository.find(id).await
     }
 
-    /// The jobs this process runs now, oldest first, as kind and target.
+    /// The jobs this process runs now, oldest first, as kind and target;
+    /// those that may be cut off too.
     pub fn running(&self) -> Vec<(String, Option<String>)> {
-        self.inner.running.lock().unwrap_or_else(PoisonError::into_inner).jobs.values().cloned().collect()
+        let running = self.inner.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.jobs.values().map(|job| (job.kind.clone(), job.target.clone())).collect()
     }
 }
 
 #[async_trait]
 impl RunningWork for Jobs {
-    /// Each as `kind target`, e.g. `sharing.migrate_permissions photos`.
+    /// Each as `kind target`, e.g. `files.copy photos`; not those that may
+    /// be cut off ([`Jobs::start_resumable`]).
     async fn running(&self) -> Vec<String> {
-        Jobs::running(self)
-            .into_iter()
-            .map(|(kind, target)| match target {
-                Some(target) => format!("{kind} {target}"),
-                None => kind,
+        let running = self.inner.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running
+            .jobs
+            .values()
+            .filter(|job| !job.resumable)
+            .map(|job| match &job.target {
+                Some(target) => format!("{} {target}", job.kind),
+                None => job.kind.clone(),
             })
             .collect()
     }
@@ -668,6 +718,26 @@ mod tests {
         finish.send(()).unwrap();
         assert_eq!(next(&mut events).await.state, JobState::Succeeded);
         assert!(RunningWork::running(&jobs).await.is_empty());
+    }
+
+    /// A walk cut off is walked again: a reboot, an update or a restore
+    /// need not wait for it, while it is known to run all the same.
+    #[tokio::test]
+    async fn work_that_may_be_cut_off_does_not_count_as_running_work() {
+        let (jobs, _) = jobs();
+        let mut events = jobs.subscribe();
+        jobs.start_resumable("sharing.migrate_permissions", Some("photos".into()), None, |_| {
+            std::future::pending()
+        })
+        .await
+        .unwrap();
+        assert_eq!(next(&mut events).await.state, JobState::Running);
+        assert!(RunningWork::running(&jobs).await.is_empty());
+        assert_eq!(jobs.running(), [("sharing.migrate_permissions".to_owned(), Some("photos".to_owned()))]);
+
+        jobs.start("files.copy", Some("photos".into()), None, |_| std::future::pending()).await.unwrap();
+        assert_eq!(RunningWork::running(&jobs).await, ["files.copy photos"]);
+        assert_eq!(jobs.running().len(), 2);
     }
 
     #[tokio::test]

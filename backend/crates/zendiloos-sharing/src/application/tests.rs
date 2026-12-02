@@ -1391,6 +1391,9 @@ async fn a_rollback_and_a_deletion_wait_for_the_walk_rules_do_not() {
     while s.host.walks_held.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         tokio::task::yield_now().await;
     }
+    // Cut off, it is walked again: a reboot or an update need not wait for it.
+    assert!(zendiloos_kernel::RunningWork::running(&s.jobs).await.is_empty());
+    assert_eq!(s.jobs.running().len(), 1);
 
     // The walk would go on through files the rollback replaces under it.
     let refused = s.sharing.rollback_snapshot(id, &first.label, "photos", &alice(), &request).await;

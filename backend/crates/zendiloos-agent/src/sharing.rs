@@ -19,6 +19,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -555,9 +556,13 @@ impl Sharing {
         crate::progress::step("preparing", None);
         prepare_root(&path, name, Owner { uid: 0, files }, &managed)?;
         crate::progress::step("walking", None);
+        // Hours for a large share: it stops once zendiloosd hangs up or the
+        // agent is to stop (a reboot, an update), and is walked again.
+        let stop = Arc::new(AtomicBool::new(false));
+        let _watching = crate::waiting::flag_when_given_up(Arc::clone(&stop));
         let (sender, mut counts) = tokio::sync::mpsc::unbounded_channel();
         let walking = tokio::task::spawn_blocking(move || {
-            change_tree(&path, files, &managed, &mut |count| {
+            change_tree(&path, files, &managed, &stop, &mut |count| {
                 let _ = sender.send(count);
             })
         });
@@ -747,11 +752,14 @@ impl Failures {
 /// way down are open at a time, each read as it goes, never held whole: a
 /// folder of millions of entries must not take the agent's memory. An entry
 /// that cannot be changed, or a folder too deep to look into, does not stop
-/// the others; the walk fails at the end, naming one of them.
+/// the others; the walk fails at the end, naming one of them. Once `stop`
+/// is set, it stops where it got to and fails: walked again, it finds what
+/// it did already so.
 fn change_tree(
     root: &Path,
     files: u32,
     managed: &Managed,
+    stop: &AtomicBool,
     report: &mut dyn FnMut(usize),
 ) -> Result<usize, OperationError> {
     let mut failures = Failures::default();
@@ -762,6 +770,11 @@ fn change_tree(
     let mut stack = vec![Level { folder: top, path: root.to_owned() }];
     let mut walked = 0;
     while let Some(level) = stack.last_mut() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(OperationError::Failed(format!(
+                "the walk was stopped after {walked} entries, before it ended"
+            )));
+        }
         let name = match level.next_name() {
             Some(Ok(name)) => name,
             Some(Err(error)) => {
@@ -1498,7 +1511,7 @@ mod tests {
         let before = fs::metadata(root.join("album/2024/a.jpg")).unwrap().uid();
         let mut reported = Vec::new();
 
-        let walked = change_tree(&root, files, &people(), &mut |n| reported.push(n)).unwrap();
+        let walked = change_tree(&root, files, &people(), &go_on(), &mut |n| reported.push(n)).unwrap();
 
         assert_eq!(walked, 7, "two folders, a photo, a program, the bins, a bin and what is in it");
         assert_eq!(reported, [2, 4, 6], "every few entries");
@@ -1522,7 +1535,36 @@ mod tests {
         assert_eq!(fs::read_to_string(&photo).unwrap(), "x");
 
         // A second walk finds everything so already.
-        assert_eq!(change_tree(&root, files, &people(), &mut |_| {}).unwrap(), 7);
+        assert_eq!(change_tree(&root, files, &people(), &go_on(), &mut |_| {}).unwrap(), 7);
+    }
+
+    fn go_on() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+
+    /// A walk stopped (zendiloosd gone, the agent stopping for a reboot or
+    /// an update) ends where it got to, and fails: the share stays owed.
+    #[test]
+    fn a_walk_told_to_stop_ends_where_it_got_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("share");
+        for n in 0..20 {
+            fs::create_dir_all(root.join(format!("{n:02}"))).unwrap();
+        }
+        let files = me().files;
+        let stop = go_on();
+        let error = change_tree(&root, files, &Managed::default(), &stop, &mut |walked| {
+            if walked >= 4 {
+                stop.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("stopped after 4 entries"), "{error}");
+        let changed =
+            (0..20).filter(|n| named_of(&root.join(format!("{n:02}")), Who::Group(files)) == Some(7)).count();
+        assert_eq!(changed, 4, "the rest is walked next time");
+        assert_eq!(change_tree(&root, files, &Managed::default(), &go_on(), &mut |_| {}).unwrap(), 20);
     }
 
     #[test]
@@ -1533,7 +1575,7 @@ mod tests {
             fs::create_dir_all(root.join(format!("{n}/inner"))).unwrap();
         }
         let files = me().files;
-        assert_eq!(change_tree(&root, files, &Managed::default(), &mut |_| {}).unwrap(), 3000);
+        assert_eq!(change_tree(&root, files, &Managed::default(), &go_on(), &mut |_| {}).unwrap(), 3000);
         for n in [0, 749, 1499] {
             assert_eq!(named_of(&root.join(format!("{n}/inner")), Who::Group(files)), Some(7));
         }
@@ -1551,7 +1593,7 @@ mod tests {
         fs::write(root.join("beside.txt"), "x").unwrap();
         let files = me().files;
 
-        let error = change_tree(&root, files, &people(), &mut |_| {}).unwrap_err().to_string();
+        let error = change_tree(&root, files, &people(), &go_on(), &mut |_| {}).unwrap_err().to_string();
 
         assert!(error.contains("1 folders are nested too deeply"), "{error}");
         assert!(!error.contains("could not be changed"), "{error}");

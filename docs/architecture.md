@@ -837,7 +837,12 @@ TLS is rustls with ring and the system's certificate authorities
   name as its target, its output how many entries it went through), one at
   a time on the whole NAS and one share after another, when zendiloosd
   starts and every five minutes; a share whose walk failed or was cut off,
-  or whose volume was not mounted, stays owed and is walked later.
+  or whose volume was not mounted, stays owed and is walked later. Since a
+  walk may be cut off at any point, it does not count as running work: a
+  reboot, a power-off, an update or a configuration restore is not refused
+  for it (they are for every other job), and the files agent stops the walk
+  where it got to once zendiloosd hangs up or the agent is to stop, rather
+  than holding the shutdown or the upgrade until it ended.
   Meanwhile its rules hold and may change, as Samba and the file manager
   do not depend on the files; NFS clients and apps reach what the walk got
   to. A rollback or the deletion of the share waits for its walk ("try
@@ -1710,9 +1715,10 @@ directory) and virtual disks in the Debian VM (`just vm-storage-test`).
   recorded before they are carried out, and a failure is recorded after.
   While background jobs run, or an update is being installed (its release
   coming, apt running), they are refused (`jobs_running`, recorded as
-  denied): a copy, a share's permissions or a pool's change would stop
-  halfway, dpkg cut off would leave packages half done, and the agents would
-  hold the shutdown until they saw it through. The system agent refuses
+  denied): a copy or a pool's change would stop halfway, dpkg cut off would
+  leave packages half done, and the agents would hold the shutdown until
+  they saw it through. Jobs that may be cut off and are done again by
+  themselves (a share's walk to share-level permissions, 4.4) do not count. The system agent refuses
   them itself while `zendiloos-packages.service` runs.
   The request ID also appears in the agent's journal.
 - Structured logs through `tracing` (journald in production, readable during
@@ -2426,7 +2432,8 @@ waiting in a queue: an update (and finishing one) does not start while
 background jobs run (`jobs_running`, the detail names them, recorded as
 denied; asked again once the release has come): a stopping agent first
 sees its running operations through, and the upgrade would wait for that,
-for hours maybe. And from the moment an update is decided until its run
+for hours maybe. A share's walk to share-level permissions does not count:
+the agent stops it when it is to stop, and it is walked again. And from the moment an update is decided until its run
 on the NAS ended, no job starts (`Jobs` asks the update before it records
 one: backups, restores, deploys and image updates, copies, pool changes,
 a snapshot's restore, every kind) nor does a scrub: they are refused with
