@@ -4,6 +4,7 @@
 //! types alone, never from text a client sent.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -944,6 +945,20 @@ impl VmBackupPart {
 
 /// The manifest of a VM's backup, beside its files.
 pub const VM_BACKUP_MANIFEST: &str = "manifest.json";
+
+/// The longest a VM's backup or restore works once its turn came: its unit
+/// reading or writing every disk of a large VM, to or from a slow drive.
+pub const VM_BACKUP_WORK: Duration = Duration::from_secs(12 * 3600);
+/// What a VM's backup or restore takes at most besides that work: the
+/// snapshot taken and destroyed again, the unit stopped, a restore undone.
+pub const VM_BACKUP_AROUND: Duration = Duration::from_secs(30 * 60);
+/// How long a client waits for a VM's backup, its restore, the end of its
+/// work and a backup's removal: the agent waits for the request's turn half
+/// of what the client waits at most, so the other half holds the work and
+/// what is around it.
+pub const VM_BACKUP_PATIENCE: Duration = Duration::from_secs(2 * (12 * 3600 + 30 * 60));
+const _: () =
+    assert!(VM_BACKUP_PATIENCE.as_secs() >= 2 * (VM_BACKUP_WORK.as_secs() + VM_BACKUP_AROUND.as_secs()));
 
 /// A file a VM's backup wrote: what it holds, its size and SHA-256 as
 /// written, checked again before and while it is restored.

@@ -44,9 +44,9 @@ use crate::vm_backup_unit::{
 };
 use crate::volume_archive::{UnitLine, encode};
 
-/// What a backup or restore of a large VM may take in all; zendiloosd
-/// waits a little longer.
-const WORK_FOR: Duration = Duration::from_secs(12 * 3600);
+/// What a backup or restore of a large VM may take in all, once its turn
+/// came; zendiloosd waits longer ([`zendiloos_agent_proto::VM_BACKUP_PATIENCE`]).
+const WORK_FOR: Duration = zendiloos_agent_proto::VM_BACKUP_WORK;
 /// What a unit leaves of that, to be stopped and answered.
 const STOP_MARGIN: Duration = Duration::from_secs(10 * 60);
 /// `systemctl stop`, which waits for the unit to end.

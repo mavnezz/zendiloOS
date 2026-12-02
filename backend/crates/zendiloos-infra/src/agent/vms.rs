@@ -44,6 +44,9 @@ const CONSOLE_CHUNK: usize = 64 * 1024;
 
 pub struct AgentVms {
     transport: Arc<dyn AgentTransport>,
+    /// For a VM's backups and restores, which take hours
+    /// ([`AgentVms::with_backups`]).
+    backups: Arc<dyn AgentTransport>,
     storage: AgentStorage,
     network: NetworkUseCases,
 }
@@ -61,7 +64,15 @@ impl AgentVms {
     /// `network` reads the host's interfaces and zendiloOS's files, for
     /// the bridges, internal networks and cards VMs may go on.
     pub fn new(transport: Arc<dyn AgentTransport>, network: NetworkUseCases) -> Self {
-        Self { storage: AgentStorage::new(transport.clone()), transport, network }
+        Self { storage: AgentStorage::new(transport.clone()), backups: transport.clone(), transport, network }
+    }
+
+    /// Backups and restores of VMs, the end of their work and the removal
+    /// of a backup go through `backups`, which waits as long as the agent
+    /// may work on them ([`zendiloos_agent_proto::VM_BACKUP_PATIENCE`]);
+    /// everything else through the transport given to [`AgentVms::new`].
+    pub fn with_backups(self, backups: Arc<dyn AgentTransport>) -> Self {
+        Self { backups, ..self }
     }
 
     /// What VMs may go on; nothing while the network cannot be read, which
@@ -905,7 +916,7 @@ impl VmHost for AgentVms {
             settings: VmBackupSettings::parse(&settings).map_err(|_| invalid("VM's settings"))?,
             disks: vm.settings.disks.iter().map(|disk| disk_slot(disk.slot)).collect::<Result<_, _>>()?,
         };
-        match call_raw_reporting(self.transport(), request, &Forward(steps), context).await? {
+        match call_raw_reporting(self.backups.as_ref(), request, &Forward(steps), context).await? {
             Response::VmBackedUp { folder, files, consistency: taken, .. } => Ok(BackupWritten {
                 folder: folder.as_str().to_owned(),
                 files: files
@@ -948,11 +959,11 @@ impl VmHost for AgentVms {
             remove: remove.iter().map(|slot| disk_slot(*slot)).collect::<Result<_, _>>()?,
             label: label(name)?,
         };
-        host_answer(call_raw_reporting(self.transport(), request, &Forward(steps), context).await?)
+        host_answer(call_raw_reporting(self.backups.as_ref(), request, &Forward(steps), context).await?)
     }
 
     async fn end_work(&self, id: &str, context: &RequestContext) -> Result<bool, HostError> {
-        match call_raw(self.transport(), Request::EndVmWork { id: vm_id(id)? }, context).await? {
+        match call_raw(self.backups.as_ref(), Request::EndVmWork { id: vm_id(id)? }, context).await? {
             Response::VmWorkEnded { stopped } => Ok(stopped),
             other => Err(host_answer(other).err().unwrap_or_else(|| invalid("answer"))),
         }
@@ -964,7 +975,7 @@ impl VmHost for AgentVms {
             folder: folder(&backup.folder)?,
             files: backup.files.iter().map(|file| part(file.part)).collect::<Result<_, _>>()?,
         };
-        self.done(request, context).await
+        host_answer(call_raw(self.backups.as_ref(), request, context).await?)
     }
 
     async fn open_console(&self, id: &str, context: &RequestContext) -> Result<ConsoleSession, HostError> {
@@ -1380,5 +1391,58 @@ mod tests {
         let refused = host.finish_upload("00000000000d", &context).await;
         assert!(matches!(refused, Err(HostError::Refused(reason)) if reason.contains("2 of 5")));
         assert!(matches!(host.open_upload("x", 1, 5, &context).await, Err(HostError::Port(_))));
+    }
+
+    /// A VM's backup, its restore, the end of its work and a backup's
+    /// removal take hours: they go through the transport that waits as long
+    /// as the agent may work on them, and nothing else does.
+    #[tokio::test]
+    async fn backups_and_restores_go_through_the_patient_transport() {
+        use crate::agent::scripted::Scripted;
+        struct Silent;
+        impl Steps for Silent {
+            fn step(&self, _: &str, _: Option<u8>) {}
+        }
+        let quick = Arc::new(Scripted::default());
+        let patient = Arc::new(Scripted::default());
+        let host = AgentVms::new(quick.clone(), network_with_bridges()).with_backups(patient.clone());
+        let context = RequestContext::default();
+        let made = vm("0a1b2c3d4e5f");
+        let backup = VmBackup {
+            id: 1,
+            vm: made.id.clone(),
+            vm_name: "box".into(),
+            place: BackupPlace::Drive { drive: "1A2B-3C4D".into() },
+            folder: "vms/0a1b2c3d4e5f/20261201-020000".into(),
+            taken_at: Timestamp::from_unix_seconds(0),
+            consistency: Consistency::Crash,
+            files: vec![BackupFile {
+                part: BackupPart::Disk { slot: 0, volsize: 1 << 30 },
+                bytes: 10,
+                sha256: "0".repeat(64),
+            }],
+            settings: made.settings.clone(),
+        };
+
+        // The scripted agent answers `Done` to each: only who was asked counts.
+        let _ = host
+            .back_up(
+                &made,
+                &backup.place,
+                "vms",
+                "20261201-020000",
+                "zdl-2026-12-01_02.00.00",
+                &Silent,
+                &context,
+            )
+            .await;
+        let _ =
+            host.restore(&made, 1, &backup, true, &[], "zdl-2026-12-01_03.00.00", &Silent, &context).await;
+        let _ = host.end_work(&made.id, &context).await;
+        let _ = host.remove_backup(&backup, &context).await;
+
+        let asked: Vec<&str> = patient.asked().iter().map(Request::name).collect();
+        assert_eq!(asked, ["back_up_vm", "restore_vm", "end_vm_work", "remove_vm_backup"]);
+        assert!(quick.asked().is_empty(), "{:?}", quick.asked());
     }
 }

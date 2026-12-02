@@ -3719,6 +3719,15 @@ wrote everything the restore holds: its autostart is set as its settings
 say, a disk that would go and does not stays (as on a change), and the
 snapshot from before goes. A backup is
 deleted with its files (`remove-vm-backup`, its folder once empty).
+A backup's or restore's unit works twelve hours at most
+(`VM_BACKUP_WORK` in the protocol, `RuntimeMaxSec` ten minutes less);
+zendiloosd sends these requests, `EndVmWork` and a backup's removal
+through a connection of their own that waits twice that and half an
+hour (`VM_BACKUP_PATIENCE`, checked against it when building), since the
+agent may wait for a request's turn half of what the client waits: the
+other requests about VMs keep the system connection's two hours, and a
+backup of a large VM is never cut off at two hours by zendiloosd hanging
+up, which the agent would answer by stopping the unit.
 Audited: `vms.backup`, `vms.backup_cancel`, `vms.restore`,
 `vms.backup_delete`.
 

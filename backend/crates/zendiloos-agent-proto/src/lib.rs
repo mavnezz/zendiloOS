@@ -109,12 +109,12 @@ pub use ups::{
 pub use vms::{
     HostIommu, HostNeeds, HostPciDevice, HostUsbDevice, InvalidPciAddress, InvalidVmBackupSettings,
     InvalidVmCpus, InvalidVmDiskSize, InvalidVmId, InvalidVmImageId, InvalidVmMemory, InvalidVmSlot,
-    InvalidVmSpec, PciAddress, VM_BACKUP_MANIFEST, VM_CONSOLES, VM_DISKS_MAX, VM_DOMAIN_PREFIX,
-    VM_DRIVES_MAX, VM_IMAGE_UPLOAD_MAX, VM_IMAGES_DIRECTORY, VM_NICS_MAX, VM_PCI_MAX, VM_USB_MAX,
-    VMS_DATASET, VMS_DIRECTORY, VmAction, VmBackupFile, VmBackupPart, VmBackupSettings, VmBoot,
-    VmConsistency, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize, VmDiskSlot, VmDrive, VmDriveSlot,
-    VmFirmware, VmId, VmImageFile, VmImageId, VmIsoSource, VmMemory, VmNetwork, VmNic, VmNicModel, VmNicSlot,
-    VmOs, VmSpec, VmStorage, VmUsbDevice,
+    InvalidVmSpec, PciAddress, VM_BACKUP_AROUND, VM_BACKUP_MANIFEST, VM_BACKUP_PATIENCE, VM_BACKUP_WORK,
+    VM_CONSOLES, VM_DISKS_MAX, VM_DOMAIN_PREFIX, VM_DRIVES_MAX, VM_IMAGE_UPLOAD_MAX, VM_IMAGES_DIRECTORY,
+    VM_NICS_MAX, VM_PCI_MAX, VM_USB_MAX, VMS_DATASET, VMS_DIRECTORY, VmAction, VmBackupFile, VmBackupPart,
+    VmBackupSettings, VmBoot, VmConsistency, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize, VmDiskSlot,
+    VmDrive, VmDriveSlot, VmFirmware, VmId, VmImageFile, VmImageId, VmIsoSource, VmMemory, VmNetwork, VmNic,
+    VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice,
 };
 pub use web::TlsMinimum;
 
