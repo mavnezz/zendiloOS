@@ -1470,8 +1470,10 @@ TLS is rustls with ring and the system's certificate authorities
   never keep others from listing, downloading or uploading. Each user has one
   long place at a time (a second copy waits behind the first, not in a
   place of everybody's), the walks to share-level access have two of
-  their own, backups and restores of Docker's volumes (hours in units of
-  their own) two more, counting the volumes' data one, and a folder
+  their own, backups and restores of Docker's volumes and of VMs (hours in
+  units of their own) two more, ending those and removing old backups
+  (minutes) four apart from them, so that canceling one never waits for
+  another to end, counting the volumes' data one, and a folder
   download read at less than a mebibyte in five minutes is given up. The
   agent may hold 65536 descriptors.
 - **Nothing happens behind a caller's back:** a request still waiting for
@@ -3739,13 +3741,16 @@ snapshot from before goes. A backup is
 deleted with its files (`remove-vm-backup`, its folder once empty).
 A backup's or restore's unit works twelve hours at most
 (`VM_BACKUP_WORK` in the protocol, `RuntimeMaxSec` ten minutes less);
-zendiloosd sends these requests, `EndVmWork` and a backup's removal
-through a connection of their own that waits twice that and half an
-hour (`VM_BACKUP_PATIENCE`, checked against it when building), since the
-agent may wait for a request's turn half of what the client waits: the
-other requests about VMs keep the system connection's two hours, and a
-backup of a large VM is never cut off at two hours by zendiloosd hanging
-up, which the agent would answer by stopping the unit.
+zendiloosd sends these requests through a connection of their own that
+waits twice that and half an hour (`VM_BACKUP_PATIENCE`, checked against
+it when building), since the agent may wait for a request's turn half of
+what the client waits: a backup of a large VM is never cut off at two
+hours by zendiloosd hanging up, which the agent would answer by stopping
+the unit. The other requests about VMs keep the system connection's two
+hours, `EndVmWork` and a backup's removal among them: they take minutes,
+in places of the agent's apart from the backups' and restores' (4.1), so
+canceling a VM's backup while two others run ends it at once, and the
+drive it wrote to can be ejected.
 Audited: `vms.backup`, `vms.backup_cancel`, `vms.restore`,
 `vms.backup_delete`.
 

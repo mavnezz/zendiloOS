@@ -541,3 +541,34 @@ async fn backups_leave_the_long_places_to_other_requests() {
         "after {waited:?} behind two backups: {sizes:?}"
     );
 }
+
+/// Ending a backup has places apart from the backups' own: while two run
+/// for hours, canceling a third's ends it at once rather than after them.
+#[tokio::test]
+async fn ending_a_backup_never_waits_behind_two_others() {
+    let host =
+        Host::with(false, "case \"$*\" in *backup-volume*) [ -f {root}/slow ] && /bin/sleep 3 ;; esac");
+    fs::write(host.root.join("slow"), "").unwrap();
+    let (socket, _root) = host.serve();
+    let backups: Vec<_> = [("docker", "db-20261108-030000"), ("elsewhere", "db-20261108-030001")]
+        .into_iter()
+        .map(|(folder, stem)| {
+            let client = UnixTransport::new(&socket, Duration::from_secs(60));
+            let request = Request::BackUpVolume {
+                volume: volume("db"),
+                share: share(),
+                folder: SharePath::parse(folder).unwrap(),
+                name: BackupStem::parse(stem).unwrap(),
+            };
+            tokio::spawn(async move { client.call(request, None).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let client = UnixTransport::new(&socket, Duration::from_millis(1600));
+    let ended = client.call(Request::EndVolumeWork { volume: volume("other") }, None).await;
+    for backup in backups {
+        assert!(matches!(backup.await.unwrap(), Ok(Response::VolumeBackedUp { .. })));
+    }
+    assert!(matches!(ended, Ok(Response::VolumeWorkEnded { stopped: false })), "{ended:?}");
+}

@@ -67,10 +67,12 @@ impl AgentVms {
         Self { storage: AgentStorage::new(transport.clone()), backups: transport.clone(), transport, network }
     }
 
-    /// Backups and restores of VMs, the end of their work and the removal
-    /// of a backup go through `backups`, which waits as long as the agent
-    /// may work on them ([`zendiloos_agent_proto::VM_BACKUP_PATIENCE`]);
-    /// everything else through the transport given to [`AgentVms::new`].
+    /// Backups and restores of VMs go through `backups`, which waits as
+    /// long as the agent may work on them
+    /// ([`zendiloos_agent_proto::VM_BACKUP_PATIENCE`]); everything else,
+    /// the end of their work and a backup's removal too, through the
+    /// transport given to [`AgentVms::new`]: those take minutes at most,
+    /// in places of the agent's apart from the backups'.
     pub fn with_backups(self, backups: Arc<dyn AgentTransport>) -> Self {
         Self { backups, ..self }
     }
@@ -963,7 +965,7 @@ impl VmHost for AgentVms {
     }
 
     async fn end_work(&self, id: &str, context: &RequestContext) -> Result<bool, HostError> {
-        match call_raw(self.backups.as_ref(), Request::EndVmWork { id: vm_id(id)? }, context).await? {
+        match call_raw(self.transport(), Request::EndVmWork { id: vm_id(id)? }, context).await? {
             Response::VmWorkEnded { stopped } => Ok(stopped),
             other => Err(host_answer(other).err().unwrap_or_else(|| invalid("answer"))),
         }
@@ -975,7 +977,7 @@ impl VmHost for AgentVms {
             folder: folder(&backup.folder)?,
             files: backup.files.iter().map(|file| part(file.part)).collect::<Result<_, _>>()?,
         };
-        host_answer(call_raw(self.backups.as_ref(), request, context).await?)
+        host_answer(call_raw(self.transport(), request, context).await?)
     }
 
     async fn open_console(&self, id: &str, context: &RequestContext) -> Result<ConsoleSession, HostError> {
@@ -1393,9 +1395,10 @@ mod tests {
         assert!(matches!(host.open_upload("x", 1, 5, &context).await, Err(HostError::Port(_))));
     }
 
-    /// A VM's backup, its restore, the end of its work and a backup's
-    /// removal take hours: they go through the transport that waits as long
-    /// as the agent may work on them, and nothing else does.
+    /// A VM's backup and its restore take hours: they go through the
+    /// transport that waits as long as the agent may work on them, and
+    /// nothing else does. Ending them and removing a backup take minutes:
+    /// a cancel or a removal is never waited for half a day.
     #[tokio::test]
     async fn backups_and_restores_go_through_the_patient_transport() {
         use crate::agent::scripted::Scripted;
@@ -1442,7 +1445,8 @@ mod tests {
         let _ = host.remove_backup(&backup, &context).await;
 
         let asked: Vec<&str> = patient.asked().iter().map(Request::name).collect();
-        assert_eq!(asked, ["back_up_vm", "restore_vm", "end_vm_work", "remove_vm_backup"]);
-        assert!(quick.asked().is_empty(), "{:?}", quick.asked());
+        assert_eq!(asked, ["back_up_vm", "restore_vm"]);
+        let asked: Vec<&str> = quick.asked().iter().map(Request::name).collect();
+        assert_eq!(asked, ["end_vm_work", "remove_vm_backup"]);
     }
 }
