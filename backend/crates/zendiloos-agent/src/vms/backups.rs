@@ -127,6 +127,8 @@ struct Unit {
     zvols: Option<(&'static str, Vec<PathBuf>)>,
     description: String,
     until: Instant,
+    /// The VM whose work it does: ending that work stops it.
+    of: Option<VmId>,
 }
 
 impl Vms {
@@ -440,7 +442,10 @@ impl Vms {
 
     /// Stops whatever still works on the VM's backup or restore, and gives
     /// its snapshots' devices back; answers once nothing runs.
+    /// A backup or restore of it asked for before and still waiting for
+    /// its turn does not start any more; one that runs stops its unit.
     pub(crate) async fn end_work(&self, id: &VmId) -> Result<Response, OperationError> {
+        self.ends.end(id);
         let running = self.running_units(id).await?;
         for name in &running {
             self.stop_unit(name).await;
@@ -474,6 +479,19 @@ impl Vms {
         let Some(runs_for) = left.checked_sub(STOP_MARGIN).filter(|time| *time >= Duration::from_secs(60))
         else {
             return Err(OperationError::Failed("no time is left for the work".into()));
+        };
+        // Ended or given up on meanwhile: the unit never starts.
+        if let Some(id) = &unit.of {
+            self.ends.not_ended(id, "the work on the virtual machine")?;
+        }
+        if crate::waiting::is_given_up() {
+            return Err(OperationError::NotNow(format!("{}: its client is gone", unit.description)));
+        }
+        let ended = async {
+            match &unit.of {
+                Some(id) => self.ends.until_ended(id).await,
+                None => std::future::pending().await,
+            }
         };
         let mut args: Vec<String> = [
             format!("--unit={}", unit.name),
@@ -526,6 +544,7 @@ impl Vms {
             tokio::select! {
                 ran = running => Some(ran),
                 () = crate::waiting::given_up() => None,
+                () = ended => None,
             }
         };
         let output = match ran {
@@ -669,8 +688,11 @@ impl Vms {
         let target =
             folder.join(id.as_str()).and_then(|folder| folder.join(stem.as_str())).map_err(too_long)?;
         let place = self.place_root(root)?;
+        // Canceled while it waited for its place or the lock: no snapshot.
+        self.ends.not_ended(id, "the backup")?;
         let (consistency, zvols) = {
             let _serial = crate::waiting::lock(&self.serial).await?;
+            self.ends.not_ended(id, "the backup")?;
             self.require_defined(id).await?;
             self.settled(id).await?;
             let zvols = self.backed_up_zvols(id, disks).await?;
@@ -709,6 +731,7 @@ impl Vms {
                 zvols: Some(("r", job.disks.iter().map(|disk| disk.device.clone()).collect())),
                 description: format!("back up the virtual machine {}", id.as_str()),
                 until: Instant::now() + WORK_FOR,
+                of: Some(id.clone()),
             };
             self.run_unit::<VmBackupDone>(unit, &job).await
         }
@@ -759,12 +782,20 @@ impl Vms {
         if remove.iter().any(|slot| spec.disks().iter().any(|disk| disk.slot == *slot)) {
             return Err(refused("a disk is both restored and removed"));
         }
+        // Canceled while it waited for its place or the lock: nothing of
+        // the VM is touched.
+        self.ends.not_ended(&spec.id, "the restore")?;
         let (job, marker, _restoring) = {
             let _serial = crate::waiting::lock(&self.serial).await?;
+            self.ends.not_ended(&spec.id, "the restore")?;
             self.require_installed()?;
             self.locations_of(spec).await?;
             self.check_devices(spec).await?;
             self.settled(&spec.id).await?;
+            // Under way from here on: ending its work waits until it is
+            // done or undone.
+            self.restoring.lock().unwrap_or_else(PoisonError::into_inner).insert(spec.id.clone());
+            let restoring = Restoring { vms: self, id: spec.id.clone() };
             let marker = if over {
                 self.prepare_over(spec, label).await?
             } else {
@@ -777,8 +808,7 @@ impl Vms {
                     return Err(error);
                 }
             };
-            self.restoring.lock().unwrap_or_else(PoisonError::into_inner).insert(spec.id.clone());
-            (job, marker, Restoring { vms: self, id: spec.id.clone() })
+            (job, marker, restoring)
         };
         let unit = Unit {
             work: VmBackupWork::Restore,
@@ -795,14 +825,15 @@ impl Vms {
             )),
             description: format!("restore the virtual machine {}", spec.id.as_str()),
             until: Instant::now() + WORK_FOR,
+            of: Some(spec.id.clone()),
         };
         let restored: Result<serde_json::Value, OperationError> = self.run_unit(unit, &job).await;
         // Also once the client is gone: a step of the work, not a wait for it.
         let _serial = self.serial.lock().await;
-        // Gone meanwhile (canceled, the agent stopping): nobody records the
-        // restore, so the host goes back to what is recorded.
+        // Gone or ended meanwhile (canceled, the agent stopping): nobody
+        // records the restore, so the host goes back to what is recorded.
         let restored = restored.and_then(|done| {
-            if crate::waiting::is_given_up() {
+            if crate::waiting::is_given_up() || self.ends.ended(&spec.id) {
                 Err(OperationError::Failed(
                     "the restore was canceled, or the agent stops: it is undone".into(),
                 ))
@@ -1069,6 +1100,7 @@ impl Vms {
             zvols: None,
             description: "remove a backup of a virtual machine".to_owned(),
             until: Instant::now() + Duration::from_secs(30 * 60),
+            of: None,
         };
         let job = VmRemoveJob { root: place, folder: folder.clone(), files: files.to_vec() };
         let _removed: bool = self.run_unit(unit, &job).await?;

@@ -444,7 +444,13 @@ async fn a_restore_over_a_vm_canceled_late_is_recorded_as_the_host_has_it() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     hold.notify_one();
-    assert_eq!(finished(&test, &job).await.state, JobState::Succeeded);
+    let ended = finished(&test, &job).await;
+    assert_eq!(ended.state, JobState::Succeeded);
+    assert!(
+        ended.output.iter().any(|line| line.contains("before the cancel reached it")),
+        "{:?}",
+        ended.output
+    );
     assert_eq!(test.repository.find(&id).await.unwrap().unwrap().settings.cpus, 1, "as the host has it");
 }
 

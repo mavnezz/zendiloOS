@@ -2096,7 +2096,9 @@ forgotten only once its start succeeded. A container stays owed when its
 start fails, and every minute, and when zendiloosd starts, those nothing
 holds are started (not while a backup or restore has its turn), each only
 after the agent said nothing works on their volumes any more
-(`EndVolumeWork`, which stops what a restart left). zendiloosd is not
+(`EndVolumeWork`, which stops what a restart left; a backup or restore of
+the volume asked for before it and still waiting for its place does not
+start any more, as for VMs, 4.13). zendiloosd is not
 ordered after
 `docker.service`: Docker waits for its pool's mount and has no start
 timeout, and the web interface must come up without it; the minute's look
@@ -3689,7 +3691,16 @@ recorded when its VM goes. A backup or restore can be canceled (`POST
 the unit and waits for it (`EndVmWork` makes sure, and waits too until a
 restore's unit stopped is undone), and the job ends as `canceled`;
 meanwhile the VM is neither started, changed nor deleted nor snapshotted
-on schedule, and the agent refuses as long as the unit runs.
+on schedule, and the agent refuses as long as the unit runs. A restore's
+request stays open after a cancel (its answer says what the host has):
+the agent numbers requests as they come and keeps, for each VM, the
+number of the last `EndVmWork`, so a backup or restore asked for before
+it that still waits for its place or the VMs' lock is refused once it
+gets them, before any snapshot or anything of the VM is touched; one
+that has begun stops its unit itself when its work is ended, and a
+restore counts as under way (`EndVmWork` waits for it) from the moment it
+has the lock. A restore the host had finished before the cancel reached
+it holds and is recorded; its job says so.
 
 A backup is restored (`POST /vms/backups/{id}/restore`) as a new VM, of a
 name given, its disks on a location chosen, with new MAC addresses, or

@@ -255,6 +255,9 @@ pub(crate) struct Vms {
     /// [`Vms::serial`] while its unit writes, so other VMs may be changed
     /// meanwhile; these are neither started, changed nor deleted.
     restoring: Mutex<BTreeSet<VmId>>,
+    /// Backups and restores ended (canceled): those asked for before, still
+    /// waiting for their turn, do not start.
+    ends: crate::waiting::Ends<VmId>,
     uploads: Mutex<BTreeMap<VmImageId, Upload>>,
     /// libvirt's own autostart of a VM was taken over as the agent started:
     /// libvirt started them in this boot already.
@@ -338,6 +341,7 @@ impl Vms {
             host,
             serial: tokio::sync::Mutex::new(()),
             restoring: Mutex::default(),
+            ends: crate::waiting::Ends::default(),
             uploads: Mutex::default(),
             took_over: std::sync::atomic::AtomicBool::new(false),
         }

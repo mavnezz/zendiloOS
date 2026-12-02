@@ -365,8 +365,9 @@ impl Vms {
                 };
                 let (steps, forwarded) = forward(&progress);
                 let host = &this.ports.host;
-                // Canceled, the host stops the unit and undoes the restore;
-                // its answer is still waited for: once the unit was done it
+                // Canceled, the host stops the unit and undoes the restore,
+                // or never begins one that still waits for its turn; its
+                // answer is still waited for: once the unit was done it
                 // holds, and the record must say what the host has.
                 let (ran, stopped) = {
                     let restoring = host.restore(&restored, library.volume, &backup, over, &remove, &label, &steps, &context_owned);
@@ -386,6 +387,10 @@ impl Vms {
                 let _ = forwarded.await;
                 let done: Result<(), JobError> = match ran {
                     Ok(()) => {
+                        if stopped {
+                            // Not canceled: the cancel came once it was written.
+                            progress.line("The restore was written before the cancel reached it: it holds.");
+                        }
                         let recorded = if over {
                             this.ports.repository.update(&restored).await.map(|_| ())
                         } else {

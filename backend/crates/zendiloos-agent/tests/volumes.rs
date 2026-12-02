@@ -572,3 +572,61 @@ async fn ending_a_backup_never_waits_behind_two_others() {
     }
     assert!(matches!(ended, Ok(Response::VolumeWorkEnded { stopped: false })), "{ended:?}");
 }
+
+/// A restore that waits for its place while two looks for backups take
+/// both, and whose volume's work is ended meanwhile, never runs once a
+/// place frees, although its client still waits: the volume keeps its
+/// data, and the client hears that it was not carried out.
+#[tokio::test]
+async fn a_restore_ended_while_it_waits_for_its_place_never_runs() {
+    let host = Host::with(
+        false,
+        "case \"$*\" in *scan-volume-backups*) while [ -f {root}/hold ]; do /bin/sleep 0.05; done ;; esac",
+    );
+    let Response::VolumeBackedUp { archive, sha256, .. } = host.agent.execute(&backup("db")).await else {
+        panic!()
+    };
+    fs::write(host.root.join("docker/volumes/db/_data/PG_VERSION"), "18\n").unwrap();
+    fs::write(host.root.join("hold"), "").unwrap();
+    let (socket, root) = host.serve();
+    let patient = || UnixTransport::new(&socket, Duration::from_secs(60));
+    let scans: Vec<_> = (0..2)
+        .map(|_| {
+            let client = patient();
+            let scan = Request::ScanVolumeBackups {
+                share: share(),
+                folder: SharePath::parse("docker").unwrap(),
+                known: vec![],
+            };
+            tokio::spawn(async move { client.call(scan, None).await })
+        })
+        .collect();
+    let started = Instant::now();
+    while calls_in(&root).iter().filter(|call| call.contains(" scan-volume-backups ")).count() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(15), "the looks never ran: {:?}", calls_in(&root));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = calls_in(&root).len();
+
+    let client = patient();
+    let request = restore(&archive, &sha256);
+    let restoring = tokio::spawn(async move { client.call(request, None).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ended = UnixTransport::new(&socket, Duration::from_secs(10))
+        .call(Request::EndVolumeWork { volume: volume("db") }, None)
+        .await;
+    assert!(matches!(ended, Ok(Response::VolumeWorkEnded { stopped: false })), "{ended:?}");
+    fs::remove_file(root.join("hold")).unwrap();
+    for scan in scans {
+        assert!(matches!(scan.await.unwrap(), Ok(Response::VolumeBackupsScanned { .. })));
+    }
+
+    let answer = tokio::time::timeout(Duration::from_secs(30), restoring).await.unwrap().unwrap();
+    assert!(
+        matches!(&answer, Ok(Response::Error { message, .. }) if message.contains("the restore was canceled before it began")),
+        "{answer:?}"
+    );
+    let calls = calls_in(&root)[before..].to_vec();
+    assert!(!calls.iter().any(|call| call.contains("restore-volume")), "nothing extracted: {calls:?}");
+    assert_eq!(fs::read_to_string(root.join("docker/volumes/db/_data/PG_VERSION")).unwrap(), "18\n");
+}

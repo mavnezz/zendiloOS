@@ -11,18 +11,22 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
+use tokio::net::UnixListener;
 use zendiloos_agent::config::Tools;
-use zendiloos_agent::{DevicePaths, Erasable, ErasePolicy, HostPaths, Operations, Paths, VmPaths};
+use zendiloos_agent::{
+    DevicePaths, Erasable, ErasePolicy, HostPaths, Operations, Paths, Server, VmPaths, serve,
+};
 use zendiloos_agent_proto::{
-    BackupRoot, BackupStem, ErrorCode, HostNeeds, MacAddress, PciAddress, PoolName, Request, Response, Role,
-    ShareLocation, ShareName, SharePath, SnapshotFrequency, SnapshotLabel, SnapshotNote, VmAction,
-    VmBackupFile, VmBackupPart, VmBackupSettings, VmBoot, VmConsistency, VmCpus, VmDevices, VmDisk,
-    VmDiskBus, VmDiskSize, VmDiskSlot, VmFirmware, VmId, VmMemory, VmNetwork, VmNic, VmNicModel, VmNicSlot,
-    VmOs, VmSpec, VmStorage, VmUsbDevice, VolumeNumber,
+    AgentTransport, BackupRoot, BackupStem, ErrorCode, HostNeeds, MacAddress, PciAddress, PoolName, Request,
+    Response, Role, ShareLocation, ShareName, SharePath, SnapshotFrequency, SnapshotLabel, SnapshotNote,
+    UnixTransport, VmAction, VmBackupFile, VmBackupPart, VmBackupSettings, VmBoot, VmConsistency, VmCpus,
+    VmDevices, VmDisk, VmDiskBus, VmDiskSize, VmDiskSlot, VmFirmware, VmId, VmMemory, VmNetwork, VmNic,
+    VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice, VolumeNumber,
 };
 
 const ID: &str = "0a1b2c3d4e5f";
 const COPY: &str = "0a1b2c3d4e60";
+const THIRD: &str = "0a1b2c3d4e61";
 const UUID: &str = "8b45cec4-586f-4885-973a-9e24c63b82fe";
 
 struct Host {
@@ -1102,6 +1106,95 @@ async fn while_a_restore_writes_a_vms_disks_it_is_not_started_and_other_vms_go_o
     assert_eq!(state, "shut off");
     assert_eq!(restored, Response::Done);
     assert!(!host.calls().iter().any(|call| call.ends_with(&format!(" start zendiloos-{ID}"))));
+}
+
+/// The host's agent behind a socket, as zendiloosd talks to it: one
+/// request at a time per connection, waiting for its place as the agent's
+/// places allow.
+fn served(host: &Host) -> PathBuf {
+    let socket = host.path("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let uid = std::os::unix::fs::MetadataExt::uid(&fs::metadata(&host.root).unwrap());
+    tokio::spawn(serve(listener, Server::new(host.restarted(), uid), std::future::pending::<()>()));
+    socket
+}
+
+/// A restore over a VM waits for its place while two backups of other VMs
+/// take both; canceled meanwhile, the end of its work is answered at once
+/// (nothing runs for it yet), and the restore never runs once a place
+/// frees, although its client still waits for its answer: the VM's disks
+/// stay as they are, nothing is snapshotted for it, and its client hears
+/// that it was not carried out.
+#[tokio::test]
+async fn a_restore_canceled_while_it_waits_for_its_place_never_runs() {
+    let host = host();
+    defined(&host).await;
+    let (folder, files) = a_backup(&host).await;
+    for other in [COPY, THIRD] {
+        let spec = spec_of(other, VmFirmware::Uefi, devices());
+        assert_eq!(host.run(Request::DefineVm { spec }).await, Response::Done);
+    }
+    fs::write(host.zvol(ID, 0), vec![9u8; 1 << 20]).unwrap();
+    let socket = served(&host);
+    let patient = || UnixTransport::new(&socket, std::time::Duration::from_secs(120));
+
+    fs::write(host.path("hold-unit"), "").unwrap();
+    let backups: Vec<_> = [COPY, THIRD]
+        .into_iter()
+        .map(|other| {
+            let request = Request::BackUpVm {
+                id: VmId::parse(other).unwrap(),
+                root: share(),
+                folder: SharePath::parse("vms").unwrap(),
+                stem: BackupStem::parse("20261112-040000").unwrap(),
+                label: label("zdl-2026-11-12_04.00.00"),
+                settings: settings(),
+                disks: vec![slot(0), slot(1)],
+            };
+            let client = patient();
+            tokio::spawn(async move { client.call(request, None).await })
+        })
+        .collect();
+    let units = |host: &Host| {
+        host.calls()
+            .iter()
+            .filter(|call| call.starts_with("systemd-run") && call.contains("back-up-vm"))
+            .count()
+    };
+    for _ in 0..800 {
+        if units(&host) == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(units(&host), 2, "both backups run: {:?}", host.calls());
+    let before = host.calls().len();
+
+    let request = restore_request(spec_of(ID, VmFirmware::Uefi, devices()), &folder, &files, true, vec![]);
+    let client = patient();
+    let restore = tokio::spawn(async move { client.call(request, None).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let ended = UnixTransport::new(&socket, std::time::Duration::from_secs(10))
+        .call(Request::EndVmWork { id: vm() }, None)
+        .await
+        .unwrap();
+    assert_eq!(ended, Response::VmWorkEnded { stopped: false }, "answered beside the backups");
+    fs::remove_file(host.path("hold-unit")).unwrap();
+    for backup in backups {
+        let written = backup.await.unwrap().unwrap();
+        assert!(matches!(written, Response::VmBackedUp { .. }), "{written:?}");
+    }
+
+    let restored = tokio::time::timeout(std::time::Duration::from_secs(60), restore).await.unwrap().unwrap();
+    refused(&restored.unwrap(), "the restore was canceled before it began");
+    assert_eq!(holds(&host, 0), vec![9u8; 1 << 20], "the disk stays as it was");
+    let calls = host.calls()[before..].to_vec();
+    assert!(!calls.iter().any(|call| call.contains("restore-vm")), "no unit restored: {calls:?}");
+    assert!(
+        !calls.iter().any(|call| call.contains("zdl-2026-11-12_09.00.00")),
+        "nothing snapshotted for it: {calls:?}"
+    );
+    assert!(!restore_marker(&host).exists(), "nothing to undo");
 }
 
 #[tokio::test]
