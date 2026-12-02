@@ -92,7 +92,7 @@ for line in 'port 2222' 'permitrootlogin no' 'passwordauthentication no'; do
 done
 wait_for "the listener on 2222" "listening 2222"
 wait_for "port 22 to close" "! listening 22"
-vm 'ssh-keyscan -p 2222 127.0.0.1 2>/dev/null' | grep -q ssh-ed25519 || fail "sshd does not answer on 2222"
+grep -q ssh-ed25519 <<<"$(vm 'ssh-keyscan -p 2222 127.0.0.1 2>/dev/null')" || fail "sshd does not answer on 2222"
 ! fresh || fail "a new connection to port 22 still works"
 
 say "2. A port in use is refused"
@@ -116,7 +116,7 @@ vm true || fail "the open session ended"
 say "4. On from off, and off again by itself"
 call PUT /system/ssh '{"enabled":true,"port":2222,"off_after_minutes":1}' \
     | jq -e '.running and .off_at != null' >/dev/null || fail "not on: $(call GET /system/ssh)"
-vm 'systemctl list-timers --all zendiloos-ssh-off.timer' | grep -q zendiloos-ssh-off || fail "no timer"
+grep -q zendiloos-ssh-off <<<"$(vm 'systemctl list-timers --all zendiloos-ssh-off.timer')" || fail "no timer"
 # Only until the next boot: a restart drops the timer, so it must drop SSH too.
 [[ $(vm 'systemctl is-enabled ssh') == enabled-runtime ]] || fail "on for a while, yet enabled for good"
 vm 'test ! -e /etc/systemd/system/multi-user.target.wants/ssh.service' || fail "a boot would start SSH"
@@ -128,6 +128,6 @@ call PUT /system/ssh '{"enabled":true,"port":22}' | jq -e '.running and .port ==
     || fail "not back: $(call GET /system/ssh)"
 [[ $(effective) == "$before" ]] || fail "rules differ from before: $(effective) / $before"
 wait_for "a new connection" fresh
-vm 'cat /etc/ssh/sshd_config.d/00-zendiloos.conf' | grep -qx 'Port 22' || fail "settings file"
+grep -qx 'Port 22' <<<"$(vm 'cat /etc/ssh/sshd_config.d/00-zendiloos.conf')" || fail "settings file"
 
 say "All SSH tests passed"

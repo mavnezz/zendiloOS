@@ -42,6 +42,9 @@ second_vm=${ZENDILOOS_CI_SECOND_VM:-$((main_vm + 1))}
 user=${ZENDILOOS_USER:-admin}
 password=${ZENDILOOS_PASSWORD:-correct horse battery}
 repository=mavnezz/zendiloOS
+# Docker Hub's images through Google's mirror of it (scripts/vm.sh); an
+# empty value fetches from Docker Hub itself.
+export ZENDILOOS_VM_REGISTRY_MIRROR=${ZENDILOOS_VM_REGISTRY_MIRROR-https://mirror.gcr.io}
 
 # The groups, each run in VMs of its own, and their tests in the order they
 # run. The order matters where a test leaves the VM as the next one needs it

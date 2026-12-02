@@ -95,6 +95,21 @@ itself (2, and 3 for a second one, or from `ZENDILOOS_VM` on: refused if
 they exist); `just vm-ci list` names the groups. They are destroyed once
 the group passed and keep running after a failure.
 
+What the network does is not the test's to judge. The VMs' apt tries a
+download five times, and their Docker fetches Docker Hub's images through
+Google's mirror of it (`mirror.gcr.io`; `ZENDILOOS_VM_REGISTRY_MIRROR`
+names another, empty for none): Docker Hub limits fetches without an
+account per address, and a runner shares its address with others.
+
+The scripts run with `set -o pipefail`, so a check never pipes into
+`grep -q` (or `-m`) in the script's own shell: grep leaves at the first
+match, the command still writing gets SIGPIPE, and the pipeline fails
+although the line was there; a negated check then passes although it was.
+Such a check reads the output first, `grep -q PATTERN <<<"$(vm '…')"`; a
+pipe inside the VM's command (`vm 'a | grep -q b'`) is fine, the VM's
+shell has no pipefail. `just check` refuses such pipes
+(`scripts/check-test-pipes.mjs`).
+
 | Group | Its VMs | Tests, in order | Time |
 |---|---|---|---|
 | storage | the pool tank on the NVMe disk | storage, pool-delete, enclosure, removable, notify | 17 min |

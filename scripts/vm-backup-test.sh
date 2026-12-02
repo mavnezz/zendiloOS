@@ -339,7 +339,7 @@ sleep 2
 run_succeeds "$versioned"
 second=$(names "$folder" | grep -E 'Z$' | grep -vx "$first")
 [[ $(wc -l <<<"$second") == 1 ]] || fail "after two runs: $(names "$folder" | tr '\n' ' ')"
-names "$folder" | grep -q '\.incomplete$' && fail "a version was left .incomplete"
+grep -q '\.incomplete$' <<<"$(names "$folder")" && fail "a version was left .incomplete"
 ok "version $second is complete, none left .incomplete"
 inode() { vm "sudo stat -c %i \"$1\""; }
 [[ $(inode "$folder/$first/albums/2024 summer/beach.raw") == "$(inode "$folder/$second/albums/2024 summer/beach.raw")" ]] \
@@ -426,7 +426,7 @@ push=$(make_task "$(jq -n --argjson s "$src_id" --argjson server "$daemon_server
     name: "ztest push daemon", source: {kind: "share", share_id: $s, path: ""},
     target: {kind: "server", path: "pushed"}, server: $server, password: $pw,
     mode: {kind: "versioned", keep_last: 3, keep_days: null}, excludes: ["*.tmp"], hidden: true, bwlimit_kib: 1024}')")
-call GET "/backup/tasks/$push" | grep -q "$daemon_password" && fail "the API sent the password back"
+grep -q "$daemon_password" <<<"$(call GET "/backup/tasks/$push")" && fail "the API sent the password back"
 ok "the password is stored, never sent back"
 [[ $(status POST "/backup/tasks/$push/run") == 202 ]] || fail "push: $(cat "$work/last")"
 push_job=$(jq -r .id "$work/last")
@@ -446,7 +446,7 @@ grep -q 'backup-unit' "$work/ps" || note "the unit itself was not seen in ps"
 ok "the password never showed in ps or the unit's properties ($seen looks)"
 pushed=$(names "/srv/ztest-rsync/pushed/ztest push daemon" | grep -E 'Z$')
 [[ $(wc -l <<<"$pushed") == 1 ]] || fail "on the daemon: $(names "/srv/ztest-rsync/pushed/ztest push daemon" | tr '\n' ' ')"
-names "/srv/ztest-rsync/pushed/ztest push daemon" | grep -q '\.incomplete$' && fail "an .incomplete version was left on the daemon"
+grep -q '\.incomplete$' <<<"$(names "/srv/ztest-rsync/pushed/ztest push daemon")" && fail "an .incomplete version was left on the daemon"
 [[ $(sums "/srv/ztest-rsync/pushed/ztest push daemon/$pushed") == "$(sums "$src" '\.tmp$')" ]] \
     || fail "the daemon's version differs from the source"
 ok "pushed to the daemon as version $pushed, renamed once complete"

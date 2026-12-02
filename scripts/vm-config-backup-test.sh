@@ -135,7 +135,7 @@ status=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/$source_vm.jar" -H "O
 curl -skf -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" -H "X-CSRF-Token: $(cat "$work/$source_vm.csrf")" \
     -H 'Content-Type: application/json' -d "$(jq -n --arg p "$passphrase" '{passphrase: $p}')" \
     -o "$work/backup.tar.zst.age" "$(base "$source_vm")/api/v1/configuration/backup/download" || fail "no backup"
-head -c 22 "$work/backup.tar.zst.age" | grep -q 'age-encryption.org/v1' || fail "not age's format"
+grep -q 'age-encryption.org/v1' <<<"$(head -c 22 "$work/backup.tar.zst.age")" || fail "not age's format"
 check "$(du -h "$work/backup.tar.zst.age" | cut -f1), age's format"
 
 say "3. Backups on a schedule into a share, two kept"

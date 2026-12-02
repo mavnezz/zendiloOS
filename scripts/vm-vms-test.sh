@@ -368,10 +368,10 @@ plugin=$(call GET /vms/plugin)
 volume=$(jq -er '.storage.volume' <<<"$plugin") || fail "the storage is not set up: $plugin"
 isos="/volume$volume/@vms/isos"
 note "on $pool (volume $volume)"
-vm "findmnt -n -o SOURCE /volume$volume/@vms" | grep -qx "$pool/zendiloos.vms" || fail "/volume$volume/@vms is not mounted"
-vm "sudo zfs get -H -o value setuid,devices,exec $pool/zendiloos.vms" | tr '\n' ' ' | grep -q '^off off off' \
+grep -qx "$pool/zendiloos.vms" <<<"$(vm "findmnt -n -o SOURCE /volume$volume/@vms")" || fail "/volume$volume/@vms is not mounted"
+grep -q '^off off off' <<<"$(vm "sudo zfs get -H -o value setuid,devices,exec $pool/zendiloos.vms" | tr '\n' ' ')" \
     || fail "the dataset allows setuid, devices or exec"
-vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf' | grep -q "RequiresMountsFor=/volume$volume/@vms" \
+grep -q "RequiresMountsFor=/volume$volume/@vms" <<<"$(vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf')" \
     || fail "libvirt does not wait for the storage"
 vm 'systemctl is-active --quiet libvirtd.service' || fail "libvirtd does not run"
 vm 'test -d /run/zendiloos-vms' || fail "the consoles' folder is missing"
@@ -540,7 +540,7 @@ files_before=$(vm "sudo ls -A $isos" | sort)
 code=$(send_file /vms/images/upload "name=$(urlencode "$cut_name")" "$iso" --limit-rate 64K --max-time 3 || true)
 note "the cut-off upload's request ended with ${code:-nothing}"
 wait_for "the cut-off upload to go" "[[ -z \$(image_id '$cut_name') ]]" 60
-wait_for "no upload unit to run" "! vm 'systemctl list-units --no-legend --state=active \"zendiloos-vm-upload-*\"' | grep -q ."  60
+wait_for "no upload unit to run" "! vm 'systemctl list-units --no-legend --state=active \"zendiloos-vm-upload-*\" | grep -q .'" 60
 [[ $(vm "sudo ls -A $isos" | sort) == "$files_before" ]] || fail "the cut-off upload left: $(vm "sudo ls -A $isos")"
 note "image $uploaded"
 
@@ -570,7 +570,7 @@ for mac in $(jq -r '.nics[].mac' <<<"$vmjson"); do
 done
 [[ $(grep -c "<interface " <<<"$xml") == 2 ]] || fail "not two cards: $xml"
 grep -q "<source file='$isos/$image.iso'/>" <<<"$xml" || fail "the ISO is not in the drive: $xml"
-grep -A4 "$isos/$image.iso" <<<"$xml" | grep -q "<boot order='1'/>" || fail "the drive is not booted first: $xml"
+grep -q "<boot order='1'/>" <<<"$(grep -A4 "$isos/$image.iso" <<<"$xml")" || fail "the drive is not booted first: $xml"
 grep -q "$big_id-disk1'/>" <<<"$xml" || fail "no second disk: $xml"
 
 say "9. Off, its hardware changes; running, it is refused while its name changes"
@@ -690,8 +690,8 @@ plugin=$(call GET /vms/plugin)
 jq -e --arg f "$first" --arg s "$second" '.storage.pool == $f and (.locations | map(.pool) | index($f) == 0 and index($s) != null)' \
     <<<"$plugin" >/dev/null || fail "the locations: $(jq -c '{storage, locations}' <<<"$plugin")"
 volume2=$(jq -r --arg s "$second" '.locations[] | select(.pool == $s) | .volume' <<<"$plugin")
-vm "findmnt -n -o SOURCE /volume$volume2/@vms" | grep -qx "$second/zendiloos.vms" || fail "/volume$volume2/@vms is not mounted"
-vm "sudo zfs get -H -o value setuid,devices,exec $second/zendiloos.vms" | tr '\n' ' ' | grep -q '^off off off' \
+grep -qx "$second/zendiloos.vms" <<<"$(vm "findmnt -n -o SOURCE /volume$volume2/@vms")" || fail "/volume$volume2/@vms is not mounted"
+grep -q '^off off off' <<<"$(vm "sudo zfs get -H -o value setuid,devices,exec $second/zendiloos.vms" | tr '\n' ' ')" \
     || fail "the second dataset allows setuid, devices or exec"
 drop_in=$(vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf')
 grep -q "RequiresMountsFor=/volume$volume/@vms" <<<"$drop_in" && grep -q "RequiresMountsFor=/volume$volume2/@vms" <<<"$drop_in" \
@@ -752,8 +752,8 @@ jq -e --arg f "$first" --arg s "$second" '.disks[0].pool == $f and .disks[1].poo
 if vm "sudo zfs list -H -o name $first/zendiloos.vms/$places_id-disk1" >/dev/null 2>&1; then fail "disk 1 is on $first too"; fi
 xml=$(vm "sudo virsh -c qemu:///system dumpxml --inactive $domain")
 grep -q "<source dev='/dev/zvol/$second/zendiloos.vms/$places_id-disk1'/>" <<<"$xml" || fail "disk 1 is not on $second: $xml"
-grep -A3 "<interface type='bridge'>" <<<"$xml" | grep -q "<source bridge='$internal'/>" || fail "no card on $internal: $xml"
-grep -A3 "<interface type='direct'>" <<<"$xml" | grep -q "<source dev='$card' mode='bridge'/>" || fail "no card directly on $card: $xml"
+grep -q "<source bridge='$internal'/>" <<<"$(grep -A3 "<interface type='bridge'>" <<<"$xml")" || fail "no card on $internal: $xml"
+grep -q "<source dev='$card' mode='bridge'/>" <<<"$(grep -A3 "<interface type='direct'>" <<<"$xml")" || fail "no card directly on $card: $xml"
 for mac in $(jq -r '.nics[].mac' <<<"$vmjson"); do
     grep -q "<mac address='$mac'/>" <<<"$xml" || fail "no card with $mac: $xml"
 done
@@ -783,8 +783,8 @@ if [[ $(status POST "/vms/$places_id/start") != 200 ]]; then
     note "libvirt: $(vm "sudo tail -n 5 /var/log/libvirt/qemu/$domain.log" 2>&1)"
     fail "start: $(cat "$work/last")"
 fi
-wait_for "the VM's tap in $internal" "vm 'ip -o link show master $internal' | grep -q ." 30
-vm "ip -o -d link show type macvtap" | grep -q "@$card" || fail "no macvtap on $card: $(vm 'ip -o -d link show type macvtap')"
+wait_for "the VM's tap in $internal" "vm 'ip -o link show master $internal | grep -q .'" 30
+grep -q "@$card" <<<"$(vm "ip -o -d link show type macvtap")" || fail "no macvtap on $card: $(vm 'ip -o -d link show type macvtap')"
 [[ -z $(vm "ip -o addr show dev $internal") ]] || fail "the NAS got an address on $internal"
 [[ $(status POST "/vms/$places_id/force-off") == 200 ]] || fail "force off: $(cat "$work/last")"
 wait_for "the VM to be off" "[[ \$(vm_state $places_id) == shut_off ]]" 30
@@ -811,7 +811,7 @@ done
 code=$(network_change DELETE "/network/devices/$internal")
 [[ $code == 202 ]] || fail "removing the internal network: $code $(cat "$work/last")"
 internal_made=""
-wait_for "the bridge table to go" "! vm 'sudo nft list table bridge zendiloos_internal' 2>/dev/null | grep -q '$internal'" 60
+wait_for "the bridge table to go" "! vm 'sudo nft list table bridge zendiloos_internal 2>/dev/null | grep -q $internal'" 60
 if [[ -n $location_added ]]; then
     code=$(status POST "/vms/locations/$second/delete" '{"confirm":"wrong"}')
     [[ $code == 422 ]] || fail "removed without the pool's name: $code $(cat "$work/last")"
@@ -820,7 +820,7 @@ if [[ -n $location_added ]]; then
     location_added=""
     if vm "sudo zfs list -H -o name $second/zendiloos.vms" >/dev/null 2>&1; then fail "$second/zendiloos.vms stayed"; fi
     vm "sudo test ! -e '/etc/systemd/system/volume$volume2-\\x40vms.mount'" || fail "the location's mount unit stayed"
-    if vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf' | grep -q "/volume$volume2/@vms"; then
+    if grep -q "/volume$volume2/@vms" <<<"$(vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf')"; then
         fail "libvirt still waits for the removed location"
     fi
     vm 'systemctl is-active --quiet libvirtd.service' || fail "libvirtd stopped with the location"

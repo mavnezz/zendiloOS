@@ -148,7 +148,7 @@ expect 422 user POST /auth/two-factor/setup '{"password":"not the password"}'
 [[ $(jq -r .code "$work/body") == wrong_password ]] || fail "a wrong password: $(cat "$work/body")"
 expect 200 user POST /auth/two-factor/setup "$(jq -n --arg p "$secret" '{password: $p}')"
 key=$(jq -r .secret "$work/body")
-jq -r .uri "$work/body" | grep -q '^otpauth://totp/' || fail "no otpauth URI: $(cat "$work/body")"
+grep -q '^otpauth://totp/' <<<"$(jq -r .uri "$work/body")" || fail "no otpauth URI: $(cat "$work/body")"
 expect 422 user POST /auth/two-factor/confirm '{"code":"000000"}'
 expect 200 user POST /auth/two-factor/confirm "$(jq -n --arg c "$(totp "$key")" '{code: $c}')"
 mapfile -t recovery < <(jq -r '.recovery_codes[]' "$work/body")

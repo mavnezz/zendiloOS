@@ -198,7 +198,7 @@ if [[ $docker == yes ]]; then
     project_rule='[{"enabled":true,"service":"project","project":"fwtest","source":"any","action":"allow"}]'
     apply "$(settings true deny "$(jq -cn --argjson a "$smb_rule" --argjson b "$project_rule" '$a + $b')")"
     reaches $web_port || fail "the project's port is still blocked"
-    vm "sudo nft list chain inet zendiloos_firewall published" | grep -q "ct original proto-dst" \
+    grep -q "ct original proto-dst" <<<"$(vm "sudo nft list chain inet zendiloos_firewall published")" \
         || fail "no rule for the published port"
 fi
 
@@ -295,7 +295,7 @@ vm 'sudo systemctl reboot' || true
 sleep 10
 wait_for "the VM after the reboot" booted_anew 600
 [[ $(vm 'systemctl is-active zendiloos-firewall.service') == active ]] || fail "the unit is not active"
-vm 'sudo nft list table inet zendiloos_firewall' | grep -q "saddr $client" || fail "the rules are not back"
+grep -q "saddr $client" <<<"$(vm 'sudo nft list table inet zendiloos_firewall')" || fail "the rules are not back"
 before=$(vm "systemctl show -p ActiveEnterTimestampMonotonic --value zendiloos-firewall.service")
 network=$(vm "systemctl show -p ActiveEnterTimestampMonotonic --value network-pre.target")
 (( before <= network )) || fail "the firewall came after the network ($before > $network)"

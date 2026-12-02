@@ -334,7 +334,7 @@ wait_for "the container after the restore" running 60
 inside 'test ! -e /data/later' || fail "what came later stayed"
 [[ $(inside 'stat -c %u:%g /data/state') == 1234:4321 ]] || fail "the owner was not restored"
 [[ $(inside 'readlink /data/sub/link') == ../state ]] || fail "the link was not restored"
-vm "sudo ls /volume$number/@docker/volumes/$volume" | grep -q zendiloos-restore && fail "a fresh folder stayed"
+grep -q zendiloos-restore <<<"$(vm "sudo ls /volume$number/@docker/volumes/$volume")" && fail "a fresh folder stayed"
 
 say "5. Restored into another volume"
 vm "sudo docker volume create $copy" >/dev/null
@@ -397,12 +397,12 @@ state=$(job_end "$cut")
 [[ $state == failed* ]] || fail "a restore cut off succeeded: $state"
 wait_for "the container after the cut" running 60
 [[ $(inside 'cat /extra/state') == fifth ]] || fail "the old data did not stay"
-vm "sudo ls /volume$number/@docker/volumes/$extra" | grep -q '^_data.zendiloos-restore-' \
+grep -q '^_data.zendiloos-restore-' <<<"$(vm "sudo ls /volume$number/@docker/volumes/$extra")" \
     || say "   (the unit removed its fresh folder itself)"
 [[ $(restore "$latest" '{"target":"own_name","stop_containers":true}') == 202 ]] \
     || fail "restore: $(cat "$work/last")"
 job_succeeded "$(jq -r .id "$work/last")"
-vm "sudo ls /volume$number/@docker/volumes/$extra" | grep -q '^_data.zendiloos-restore-' \
+grep -q '^_data.zendiloos-restore-' <<<"$(vm "sudo ls /volume$number/@docker/volumes/$extra")" \
     && fail "what the cut-off restore left stays beside the data"
 wait_for "the container after the restore" running 60
 
@@ -494,7 +494,7 @@ job_succeeded "$(jq -r .id "$work/last")"
 [[ $(status POST /docker/backups/import "$import") == 202 ]] || fail "import again: $(cat "$work/last")"
 again_job=$(jq -r .id "$work/last")
 job_succeeded "$again_job"
-call GET "/jobs/$again_job" | jq -r '.output[]' | grep -q "^0 recorded, " \
+grep -q "^0 recorded, " <<<"$(call GET "/jobs/$again_job" | jq -r '.output[]')" \
     || fail "recorded again: $(call GET "/jobs/$again_job" | jq -r '.output[]')"
 # Asked to take unverified backups too: the unsigned pair is recorded, and
 # removed again.

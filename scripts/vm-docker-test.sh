@@ -181,7 +181,7 @@ say "2. Stop, start, logs, change"
 [[ $(status POST "/docker/projects/$project/stop") == 204 ]] || fail "stop"
 call GET "/docker/projects/$project" | jq -e '.running == 0' >/dev/null || fail "still running"
 [[ $(status POST "/docker/projects/$project/start") == 204 ]] || fail "start"
-wait_for "the log" "call GET '/docker/projects/$project/logs' | jq -er .text | grep -q first" 30
+wait_for "the log" "grep -q first <<<\"\$(call GET '/docker/projects/$project/logs' | jq -er .text)\"" 30
 changed='services:\n  app:\n    image: alpine:3.20\n    command: ["sh", "-c", "echo second; sleep 3600"]\n'
 [[ $(status PUT "/docker/projects/$project/compose" "$(jq -n --arg c "$(printf "$changed")" '{compose:$c}')") == 202 ]] \
     || fail "change: $(cat "$work/last")"
@@ -191,7 +191,7 @@ job_succeeded "$change_job"
 call GET "/jobs/$change_job" | jq -e '.output | map(select(test("Container .*(Started|Recreated|Running)"))) | length > 0' \
     >/dev/null || fail "the deploy kept no output: $(call GET "/jobs/$change_job" | jq -c .output)"
 call GET "/jobs/$change_job" | jq -e '.output | all(test("\u001b") | not)' >/dev/null || fail "escapes in the output"
-wait_for "the new log" "call GET '/docker/projects/$project/logs' | jq -er .text | grep -q second" 30
+wait_for "the new log" "grep -q second <<<\"\$(call GET '/docker/projects/$project/logs' | jq -er .text)\"" 30
 call GET "/docker/projects/$project/compose" | jq -e '.editable and (.files[0].content | contains("second"))' >/dev/null \
     || fail "the file was not changed"
 call GET "/docker/projects/$project" | jq -e --arg f "$share/docker/ztest/compose.yaml" '.compose_file == $f' >/dev/null \
