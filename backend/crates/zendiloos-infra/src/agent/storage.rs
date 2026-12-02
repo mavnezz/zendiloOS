@@ -200,6 +200,7 @@ impl AgentStorage {
                 Err(AdminError::Refused(refusal(&message)))
             }
             Response::Error { code: ErrorCode::Conflict, .. } => Err(AdminError::Conflict),
+            Response::Error { code: ErrorCode::VolumeTaken, .. } => Err(AdminError::VolumeTaken),
             Response::Error { code, message } => Err(super::agent_error(code, &message).into()),
             other => Ok(other),
         }
@@ -225,6 +226,7 @@ impl AgentStorage {
                 Err(AdminError::Refused(refusal(&message)))
             }
             Response::Error { code: ErrorCode::Conflict, .. } => Err(AdminError::Conflict),
+            Response::Error { code: ErrorCode::VolumeTaken, .. } => Err(AdminError::VolumeTaken),
             Response::Error { code, message } => Err(super::agent_error(code, &message).into()),
             other => Err(unexpected(other).into()),
         }
@@ -660,6 +662,14 @@ mod tests {
         );
         let taken = AgentStorage::new(Arc::new(Scripted::refusing(ErrorCode::Conflict, "taken")));
         assert!(matches!(taken.scrub(&tank(), &context).await, Err(AdminError::Conflict)));
+        let volume = AgentStorage::new(Arc::new(Scripted::refusing(ErrorCode::VolumeTaken, "volume 1")));
+        let pool = NewPool {
+            name: tank(),
+            layout: PoolLayout::Single,
+            disks: vec!["ata-DISK_1".into()],
+            volume: VolumeNumber::new(1).unwrap(),
+        };
+        assert!(matches!(volume.create_pool(&pool, &NoSteps, &context).await, Err(AdminError::VolumeTaken)));
         let failed = AgentStorage::new(Arc::new(Scripted::refusing(ErrorCode::Failed, "zpool")));
         assert!(matches!(failed.scrub(&tank(), &context).await, Err(AdminError::Port(_))));
         let odd = AgentStorage::new(Arc::new(Scripted::answering([Response::ShareUsage {

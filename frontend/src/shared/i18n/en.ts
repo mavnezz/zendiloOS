@@ -2886,6 +2886,7 @@ const en = {
       not_found: 'A file or folder no longer exists.',
       denied: 'Permission denied.',
       name_taken: 'The name is taken in the target folder.',
+      volume_taken: 'The volume number is taken by another pool. Plan the pool again.',
       invalid_operation: 'Not possible.',
       agent_failed: 'The system could not do it.',
       refused: 'The system refused for safety reasons.',

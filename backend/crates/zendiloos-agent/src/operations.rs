@@ -677,6 +677,9 @@ pub(crate) enum OperationError {
     Read(std::path::PathBuf, #[source] io::Error),
     #[error("the name is already taken")]
     Conflict,
+    /// A pool's volume number is another's: its mounts or its unit are there.
+    #[error("volume {0} is another pool's")]
+    VolumeTaken(u16),
     /// What is to be changed is in use, e.g. files open on a drive.
     #[error("in use: {0}")]
     Busy(String),
@@ -708,6 +711,7 @@ impl OperationError {
     fn code(&self) -> ErrorCode {
         match self {
             OperationError::Conflict | OperationError::Busy(_) => ErrorCode::Conflict,
+            OperationError::VolumeTaken(_) => ErrorCode::VolumeTaken,
             OperationError::NotManaged(_) | OperationError::Refused(_) => ErrorCode::Forbidden,
             OperationError::Gone(_) => ErrorCode::NotFound,
             OperationError::File(error) => match error {

@@ -1933,6 +1933,8 @@ pub enum ErrorCode {
     Forbidden,
     /// The name is already taken.
     Conflict,
+    /// The volume number asked for is another pool's.
+    VolumeTaken,
     /// The file or directory does not exist.
     NotFound,
     /// The file system refused the user the request names.

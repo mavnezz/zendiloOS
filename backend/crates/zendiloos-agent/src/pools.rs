@@ -282,7 +282,7 @@ impl Pools {
         }
         let unit = self.unit_path(volume);
         if unit.exists() || self.volumes_in_use().await?.contains(&volume.get()) {
-            return Err(OperationError::Conflict);
+            return Err(OperationError::VolumeTaken(volume.get()));
         }
 
         let smallest = disks.iter().map(|d| d.size_bytes).min().unwrap_or(0);
@@ -1170,13 +1170,13 @@ impl Pools {
             return Err(OperationError::Conflict);
         }
         if self.volumes_in_use().await?.contains(&volume.get()) {
-            return Err(OperationError::Conflict);
+            return Err(OperationError::VolumeTaken(volume.get()));
         }
         // A unit of this volume number for another pool: its number is taken.
         if let Ok(unit) = fs::read_to_string(self.unit_path(volume))
             && unit.lines().find_map(|line| line.strip_prefix("What=")) != Some(name.as_str())
         {
-            return Err(OperationError::Conflict);
+            return Err(OperationError::VolumeTaken(volume.get()));
         }
         let Response::ImportablePools { zpool_import } = self.importable().await? else {
             return Err(OperationError::Failed("zpool import lists nothing".into()));

@@ -64,6 +64,15 @@ describe('jobs as people see them', () => {
     expect(leftBehind(null)).toEqual({ count: 0, example: '' })
   })
 
+  it('say when a pool’s volume number turned out to be another pool’s', async () => {
+    const jobs = await store()
+    jobs.update(job(9, 'storage.create_pool'))
+    jobs.update(job(9, 'storage.create_pool', { state: 'failed', error_code: 'volume_taken' }))
+    const body = useNotifications().items.at(-1)?.body ?? ''
+    expect(body).toContain('volume number is taken')
+    expect(body).not.toContain('volume_taken')
+  })
+
   it('name what was not possible', async () => {
     const jobs = await store()
     const why =

@@ -65,9 +65,13 @@ pub enum AdminError {
     /// use.
     #[error("refused: {0}")]
     Refused(String),
-    /// The pool name or volume number is taken on the host.
-    #[error("the name or volume number is taken")]
+    /// The pool name is taken on the host (for a removable drive: it is in
+    /// use).
+    #[error("the name is taken")]
     Conflict,
+    /// The volume number is another pool's on the host.
+    #[error("the volume number is taken")]
+    VolumeTaken,
     #[error(transparent)]
     Port(#[from] PortError),
 }

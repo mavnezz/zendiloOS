@@ -74,6 +74,7 @@ impl From<AdminError> for StorageError {
         match error {
             AdminError::Refused(reason) => StorageError::Refused(reason),
             AdminError::Conflict => StorageError::Conflict,
+            AdminError::VolumeTaken => StorageError::VolumeTaken,
             AdminError::Port(error) => StorageError::Port(error),
         }
     }

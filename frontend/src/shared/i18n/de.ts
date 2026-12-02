@@ -2940,6 +2940,7 @@ const de: Messages = {
       not_found: 'Eine Datei oder ein Ordner existiert nicht mehr.',
       denied: 'Keine Berechtigung.',
       name_taken: 'Der Name ist im Zielordner vergeben.',
+      volume_taken: 'Die Volume-Nummer gehört einem anderen Pool. Planen Sie den Pool neu.',
       invalid_operation: 'Nicht möglich.',
       agent_failed: 'Das System konnte es nicht ausführen.',
       refused: 'Das System hat aus Sicherheitsgründen abgelehnt.',

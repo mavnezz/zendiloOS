@@ -76,6 +76,9 @@ pub struct FakeStorage {
     /// While set, each SMART read waits for a permit of it (and gives it
     /// back), as a slow disk would.
     pub smart_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// While set, making a pool waits for a permit of it, as partitioning
+    /// takes a while.
+    pub pool_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// The pools the configuration names.
     pub known: Mutex<Vec<KnownPool>>,
     /// What `zpool import` finds on the disks.
@@ -315,6 +318,10 @@ impl PoolAdmin for FakeStorage {
         _: &RequestContext,
     ) -> Result<(), AdminError> {
         steps.step("creating_pool", None);
+        let gate = self.pool_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            let _permit = gate.acquire().await.expect("the gate stays open");
+        }
         self.record(format!(
             "create {} {:?} {} {}",
             pool.name,

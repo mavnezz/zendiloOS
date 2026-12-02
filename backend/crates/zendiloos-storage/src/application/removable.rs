@@ -344,6 +344,7 @@ fn reason(error: AdminError) -> String {
     match error {
         AdminError::Refused(reason) => reason,
         AdminError::Conflict => "the drive is in use".to_owned(),
+        AdminError::VolumeTaken => "the volume number is taken".to_owned(),
         AdminError::Port(error) => error.to_string(),
     }
 }
