@@ -11,6 +11,7 @@ type Listener = (data: never) => void
 
 const listeners = new Map<string, Set<Listener>>()
 const reconnects = new Set<() => void>()
+const resyncs = new Map<string, Set<() => void>>()
 
 export const live = {
   connected: false,
@@ -30,6 +31,12 @@ export const live = {
   onReconnect(listener: () => void): () => void {
     reconnects.add(listener)
     return () => reconnects.delete(listener)
+  },
+  onResync(topic: string, listener: () => void): () => void {
+    const set = resyncs.get(topic) ?? new Set<() => void>()
+    set.add(listener)
+    resyncs.set(topic, set)
+    return () => set.delete(listener)
   },
 }
 

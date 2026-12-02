@@ -53,6 +53,7 @@ export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref(new Map<number, Job>())
   let unsubscribe: (() => void) | null = null
   let offReconnect: (() => void) | null = null
+  let offResync: (() => void) | null = null
 
   const list = computed(() => [...jobs.value.values()].sort((a, b) => b.id - a.id))
   const running = computed(() => list.value.filter((job) => job.state === 'running'))
@@ -80,9 +81,9 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   /**
-   * The recent jobs as the server has them. After a reconnect, a job known
-   * as running that ended meanwhile is announced as if its end had come
-   * live.
+   * The recent jobs as the server has them. After a reconnect, or changes
+   * the connection missed, a job known as running that ended meanwhile is
+   * announced as if its end had come live.
    */
   async function reload(): Promise<void> {
     try {
@@ -101,6 +102,7 @@ export const useJobsStore = defineStore('jobs', () => {
     if (unsubscribe) return
     unsubscribe = live.subscribe('jobs', update)
     offReconnect = live.onReconnect(() => void reload())
+    offResync = live.onResync('jobs', () => void reload())
     await reload()
   }
 
@@ -109,6 +111,8 @@ export const useJobsStore = defineStore('jobs', () => {
     unsubscribe = null
     offReconnect?.()
     offReconnect = null
+    offResync?.()
+    offResync = null
     jobs.value.clear()
   }
 

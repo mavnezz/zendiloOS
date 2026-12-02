@@ -10,6 +10,7 @@ const calls = vi.hoisted(() => ({
   list: [] as unknown[],
   live: null as ((job: unknown) => void) | null,
   reconnected: null as (() => void) | null,
+  resynced: new Map<string, () => void>(),
 }))
 
 vi.mock('@/shared/api/client', () => ({
@@ -26,6 +27,10 @@ vi.mock('@/shared/api/live', () => ({
     onReconnect: (listener: () => void) => {
       calls.reconnected = listener
       return () => (calls.reconnected = null)
+    },
+    onResync: (topic: string, listener: () => void) => {
+      calls.resynced.set(topic, listener)
+      return () => calls.resynced.delete(topic)
     },
   },
 }))
@@ -69,5 +74,19 @@ describe('jobs', () => {
     jobs.stop()
     expect(calls.reconnected).toBeNull()
     expect(calls.live).toBeNull()
+  })
+
+  it('learns what ended among the changes the connection missed', async () => {
+    calls.list = [job(1, 'running')]
+    const jobs = useJobsStore()
+    await jobs.start()
+
+    calls.list = [job(1, 'failed')]
+    calls.resynced.get('jobs')?.()
+    await vi.waitFor(() => expect(jobs.running).toHaveLength(0))
+    expect(useNotifications().items.map((item) => item.kind)).toEqual(['error'])
+
+    jobs.stop()
+    expect(calls.resynced.has('jobs')).toBe(false)
   })
 })

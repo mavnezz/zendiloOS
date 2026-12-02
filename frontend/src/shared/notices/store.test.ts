@@ -11,6 +11,7 @@ const calls = vi.hoisted(() => ({
   posted: [] as { path: string; body: unknown }[],
   live: null as ((notification: unknown) => void) | null,
   reconnected: null as (() => void) | null,
+  resynced: new Map<string, () => void>(),
 }))
 
 vi.mock('@/shared/api/client', () => ({
@@ -33,6 +34,10 @@ vi.mock('@/shared/api/live', () => ({
     onReconnect: (listener: () => void) => {
       calls.reconnected = listener
       return () => (calls.reconnected = null)
+    },
+    onResync: (topic: string, listener: () => void) => {
+      calls.resynced.set(topic, listener)
+      return () => calls.resynced.delete(topic)
     },
   },
 }))
@@ -89,6 +94,19 @@ describe('server notifications', () => {
 
     notices.stop()
     expect(calls.reconnected).toBeNull()
+  })
+
+  it('shows what came faster than the connection could take', async () => {
+    calls.list = { notifications: [notice(1)], read_up_to: 0 }
+    const notices = useServerNotices()
+    await notices.start()
+
+    calls.list = { notifications: [notice(2), notice(1)], read_up_to: 0 }
+    calls.resynced.get('notifications')?.()
+    await vi.waitFor(() => expect(useNotifications().items).toHaveLength(2))
+
+    notices.stop()
+    expect(calls.resynced.has('notifications')).toBe(false)
   })
 
   it('sends nothing while nothing was shown', async () => {

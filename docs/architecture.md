@@ -388,13 +388,19 @@ frontend/src/
   ← {"type":"metrics","data":{…}}
   ← {"type":"job","data":{"id":12,"kind":"storage.create_pool","state":"running","step":"creating_pool","progress":0.42,…}}
   ← {"type":"notification","data":{…}}
+  ← {"type":"resync","topic":"jobs"}
   → {"type":"unsubscribe","topic":"metrics"}
   ← {"type":"error","message":"…"}
   ```
 
   A single sampler task produces metrics (every 2 s) and distributes them
   through `tokio::sync::broadcast`/`watch`; the load does not depend on the
-  number of open browsers. `vm_stats`, for `vms.manage` only, is sampled
+  number of open browsers. Changes of jobs and notifications wait for a
+  connection in a queue of 64; one that cannot keep up (a slow network, a
+  laptop's lid closed without the connection dropping) loses the oldest,
+  and is told so (`resync` with the topic): the page loads the jobs or the
+  notifications again, as after a reconnect, so a job whose end was among
+  those lost is not shown as running. `vm_stats`, for `vms.manage` only, is sampled
   every 3 s by one task that runs only while someone is subscribed (4.13). A terminal in a container uses a WebSocket of
   its own (`/api/v1/docker/containers/{id}/terminal`).
 - In production `zendiloosd` listens on `/run/zendiloos/api.sock`, during

@@ -1641,6 +1641,47 @@ async fn the_live_socket_streams_job_changes() {
     assert_eq!(states, ["running", "succeeded"]);
 }
 
+/// More changes than the socket keeps while it cannot send (a slow or
+/// stalled connection): the browser is told to load the jobs again rather
+/// than miss a job's end.
+#[tokio::test]
+async fn a_socket_that_missed_job_changes_is_told_to_load_them_again() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let h = Harness::new();
+    let session = h.sign_in("alice", Role::Admin).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
+    let mut request = format!("ws://{address}/api/v1/ws").into_client_request().unwrap();
+    request.headers_mut().insert(header::COOKIE, session.cookie.parse().unwrap());
+    request.headers_mut().insert(header::ORIGIN, format!("http://{address}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket.send(Message::Text(r#"{"type":"subscribe","topic":"jobs"}"#.into())).await.unwrap();
+    socket.send(Message::Text(r#"{"type":"subscribe","topic":"metrics"}"#.into())).await.unwrap();
+    let mut next = async || {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
+        serde_json::from_str::<Value>(message.unwrap().unwrap().unwrap().to_text().unwrap()).unwrap()
+    };
+    assert_eq!(next().await["type"], "metrics");
+
+    // Started without the socket's task getting a turn in between.
+    for n in 0..100 {
+        h.jobs
+            .start("storage.scrub", Some(format!("pool{n}")), None, |_| std::future::pending())
+            .await
+            .unwrap();
+    }
+    loop {
+        let message = next().await;
+        if message["type"] == "resync" {
+            assert_eq!(message["topic"], "jobs");
+            break;
+        }
+    }
+}
+
 // Initial setup
 
 #[tokio::test]

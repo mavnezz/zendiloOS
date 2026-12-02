@@ -147,6 +147,24 @@ describe('LiveClient', () => {
     expect(back).toHaveBeenCalledOnce()
   })
 
+  it('says when changes of a topic were missed, so its list is loaded again', () => {
+    const jobs = vi.fn()
+    const notices = vi.fn()
+    const off = client.onResync('jobs', jobs)
+    client.onResync('notifications', notices)
+    client.connect()
+    sockets[0]!.opened()
+
+    sockets[0]!.receive({ type: 'resync', topic: 'jobs' })
+    expect(jobs).toHaveBeenCalledOnce()
+    expect(notices).not.toHaveBeenCalled()
+    sockets[0]!.receive({ type: 'resync', topic: 'notifications' })
+    expect(notices).toHaveBeenCalledOnce()
+    off()
+    sockets[0]!.receive({ type: 'resync', topic: 'jobs' })
+    expect(jobs).toHaveBeenCalledOnce()
+  })
+
   it('does not reconnect after disconnecting', () => {
     client.connect()
     client.disconnect()

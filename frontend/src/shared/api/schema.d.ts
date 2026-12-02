@@ -4163,8 +4163,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Ejects a drive: unmounts it, refused while files on it are open, and
-         *     powers its disk off. Needs `storage.manage`.
+         * Ejects a drive: unmounts it, refused while a backup or restore works on
+         *     it or files on it are open, and powers its disk off. Needs
+         *     `storage.manage`.
          */
         post: operations["eject_removable"];
         delete?: never;
@@ -7677,6 +7678,10 @@ export interface components {
             data: components["schemas"]["VmStats"];
             /** @enum {string} */
             type: "vm_stats";
+        } | {
+            topic: components["schemas"]["LiveTopic"];
+            /** @enum {string} */
+            type: "resync";
         } | {
             message: string;
             /** @enum {string} */
@@ -20271,7 +20276,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `drive_in_use`: files on it are open; `refused` */
+            /** @description `drive_in_use`: a backup or restore works on it (the detail names them), or files on it are open; `refused` */
             409: {
                 headers: {
                     [name: string]: unknown;
