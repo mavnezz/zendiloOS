@@ -1647,16 +1647,15 @@ async fn the_live_socket_streams_job_changes() {
 #[tokio::test]
 async fn a_socket_that_missed_job_changes_is_told_to_load_them_again() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use tokio_tungstenite::tungstenite::Message;
 
     let h = Harness::new();
     let session = h.sign_in("alice", Role::Admin).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
-    let mut request = format!("ws://{address}/api/v1/ws").into_client_request().unwrap();
-    request.headers_mut().insert(header::COOKIE, session.cookie.parse().unwrap());
-    request.headers_mut().insert(header::ORIGIN, format!("http://{address}").parse().unwrap());
+    let url = format!("ws://{address}/api/v1/ws");
+    let request = socket_request(&url, &session, &format!("http://{address}"), "zendiloos");
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     socket.send(Message::Text(r#"{"type":"subscribe","topic":"jobs"}"#.into())).await.unwrap();
     socket.send(Message::Text(r#"{"type":"subscribe","topic":"metrics"}"#.into())).await.unwrap();
