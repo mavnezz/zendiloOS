@@ -53,6 +53,27 @@ impl AddressRange {
         Self { network: masked(ip, prefix), prefix }
     }
 
+    /// What one client counts as, where `on_link` are the IPv6 networks the
+    /// NAS has addresses in itself: an IPv6 address in one of them by
+    /// itself, since there the /64 is every device of the LAN, and a device
+    /// changing its address is one the NAS sees next to it; anything else as
+    /// [`AddressRange::client`].
+    pub fn client_near(ip: IpAddr, on_link: &[AddressRange]) -> Self {
+        let ip = ip.to_canonical();
+        if ip.is_ipv6() && on_link.iter().any(|network| network.contains(ip)) {
+            Self::single(ip)
+        } else {
+            Self::client(ip)
+        }
+    }
+
+    /// The network of `ip` that is `prefix` bits long; `None` if `ip` has
+    /// fewer bits.
+    pub fn network_of(ip: IpAddr, prefix: u8) -> Option<Self> {
+        let ip = ip.to_canonical();
+        (prefix <= bits(ip)).then(|| Self { network: masked(ip, prefix), prefix })
+    }
+
     pub fn parse(text: &str) -> Result<Self, InvalidAddressRange> {
         let invalid = || InvalidAddressRange(text.to_owned());
         let text = text.trim();
@@ -224,14 +245,37 @@ impl BlockedAddress {
     }
 }
 
-/// Whether requests from `ip` are refused.
+/// Whether sign-ins from `ip` are refused: by any block in force.
 pub fn is_blocked(
     ip: IpAddr,
     blocked: &[BlockedAddress],
     settings: &SecuritySettings,
     now: Timestamp,
 ) -> bool {
-    !settings.is_allowed(ip) && blocked.iter().any(|block| !block.is_over(now) && block.range.contains(ip))
+    blocks_on(ip, blocked, settings, now).next().is_some()
+}
+
+/// Whether every request from `ip` is refused, those of signed-in sessions
+/// too: by a block set by hand. One made after failed sign-ins refuses only
+/// sign-ins, as it may hold a whole network whose people are signed in.
+pub fn refuses_requests(
+    ip: IpAddr,
+    blocked: &[BlockedAddress],
+    settings: &SecuritySettings,
+    now: Timestamp,
+) -> bool {
+    blocks_on(ip, blocked, settings, now).any(|block| !block.automatic)
+}
+
+/// The blocks in force on `ip`; none for an address that is allowed.
+fn blocks_on<'a>(
+    ip: IpAddr,
+    blocked: &'a [BlockedAddress],
+    settings: &SecuritySettings,
+    now: Timestamp,
+) -> impl Iterator<Item = &'a BlockedAddress> {
+    let allowed = settings.is_allowed(ip);
+    blocked.iter().filter(move |block| !allowed && !block.is_over(now) && block.range.contains(ip))
 }
 
 #[cfg(test)]
@@ -244,6 +288,35 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn on_a_network_of_the_nas_an_ipv6_client_is_its_address() {
+        let lan = [range("2001:db8:1::/64"), range("fd00:1::/64")];
+        assert_eq!(AddressRange::client_near(ip("2001:db8:1::5"), &lan).to_string(), "2001:db8:1::5");
+        assert_eq!(AddressRange::client_near(ip("fd00:1::abcd"), &lan).to_string(), "fd00:1::abcd");
+        assert_eq!(AddressRange::client_near(ip("2001:db8:2::5"), &lan).to_string(), "2001:db8:2::/64");
+        assert_eq!(AddressRange::client_near(ip("192.0.2.7"), &lan).to_string(), "192.0.2.7");
+        assert_eq!(AddressRange::client_near(ip("2001:db8:1::5"), &[]).to_string(), "2001:db8:1::/64");
+        assert_eq!(AddressRange::network_of(ip("2001:db8:1::5"), 64), Some(lan[0]));
+        assert_eq!(AddressRange::network_of(ip("192.0.2.7"), 33), None);
+    }
+
+    #[test]
+    fn an_automatic_block_refuses_sign_ins_one_set_by_hand_everything() {
+        let now = Timestamp::from_unix_seconds(1000);
+        let block = |text: &str, automatic| BlockedAddress {
+            range: range(text),
+            blocked_at: now,
+            until: None,
+            automatic,
+        };
+        let blocked = [block("2001:db8:1::/64", true), block("198.51.100.0/24", false)];
+        let settings = SecuritySettings::default();
+        assert!(is_blocked(ip("2001:db8:1::9"), &blocked, &settings, now));
+        assert!(!refuses_requests(ip("2001:db8:1::9"), &blocked, &settings, now));
+        assert!(is_blocked(ip("198.51.100.4"), &blocked, &settings, now));
+        assert!(refuses_requests(ip("198.51.100.4"), &blocked, &settings, now));
     }
 
     #[test]

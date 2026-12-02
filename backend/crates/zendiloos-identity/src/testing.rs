@@ -12,8 +12,8 @@ use zendiloos_kernel::RequestContext;
 
 use crate::application::ports::{
     AccessChange, AccountObserver, AccountRepository, Creation, GroupObserver, GroupRepository, IssuedToken,
-    OneTimeCodes, PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens,
-    SetupCodes, SystemAccounts, TwoFactorRepository,
+    LocalNetworks, OneTimeCodes, PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository,
+    SessionTokens, SetupCodes, SystemAccounts, TwoFactorRepository,
 };
 use crate::application::{IdentityConfig, IdentityPorts, IdentityUseCases};
 use crate::domain::{
@@ -22,6 +22,17 @@ use crate::domain::{
     RecoveryHash, Role, SECRET_BYTES, SecuritySettings, Session, SessionDetails, SessionId, SetupCode,
     TokenHash, TotpSecret, TwoFactor, time_step,
 };
+
+/// The NAS's own IPv6 networks, as set; none unless set.
+#[derive(Default)]
+pub struct FixedNetworks(pub Mutex<Vec<AddressRange>>);
+
+#[async_trait]
+impl LocalNetworks for FixedNetworks {
+    async fn ipv6_on_link(&self) -> Result<Vec<AddressRange>, PortError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
 
 /// The code [`MemorySetupCodes`] issues.
 pub const SETUP_CODE: &str = "ABCD-EFGH-JKLM";
@@ -344,6 +355,7 @@ impl SessionRepository for InMemorySessions {
             account_id: session.account_id,
             token_hash: session.token_hash,
             csrf_token: session.csrf_token,
+            link_token: session.link_token,
             created_at: session.created_at,
             last_seen_at: session.created_at,
             expires_at: session.expires_at,
@@ -529,11 +541,13 @@ impl PasswordHasher for FakeHasher {
     }
 }
 
-/// Issues `token-1`, `token-2`, … and `csrf-1`, `csrf-2`, …
+/// Issues `token-1`, `token-2`, …, `csrf-1`, `csrf-2`, … and `link-1`,
+/// `link-2`, …
 #[derive(Default)]
 pub struct FakeTokens {
     issued: AtomicU64,
     csrf: AtomicU64,
+    link: AtomicU64,
 }
 
 impl SessionTokens for FakeTokens {
@@ -552,6 +566,10 @@ impl SessionTokens for FakeTokens {
 
     fn csrf_token(&self) -> Secret {
         Secret::new(format!("csrf-{}", self.csrf.fetch_add(1, Ordering::Relaxed) + 1))
+    }
+
+    fn link_token(&self) -> Secret {
+        Secret::new(format!("link-{}", self.link.fetch_add(1, Ordering::Relaxed) + 1))
     }
 }
 
@@ -843,6 +861,7 @@ pub struct TestIdentity {
     pub system: Arc<FakeSystemAccounts>,
     pub hasher: Arc<FakeHasher>,
     pub setup_codes: Arc<MemorySetupCodes>,
+    pub networks: Arc<FixedNetworks>,
     pub two_factor: Arc<InMemoryTwoFactor>,
     pub audit: Arc<MemoryAudit>,
     pub clock: Arc<ManualClock>,
@@ -867,6 +886,7 @@ impl TestIdentity {
         let account_observer = Arc::new(RecordingAccountObserver::default());
         let hasher = Arc::new(FakeHasher::default());
         let two_factor = Arc::new(InMemoryTwoFactor::default());
+        let networks = Arc::new(FixedNetworks::default());
         let ports = IdentityPorts {
             accounts: accounts.clone(),
             groups: groups.clone(),
@@ -879,6 +899,7 @@ impl TestIdentity {
             hasher: hasher.clone(),
             tokens: Arc::new(FakeTokens::default()),
             setup_codes: setup_codes.clone(),
+            networks: networks.clone(),
             two_factor: two_factor.clone(),
             codes: Arc::new(FakeCodes::default()),
             audit: audit.clone(),
@@ -895,6 +916,7 @@ impl TestIdentity {
             system,
             hasher,
             setup_codes,
+            networks,
             two_factor,
             audit,
             clock,

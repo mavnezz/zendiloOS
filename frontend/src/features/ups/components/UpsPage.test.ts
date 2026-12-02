@@ -250,6 +250,28 @@ describe('the UPS page', () => {
     })
   })
 
+  it('keeps the community of a network card without showing it', async () => {
+    const card = { kind: 'snmp', address: '10.0.0.9', community_set: true, version: 'v1' } as const
+    on('GET', '/api/v1/ups', overview({ ...NONE, source: card }))
+    on('PUT', '/api/v1/ups', overview({ ...NONE, source: card }))
+    await mountApp(UpsPage, { props: { canManage: true } })
+    const community = document.querySelector<HTMLInputElement>('#ups-community')!
+    expect(community.value).toBe('')
+    expect(community.placeholder).toBe(t('ups.passwordKept'))
+    await press('[role="radio"][value="after_minutes"]')
+    await apply()
+    expect((sent() as { source: unknown }).source).toEqual({
+      kind: 'snmp',
+      address: '10.0.0.9',
+      community: null,
+      version: 'v1',
+    })
+    // Another card does not get it.
+    await type('#ups-address', '10.0.0.10')
+    expect(page()).toContain(t('ups.problems.community'))
+    expect(button(t('common.apply')).disabled).toBe(true)
+  })
+
   it('follows the UPS of another device, which alone can be told things', async () => {
     on(
       'GET',

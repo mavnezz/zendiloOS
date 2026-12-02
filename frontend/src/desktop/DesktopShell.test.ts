@@ -160,6 +160,46 @@ describe('the desktop', () => {
     expect(called('GET', '/api/v1/vms/plugin')).toHaveLength(0)
   })
 
+  it('opens the web interface page at once while a change of it waits to be confirmed', async () => {
+    const current = { http_port: 80, https_port: 443, certificate_id: null, hsts: false }
+    const setup = (waiting: boolean) => ({
+      current,
+      pending: waiting
+        ? { settings: { ...current, https_port: 8443 }, revert_at: Date.now() / 1000 + 280 }
+        : null,
+      confirm_within: 90,
+      confirm_moved_within: 300,
+    })
+    on('GET', '/api/v1/system/web-server', setup(false))
+    await shell()
+    await settle()
+    expect(called('GET', '/api/v1/system/web-server')).toHaveLength(1)
+    expect(useWindows().state.windows).toHaveLength(0)
+
+    // Signed in again at the new port: the page there held no session.
+    reset()
+    localStorage.clear()
+    useWindows().forget()
+    on('GET', '/api/v1/system/web-server', setup(true))
+    await shell()
+    await settle()
+    const opened = useWindows().state.windows.find((window) => window.appId === 'settings')
+    expect(opened?.section).toBe('web-interface')
+    expect(
+      document.querySelector(`section[role="dialog"][aria-label="${t('apps.settings')}"]`),
+    ).not.toBeNull()
+
+    // Only those who may confirm it are taken there.
+    reset()
+    localStorage.clear()
+    useWindows().forget()
+    on('GET', '/api/v1/system/web-server', setup(true))
+    await shell(['account.self', 'files.read', 'system.view'])
+    await settle()
+    expect(called('GET', '/api/v1/system/web-server')).toHaveLength(0)
+    expect(useWindows().state.windows).toHaveLength(0)
+  })
+
   it('opens apps from the launcher and the icons, and manages their windows', async () => {
     await shell()
     await press(t('desktop.launcher'))

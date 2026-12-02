@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach } from 'vitest'
 import type { Component } from 'vue'
 
+import { forgetSessionSecrets } from '@/shared/api/session-secrets'
 import { i18n } from '@/shared/i18n'
 
 // jsdom has no ResizeObserver; charts and editors only ask for sizes.
@@ -43,6 +44,7 @@ window.matchMedia = (query: string) => ({
 // document (hooks after a test run last registered first).
 afterEach(() => {
   document.body.innerHTML = ''
+  forgetSessionSecrets()
 })
 enableAutoUnmount(afterEach)
 

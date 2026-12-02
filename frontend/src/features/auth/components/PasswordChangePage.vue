@@ -18,7 +18,7 @@ const session = useSessionStore()
 
 async function changed(): Promise<void> {
   const info = await fetchSession()
-  if (info) session.start(info)
+  if (info) session.update(info)
   else session.clear()
   await router.push({ name: 'desktop' })
 }

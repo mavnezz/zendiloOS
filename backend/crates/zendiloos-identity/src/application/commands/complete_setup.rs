@@ -36,7 +36,7 @@ impl CompleteSetup {
         let now = c.now();
         let audit = |outcome| AuditEntry::new(now, AuditAction::Setup.as_str(), outcome, request);
 
-        let keys = Context::throttle_keys(request, None);
+        let keys = c.throttle_keys(request, None).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
         if c.ports.accounts.any_admin().await? {
             return Err(IdentityError::SetupCompleted);

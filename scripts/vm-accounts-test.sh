@@ -192,7 +192,8 @@ call_as carl GET /files/shares | jq -e '.[0].home and .[0].id == 0' >/dev/null |
 call_as carl GET '/files/shares/0/folder?path=' | jq -e 'any(.entries[]; .name == "hello.txt")' >/dev/null \
     || fail "the file manager does not show what SMB wrote"
 call_as dora GET /files/shares | jq -e 'all(.home | not)' >/dev/null || fail "dora sees a personal folder"
-code=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/dora.jar" "$api/files/shares/0/folder?path=")
+code=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/dora.jar" -H "X-CSRF-Token: $(cat "$work/dora.csrf")" \
+    "$api/files/shares/0/folder?path=")
 [[ $code == 404 ]] || fail "dora reached a personal folder: $code"
 call PUT /homes '{"pool":null}' >/dev/null
 smb_refused home carl "$carl_secret" 'ls'

@@ -10,6 +10,7 @@ import { type ComponentMountingOptions, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Component } from 'vue'
 
+import { forgetSessionSecrets } from '@/shared/api/session-secrets'
 import { i18n } from '@/shared/i18n'
 
 import { resetServer } from './fake-fetch'
@@ -18,10 +19,14 @@ export { answer, type Call, calls, callsTo, on, problem, resetServer } from './f
 
 const mounted: { unmount(): void }[] = []
 
-/** Unmounts what was mounted, forgets the handlers and requests, empties the page. */
+/**
+ * Unmounts what was mounted, forgets the handlers, the requests and the
+ * session's secrets, empties the page.
+ */
 export function cleanup(): void {
   for (const wrapper of mounted.splice(0)) wrapper.unmount()
   resetServer()
+  forgetSessionSecrets()
   document.body.innerHTML = ''
 }
 

@@ -45,13 +45,13 @@ checks and how to run it.
 | `vm-services-test` | the file services' settings reaching Samba and NFS |
 | `vm-accounts-test` | accounts, groups, personal folders, the password policy |
 | `vm-two-factor-test` | two-factor sign-in with an authenticator app and recovery codes |
-| `vm-security-test` | TLS, failed sign-ins and blocked addresses, sessions |
+| `vm-security-test` | TLS, failed sign-ins and blocked addresses (automatic ones refuse sign-ins only, those set by hand everything), sessions, the session cookie alone refused |
 | `vm-firewall-test` | the firewall with nftables, Docker's published ports, a change that goes back unless confirmed |
 | `vm-ssh-test` | SSH as a service: port, rules, switching itself off |
-| `vm-config-backup-test` | the configuration backup: downloaded, on a schedule into a share with retention by what the plan wrote (names put there by hand, one stamped years ahead, neither count nor go), refusals (passphrase, noise, a newer schema), restored on a fresh third VM instead of its setup with its accounts (UIDs, SMB passwords), name, time zone and SSH and without the backup's sessions; restored on VM 2 from while a share was being deleted, after a share of its name was made anew, which keeps its data (VM 2 and VM 3) |
+| `vm-config-backup-test` | the configuration backup: downloaded, on a schedule into a share with retention by what the plan wrote (names put there by hand, one stamped years ahead, neither count nor go), refusals (passphrase, noise, a newer schema, a restore without a session answered before its body is through), restored on a fresh third VM instead of its setup with its accounts (UIDs, SMB passwords), name, time zone and SSH and without the backup's sessions; restored on VM 2 from while a share was being deleted, after a share of its name was made anew, which keeps its data (VM 2 and VM 3) |
 | `vm-pool-import-test` | a configuration backup restored on its machine installed afresh (`vm.sh reinstall`: a new system disk and host id, the spare disks kept): the pool found by `zpool import`, offered as this machine's own by the restored host id, imported when asked, its share's file reachable over SMB again and mounted after a reboot; the network's settings set aside without drift; the firewall's defaults until the backup's rules are confirmed, back unconfirmed (VM 3) |
 | `vm-hostname-test` | renaming the machine: the host name, `/etc/hosts`, Samba's NetBIOS name, `<name>.local` through Avahi, the certificate; the name put back |
-| `vm-web-server-test` | the web interface's ports and certificates, ACME |
+| `vm-web-server-test` | the web interface's ports and certificates (a new port confirmed after signing in again there), ACME, HSTS with an issued certificate and turned off again |
 | `vm-notify-test` | notifications by e-mail and webhook |
 | `vm-ups-test` | a UPS: Network UPS Tools installed from its page, NUT's simulated UPS followed, a power cut and its end told, its state passed on to other devices with their account, the VM powered off below the charge set and, following a second NUT server as another device's, after its minutes on battery, its shutdown told by the clock; started again, a UPS gone silent told |
 | `vm-network-test` | changing a card's addresses, a change that cuts the VM off going back |

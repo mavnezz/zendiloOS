@@ -2172,8 +2172,13 @@ mod tests {
         assert!(lines.0.lock().unwrap().last().unwrap().ends_with("Cert success."));
         refused(&agent.call(issue("nas.example.invalid"), None).await.unwrap(), ErrorCode::Failed);
 
-        let config =
-            |certificate| WebServerConfig { http: None, https: WebPort::new(8443).unwrap(), certificate };
+        let config = |certificate| WebServerConfig {
+            http: None,
+            https: WebPort::new(8443).unwrap(),
+            certificate,
+            hsts: false,
+            forget_hsts: false,
+        };
         let within = ConfirmWithin::seconds(90).ok();
         let apply =
             |certificate| Request::ApplyWebServer { config: config(certificate), confirm_within: within };

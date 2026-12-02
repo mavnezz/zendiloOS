@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { forgetSessionSecrets, keepSessionSecrets } from '@/shared/api/session-secrets'
+
 import {
   archiveUrl,
   downloadUrl,
@@ -37,6 +39,20 @@ describe('previews', () => {
       `/api/v1/files/shares/3/download?path=a.png&snapshot=${label}&inline=true`,
     )
     expect(archiveUrl(3, 'album', null)).toBe('/api/v1/files/shares/3/archive?path=album')
+  })
+
+  it("carry the session's link token, as the browser loads them by their address", () => {
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
+    expect(downloadUrl(3, 'a.txt')).toBe(
+      '/api/v1/files/shares/3/download?path=a.txt&link_token=link-1',
+    )
+    expect(previewUrl(3, 'a.png')).toBe(
+      '/api/v1/files/shares/3/download?path=a.png&inline=true&link_token=link-1',
+    )
+    expect(archiveUrl(3, 'album')).toBe(
+      '/api/v1/files/shares/3/archive?path=album&link_token=link-1',
+    )
+    forgetSessionSecrets()
   })
 
   it('ask the server for the file inline', () => {

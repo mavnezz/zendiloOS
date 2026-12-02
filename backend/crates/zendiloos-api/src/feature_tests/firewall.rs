@@ -6,9 +6,7 @@ use serde_json::{Value, json};
 use zendiloos_firewall::domain::{ProjectPorts, Transport};
 use zendiloos_identity::domain::Role;
 
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
 
 /// A browser at 192.168.1.50 that reached the NAS at its address on
 /// enp1s0, on 443, as nginx says.
@@ -28,7 +26,7 @@ async fn confirm(h: &Harness, session: &Session) -> Reply {
 }
 
 async fn setup(h: &Harness, session: &Session) -> Reply {
-    h.send(empty(with_cookie(get("/api/v1/security/firewall"), session))).await
+    h.send(empty(with_csrf(get("/api/v1/security/firewall"), session))).await
 }
 
 fn rule(service: &str, source: &str, action: &str) -> Value {

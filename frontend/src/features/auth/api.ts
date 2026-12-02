@@ -5,6 +5,7 @@ import type {
   SecondFactorChallenge,
   SessionInfo,
   SetupRequest,
+  StartedSession,
   SetupStatus,
   TwoFactorSetup,
   TwoFactorStatus,
@@ -29,7 +30,7 @@ export function fetchSetupStatus(): Promise<SetupStatus> {
   return unwrap(api.GET('/api/v1/setup'))
 }
 
-export function completeSetup(request: SetupRequest): Promise<SessionInfo> {
+export function completeSetup(request: SetupRequest): Promise<StartedSession> {
   return unwrap(api.POST('/api/v1/setup', { body: request }))
 }
 
@@ -56,7 +57,7 @@ export function restoreSetup(
 
 /** What came of the password: a session, or the second factor asked for. */
 export type LoginResult =
-  | { kind: 'signed_in'; session: SessionInfo }
+  | { kind: 'signed_in'; session: StartedSession }
   | { kind: 'second_factor'; challenge: SecondFactorChallenge }
 
 export async function login(name: string, password: string): Promise<LoginResult> {
@@ -67,7 +68,7 @@ export async function login(name: string, password: string): Promise<LoginResult
 }
 
 /** The second step of a sign-in: a code from the app, or a recovery code. */
-export function completeSignIn(token: string, code: string): Promise<SessionInfo> {
+export function completeSignIn(token: string, code: string): Promise<StartedSession> {
   return unwrap(api.POST('/api/v1/auth/login/second-factor', { body: { token, code } }))
 }
 

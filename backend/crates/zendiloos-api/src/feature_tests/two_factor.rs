@@ -11,7 +11,7 @@ use zendiloos_identity::testing::FakeCodes;
 use zendiloos_kernel::Clock;
 
 use crate::tests::{
-    Harness, PASSWORD, Reply, Session, assert_problem, changing, empty, get, json, post, with_cookie,
+    Harness, PASSWORD, Reply, Session, assert_problem, changing, cookie_only, empty, get, json, post,
     with_csrf,
 };
 
@@ -77,11 +77,11 @@ fn id_of(h: &Harness, name: &str) -> i64 {
 async fn an_authenticator_app_is_set_up_with_its_first_code() {
     let h = Harness::new();
     let alice = h.sign_in("alice", Role::User).await;
-    let status = h.send(empty(with_cookie(get("/api/v1/auth/two-factor"), &alice))).await;
+    let status = h.send(empty(with_csrf(get("/api/v1/auth/two-factor"), &alice))).await;
     assert_eq!(status.body, json!({ "enabled": false, "recovery_codes_left": 0 }));
     let body = json!({ "password": PASSWORD });
-    let without_csrf = h.send(json(with_cookie(post("/api/v1/auth/two-factor/setup"), &alice), body)).await;
-    assert_problem(&without_csrf, StatusCode::FORBIDDEN, "csrf_rejected");
+    let without_csrf = h.send(json(cookie_only(post("/api/v1/auth/two-factor/setup"), &alice), body)).await;
+    assert_problem(&without_csrf, StatusCode::UNAUTHORIZED, "unauthenticated");
     let without_password = h.send(empty(with_csrf(post("/api/v1/auth/two-factor/setup"), &alice))).await;
     assert_eq!(without_password.body["code"], "invalid_body", "{:?}", without_password.body);
     let wrong = begin_setup(&h, &alice, "wrong password").await;
@@ -108,7 +108,7 @@ async fn an_authenticator_app_is_set_up_with_its_first_code() {
 
     assert_eq!(confirmed.status, StatusCode::OK, "{:?}", confirmed.body);
     assert_eq!(confirmed.body["recovery_codes"].as_array().unwrap().len(), 10);
-    let status = h.send(empty(with_cookie(get("/api/v1/auth/two-factor"), &alice))).await;
+    let status = h.send(empty(with_csrf(get("/api/v1/auth/two-factor"), &alice))).await;
     assert_eq!(status.body, json!({ "enabled": true, "recovery_codes_left": 10 }));
     let again = begin_setup(&h, &alice, PASSWORD).await;
     assert_problem(&again, StatusCode::CONFLICT, "two_factor_on");
@@ -159,9 +159,11 @@ async fn with_a_second_factor_the_password_alone_sets_no_cookie() {
 
     assert_eq!(signed_in.status, StatusCode::OK, "{:?}", signed_in.body);
     assert_eq!(signed_in.body["account"]["name"], "alice");
-    let cookie = signed_in.header(header::SET_COOKIE).split(';').next().unwrap().to_owned();
-    let session = h.send(empty(get("/api/v1/auth/session").header(header::COOKIE, &cookie))).await;
-    assert_eq!(session.status, StatusCode::OK, "the session works");
+    let session = Session::from(&signed_in);
+    let alone = h.send(empty(cookie_only(get("/api/v1/auth/session"), &session))).await;
+    assert_problem(&alone, StatusCode::UNAUTHORIZED, "unauthenticated");
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await;
+    assert_eq!(me.status, StatusCode::OK, "the session works with the secrets of the second factor's answer");
     let token = password_step(&h).await;
     let by_recovery = second_factor(&h, &token, &recovery[0].to_uppercase()).await;
     assert_eq!(by_recovery.status, StatusCode::OK, "{:?}", by_recovery.body);
@@ -271,7 +273,7 @@ async fn new_recovery_codes_and_turning_it_off() {
     let off = h.send(disable(PASSWORD, new[0].as_str().unwrap())).await;
     assert_eq!(off.status, StatusCode::NO_CONTENT, "{:?}", off.body);
 
-    let status = h.send(empty(with_cookie(get("/api/v1/auth/two-factor"), &alice))).await;
+    let status = h.send(empty(with_csrf(get("/api/v1/auth/two-factor"), &alice))).await;
     assert_eq!(status.body["enabled"], false);
     assert_eq!(login(&h, "alice").await.status, StatusCode::OK, "the password alone signs in");
     let again = h.send(disable(PASSWORD, "123456")).await;
@@ -286,7 +288,7 @@ async fn admins_see_who_signs_in_with_a_code_and_reset_it() {
     let bob = h.sign_in("bob", Role::User).await;
     let (alice_id, bob_id) = (id_of(&h, "alice"), id_of(&h, "bob"));
 
-    let accounts = h.send(empty(with_cookie(get("/api/v1/accounts"), &admin))).await;
+    let accounts = h.send(empty(with_csrf(get("/api/v1/accounts"), &admin))).await;
     let two_factor: Vec<(&str, bool)> = accounts
         .body
         .as_array()
@@ -307,7 +309,7 @@ async fn admins_see_who_signs_in_with_a_code_and_reset_it() {
     let done = h.send(reset(&admin, alice_id)).await;
 
     assert_eq!(done.status, StatusCode::NO_CONTENT, "{:?}", done.body);
-    let gone = h.send(empty(with_cookie(get("/api/v1/auth/session"), &alice))).await;
+    let gone = h.send(empty(with_csrf(get("/api/v1/auth/session"), &alice))).await;
     assert_problem(&gone, StatusCode::UNAUTHORIZED, "unauthenticated");
     assert_eq!(login(&h, "alice").await.status, StatusCode::OK);
     let entry =

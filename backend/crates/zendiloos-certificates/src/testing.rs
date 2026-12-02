@@ -339,6 +339,7 @@ impl AcmeHost for FakeAcmeHost {
     async fn apply_web(
         &self,
         web: &WebServer,
+        forget_hsts: bool,
         confirm_within: u16,
         _context: &RequestContext,
     ) -> Result<(), HostError> {
@@ -346,7 +347,8 @@ impl AcmeHost for FakeAcmeHost {
         if pending.is_some() {
             return Err(HostError::Conflict);
         }
-        self.call(format!("apply {:?} {} {:?}", web.http_port, web.https_port, web.certificate_id));
+        let forget = if forget_hsts { " forgetting HSTS" } else { "" };
+        self.call(format!("apply {:?} {} {:?}{forget}", web.http_port, web.https_port, web.certificate_id));
         let now = self.now.lock().unwrap().unwrap_or(Timestamp::from_unix_seconds(1_793_880_000));
         *pending = Some(now.saturating_add(Duration::from_secs(u64::from(confirm_within))));
         let before = std::mem::replace(&mut *self.in_force.lock().unwrap(), *web);
@@ -367,11 +369,17 @@ impl AcmeHost for FakeAcmeHost {
         Ok(())
     }
 
-    async fn keep_web(&self, web: &WebServer, _context: &RequestContext) -> Result<(), HostError> {
+    async fn keep_web(
+        &self,
+        web: &WebServer,
+        forget_hsts: bool,
+        _context: &RequestContext,
+    ) -> Result<(), HostError> {
         if self.pending_until.lock().unwrap().is_some() {
             return Err(HostError::Conflict);
         }
-        self.call(format!("keep {:?} {} {:?}", web.http_port, web.https_port, web.certificate_id));
+        let forget = if forget_hsts { " forgetting HSTS" } else { "" };
+        self.call(format!("keep {:?} {} {:?}{forget}", web.http_port, web.https_port, web.certificate_id));
         *self.in_force.lock().unwrap() = *web;
         Ok(())
     }

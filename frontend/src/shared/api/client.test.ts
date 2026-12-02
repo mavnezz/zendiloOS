@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ATTENDED_MS, noteInput } from './activity'
 import { ApiProblem, configureApi, createApiClient, unwrap } from './client'
+import { forgetSessionSecrets, keepSessionSecrets } from './session-secrets'
 
 function problem(status: number, code: string, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify({ type: 'about:blank', title: '', status, code }), {
@@ -26,22 +27,32 @@ function clientAnswering(response: () => Response) {
   return { client, requests }
 }
 
-afterEach(() => configureApi({ csrfToken: () => undefined, onUnauthenticated: () => undefined }))
+afterEach(() => {
+  configureApi({ onUnauthenticated: () => undefined })
+  forgetSessionSecrets()
+})
 
 describe('the API client', () => {
-  it('sends the CSRF token with state-changing requests only', async () => {
-    configureApi({ csrfToken: () => 'csrf-1', onUnauthenticated: () => undefined })
+  it('sends the CSRF token with every request: the cookie alone is no session', async () => {
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
     const { client, requests } = clientAnswering(() => new Response(null, { status: 204 }))
 
     await client.GET('/api/v1/auth/session')
     await client.POST('/api/v1/auth/logout')
 
-    expect(requests[0]?.headers.get('X-CSRF-Token')).toBeNull()
+    expect(requests[0]?.headers.get('X-CSRF-Token')).toBe('csrf-1')
     expect(requests[1]?.headers.get('X-CSRF-Token')).toBe('csrf-1')
+    expect(requests[0]?.url).not.toContain('link')
+  })
+
+  it('sends no token without a session', async () => {
+    const { client, requests } = clientAnswering(() => new Response(null, { status: 204 }))
+    await client.GET('/api/v1/setup')
+    expect(requests[0]?.headers.get('X-CSRF-Token')).toBeNull()
   })
 
   it('marks reads nobody asked for just now, never what the person does', async () => {
-    configureApi({ csrfToken: () => 'csrf-1', onUnauthenticated: () => undefined })
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
     const { client, requests } = clientAnswering(() => new Response(null, { status: 204 }))
 
     noteInput()
@@ -88,7 +99,7 @@ describe('the API client', () => {
 
   it('reports an ended session, but not a failed login', async () => {
     const onUnauthenticated = vi.fn()
-    configureApi({ csrfToken: () => undefined, onUnauthenticated })
+    configureApi({ onUnauthenticated })
     const { client } = clientAnswering(() => problem(401, 'unauthenticated'))
 
     await client.POST('/api/v1/auth/login', { body: { name: 'a', password: 'b' } })

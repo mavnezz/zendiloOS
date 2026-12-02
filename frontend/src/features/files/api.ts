@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, onScopeDispose, type Ref, ref, watch } from 'vue'
 
 import { ApiProblem, api, csrfToken, unwrap } from '@/shared/api/client'
+import { sessionHeaders, withLinkToken } from '@/shared/api/session-secrets'
 import type {
   EntryFacts,
   Favourite,
@@ -288,7 +289,7 @@ function query(path: string, snapshot?: string | null, extra: Record<string, str
 
 /** Where the browser downloads a file from, as an attachment. */
 export function downloadUrl(share: Place, path: string, snapshot?: string | null): string {
-  return `${base(share)}/download?${query(path, snapshot)}`
+  return withLinkToken(`${base(share)}/download?${query(path, snapshot)}`)
 }
 
 /** The share's snapshots, newest first; `share` null asks for none. */
@@ -350,7 +351,7 @@ export function previewKind(name: string): PreviewKind | null {
 
 /** Where the browser shows a file from. */
 export function previewUrl(share: Place, path: string, snapshot?: string | null): string {
-  return `${base(share)}/download?${query(path, snapshot, { inline: 'true' })}`
+  return withLinkToken(`${base(share)}/download?${query(path, snapshot, { inline: 'true' })}`)
 }
 
 /** At most this much of a text file is shown. */
@@ -370,7 +371,7 @@ export async function textPreview(url: string): Promise<{ text: string; more: bo
 
 /** Where the browser downloads a folder from, as a tar archive. */
 export function archiveUrl(share: Place, path: string, snapshot?: string | null): string {
-  return `${base(share)}/archive?${query(path, snapshot)}`
+  return withLinkToken(`${base(share)}/archive?${query(path, snapshot)}`)
 }
 
 function problem(request: XMLHttpRequest): ApiProblem {
@@ -412,7 +413,10 @@ export function uploadFile(
     // A long upload is the person's doing: it keeps the session alive,
     // which the upload's own request touches only when it starts.
     const alive = setInterval(() => {
-      void fetch('/api/v1/auth/session', { credentials: 'same-origin' }).catch(() => undefined)
+      void fetch('/api/v1/auth/session', {
+        credentials: 'same-origin',
+        headers: sessionHeaders(),
+      }).catch(() => undefined)
     }, KEEP_ALIVE_MS)
     const done = (settle: () => void) => () => {
       clearInterval(alive)

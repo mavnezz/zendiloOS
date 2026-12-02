@@ -56,10 +56,11 @@ call GET /apps/docker | jq -e '.installed == false' >/dev/null || fail "still in
 # A fresh NAS has no Docker yet: listings are empty (stored projects may
 # remain), rather than HTTP 500 responses from trying a missing binary.
 for path in /apps/projects /docker/containers /docker/images /docker/networks /docker/volumes; do
-    curl -fsk -b "$work/admin.jar" "$api$path" | jq -e 'type == "array"' >/dev/null \
+    curl -fsk -b "$work/admin.jar" -H "X-CSRF-Token: $(cat "$work/admin.csrf")" "$api$path" \
+        | jq -e 'type == "array"' >/dev/null \
         || fail "$path does not answer normally without Docker"
 done
-curl -fsk -b "$work/admin.jar" "$api/docker/overview" \
+curl -fsk -b "$work/admin.jar" -H "X-CSRF-Token: $(cat "$work/admin.csrf")" "$api/docker/overview" \
     | jq -e '.containers == 0 and .images == 0' >/dev/null \
     || fail "the overview does not answer normally without Docker"
 

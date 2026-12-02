@@ -558,6 +558,7 @@ the agent, without a network, could not ask.
 | Someone who has an account's password (phished, reused elsewhere, seen) | sign in to the web interface as that account | two-factor sign-in per account (4.5): a code from an authenticator app, or a recovery code, after the password; codes throttled like passwords. **Accepted:** SMB and NFS keep the password alone, as they have no second factor; the codes guard the web interface, where accounts and the system are changed |
 | Signed-in user without admin rights | other users' files, privilege escalation | server-side permission checks: a share's rules for every operation, in zendiloosd and Samba, the files agent confined beneath the share's root; in the personal folder file access with the user's own kernel permissions (4.4) |
 | Web page in the same browser | CSRF, WebSocket hijacking | `SameSite=Strict`, CSRF header, origin check including the WebSocket upgrade, strict CSP |
+| Service on another port of the NAS's host name (an app's web interface, a compromised container) | the session cookie, which browsers send to every port of the name, and with it the administrator's session | the cookie alone authenticates nothing: every request also shows the session's CSRF token, which only the page that signed in holds, per origin (4.5) |
 | Compromised `zendiloosd` | root | the agent offers only validated domain operations, no generic execution; system disk protected. **Accepted limit:** an administrator may run any Compose project and give an app the Docker socket (4.9), and the agent carries that out as asked, so whoever controls `zendiloosd` controls Docker and with it the machine; an administrator's account is as good as root, as on other NAS systems |
 | Malicious container | host | Docker access only through agent policy (see 4.9) |
 
@@ -1262,25 +1263,83 @@ TLS is rustls with ring and the system's certificate authorities
   live connection's check; a running upload counts, every five minutes. Administrators see every account's
   sessions with address and browser, and end any of them; the latest
   logins come from the audit log.
-- CSRF: per-session token in the `X-CSRF-Token` header on every
-  state-changing request, compared in constant time. In addition,
-  `Sec-Fetch-Site` must be `same-origin` or `none` and `Origin` must match
-  `Host` when the browser sends them; login and setup check this too, so a
-  foreign page cannot sign a victim into an attacker's account. WebSocket
-  upgrades (`/api/v1/ws`, a container's terminal) are GETs without a CSRF
-  token; they get the `Sec-Fetch-Site` and `Origin` checks.
-- Throttling in the backend, in memory: 20 failures per address within 15
-  minutes, and the account lock as set under Security (5 failures within 15
+- **The cookie alone is not enough.** Cookies are not bound to a port
+  (RFC 6265, 8.5): the browser sends the session cookie to every port of
+  the NAS's host name, `__Host-` and `SameSite=Strict` notwithstanding, so
+  an app whose web interface answers on another port of that name (opened
+  from the App Center, or any project's published port) receives it, and
+  so would a compromised container behind it, which reaches the NAS from
+  its bridge. Every session therefore has two more secrets, random 256-bit
+  tokens kept with it: the **CSRF token** and the **link token**. Both are
+  handed out only in the answers that start a session (`POST /auth/login`,
+  `POST /auth/login/second-factor`, `POST /setup`: `csrf_token`,
+  `link_token`), never again: `GET /auth/session` tells the account, not
+  them. The page keeps them in `localStorage`, which belongs to its origin
+  alone (scheme, host and port), and each tab keeps its own copy. A tab
+  showing the sign-in page looks at what is stored when it shows, when it
+  comes to the front and when another tab stores a session: a session
+  another tab signed in with since is taken over if the server still
+  knows it (after forgetting what the tab held of an account), as signing
+  in again would end it (the browser keeps one cookie) and send that tab
+  back to the sign-in page. Every
+  request of a session shows the CSRF token, reads included, in the
+  `X-CSRF-Token` header; a WebSocket upgrade, which takes no headers from a
+  browser, names it as the protocol `zendiloos.csrf.<token>` beside the
+  one the server answers with (`zendiloos`, or `binary` for a VM's
+  console). What the browser loads by its address cannot send a header: a
+  file downloaded or previewed, a folder as an archive, an app's icon. Those
+  five `GET` routes take the link token in the query (`link_token=`) in
+  its place, and nothing else takes it, so an address that leaks (history,
+  a log) opens no change. Both are compared in constant time before the
+  session counts as active: a request with the cookie alone is answered
+  `unauthenticated` and keeps nobody's session alive. `Referrer-Policy:
+  same-origin` keeps addresses from other origins. Sessions from before
+  these tokens were ended by migration 0066 (one sign-in after that update);
+  signing out, or a session that ended, clears the tokens in the browser.
+- CSRF: besides the token on every request, `Sec-Fetch-Site` must be
+  `same-origin` or `none` and `Origin` must match `Host` (port included)
+  when the browser sends them, for every request that changes something
+  and every WebSocket upgrade; login and setup check this too, so a
+  foreign page cannot sign a victim into an attacker's account.
+- Throttling in the backend, in memory: 20 failures per client within 15
+  minutes (an IPv4 address; an IPv6 address on a network the NAS has an
+  address in itself or reaches without a gateway, read from
+  `/proc/net/if_inet6` and `/proc/net/ipv6_route` (with an address from
+  DHCPv6, a /128, the LAN's /64 is only a route), by itself, as there
+  the /64 is every device of the LAN and a device stepping through
+  addresses is one beside the NAS; any other IPv6 address by its /64,
+  which a provider gives one connection whole). Routes count only with a
+  prefix of at least /64 and on an Ethernet-like device
+  (`/sys/class/net/<device>/type` 1: a port, a bridge, a bond, a VLAN):
+  the table lists every routing table, and a VPN that sends all IPv6
+  through itself does so by short routes without a gateway (OpenVPN's
+  `::/3`, `2000::/4` and `3000::/4` on `tun0`, wg-quick's `::/1` and
+  `8000::/1` on `wg0`), which would make the whole internet the LAN; what
+  a tunnel (WireGuard, `tun`, PPP, `sit`) reaches directly lies behind its
+  other end anyway. A client counted by its
+  IPv6 address counts against its /64 as well, with 100 failures (five
+  times as many, since every device of the LAN is in it), so a device that
+  takes a new address before each one reaches its limits is still stopped;
+  that /64 is only throttled, never blocked. An allowed address does not
+  count against it, nor does the password check of a session already
+  signed in (a password change, the second factor's changes; those count
+  against the address and the account): one device stepping through
+  addresses would otherwise hold every device of the LAN at that limit,
+  the administrator's allowed machine and their own password changes
+  included. Plus the account lock as set under Security (5 failures within 15
   minutes by default, or off), for passwords and setup codes alike. An
   attempt counts as failed from its start until it ends otherwise, so
   attempts sent at once get no more checks than attempts one after
   another. Plus `limit_req` in nginx for login, the second sign-in step, setup,
   password changes and the two-factor changes (also confirming a setup).
-- **Blocked addresses:** an address with too many failed logins (10 within
-  5 minutes by default) is blocked from the whole API for a day, or until
-  lifted; administrators block addresses and networks by hand too. Every
-  request is checked in memory before it reaches a handler; only the health
-  check stays open. Allowed addresses and networks, and this machine
+- **Blocked addresses:** a client with too many failed logins (10 within
+  5 minutes by default; a client as the throttle counts it) is blocked for a
+  day, or until lifted: it can no longer sign in, nor give a password
+  elsewhere (setup, a password change, the second factor's changes), but
+  sessions signed in from there go on, as the block may hold a network
+  whose people are signed in. Administrators block addresses and networks
+  by hand too; those are refused every request, checked in memory before it
+  reaches a handler; only the health check stays open. Allowed addresses and networks, and this machine
   itself, are never blocked, and an administrator cannot block the address
   they use. Blocks are stored (`blocked_addresses`) and survive restarts;
   they apply to the web interface only, not to SSH or SMB.
@@ -2668,8 +2727,10 @@ certificate); postinst writes the defaults (80 to HTTPS on 443, the own
 certificate). A change works as a network change does: the files it replaces
 are kept beside them, `nginx -t` checks the new ones (in a transient unit: it
 opens nginx's log and temporary folders) and nginx reloads; unless the
-browser confirms within 90 seconds, from the new address if it moved, the
-old files return, by a timer and after a restart of the agent (holding the
+browser confirms within 90 seconds, or five minutes if the HTTPS port
+changed (the page at the new address holds no session and signs in first;
+right after signing in, the desktop opens the Web interface page while a
+change waits), the old files return, by a timer and after a restart of the agent (holding the
 lock changes take, so no change begins while they return). zendiloosd
 saves the settings as it confirms them (first, and takes them back if the
 agent cannot keep the change), so the database never holds settings that
@@ -2681,6 +2742,35 @@ at its start zendiloosd waits until no change waits on the host and puts the
 settings saved in force again, for good (they were confirmed from the
 browser at their address; `ApplyWebServer` without a time to confirm in,
 which leaves nginx alone while the files say them already).
+**HSTS**, off unless turned on and only with an issued certificate (the
+own one's warning could no longer be clicked through, and the database
+refuses the pair): `https.conf` then also says `add_header
+Strict-Transport-Security "max-age=31536000" always;`, beside the site's
+other headers, so every location sends them all. Browsers that saw it use
+nothing but HTTPS for the name for a year, on every port: nobody on the
+LAN can answer a first plain request in the NAS's place, but apps opened
+over plain HTTP under that name no longer open (the page says so).
+Turned off while the issued certificate is in use, `max-age=0` is sent in
+its place for a year (when it was turned off is kept, `hsts_off_at`,
+migration 0068; `GET /system/web-server` says until when as
+`hsts_held_until`), so browsers that saw it forget it on their next visit.
+Never if HSTS was never on, nor after that year (the daily look of
+certificates then rewrites `https.conf` without it): HSTS holds for a host
+name, not a port, and `max-age=0` would also clear what an app on another
+port of the name (Vaultwarden, a Nextcloud with its own TLS) or a proxy in
+front of it told browsers. The
+own certificate is refused while HSTS is on (`invalid_input`), as those
+browsers would refuse it with no way past their warning for up to a year:
+HSTS is turned off first and the interface opened once in each browser.
+For the same reason, while HSTS is on or was turned off less than a year
+ago and the certificate in use holds, another certificate must hold every
+name of it (a wildcard holds one label in its place; a wildcard in use
+only the same wildcard), and a change of the names of the certificate in
+use (which takes effect at its next renewal) may not leave one out; the
+Web interface page offers no certificate that lacks one, and says why.
+An issued certificate that expires (its renewal failing) is refused by
+them in the same way until a valid one is in use; then the own one is
+let in, as it is no worse. The interface stays reachable by its address.
 
 ### 4.12 Firewall
 
@@ -3345,7 +3435,7 @@ there never leads it to another socket (Docker's) that zendiloosd would
 then hold, and hands the connected socket to zendiloosd with the answer
 (`SCM_RIGHTS`), exactly as it hands over a terminal's master (4.9).
 zendiloosd relays it to `/api/v1/vms/{id}/console`: a WebSocket of the same
-origin (the upgrade is a GET without a CSRF token), for `vms.manage` only,
+origin (the CSRF token named as a protocol, 4.5), for `vms.manage` only,
 the session checked again every minute, pinged every 30 seconds for nginx,
 four per account, the subprotocol `binary` as noVNC asks for it, RFB in
 binary frames both ways and never a text of zendiloOS's own; why it ended
@@ -4083,6 +4173,10 @@ the setup is: the setup code, or an open setup from the own network,
 tries throttled as the setup's). The body is the file, the passphrase in
 `X-Zendiloos-Passphrase` as base64 of its UTF-8 (a header takes ASCII
 only); nginx takes up to 257 MiB on these two paths, zendiloosd 256.
+nginx passes the body on as it arrives (`proxy_request_buffering off`),
+two at a time per address: zendiloosd checks the session (or the setup's
+code) before it reads it, so a request it refuses never has nginx keep
+hundreds of megabytes on the system disk.
 Refused while jobs or an update run (the restart would cut them off),
 and while another restore goes on. From then until zendiloosd stops, the
 restore holds other work back as an update does: no job starts and what
@@ -4334,7 +4428,10 @@ back, and the driver, which is not root, could not open it.
   "none found") and offers what it found; a single UPS
   found is taken.
 - *On the network, over SNMP* (`snmp-ups`): the address of the UPS's
-  network card, a community, v1 or v2c.
+  network card, a community, v1 or v2c. The community is a secret like a
+  password (whoever knows it may change the card's settings or switch the
+  UPS's output off): kept, never shown (`community_set`), one left out
+  stays the one kept for the same address.
 - *On another device* that runs NUT's server (another NAS, a server): its
   address and port, the UPS's name there, an account and its password.
   This NAS then runs no driver and no server, only the monitor, as a

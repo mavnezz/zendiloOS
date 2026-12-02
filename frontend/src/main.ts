@@ -59,7 +59,7 @@ function sessionEnded(): void {
   void router.push({ name: 'login' })
 }
 
-configureApi({ csrfToken: () => session.info?.csrf_token, onUnauthenticated: sessionEnded })
+configureApi({ onUnauthenticated: sessionEnded })
 live.onSessionEnded = sessionEnded
 installNavigationGuard(router, session)
 

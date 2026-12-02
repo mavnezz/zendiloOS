@@ -2,16 +2,21 @@
 // does, for scripts/vm-docker-test.sh: types a command, changes the size,
 // and prints what came back. Exits 0 once both answers came, 1 otherwise.
 //
-//   node scripts/vm-terminal-probe.mjs <wss url> <cookie> <origin>
+//   node scripts/vm-terminal-probe.mjs <wss url> <cookie> <origin> <csrf token>
 //
-// The VM's certificate is its own: run with NODE_TLS_REJECT_UNAUTHORIZED=0.
-const [url, cookie, origin] = process.argv.slice(2)
-if (!url || !cookie || !origin) {
-  console.error('usage: vm-terminal-probe.mjs <wss url> <cookie> <origin>')
+// The CSRF token goes as the browser sends it, as a protocol next to the
+// one the server answers with. The VM's certificate is its own: run with
+// NODE_TLS_REJECT_UNAUTHORIZED=0.
+const [url, cookie, origin, csrf] = process.argv.slice(2)
+if (!url || !cookie || !origin || !csrf) {
+  console.error('usage: vm-terminal-probe.mjs <wss url> <cookie> <origin> <csrf token>')
   process.exit(2)
 }
 
-const socket = new WebSocket(url, { headers: { Cookie: cookie, Origin: origin } })
+const socket = new WebSocket(url, {
+  protocols: ['zendiloos', `zendiloos.csrf.${csrf}`],
+  headers: { Cookie: cookie, Origin: origin },
+})
 socket.binaryType = 'arraybuffer'
 let seen = ''
 const done = (code) => {

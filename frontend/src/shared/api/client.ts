@@ -2,6 +2,7 @@ import createClient, { type Middleware } from 'openapi-fetch'
 
 import { unattended, watchActivity } from './activity'
 import type { paths } from './schema'
+import { sessionSecrets } from './session-secrets'
 
 /** An error answer of the API (RFC 9457), or `network` if there was none. */
 export class ApiProblem extends Error {
@@ -18,13 +19,11 @@ export class ApiProblem extends Error {
 }
 
 export interface ApiHooks {
-  /** CSRF token of the current session, sent with every state-changing request. */
-  csrfToken: () => string | undefined
   /** The session ended (expired, revoked, logged out elsewhere). */
   onUnauthenticated: () => void
 }
 
-let hooks: ApiHooks = { csrfToken: () => undefined, onUnauthenticated: () => undefined }
+let hooks: ApiHooks = { onUnauthenticated: () => undefined }
 
 /** Connects the client to the session; called once at startup. */
 export function configureApi(next: ApiHooks): void {
@@ -33,7 +32,7 @@ export function configureApi(next: ApiHooks): void {
 
 /** The CSRF token, for requests that cannot go through {@link api}, e.g. uploads with progress. */
 export function csrfToken(): string | undefined {
-  return hooks.csrfToken()
+  return sessionSecrets()?.csrf
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -47,10 +46,9 @@ const UNAUTHENTICATED_IS_EXPECTED = [
 
 const sessionMiddleware: Middleware = {
   onRequest({ request }) {
-    const token = hooks.csrfToken()
-    if (token && !SAFE_METHODS.has(request.method)) {
-      request.headers.set('X-CSRF-Token', token)
-    }
+    // With every request, reads included: the cookie alone is no session.
+    const token = csrfToken()
+    if (token) request.headers.set('X-CSRF-Token', token)
     // A read nobody asked for just now keeps no session alive.
     if (SAFE_METHODS.has(request.method) && unattended()) {
       request.headers.set('X-Zendiloos-Background', '1')

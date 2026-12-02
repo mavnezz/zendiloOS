@@ -7,9 +7,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
-use crate::tests::{
-    Harness, Session, assert_problem, changing, empty, get, json, post, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Session, assert_problem, changing, empty, get, json, post, with_csrf};
 
 async fn admin(h: &Harness) -> Session {
     h.sign_in("alice", Role::Admin).await
@@ -50,7 +48,7 @@ async fn volumes_are_listed_with_their_users_sizes_and_plans() {
     );
     assert_eq!(saved.body["stop_containers"], true, "on unless said otherwise");
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/docker/volumes"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/docker/volumes"), &admin))).await;
     assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
     let volumes = listed.body.as_array().unwrap();
     let names: Vec<&str> = volumes.iter().map(|v| v["name"].as_str().unwrap()).collect();
@@ -65,22 +63,22 @@ async fn volumes_are_listed_with_their_users_sizes_and_plans() {
         (json!(false), json!([]))
     );
 
-    let sizes = h.send(empty(with_cookie(get("/api/v1/docker/volumes/sizes"), &admin))).await;
+    let sizes = h.send(empty(with_csrf(get("/api/v1/docker/volumes/sizes"), &admin))).await;
     assert_eq!(sizes.status, StatusCode::OK, "{:?}", sizes.body);
     assert_eq!(sizes.body[0], json!({ "name": "kuma_data", "bytes": 4096, "complete": true }));
-    let shown = h.send(empty(with_cookie(get("/api/v1/docker/volumes/kuma_data/backup-plan"), &admin))).await;
+    let shown = h.send(empty(with_csrf(get("/api/v1/docker/volumes/kuma_data/backup-plan"), &admin))).await;
     assert_eq!(shown.body["hour"], 3);
-    let none = h.send(empty(with_cookie(get("/api/v1/docker/volumes/orphan/backup-plan"), &admin))).await;
+    let none = h.send(empty(with_csrf(get("/api/v1/docker/volumes/orphan/backup-plan"), &admin))).await;
     assert_problem(&none, StatusCode::NOT_FOUND, "not_found");
 
     // Who reads the backups' share, and with it the volumes' contents.
-    let readers = h.send(empty(with_cookie(get("/api/v1/docker/backup-shares/1/readers"), &admin))).await;
+    let readers = h.send(empty(with_csrf(get("/api/v1/docker/backup-shares/1/readers"), &admin))).await;
     assert_eq!(readers.status, StatusCode::OK, "{:?}", readers.body);
     assert_eq!(
         readers.body,
         json!({ "accounts": ["alice"], "groups": ["family"], "nfs": ["192.168.1.0/24"] })
     );
-    let other = h.send(empty(with_cookie(get("/api/v1/docker/backup-shares/9/readers"), &admin))).await;
+    let other = h.send(empty(with_csrf(get("/api/v1/docker/backup-shares/9/readers"), &admin))).await;
     assert_problem(&other, StatusCode::FORBIDDEN, "share_denied");
 }
 
@@ -160,7 +158,7 @@ async fn a_volume_is_backed_up_at_once_and_restored() {
     assert_eq!(started.status, StatusCode::ACCEPTED, "{:?}", started.body);
     assert_eq!(started.body["kind"], "containers.volume_backup");
     assert_eq!(ended(&h, &started.body["id"]).await.state, zendiloos_jobs::JobState::Succeeded);
-    let listed = h.send(empty(with_cookie(get("/api/v1/docker/volumes/kuma_data/backups"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/docker/volumes/kuma_data/backups"), &admin))).await;
     assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
     let backup = &listed.body[0];
     assert_eq!(backup["state"], "succeeded");
@@ -170,7 +168,7 @@ async fn a_volume_is_backed_up_at_once_and_restored() {
         (64, json!("alice"))
     );
     let id = backup["id"].as_i64().unwrap();
-    let volumes = h.send(empty(with_cookie(get("/api/v1/docker/volumes"), &admin))).await;
+    let volumes = h.send(empty(with_csrf(get("/api/v1/docker/volumes"), &admin))).await;
     assert_eq!(volumes.body[0]["last_backup"]["id"], id);
 
     let restore = |body: Value| {
@@ -216,7 +214,7 @@ async fn volumes_are_for_those_who_manage_containers() {
         "/api/v1/docker/backups",
     ] {
         assert_problem(
-            &h.send(empty(with_cookie(get(path), &viewer))).await,
+            &h.send(empty(with_csrf(get(path), &viewer))).await,
             StatusCode::FORBIDDEN,
             "forbidden",
         );
@@ -251,7 +249,7 @@ async fn the_backups_of_a_deleted_volume_are_listed_restored_and_removed() {
         h.send(empty(with_csrf(changing(Method::DELETE, "/api/v1/docker/volumes/orphan"), &admin))).await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT, "{:?}", removed.body);
 
-    let groups = h.send(empty(with_cookie(get("/api/v1/docker/backups"), &admin))).await;
+    let groups = h.send(empty(with_csrf(get("/api/v1/docker/backups"), &admin))).await;
     assert_eq!(groups.status, StatusCode::OK, "{:?}", groups.body);
     let orphan = &groups.body[0];
     assert_eq!(
@@ -271,7 +269,7 @@ async fn the_backups_of_a_deleted_volume_are_listed_restored_and_removed() {
         .await;
     assert_eq!(restored.status, StatusCode::ACCEPTED, "{:?}", restored.body);
     assert_eq!(ended(&h, &restored.body["id"]).await.state, zendiloos_jobs::JobState::Succeeded);
-    let groups = h.send(empty(with_cookie(get("/api/v1/docker/backups"), &admin))).await;
+    let groups = h.send(empty(with_csrf(get("/api/v1/docker/backups"), &admin))).await;
     assert_eq!(groups.body[0]["exists"], true, "made again");
 
     let path = format!("/api/v1/docker/backups/{id}");
@@ -280,7 +278,7 @@ async fn the_backups_of_a_deleted_volume_are_listed_restored_and_removed() {
     assert!(h.archiver.calls().iter().any(|call| call.starts_with("remove docker/backups/orphan/")));
     let again = h.send(empty(with_csrf(changing(Method::DELETE, &path), &admin))).await;
     assert_problem(&again, StatusCode::NOT_FOUND, "not_found");
-    let groups = h.send(empty(with_cookie(get("/api/v1/docker/backups"), &admin))).await;
+    let groups = h.send(empty(with_csrf(get("/api/v1/docker/backups"), &admin))).await;
     assert_eq!(groups.body, json!([]));
 }
 
@@ -304,7 +302,7 @@ async fn a_plan_is_resumed_only_for_a_volume_that_is_there() {
     h.engine.volumes.lock().unwrap().retain(|volume| volume.name != "stack_db");
     let gone = resume("stack_db").await;
     assert_problem(&gone, StatusCode::CONFLICT, "refused");
-    let groups = h.send(empty(with_cookie(get("/api/v1/docker/backups"), &admin))).await;
+    let groups = h.send(empty(with_csrf(get("/api/v1/docker/backups"), &admin))).await;
     let group = &groups.body[0];
     assert_eq!(
         (group["volume"].clone(), group["exists"].clone(), group["plan"]["paused"].clone()),
@@ -374,7 +372,7 @@ async fn backups_found_again_in_a_folder_are_imported_in_a_job() {
         "{:?}",
         job.output
     );
-    let groups = h.send(empty(with_cookie(get("/api/v1/docker/backups"), &admin))).await;
+    let groups = h.send(empty(with_csrf(get("/api/v1/docker/backups"), &admin))).await;
     let lost = groups.body.as_array().unwrap().iter().find(|group| group["volume"] == "lost").unwrap();
     assert_eq!((lost["exists"].clone(), lost["plan"].clone()), (json!(false), Value::Null));
     assert_eq!(

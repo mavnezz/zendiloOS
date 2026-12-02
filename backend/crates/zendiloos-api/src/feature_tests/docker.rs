@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
 use crate::tests::{
-    Harness, Session, assert_problem, changing, empty, get, json, post, with_cookie, with_csrf,
+    Harness, Session, assert_problem, changing, empty, get, json, post, socket_request, with_csrf,
 };
 
 async fn admin(h: &Harness) -> Session {
@@ -19,18 +19,18 @@ async fn containers_are_listed_with_their_use_and_logs() {
     let admin = admin(&h).await;
     h.containers.sample().await.unwrap();
 
-    let containers = h.send(empty(with_cookie(get("/api/v1/docker/containers"), &admin))).await;
+    let containers = h.send(empty(with_csrf(get("/api/v1/docker/containers"), &admin))).await;
     assert_eq!(containers.status, StatusCode::OK, "{:?}", containers.body);
     let kuma = containers.body.as_array().unwrap().iter().find(|c| c["name"] == "kuma-1").cloned().unwrap();
     assert_eq!(kuma["usage"]["cpu_percent"], json!(10.0));
     assert_eq!(kuma["restart_policy"], "unless-stopped");
 
     let logs =
-        h.send(empty(with_cookie(get("/api/v1/docker/containers/kuma-1-id/logs?lines=20"), &admin))).await;
+        h.send(empty(with_csrf(get("/api/v1/docker/containers/kuma-1-id/logs?lines=20"), &admin))).await;
     assert!(logs.body["text"].as_str().unwrap().contains("said 20 lines"), "{:?}", logs.body);
 
     let usage = h
-        .send(empty(with_cookie(
+        .send(empty(with_csrf(
             get("/api/v1/docker/usage?seconds=10&containers=kuma-1,%20,stack-web"),
             &admin,
         )))
@@ -96,7 +96,7 @@ async fn images_are_pulled_removed_and_pruned() {
 async fn networks_are_listed_made_and_removed() {
     let h = Harness::new();
     let admin = admin(&h).await;
-    let networks = h.send(empty(with_cookie(get("/api/v1/docker/networks"), &admin))).await;
+    let networks = h.send(empty(with_csrf(get("/api/v1/docker/networks"), &admin))).await;
     let names: Vec<(Value, Value)> = networks
         .body
         .as_array()
@@ -122,10 +122,10 @@ async fn networks_are_listed_made_and_removed() {
 async fn projects_are_shown_controlled_redeployed_and_deleted() {
     let h = Harness::new();
     let admin = admin(&h).await;
-    let stack = h.send(empty(with_cookie(get("/api/v1/docker/projects/stack"), &admin))).await;
+    let stack = h.send(empty(with_csrf(get("/api/v1/docker/projects/stack"), &admin))).await;
     assert_eq!(stack.status, StatusCode::OK, "{:?}", stack.body);
     assert_eq!(stack.body["kind"], "foreign");
-    let missing = h.send(empty(with_cookie(get("/api/v1/docker/projects/nothing"), &admin))).await;
+    let missing = h.send(empty(with_csrf(get("/api/v1/docker/projects/nothing"), &admin))).await;
     assert_problem(&missing, StatusCode::NOT_FOUND, "not_found");
 
     for action in ["stop", "start", "restart"] {
@@ -133,7 +133,7 @@ async fn projects_are_shown_controlled_redeployed_and_deleted() {
             h.send(empty(with_csrf(post(&format!("/api/v1/docker/projects/stack/{action}")), &admin))).await;
         assert_eq!(done.status, StatusCode::NO_CONTENT, "{action}: {:?}", done.body);
     }
-    let logs = h.send(empty(with_cookie(get("/api/v1/docker/projects/stack/logs?lines=5"), &admin))).await;
+    let logs = h.send(empty(with_csrf(get("/api/v1/docker/projects/stack/logs?lines=5"), &admin))).await;
     assert_eq!(logs.status, StatusCode::OK, "{:?}", logs.body);
 
     let redeployed = h.send(empty(with_csrf(post("/api/v1/docker/projects/stack/redeploy"), &admin))).await;
@@ -225,7 +225,7 @@ async fn an_own_projects_file_is_changed_with_consent_and_a_foreign_one_not() {
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{:?}", accepted.body);
     let changed = h.send(change("services:\n  app:\n    image: nginx:1.27\n", None)).await;
     assert_eq!(changed.status, StatusCode::ACCEPTED, "{:?}", changed.body);
-    let tesla = h.send(empty(with_cookie(get("/api/v1/docker/projects/tesla"), &admin))).await;
+    let tesla = h.send(empty(with_csrf(get("/api/v1/docker/projects/tesla"), &admin))).await;
     let file = tesla.body["compose_file"].as_str().unwrap();
     assert!(file.ends_with("docker/tesla/compose.yaml"), "where it is in the shares: {file}");
     let foreign = h
@@ -256,7 +256,7 @@ async fn an_own_projects_file_is_changed_with_consent_and_a_foreign_one_not() {
 async fn image_update_settings_are_read_back() {
     let h = Harness::new();
     let admin = admin(&h).await;
-    let settings = h.send(empty(with_cookie(get("/api/v1/docker/updates/settings"), &admin))).await;
+    let settings = h.send(empty(with_csrf(get("/api/v1/docker/updates/settings"), &admin))).await;
     assert_eq!(settings.status, StatusCode::OK, "{:?}", settings.body);
     assert!(settings.body.get("check").is_some(), "{:?}", settings.body);
 }
@@ -280,7 +280,7 @@ async fn everything_docker_is_refused_to_those_who_may_not_manage_containers() {
         "/api/v1/docker/updates/settings",
         "/api/v1/docker/data",
     ] {
-        let reply = h.send(empty(with_cookie(get(path), &viewer))).await;
+        let reply = h.send(empty(with_csrf(get(path), &viewer))).await;
         assert_problem(&reply, StatusCode::FORBIDDEN, "forbidden");
     }
     for (method, path) in [
@@ -323,7 +323,7 @@ async fn a_container_is_shown_in_detail_with_its_processes() {
     let admin = admin(&h).await;
     h.containers.sample().await.unwrap();
 
-    let details = h.send(empty(with_cookie(get("/api/v1/docker/containers/stack-web-id"), &admin))).await;
+    let details = h.send(empty(with_csrf(get("/api/v1/docker/containers/stack-web-id"), &admin))).await;
     assert_eq!(details.status, StatusCode::OK, "{:?}", details.body);
     let body = &details.body;
     assert_eq!(body["container"]["name"], "stack-web");
@@ -334,23 +334,23 @@ async fn a_container_is_shown_in_detail_with_its_processes() {
     assert_eq!(body["privileges"]["capabilities_dropped"], json!(["ALL"]));
     assert_eq!(body["limits"]["memory_bytes"], Value::Null);
     assert_eq!(body["detailed_mounts"], json!([]));
-    let ghost = h.send(empty(with_cookie(get("/api/v1/docker/containers/ghost"), &admin))).await;
+    let ghost = h.send(empty(with_csrf(get("/api/v1/docker/containers/ghost"), &admin))).await;
     assert_problem(&ghost, StatusCode::NOT_FOUND, "not_found");
 
     let processes =
-        h.send(empty(with_cookie(get("/api/v1/docker/containers/stack-web-id/processes"), &admin))).await;
+        h.send(empty(with_csrf(get("/api/v1/docker/containers/stack-web-id/processes"), &admin))).await;
     assert_eq!(processes.status, StatusCode::OK, "{:?}", processes.body);
     assert_eq!(processes.body[0]["command"], "nginx: master process");
     assert_eq!(processes.body[0]["resident_bytes"], 51_200 * 1024);
     let stopped =
-        h.send(empty(with_cookie(get("/api/v1/docker/containers/lonely-id/processes"), &admin))).await;
+        h.send(empty(with_csrf(get("/api/v1/docker/containers/lonely-id/processes"), &admin))).await;
     assert_problem(&stopped, StatusCode::CONFLICT, "refused");
 
     let viewer = h.sign_in("bob", Role::User).await;
     for path in ["/api/v1/docker/containers/stack-web-id", "/api/v1/docker/containers/stack-web-id/processes"]
     {
         assert_problem(
-            &h.send(empty(with_cookie(get(path), &viewer))).await,
+            &h.send(empty(with_csrf(get(path), &viewer))).await,
             StatusCode::FORBIDDEN,
             "forbidden",
         );
@@ -362,11 +362,11 @@ async fn a_container_is_updated_by_its_project_or_by_its_image_alone() {
     let h = Harness::new();
     let admin = admin(&h).await;
 
-    let way = h.send(empty(with_cookie(get("/api/v1/docker/containers/stack-web-id/update"), &admin))).await;
+    let way = h.send(empty(with_csrf(get("/api/v1/docker/containers/stack-web-id/update"), &admin))).await;
     assert_eq!(way.body, json!({ "project": "stack", "image": null }), "{:?}", way.body);
-    let way = h.send(empty(with_cookie(get("/api/v1/docker/containers/lonely-id/update"), &admin))).await;
+    let way = h.send(empty(with_csrf(get("/api/v1/docker/containers/lonely-id/update"), &admin))).await;
     assert_eq!(way.body, json!({ "project": null, "image": "alpine" }));
-    let app = h.send(empty(with_cookie(get("/api/v1/docker/containers/kuma-1-id/update"), &admin))).await;
+    let app = h.send(empty(with_csrf(get("/api/v1/docker/containers/kuma-1-id/update"), &admin))).await;
     assert_problem(&app, StatusCode::CONFLICT, "app_project");
 
     let update =
@@ -403,32 +403,25 @@ where
 async fn a_terminal_in_a_container_runs_over_a_socket_for_administrators_only() {
     use axum::http::header;
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use tokio_tungstenite::tungstenite::Message;
 
     let h = Harness::new();
     let admin = admin(&h).await;
     let viewer = h.sign_in("bob", Role::User).await;
     let terminal = "/api/v1/docker/containers/stack-web-id/terminal";
     assert_problem(
-        &h.send(empty(with_cookie(get(terminal), &viewer))).await,
+        &h.send(empty(with_csrf(get(terminal), &viewer))).await,
         StatusCode::FORBIDDEN,
         "forbidden",
     );
     let foreign = get(terminal).header(header::ORIGIN, "https://evil.example");
-    assert_problem(
-        &h.send(empty(with_cookie(foreign, &admin))).await,
-        StatusCode::FORBIDDEN,
-        "csrf_rejected",
-    );
+    assert_problem(&h.send(empty(with_csrf(foreign, &admin))).await, StatusCode::FORBIDDEN, "csrf_rejected");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
     let open = |path: &str| {
-        let mut request = format!("ws://{address}{path}").into_client_request().unwrap();
-        request.headers_mut().insert(header::COOKIE, admin.cookie.parse().unwrap());
-        request.headers_mut().insert(header::ORIGIN, format!("http://{address}").parse().unwrap());
-        request
+        socket_request(&format!("ws://{address}{path}"), &admin, &format!("http://{address}"), "zendiloos")
     };
     let (mut socket, _) = tokio_tungstenite::connect_async(open(&format!(
         "{terminal}?command=/bin/sh%20-l&columns=100&rows=30"

@@ -77,12 +77,11 @@ pub struct CurrentAccount {
     pub created_at: i64,
 }
 
+/// The signed-in account. Has none of the session's secrets: those come
+/// only with the answer that starts the session ([`StartedSession`]).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SessionInfo {
     pub account: CurrentAccount,
-    /// Send in the `X-CSRF-Token` header with every request that changes
-    /// something.
-    pub csrf_token: String,
     /// When the session ends at the latest, as Unix time in seconds.
     pub expires_at: i64,
 }
@@ -101,8 +100,37 @@ impl From<&AuthContext> for SessionInfo {
                 password_locked: account.password_locked,
                 created_at: account.created_at.unix_seconds(),
             },
-            csrf_token: auth.csrf_token.expose().to_owned(),
             expires_at: auth.expires_at.unix_seconds(),
+        }
+    }
+}
+
+/// A session that was just started, with its secrets. They are given out
+/// this once: keep them where only this page's origin (scheme, host and
+/// port) reads them. The cookie alone authenticates nothing, as browsers
+/// send it to every port of the host name.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StartedSession {
+    pub account: CurrentAccount,
+    /// When the session ends at the latest, as Unix time in seconds.
+    pub expires_at: i64,
+    /// Send in the `X-CSRF-Token` header with every request of this
+    /// session; on a WebSocket, name the protocol `zendiloos.csrf.<token>`.
+    pub csrf_token: String,
+    /// Put in the `link_token` query parameter of an address the browser
+    /// loads by itself (a download, a preview, an app's icon), which cannot
+    /// carry the header. Only those reads take it.
+    pub link_token: String,
+}
+
+impl From<&SignedIn> for StartedSession {
+    fn from(signed_in: &SignedIn) -> Self {
+        let SessionInfo { account, expires_at } = SessionInfo::from(&signed_in.session);
+        Self {
+            account,
+            expires_at,
+            csrf_token: signed_in.csrf_token.expose().to_owned(),
+            link_token: signed_in.link_token.expose().to_owned(),
         }
     }
 }
@@ -111,11 +139,8 @@ pub(super) fn signed_in(
     jar: CookieJar,
     signed_in: &SignedIn,
     state: &ApiState,
-) -> (CookieJar, axum::Json<SessionInfo>) {
-    (
-        jar.add(session_cookie(signed_in, state.secure_cookies)),
-        axum::Json(SessionInfo::from(&signed_in.session)),
-    )
+) -> (CookieJar, axum::Json<StartedSession>) {
+    (jar.add(session_cookie(signed_in, state.secure_cookies)), axum::Json(StartedSession::from(signed_in)))
 }
 
 /// Whether the initial setup is still pending.
@@ -146,7 +171,7 @@ pub struct SetupRequest {
     tag = "identity",
     request_body = SetupRequest,
     responses(
-        (status = OK, body = SessionInfo, description = "Signed in; the session cookie is set."),
+        (status = OK, body = StartedSession, description = "Signed in; the session cookie is set."),
         (status = FORBIDDEN, body = Problem, description = "`setup_not_local`: an open setup from outside the NAS's own network"),
         (status = CONFLICT, body = Problem, description = "`setup_completed`"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_setup_code`, `invalid_input`"),
@@ -159,7 +184,7 @@ async fn complete_setup(
     Client(client): Client,
     jar: CookieJar,
     ApiJson(request): ApiJson<SetupRequest>,
-) -> Result<(CookieJar, axum::Json<SessionInfo>), ApiError> {
+) -> Result<(CookieJar, axum::Json<StartedSession>), ApiError> {
     let input = SetupInput {
         setup_code: request.setup_code.map(Secret::new),
         name: request.name,
@@ -194,7 +219,7 @@ pub struct SecondFactorChallenge {
     tag = "identity",
     request_body = LoginRequest,
     responses(
-        (status = OK, body = SessionInfo, description = "Signed in; the session cookie is set."),
+        (status = OK, body = StartedSession, description = "Signed in; the session cookie is set."),
         (status = ACCEPTED, body = SecondFactorChallenge, description = "The password checked out; a code from the authenticator app is asked for."),
         (status = UNAUTHORIZED, body = Problem, description = "`invalid_credentials`: also for a disabled account, which does not tell that the password was right"),
         (status = FORBIDDEN, body = Problem, description = "`csrf_rejected`"),
@@ -239,7 +264,8 @@ async fn logout(
     Ok((StatusCode::NO_CONTENT, jar.add(removal_cookie(state.secure_cookies))))
 }
 
-/// The signed-in account and the CSRF token of this session.
+/// The signed-in account. Needs the session's CSRF token like every other
+/// route, and does not tell it: whoever has only the cookie learns nothing.
 #[utoipa::path(
     get,
     path = "/auth/session",

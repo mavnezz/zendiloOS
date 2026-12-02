@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 use zendiloos_storage::domain::{ImportablePool, KnownPool, VolumeNumber};
 
-use crate::tests::{Harness, assert_problem, empty, get, job_done, json, post, with_cookie, with_csrf};
+use crate::tests::{Harness, assert_problem, empty, get, job_done, json, post, with_csrf};
 
 fn found(name: &str, id: u64, other_host: bool) -> ImportablePool {
     ImportablePool {
@@ -54,7 +54,7 @@ async fn administrators_see_the_pools_to_import_and_import_them() {
     let h = Harness::new();
     restored(&h);
     let admin = h.sign_in("alice", Role::Admin).await;
-    let absent = h.send(empty(with_cookie(get("/api/v1/storage/pools/absent"), &admin))).await;
+    let absent = h.send(empty(with_csrf(get("/api/v1/storage/pools/absent"), &admin))).await;
     assert_eq!(absent.status, StatusCode::OK, "{:?}", absent.body);
     assert_eq!(
         absent.body["known"],
@@ -131,7 +131,7 @@ async fn a_pool_named_as_the_configurations_is_adopted_under_another_name() {
     h.storage.known.lock().unwrap()[0].guid = Some(9_846_106_214_133_009_000);
     h.storage.importable.lock().unwrap().push(found("tank", 66, false));
     let admin = h.sign_in("alice", Role::Admin).await;
-    let absent = h.send(empty(with_cookie(get("/api/v1/storage/pools/absent"), &admin))).await;
+    let absent = h.send(empty(with_csrf(get("/api/v1/storage/pools/absent"), &admin))).await;
     let foreign = absent.body["foreign"].as_array().unwrap();
     let other = foreign.iter().find(|pool| pool["id"] == "66").unwrap();
     assert_eq!(other["name_taken"], true);
@@ -159,7 +159,7 @@ async fn another_pool_of_the_configurations_name_is_taken_as_its_own() {
         guid: Some(1),
     });
     let admin = h.sign_in("alice", Role::Admin).await;
-    let absent = h.send(empty(with_cookie(get("/api/v1/storage/pools/absent"), &admin))).await;
+    let absent = h.send(empty(with_csrf(get("/api/v1/storage/pools/absent"), &admin))).await;
     assert_eq!(
         absent.body["not_the_configurations"],
         json!([{
@@ -185,7 +185,7 @@ async fn importing_is_for_administrators_only() {
     let h = Harness::new();
     restored(&h);
     let viewer = h.sign_in("bob", Role::ReadOnly).await;
-    let absent = h.send(empty(with_cookie(get("/api/v1/storage/pools/absent"), &viewer))).await;
+    let absent = h.send(empty(with_csrf(get("/api/v1/storage/pools/absent"), &viewer))).await;
     assert_problem(&absent, StatusCode::FORBIDDEN, "forbidden");
     let body = json!({ "name": "stray", "id": "42" });
     let import = h.send(json(with_csrf(post("/api/v1/storage/pools/import"), &viewer), body)).await;

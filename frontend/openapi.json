@@ -605,6 +605,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "link_token",
+            "in": "query",
+            "description": "The session's link token, as the sign-in gave it, in an address the\nbrowser loads by itself; otherwise the `X-CSRF-Token` header.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "password"
+            }
           }
         ],
         "responses": {
@@ -1333,7 +1343,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionInfo"
+                  "$ref": "#/components/schemas/StartedSession"
                 }
               }
             }
@@ -1404,7 +1414,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionInfo"
+                  "$ref": "#/components/schemas/StartedSession"
                 }
               }
             }
@@ -1525,7 +1535,7 @@
         "tags": [
           "identity"
         ],
-        "summary": "The signed-in account and the CSRF token of this session.",
+        "summary": "The signed-in account. Needs the session's CSRF token like every other\nroute, and does not tell it: whoever has only the cookie learns nothing.",
         "operationId": "session",
         "responses": {
           "200": {
@@ -3527,7 +3537,7 @@
         "tags": [
           "certificates"
         ],
-        "summary": "Changes a certificate; it takes effect at its next issuance. Needs\n`system.manage`.",
+        "summary": "Changes a certificate; it takes effect at its next issuance. The one the\nweb interface shows keeps its names while it holds and browsers may hold\nHSTS for them (it is on, or was within a year). Needs `system.manage`.",
         "operationId": "update_certificate",
         "parameters": [
           {
@@ -3563,7 +3573,7 @@
             }
           },
           "422": {
-            "description": "`invalid_input`",
+            "description": "`invalid_input`, also a name of the certificate in use left out while browsers may hold HSTS for it",
             "content": {
               "application/json": {
                 "schema": {
@@ -6920,6 +6930,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "link_token",
+            "in": "query",
+            "description": "The session's link token, as the sign-in gave it, in an address the\nbrowser loads by itself; otherwise the `X-CSRF-Token` header.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "password"
+            }
           }
         ],
         "responses": {
@@ -7091,6 +7111,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "link_token",
+            "in": "query",
+            "description": "The session's link token, as the sign-in gave it, in an address the\nbrowser loads by itself; otherwise the `X-CSRF-Token` header.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "password"
             }
           }
         ],
@@ -7790,6 +7820,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "link_token",
+            "in": "query",
+            "description": "The session's link token, as the sign-in gave it, in an address the\nbrowser loads by itself; otherwise the `X-CSRF-Token` header.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "password"
+            }
           }
         ],
         "responses": {
@@ -7963,6 +8003,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "link_token",
+            "in": "query",
+            "description": "The session's link token, as the sign-in gave it, in an address the\nbrowser loads by itself; otherwise the `X-CSRF-Token` header.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "password"
             }
           }
         ],
@@ -11362,7 +11412,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionInfo"
+                  "$ref": "#/components/schemas/StartedSession"
                 }
               }
             }
@@ -14436,7 +14486,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Applies new ports or another certificate at once; nginx is checked and\nreloaded. Unless they are confirmed within `confirm_within` seconds\n(`POST /system/web-server/confirm`, from the new address), the old ones\nreturn by themselves. Needs `system.manage`.",
+        "summary": "Applies new ports or another certificate at once; nginx is checked and\nreloaded. Unless they are confirmed within `confirm_within` seconds, or\n`confirm_moved_within` if the HTTPS port changed\n(`POST /system/web-server/confirm`, from the new address), the old ones\nreturn by themselves. While the issued certificate in use holds, the\nmachine's own certificate is refused while HSTS is on, and a certificate\nwithout one of its names while HSTS is on or was within a year (see\n`hsts_held_until`). Needs `system.manage`.",
         "operationId": "apply_web_server",
         "requestBody": {
           "content": {
@@ -14470,7 +14520,7 @@
             }
           },
           "422": {
-            "description": "`invalid_input`: a reserved port, the same port twice, a certificate that does not hold",
+            "description": "`invalid_input`: a reserved port, the same port twice, a certificate that does not hold, the own certificate while HSTS is on, a certificate without a name of the one in use while browsers may hold HSTS",
             "content": {
               "application/json": {
                 "schema": {
@@ -14607,7 +14657,7 @@
             }
           },
           "422": {
-            "description": "`invalid_input`; `ups_password_needed`: no password is kept for that account",
+            "description": "`invalid_input`; `ups_password_needed`: no password is kept for that account; `ups_community_needed`: no community is kept for that address",
             "content": {
               "application/json": {
                 "schema": {
@@ -27090,18 +27140,14 @@
       },
       "SessionInfo": {
         "type": "object",
+        "description": "The signed-in account. Has none of the session's secrets: those come\nonly with the answer that starts the session ([`StartedSession`]).",
         "required": [
           "account",
-          "csrf_token",
           "expires_at"
         ],
         "properties": {
           "account": {
             "$ref": "#/components/schemas/CurrentAccount"
-          },
-          "csrf_token": {
-            "type": "string",
-            "description": "Send in the `X-CSRF-Token` header with every request that changes\nsomething."
           },
           "expires_at": {
             "type": "integer",
@@ -28016,6 +28062,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "StartedSession": {
+        "type": "object",
+        "description": "A session that was just started, with its secrets. They are given out\nthis once: keep them where only this page's origin (scheme, host and\nport) reads them. The cookie alone authenticates nothing, as browsers\nsend it to every port of the host name.",
+        "required": [
+          "account",
+          "expires_at",
+          "csrf_token",
+          "link_token"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/CurrentAccount"
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "Send in the `X-CSRF-Token` header with every request of this\nsession; on a WebSocket, name the protocol `zendiloos.csrf.<token>`."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the session ends at the latest, as Unix time in seconds."
+          },
+          "link_token": {
+            "type": "string",
+            "description": "Put in the `link_token` query parameter of an address the browser\nloads by itself (a download, a preview, an app's icon), which cannot\ncarry the header. Only those reads take it."
+          }
+        }
       },
       "StorageOverview": {
         "type": "object",
@@ -29600,7 +29674,7 @@
             "description": "A UPS with a network card, asked over SNMP.",
             "required": [
               "address",
-              "community",
+              "community_set",
               "version",
               "kind"
             ],
@@ -29608,8 +29682,9 @@
               "address": {
                 "type": "string"
               },
-              "community": {
-                "type": "string"
+              "community_set": {
+                "type": "boolean",
+                "description": "A community is kept; it is never shown, as it lets whoever knows\nit change the card's settings or switch the UPS off."
               },
               "kind": {
                 "type": "string",
@@ -29721,7 +29796,6 @@
             "type": "object",
             "required": [
               "address",
-              "community",
               "version",
               "kind"
             ],
@@ -29730,7 +29804,12 @@
                 "type": "string"
               },
               "community": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "password",
+                "description": "Left out or empty: the one kept stays, for the same address."
               },
               "kind": {
                 "type": "string",
@@ -31747,6 +31826,10 @@
             "format": "int64",
             "description": "An issued certificate; none: the machine's own, self-signed one."
           },
+          "hsts": {
+            "type": "boolean",
+            "description": "Send `Strict-Transport-Security: max-age=31536000`: browsers that\nsaw it use nothing but HTTPS for the name for a year, on every port,\nso apps opened over plain HTTP under that name no longer open. Only\nwith an issued certificate; off unless given. Turned off, `max-age=0`\nis sent with an issued certificate for a year, so browsers forget it."
+          },
           "http_port": {
             "type": [
               "integer",
@@ -31768,9 +31851,16 @@
         "type": "object",
         "required": [
           "current",
-          "confirm_within"
+          "confirm_within",
+          "confirm_moved_within"
         ],
         "properties": {
+          "confirm_moved_within": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How long a change of the HTTPS port waits, in seconds: the browser\nsigns in again at the new address first.",
+            "minimum": 0
+          },
           "confirm_within": {
             "type": "integer",
             "format": "int32",
@@ -31779,6 +31869,14 @@
           },
           "current": {
             "$ref": "#/components/schemas/WebServer"
+          },
+          "hsts_held_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "HSTS is off, but browsers that saw it may hold it until then (a year\nafter it was turned off), in Unix seconds; meanwhile the web\ninterface tells them to forget it, and the names of the certificate\nin use, while it holds, are kept by another one or a change of its\nnames. None while HSTS is on, or if it never was."
           },
           "pending": {
             "oneOf": [
@@ -31811,7 +31909,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "__Host-zendiloos_session",
-        "description": "Set by login or setup. Named `zendiloos_session` where secure cookies are off."
+        "description": "Set by login or setup. Named `zendiloos_session` where secure cookies are off. Not enough on its own: every request of the session also sends the CSRF token the sign-in answered in `X-CSRF-Token` (on a WebSocket as the protocol `zendiloos.csrf.<token>`; downloads, previews and icons may take the link token in `link_token` instead)."
       }
     }
   },

@@ -11,9 +11,7 @@ use zendiloos_identity::domain::Role;
 use zendiloos_identity::testing::SETUP_CODE;
 
 use crate::routes::configuration::{PASSPHRASE_HEADER, SETUP_CODE_HEADER};
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, post, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, post, with_csrf};
 
 const PASSPHRASE: &str = "correct horse battery";
 
@@ -90,7 +88,7 @@ async fn a_plan_is_set_its_passphrase_never_sent_back_and_run_now() {
     let id = account_id(&h, "alice");
     h.recovery.operators.0.lock().unwrap().insert(id, ("alice".into(), true));
 
-    let state = h.send(empty(with_cookie(get("/api/v1/configuration/backup"), &admin))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/configuration/backup"), &admin))).await;
     assert_eq!(state.status, StatusCode::OK);
     assert_eq!(
         (state.body["enabled"].clone(), state.body["passphrase_set"].clone()),

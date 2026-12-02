@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
 import { ApiProblem } from '@/shared/api/client'
-import type { SecondFactorChallenge, SessionInfo } from '@/shared/api/types'
+import type { SecondFactorChallenge, StartedSession } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
+import { forgetAccountState } from '@/shared/lib/forget'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { Card, CardContent } from '@/shared/ui/card'
@@ -19,6 +21,7 @@ import AuthFrame from './AuthFrame.vue'
 const { t } = useI18n()
 const router = useRouter()
 const session = useSessionStore()
+const queryClient = useQueryClient()
 
 const name = ref('')
 const password = ref('')
@@ -30,7 +33,7 @@ const code = ref('')
 /** A recovery code instead of the app's. */
 const recovery = ref(false)
 
-async function signedIn(info: SessionInfo): Promise<void> {
+async function signedIn(info: StartedSession): Promise<void> {
   session.start(info)
   await router.push({ name: 'desktop' })
 }
@@ -41,6 +44,7 @@ async function focusCode(): Promise<void> {
 }
 
 async function submit(): Promise<void> {
+  if (pending.value) return
   pending.value = true
   error.value = null
   try {
@@ -61,7 +65,7 @@ async function submit(): Promise<void> {
 }
 
 async function verify(): Promise<void> {
-  if (!challenge.value) return
+  if (!challenge.value || pending.value) return
   pending.value = true
   error.value = null
   try {
@@ -76,6 +80,45 @@ async function verify(): Promise<void> {
     pending.value = false
   }
 }
+
+/**
+ * Another tab of this browser signed in since this one's session ended
+ * (both asked after an idle timeout, say): its session is taken over, as
+ * signing in here would end it and send that tab back here. Looked for when
+ * the page shows, when the tab comes to the front and when another tab
+ * stores a session. The form waits meanwhile, so that no sign-in here
+ * crosses it.
+ */
+async function takeOver(): Promise<void> {
+  if (pending.value) return
+  pending.value = true
+  try {
+    if (!(await session.takeOver())) return
+    forgetAccountState(queryClient)
+    await router.push({ name: 'desktop' })
+  } finally {
+    pending.value = false
+  }
+}
+
+function onVisible(): void {
+  if (document.visibilityState === 'visible') void takeOver()
+}
+
+function onStorage(): void {
+  void takeOver()
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('storage', onStorage)
+  void takeOver()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisible)
+  window.removeEventListener('storage', onStorage)
+})
 
 function toggleRecovery(): void {
   recovery.value = !recovery.value

@@ -58,10 +58,14 @@ call_as() {
 }
 call() { call_as admin "$@"; }
 
+# Keeps the session's cookie in $work/<session>.jar, its CSRF token (every
+# request) in .csrf and its link token (addresses the browser loads) in .link.
 sign_in() { # session name password
     curl -sk -c "$work/$1.jar" -H "Origin: $base" -H 'Content-Type: application/json' \
         -d "$(jq -n --arg name "$2" --arg password "$3" '{name: $name, password: $password}')" \
-        "$api/auth/login" | jq -er .csrf_token >"$work/$1.csrf" || fail "cannot sign in as $2"
+        "$api/auth/login" >"$work/$1.login" || fail "cannot sign in as $2"
+    jq -er .csrf_token "$work/$1.login" >"$work/$1.csrf" && jq -er .link_token "$work/$1.login" >"$work/$1.link" \
+        || fail "cannot sign in as $2: $(cat "$work/$1.login")"
 }
 
 # The status code of a request, its body in $work/body.
@@ -308,14 +312,24 @@ call_as anna GET "$files/search?path=&text=web&hidden=true" | jq -e '[.entries[]
 [[ $(call_as anna GET "$files/search?path=&text=passwd" | jq '.entries | length') == 0 ]] || fail "the search followed a link"
 vm "sudo rm $path/album/etc-link $path/.hidden-web-note"
 # Through nginx: a byte range resumes a download; text may be shown inline,
-# sandboxed, HTML never.
-headers=$(curl -sk -D - -o "$work/part" -b "$work/ben.jar" -H 'Range: bytes=6-' "$api$files/download?path=hello.txt")
+# sandboxed, HTML never. What the browser loads by its address carries the
+# link token instead of the header; the cookie alone gets nothing.
+headers=$(curl -sk -D - -o "$work/part" -b "$work/ben.jar" -H "X-CSRF-Token: $(cat "$work/ben.csrf")" -H 'Range: bytes=6-' \
+    "$api$files/download?path=hello.txt")
 grep -qi '^HTTP/[0-9.]* 206' <<<"$headers" || fail "no partial download: $headers"
 grep -qi '^content-range: bytes 6-15/16' <<<"$headers" || fail "content range: $headers"
 [[ $(cat "$work/part") == 'from anna' ]] || fail "the part: $(cat "$work/part")"
-headers=$(curl -sk -D - -o /dev/null -b "$work/ben.jar" "$api$files/download?path=hello.txt&inline=true")
+headers=$(curl -sk -D - -o /dev/null -b "$work/ben.jar" "$api$files/download?path=hello.txt&inline=true&link_token=$(cat "$work/ben.link")")
 grep -qi '^content-type: text/plain' <<<"$headers" && grep -qi '^content-disposition: inline' <<<"$headers" \
     && grep -qi '^content-security-policy: sandbox' <<<"$headers" || fail "no sandboxed preview: $headers"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/ben.jar" "$api$files/download?path=hello.txt&inline=true")
+[[ $code == 401 ]] || fail "the cookie alone downloaded: $code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/ben.jar" \
+    "$api$files/download?path=hello.txt&link_token=$(cat "$work/anna.link")")
+[[ $code == 401 ]] || fail "another session's link token was taken: $code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -b "$work/ben.jar" -H "Origin: $base" -H 'Content-Type: application/json' \
+    -d '{"path":"by-link"}' "$api$files/folders?link_token=$(cat "$work/ben.link")")
+[[ $code == 401 ]] || fail "the link token made a change: $code"
 code=$(status_as ben POST "$files/upload?name=ben.txt" -H 'Content-Type: application/octet-stream' --data-binary "@$work/web.txt")
 [[ $code == 403 ]] || fail "ben could upload: $code"
 code=$(status_as ben POST "$files/delete" -H 'Content-Type: application/json' -d '{"paths":["hello.txt"]}')
@@ -329,7 +343,7 @@ done
 vm "sudo rm $path/etc-link $path/up"
 
 # A folder as a tar archive: as long as announced, and GNU tar unpacks it.
-headers=$(curl -sk -D - -o "$work/album.tar" -b "$work/anna.jar" "$api$files/archive?path=album")
+headers=$(curl -sk -D - -o "$work/album.tar" -b "$work/anna.jar" "$api$files/archive?path=album&link_token=$(cat "$work/anna.link")")
 length=$(grep -i '^content-length:' <<<"$headers" | tr -dc '0-9')
 [[ -n $length && $(stat -c %s "$work/album.tar") == "$length" ]] || fail "the archive is not as long as announced: $headers"
 mkdir -p "$work/unpacked" && tar -xf "$work/album.tar" -C "$work/unpacked" || fail "tar cannot unpack the archive"

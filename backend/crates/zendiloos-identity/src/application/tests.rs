@@ -7,7 +7,7 @@ use super::commands::{
     AccountChanges, ChangePasswordInput, GroupChanges, Login, LoginInput, NewAccountInput, NewGroupInput,
     PendingSetup, SetupInput,
 };
-use super::{IdentityError, LoginOutcome, SignedIn};
+use super::{Credentials, IdentityError, LoginOutcome, SessionProof, SignedIn};
 use zendiloos_kernel::Outcome;
 
 use crate::application::ports::SecurityRepository;
@@ -546,13 +546,56 @@ async fn authenticate_resolves_the_session_token() {
     let signed_in =
         password_login(&t.use_cases.login, login_input("alice", PASSWORD), &from(1)).await.unwrap();
 
-    let auth = t.use_cases.authenticate.execute(&signed_in.token).await.unwrap();
+    let auth = t.use_cases.authenticate.execute(&signed_in.credentials()).await.unwrap();
 
     assert_eq!(auth.session_id, signed_in.session.session_id);
     assert_eq!(auth.account.role, Role::ReadOnly);
-    assert_eq!(auth.csrf_token.expose(), signed_in.session.csrf_token.expose());
-    let unknown = t.use_cases.authenticate.execute(&Secret::new("token-999")).await;
+    let unknown = Credentials { token: Secret::new("token-999"), ..signed_in.credentials() };
+    let unknown = t.use_cases.authenticate.execute(&unknown).await;
     assert!(matches!(unknown, Err(IdentityError::Unauthenticated)), "{unknown:?}");
+}
+
+#[tokio::test]
+async fn the_cookie_alone_neither_authenticates_nor_keeps_the_session_alive() {
+    let t = TestIdentity::new();
+    t.add_account("alice", PASSWORD, Role::Admin);
+    let signed_in =
+        password_login(&t.use_cases.login, login_input("alice", PASSWORD), &from(1)).await.unwrap();
+    let with = |proof| Credentials { token: signed_in.token.clone(), proof };
+
+    // What another port of the host name gets: the cookie, with a guess or
+    // the link token in place of the CSRF token.
+    for proof in [
+        SessionProof::CsrfToken(Secret::new("")),
+        SessionProof::CsrfToken(Secret::new("csrf-2")),
+        SessionProof::CsrfToken(signed_in.link_token.clone()),
+        SessionProof::LinkToken(signed_in.csrf_token.clone()),
+        SessionProof::LinkToken(Secret::new("")),
+    ] {
+        t.clock.advance(Duration::from_secs(20 * 60));
+        let refused = t.use_cases.authenticate.execute(&with(proof.clone())).await;
+        assert!(matches!(refused, Err(IdentityError::Unauthenticated)), "{proof:?}: {refused:?}");
+    }
+    assert_eq!(t.sessions.all().len(), 1, "the session is not ended for it");
+    let ended = t.use_cases.authenticate.execute(&signed_in.credentials()).await;
+    assert!(matches!(ended, Err(IdentityError::Unauthenticated)), "kept alive by nobody: {ended:?}");
+}
+
+#[tokio::test]
+async fn the_link_token_authenticates_like_the_csrf_token() {
+    let t = TestIdentity::new();
+    t.add_account("alice", PASSWORD, Role::User);
+    let signed_in =
+        password_login(&t.use_cases.login, login_input("alice", PASSWORD), &from(1)).await.unwrap();
+    assert_ne!(signed_in.link_token.expose(), signed_in.csrf_token.expose());
+
+    let link = Credentials {
+        token: signed_in.token.clone(),
+        proof: SessionProof::LinkToken(signed_in.link_token.clone()),
+    };
+    let auth = t.use_cases.authenticate.execute(&link).await.unwrap();
+
+    assert_eq!(auth.session_id, signed_in.session.session_id);
 }
 
 #[tokio::test]
@@ -565,11 +608,11 @@ async fn idle_sessions_end_and_active_ones_stay_alive() {
     // Active every 20 minutes: each request keeps the session alive.
     for _ in 0..3 {
         t.clock.advance(Duration::from_secs(20 * 60));
-        t.use_cases.authenticate.execute(&signed_in.token).await.unwrap();
+        t.use_cases.authenticate.execute(&signed_in.credentials()).await.unwrap();
     }
     // Then idle for 30 minutes.
     t.clock.advance(Duration::from_secs(30 * 60));
-    let error = t.use_cases.authenticate.execute(&signed_in.token).await;
+    let error = t.use_cases.authenticate.execute(&signed_in.credentials()).await;
 
     assert!(matches!(error, Err(IdentityError::Unauthenticated)), "{error:?}");
     assert!(t.sessions.all().is_empty(), "the ended session is removed");
@@ -585,10 +628,10 @@ async fn verifying_a_session_does_not_keep_it_alive() {
     // Checked at 10 and 20 minutes: still valid, but not renewed.
     for _ in 0..2 {
         t.clock.advance(Duration::from_secs(10 * 60));
-        t.use_cases.authenticate.verify(&signed_in.token).await.unwrap();
+        t.use_cases.authenticate.verify(&signed_in.credentials()).await.unwrap();
     }
     t.clock.advance(Duration::from_secs(10 * 60));
-    let error = t.use_cases.authenticate.verify(&signed_in.token).await;
+    let error = t.use_cases.authenticate.verify(&signed_in.credentials()).await;
 
     assert!(matches!(error, Err(IdentityError::Unauthenticated)), "30 minutes without activity: {error:?}");
 }
@@ -601,7 +644,7 @@ async fn disabling_an_account_ends_its_sessions() {
         password_login(&t.use_cases.login, login_input("alice", PASSWORD), &from(1)).await.unwrap();
     t.accounts.update(alice.id, |a| a.disabled = true);
 
-    let error = t.use_cases.authenticate.execute(&signed_in.token).await;
+    let error = t.use_cases.authenticate.execute(&signed_in.credentials()).await;
 
     assert!(matches!(error, Err(IdentityError::Unauthenticated)), "{error:?}");
 }
@@ -615,7 +658,7 @@ async fn logout_ends_the_session() {
 
     t.use_cases.logout.execute(&signed_in.session, &from(1)).await.unwrap();
 
-    assert!(t.use_cases.authenticate.execute(&signed_in.token).await.is_err());
+    assert!(t.use_cases.authenticate.execute(&signed_in.credentials()).await.is_err());
     assert_eq!(t.audit.entries().last().unwrap().action, AuditAction::Logout.as_str());
 }
 
@@ -712,8 +755,8 @@ async fn changing_the_password_ends_all_other_sessions() {
     let account = t.accounts.all().remove(0);
     assert_eq!(account.password_hash, FakeHasher::hash_of("a much better passphrase"));
     assert!(!account.password_change_required);
-    assert!(t.use_cases.authenticate.execute(&here.token).await.is_ok());
-    assert!(t.use_cases.authenticate.execute(&elsewhere.token).await.is_err());
+    assert!(t.use_cases.authenticate.execute(&here.credentials()).await.is_ok());
+    assert!(t.use_cases.authenticate.execute(&elsewhere.credentials()).await.is_err());
 }
 
 #[tokio::test]
@@ -1244,6 +1287,124 @@ async fn an_address_that_fails_too_often_is_blocked_for_a_day() {
     assert!(t.security.blocked().is_empty(), "and removed");
 }
 
+/// On the LAN's IPv6 network, which the NAS is on itself, the /64 is every
+/// device: one that fails too often is blocked alone, and only from signing
+/// in; the sessions signed in from there go on.
+#[tokio::test]
+async fn on_the_nas_own_ipv6_network_one_device_is_blocked_and_only_from_signing_in() {
+    let t = TestIdentity::new();
+    t.add_account("alice", PASSWORD, Role::User);
+    *t.networks.0.lock().unwrap() = vec![AddressRange::parse("2001:db8:1::/64").unwrap()];
+    let at = |address: &str| RequestContext { client_ip: Some(address.parse().unwrap()), ..from(1) };
+    let signed_in = password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at("2001:db8:1::7"))
+        .await
+        .unwrap();
+    for _ in 0..10 {
+        let _ =
+            password_login(&t.use_cases.login, login_input("nobody", PASSWORD), &at("2001:db8:1::66")).await;
+    }
+
+    let blocked =
+        password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at("2001:db8:1::66")).await;
+    assert!(matches!(blocked, Err(IdentityError::AddressBlocked)), "{blocked:?}");
+    let ranges: Vec<String> = t.security.blocked().iter().map(|b| b.range.to_string()).collect();
+    assert_eq!(ranges, ["2001:db8:1::66"]);
+    assert!(
+        password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at("2001:db8:1::7"))
+            .await
+            .is_ok()
+    );
+    let check = &t.use_cases.check_address;
+    assert!(
+        !check.refuses_requests(Some("2001:db8:1::66".parse().unwrap())).await.unwrap(),
+        "sessions go on"
+    );
+    assert!(t.use_cases.authenticate.execute(&signed_in.credentials()).await.is_ok());
+
+    // Elsewhere a host is given a whole /64: that is blocked.
+    for _ in 0..10 {
+        let _ =
+            password_login(&t.use_cases.login, login_input("nobody", PASSWORD), &at("2001:db8:2::66")).await;
+    }
+    let ranges: Vec<String> = t.security.blocked().iter().map(|b| b.range.to_string()).collect();
+    assert_eq!(ranges, ["2001:db8:1::66", "2001:db8:2::/64"]);
+    let other =
+        password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at("2001:db8:2::7")).await;
+    assert!(matches!(other, Err(IdentityError::AddressBlocked)), "{other:?}");
+}
+
+/// A device on the LAN that takes another address before each one reaches
+/// its limits is still throttled by the /64, after five times as many
+/// failures, but the /64 is never blocked; the link-local network is no
+/// different. That holds only sign-ins from addresses not allowed: an
+/// allowed one still signs in, and a session signed in from the /64 still
+/// checks its password.
+#[tokio::test]
+async fn on_the_nas_own_ipv6_network_a_device_changing_addresses_is_throttled_by_the_64() {
+    for lan in ["2001:db8:1::/64", "fe80::/64"] {
+        let t = TestIdentity::new();
+        t.add_account("alice", PASSWORD, Role::User);
+        let network = AddressRange::parse(lan).unwrap();
+        *t.networks.0.lock().unwrap() = vec![network];
+        let at = |host: u16| {
+            let IpAddr::V6(base) = network.network() else { unreachable!() };
+            let mut segments = base.segments();
+            segments[7] = host;
+            RequestContext { client_ip: Some(IpAddr::from(segments)), ..from(1) }
+        };
+        let admin = signed_in(&t, "admin", Role::Admin).await;
+        let allowed = at(600).client_ip.unwrap().to_string();
+        let settings = SecuritySettings {
+            allowed: vec![AddressRange::parse(&allowed).unwrap()],
+            ..SecuritySettings::default()
+        };
+        t.use_cases.set_security.execute(&admin, settings, &from(9)).await.unwrap();
+        let alice = password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at(400))
+            .await
+            .unwrap()
+            .session;
+        // Nine failures from each address: below the block's ten.
+        let mut refused = None;
+        for attempt in 0..120u16 {
+            let result =
+                password_login(&t.use_cases.login, login_input("nobody", PASSWORD), &at(attempt / 9 + 1))
+                    .await;
+            if let Err(IdentityError::TooManyAttempts { .. }) = result {
+                refused = Some(attempt);
+                break;
+            }
+        }
+
+        assert_eq!(refused, Some(100), "{lan}: the 101st failure from the /64 is refused");
+        assert!(t.security.blocked().is_empty(), "{lan}: neither an address nor the /64 is blocked");
+        let other = password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at(500)).await;
+        assert!(matches!(other, Err(IdentityError::TooManyAttempts { .. })), "{lan}: {other:?}");
+        let elsewhere = RequestContext { client_ip: Some("2001:db8:9::1".parse().unwrap()), ..from(1) };
+        assert!(password_login(&t.use_cases.login, login_input("alice", PASSWORD), &elsewhere).await.is_ok());
+        let allowed = password_login(&t.use_cases.login, login_input("alice", PASSWORD), &at(600)).await;
+        assert!(allowed.is_ok(), "{lan}: an allowed address is not held by its /64: {allowed:?}");
+        let change = ChangePasswordInput {
+            current_password: Secret::new(PASSWORD),
+            new_password: Secret::new("a brand new passphrase"),
+        };
+        let changed = t.use_cases.change_password.execute(&alice, change, &at(400)).await;
+        assert!(changed.is_ok(), "{lan}: a signed-in session checks its password: {changed:?}");
+    }
+}
+
+/// What an administrator blocks by hand is refused everything, sessions
+/// signed in from there too.
+#[tokio::test]
+async fn a_block_set_by_hand_refuses_every_request() {
+    let t = TestIdentity::new();
+    let admin = signed_in(&t, "admin", Role::Admin).await;
+    t.use_cases.block_address.execute(&admin, "198.51.100.0/24", &from(9)).await.unwrap();
+
+    let ip = Some(IpAddr::from([198, 51, 100, 20]));
+    assert!(t.use_cases.check_address.refuses_requests(ip).await.unwrap());
+    assert!(t.use_cases.check_address.is_blocked(ip).await.unwrap());
+}
+
 #[tokio::test]
 async fn allowed_addresses_are_never_blocked() {
     let t = TestIdentity::new();
@@ -1305,7 +1466,7 @@ async fn sessions_end_after_the_idle_time_set() {
 
     t.clock.advance(Duration::from_secs(5 * 60));
 
-    let ended = t.use_cases.authenticate.execute(&signed_in.token).await;
+    let ended = t.use_cases.authenticate.execute(&signed_in.credentials()).await;
     assert!(matches!(ended, Err(IdentityError::Unauthenticated)), "{ended:?}");
     let bad = SecuritySettings { idle_minutes: 1, ..SecuritySettings::default() };
     let refused = t.use_cases.set_security.execute(&admin, bad, &from(9)).await;
@@ -1353,7 +1514,7 @@ async fn admins_see_every_session_and_end_one() {
     let seen: Vec<_> = sessions.iter().map(|s| (s.account.as_str(), s.client_ip, s.current)).collect();
     assert_eq!(seen, [("bob", from(3).client_ip, false), ("admin", from(9).client_ip, true)]);
     t.use_cases.end_session.execute(&admin, bob.session.session_id, &from(9)).await.unwrap();
-    let ended = t.use_cases.authenticate.execute(&bob.token).await;
+    let ended = t.use_cases.authenticate.execute(&bob.credentials()).await;
     assert!(matches!(ended, Err(IdentityError::Unauthenticated)), "{ended:?}");
     let entry = t.audit.entries().last().cloned().unwrap();
     assert_eq!((entry.action, entry.target.as_deref()), ("identity.session_end", Some("bob")));

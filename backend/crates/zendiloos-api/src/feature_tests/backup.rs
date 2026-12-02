@@ -9,9 +9,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
 
 async fn finished(h: &Harness, job: &Value) -> zendiloos_jobs::Job {
     let id = zendiloos_jobs::JobId::new(job["id"].as_i64().unwrap());
@@ -31,7 +29,7 @@ async fn send(h: &Harness, session: &Session, method: Method, uri: &str, body: V
 }
 
 async fn read(h: &Harness, session: &Session, uri: &str) -> Reply {
-    h.send(empty(with_cookie(get(uri), session))).await
+    h.send(empty(with_csrf(get(uri), session))).await
 }
 
 async fn installed(h: &Harness, admin: &Session) {

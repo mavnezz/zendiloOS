@@ -7,12 +7,10 @@ use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 use zendiloos_storage::testing::TEST_MODEL;
 
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
 
 async fn read(h: &Harness, session: &Session, uri: &str) -> Reply {
-    h.send(empty(with_cookie(get(uri), session))).await
+    h.send(empty(with_csrf(get(uri), session))).await
 }
 
 async fn send(h: &Harness, session: &Session, method: Method, uri: &str, body: Value) -> Reply {

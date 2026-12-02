@@ -8,9 +8,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
-use crate::tests::{
-    Harness, Reply, Session, assert_problem, changing, empty, get, json, with_cookie, with_csrf,
-};
+use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
 
 async fn admin(h: &Harness) -> Session {
     h.sign_in("alice", Role::Admin).await
@@ -78,7 +76,7 @@ async fn certificate(h: &Harness, admin: &Session, domains: Value) -> (i64, i64)
 async fn the_plugin_is_installed_and_offers_its_dns_providers() {
     let h = Harness::new();
     let admin = admin(&h).await;
-    let plugin = h.send(empty(with_cookie(get("/api/v1/certificates/plugin"), &admin))).await;
+    let plugin = h.send(empty(with_csrf(get("/api/v1/certificates/plugin"), &admin))).await;
     assert_eq!(plugin.status, StatusCode::OK, "{:?}", plugin.body);
     assert_eq!(plugin.body["installed"], false);
     let provider = |api: &str| {
@@ -97,16 +95,16 @@ async fn the_plugin_is_installed_and_offers_its_dns_providers() {
     let job = send(&h, &admin, Method::POST, "/api/v1/certificates/plugin/install", Value::Null).await;
     assert_eq!(job.status, StatusCode::ACCEPTED, "{:?}", job.body);
     assert_eq!(finished(&h, &job.body).await.state, zendiloos_jobs::JobState::Succeeded);
-    let plugin = h.send(empty(with_cookie(get("/api/v1/certificates/plugin"), &admin))).await;
+    let plugin = h.send(empty(with_csrf(get("/api/v1/certificates/plugin"), &admin))).await;
     assert_eq!(plugin.body["installed"], true);
     let again = send(&h, &admin, Method::POST, "/api/v1/certificates/plugin/install", Value::Null).await;
     assert_problem(&again, StatusCode::CONFLICT, "acme_installed");
 
     // Users see whether it is there, but change nothing.
     let user = h.sign_in("bob", Role::User).await;
-    let seen = h.send(empty(with_cookie(get("/api/v1/certificates/plugin"), &user))).await;
+    let seen = h.send(empty(with_csrf(get("/api/v1/certificates/plugin"), &user))).await;
     assert_eq!(seen.status, StatusCode::OK);
-    let accounts = h.send(empty(with_cookie(get("/api/v1/certificates/accounts"), &user))).await;
+    let accounts = h.send(empty(with_csrf(get("/api/v1/certificates/accounts"), &user))).await;
     assert_problem(&accounts, StatusCode::FORBIDDEN, "forbidden");
 }
 
@@ -115,7 +113,7 @@ async fn secrets_never_come_back_and_stay_when_left_empty() {
     let h = Harness::new();
     let admin = admin(&h).await;
     let (_, challenge) = certificate(&h, &admin, json!(["*.example.org", "example.org"])).await;
-    let listed = h.send(empty(with_cookie(get("/api/v1/certificates/challenges"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/certificates/challenges"), &admin))).await;
     let text = listed.body.to_string();
     assert!(!text.contains("s3cr3t"), "{text}");
     assert_eq!(
@@ -172,7 +170,7 @@ async fn a_certificate_is_issued_in_a_job_with_what_acme_sh_wrote() {
     assert_eq!(job.state, zendiloos_jobs::JobState::Succeeded, "{job:?}");
     assert!(job.output.iter().any(|line| line == "Cert success."), "{:?}", job.output);
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/certificates"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/certificates"), &admin))).await;
     let issued = &listed.body[0];
     assert!(issued["not_after"].as_i64().unwrap() > issued["issued_at"].as_i64().unwrap());
     assert_eq!(issued["last_output"][1], "Cert success.");
@@ -180,7 +178,7 @@ async fn a_certificate_is_issued_in_a_job_with_what_acme_sh_wrote() {
     h.acme.fail_with(Some("Invalid TXT record"));
     let job = send(&h, &admin, Method::POST, &format!("/api/v1/certificates/{id}/issue"), Value::Null).await;
     assert_eq!(finished(&h, &job.body).await.state, zendiloos_jobs::JobState::Failed);
-    let listed = h.send(empty(with_cookie(get("/api/v1/certificates"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/certificates"), &admin))).await;
     assert_eq!(listed.body[0]["last_error"], "Invalid TXT record");
 
     let renamed = send(
@@ -210,13 +208,20 @@ async fn a_certificate_is_issued_in_a_job_with_what_acme_sh_wrote() {
 async fn the_web_interface_moves_only_when_confirmed() {
     let h = Harness::new();
     let admin = admin(&h).await;
-    let setup = h.send(empty(with_cookie(get("/api/v1/system/web-server"), &admin))).await;
+    let setup = h.send(empty(with_csrf(get("/api/v1/system/web-server"), &admin))).await;
     assert_eq!(setup.status, StatusCode::OK, "{:?}", setup.body);
-    assert_eq!(setup.body["current"], json!({ "http_port": 80, "https_port": 443, "certificate_id": null }));
-    assert_eq!(setup.body["confirm_within"], 90);
+    assert_eq!(
+        setup.body["current"],
+        json!({ "http_port": 80, "https_port": 443, "certificate_id": null, "hsts": false })
+    );
+    assert_eq!(
+        (&setup.body["confirm_within"], &setup.body["confirm_moved_within"]),
+        (&json!(90), &json!(300))
+    );
+    assert_eq!(setup.body["hsts_held_until"], Value::Null, "HSTS never was on");
 
     let (id, _) = certificate(&h, &admin, json!(["nas.example.org"])).await;
-    let moved = json!({ "http_port": null, "https_port": 8443, "certificate_id": id });
+    let moved = json!({ "http_port": null, "https_port": 8443, "certificate_id": id, "hsts": true });
     let unissued = send(&h, &admin, Method::PUT, "/api/v1/system/web-server", moved.clone()).await;
     assert_problem(&unissued, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
     let job = send(&h, &admin, Method::POST, &format!("/api/v1/certificates/{id}/issue"), Value::Null).await;
@@ -228,6 +233,10 @@ async fn the_web_interface_moves_only_when_confirmed() {
     let reserved = json!({ "http_port": 80, "https_port": 445, "certificate_id": null });
     let reserved = send(&h, &admin, Method::PUT, "/api/v1/system/web-server", reserved).await;
     assert_problem(&reserved, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+    // HSTS would leave the self-signed certificate's warning no way through.
+    let own = json!({ "http_port": 80, "https_port": 443, "certificate_id": null, "hsts": true });
+    let own = send(&h, &admin, Method::PUT, "/api/v1/system/web-server", own).await;
+    assert_problem(&own, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
 
     let applied = send(&h, &admin, Method::PUT, "/api/v1/system/web-server", moved.clone()).await;
     assert_eq!(applied.status, StatusCode::ACCEPTED, "{:?}", applied.body);
@@ -240,18 +249,39 @@ async fn the_web_interface_moves_only_when_confirmed() {
 
     let confirmed = send(&h, &admin, Method::POST, "/api/v1/system/web-server/confirm", Value::Null).await;
     assert_eq!(confirmed.status, StatusCode::NO_CONTENT, "{:?}", confirmed.body);
-    let setup = h.send(empty(with_cookie(get("/api/v1/system/web-server"), &admin))).await;
+    let setup = h.send(empty(with_csrf(get("/api/v1/system/web-server"), &admin))).await;
     assert_eq!((&setup.body["current"], &setup.body["pending"]), (&moved, &Value::Null));
     let nothing = send(&h, &admin, Method::POST, "/api/v1/system/web-server/confirm", Value::Null).await;
     assert_problem(&nothing, StatusCode::CONFLICT, "refused");
 
+    // HSTS is on: the own certificate waits until it is off.
+    let own = json!({ "http_port": null, "https_port": 8443, "certificate_id": null, "hsts": false });
+    let own = send(&h, &admin, Method::PUT, "/api/v1/system/web-server", own).await;
+    assert_problem(&own, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+    assert!(
+        own.body["detail"].as_str().is_some_and(|why| why.contains("Turn HSTS off first")),
+        "{:?}",
+        own.body
+    );
+    // Nor may the certificate in use lose its name meanwhile.
+    let listed = h.send(empty(with_csrf(get("/api/v1/certificates"), &admin))).await;
+    let renamed = json!({ "domains": ["nas.other.org"], "account_id": listed.body[0]["account_id"],
+                          "challenge_id": listed.body[0]["challenge_id"] });
+    let renamed = send(&h, &admin, Method::PUT, &format!("/api/v1/certificates/{id}"), renamed).await;
+    assert_problem(&renamed, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+    assert!(
+        renamed.body["detail"].as_str().is_some_and(|why| why.contains("for nas.example.org would refuse")),
+        "{:?}",
+        renamed.body
+    );
+
     // Not confirmed in time: back by itself. nginx listens where it was told.
     *h.listening.0.lock().unwrap() = [22, 8080, 8443].into();
-    let back = json!({ "http_port": 80, "https_port": 443, "certificate_id": null });
+    let back = json!({ "http_port": 80, "https_port": 443, "certificate_id": id, "hsts": false });
     let applied = send(&h, &admin, Method::PUT, "/api/v1/system/web-server", back).await;
     assert_eq!(applied.status, StatusCode::ACCEPTED, "{:?}", applied.body);
     h.acme.roll_back();
-    let setup = h.send(empty(with_cookie(get("/api/v1/system/web-server"), &admin))).await;
+    let setup = h.send(empty(with_csrf(get("/api/v1/system/web-server"), &admin))).await;
     assert_eq!((&setup.body["current"], &setup.body["pending"]), (&moved, &Value::Null));
     assert!(h.listening.0.lock().unwrap().contains(&8080));
 

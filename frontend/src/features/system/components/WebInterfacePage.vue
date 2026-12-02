@@ -28,6 +28,8 @@ interface Draft {
   httpsPort: string
   /** 0: the machine's own certificate. */
   certificate: number
+  /** Only with an issued certificate. */
+  hsts: boolean
 }
 const draft = ref<Draft>()
 const base = shallowRef<Draft>()
@@ -42,13 +44,15 @@ function toDraft(web: WebServer): Draft {
     httpPort: String(web.http_port ?? 80),
     httpsPort: String(web.https_port),
     certificate: web.certificate_id ?? 0,
+    hsts: web.hsts ?? false,
   }
 }
 const same = (a: Draft, b: Draft) =>
   a.http === b.http &&
   (!a.http || a.httpPort.trim() === b.httpPort.trim()) &&
   a.httpsPort.trim() === b.httpsPort.trim() &&
-  a.certificate === b.certificate
+  a.certificate === b.certificate &&
+  a.hsts === b.hsts
 const dirty = computed(() => Boolean(draft.value && base.value && !same(draft.value, base.value)))
 
 function reset(): void {
@@ -65,6 +69,14 @@ watch(
   { immediate: true },
 )
 
+// HSTS would leave the warning about the machine's own certificate no way through.
+watch(
+  () => draft.value?.certificate,
+  (certificate) => {
+    if (draft.value && !certificate) draft.value.hsts = false
+  },
+)
+
 const port = (text: string) => (/^\d{1,5}$/.test(text.trim()) ? Number(text.trim()) : NaN)
 const portOk = (text: string) => port(text) >= 1 && port(text) <= 65535
 const problem = computed(() => {
@@ -75,6 +87,46 @@ const problem = computed(() => {
   if (value.http && port(value.httpPort) === port(value.httpsPort)) return t('webServer.samePorts')
   return null
 })
+
+/**
+ * HSTS is on with an issued certificate that holds: browsers that saw it would
+ * refuse the own certificate with no way past their warning, so it waits until
+ * HSTS is off (the server refuses it too). Once that certificate expired, those
+ * browsers refuse it anyway, and the own one may take its place.
+ */
+const ownWaitsForHsts = computed(() => {
+  const current = setup.value?.current
+  if (!current?.hsts || !current.certificate_id) return false
+  const inUse = certificates.value?.find((c) => c.id === current.certificate_id)
+  return !inUse || (inUse.not_after ?? 0) * 1000 > Date.now()
+})
+
+/**
+ * The names of the certificate in use, while it holds and browsers may hold
+ * HSTS for them (it is on, or was within a year): another certificate must
+ * hold each, or those browsers would refuse it with no way past their
+ * warning (the server refuses it too). Empty otherwise.
+ */
+const namesUnderHsts = computed<string[]>(() => {
+  const value = setup.value
+  if (!value?.current.certificate_id) return []
+  const held = value.current.hsts || (value.hsts_held_until ?? 0) * 1000 > Date.now()
+  const inUse = certificates.value?.find((c) => c.id === value.current.certificate_id)
+  if (!held || !inUse || (inUse.not_after ?? 0) * 1000 <= Date.now()) return []
+  return inUse.domains
+})
+
+/** Whether `names` hold `name` as a browser matches them: a wildcard one label, or itself. */
+const holds = (names: string[], name: string) =>
+  names.some((given) => {
+    if (given === name) return true
+    if (!given.startsWith('*.')) return false
+    const dot = name.indexOf('.')
+    return dot > 0 && name.slice(0, dot) !== '*' && name.slice(dot + 1) === given.slice(2)
+  })
+
+/** A certificate that lacks a name browsers may hold HSTS for. */
+const lacksName = (c: Certificate) => namesUnderHsts.value.some((name) => !holds(c.domains, name))
 
 /** Certificates that hold, and the one shown now even if it ended. */
 const offered = computed<Certificate[]>(() =>
@@ -105,6 +157,7 @@ async function apply(): Promise<void> {
       http_port: value.http ? port(value.httpPort) : null,
       https_port: https,
       certificate_id: value.certificate || null,
+      hsts: Boolean(value.certificate) && value.hsts,
     })
     // Applied: nothing left to apply. Gone back unconfirmed, the page shows the old settings again.
     base.value = { ...value }
@@ -213,11 +266,33 @@ const number = 'w-24 font-mono text-dense'
             class="max-w-md"
             :disabled="!canManage || !!setup?.pending"
           >
-            <option :value="0">{{ t('webServer.own') }}</option>
-            <option v-for="c in offered" :key="c.id" :value="c.id">{{ label(c) }}</option>
+            <option :value="0" :disabled="ownWaitsForHsts">{{ t('webServer.own') }}</option>
+            <option v-for="c in offered" :key="c.id" :value="c.id" :disabled="lacksName(c)">
+              {{ label(c) }}
+            </option>
           </NativeSelect>
           <p class="text-xs text-muted-foreground">
             {{ offered.length ? t('webServer.certificateHint') : t('webServer.noCertificates') }}
+          </p>
+          <p v-if="ownWaitsForHsts" class="text-xs text-muted-foreground">
+            {{ t('webServer.ownAfterHsts') }}
+          </p>
+          <p v-if="namesUnderHsts.length" class="text-xs text-muted-foreground">
+            {{ t('webServer.namesUnderHsts', { names: namesUnderHsts.join(', ') }) }}
+          </p>
+        </SettingRow>
+
+        <SettingRow :label="t('webServer.hsts')" for="web-hsts">
+          <label class="flex items-center gap-3 pt-1 text-sm">
+            <Switch
+              id="web-hsts"
+              v-model="draft.hsts"
+              :disabled="!canManage || !draft.certificate || !!setup?.pending"
+            />
+            {{ draft.hsts ? t('webServer.hstsOn') : t('webServer.hstsOff') }}
+          </label>
+          <p class="text-xs text-muted-foreground">
+            {{ draft.certificate ? t('webServer.hstsHint') : t('webServer.hstsOwn') }}
           </p>
         </SettingRow>
       </template>

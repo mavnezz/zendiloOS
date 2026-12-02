@@ -35,6 +35,9 @@ impl From<UpsError> for ApiError {
             UpsError::PasswordNeeded => {
                 rejected(StatusCode::UNPROCESSABLE_ENTITY, "ups_password_needed", None)
             }
+            UpsError::CommunityNeeded => {
+                rejected(StatusCode::UNPROCESSABLE_ENTITY, "ups_community_needed", None)
+            }
             UpsError::Refused(detail) => rejected(StatusCode::CONFLICT, "refused", Some(detail)),
             UpsError::HostFailed(detail) => rejected(StatusCode::BAD_GATEWAY, "agent_failed", Some(detail)),
             UpsError::Port(e) => ApiError::internal(e),
@@ -64,7 +67,13 @@ pub enum UpsSource {
         serial: Option<String>,
     },
     /// A UPS with a network card, asked over SNMP.
-    Snmp { address: String, community: String, version: UpsSnmpVersion },
+    Snmp {
+        address: String,
+        /// A community is kept; it is never shown, as it lets whoever knows
+        /// it change the card's settings or switch the UPS off.
+        community_set: bool,
+        version: UpsSnmpVersion,
+    },
     /// The UPS of another device that runs NUT's server.
     Server {
         host: String,
@@ -94,7 +103,10 @@ pub enum UpsSourceInput {
     },
     Snmp {
         address: String,
-        community: String,
+        /// Left out or empty: the one kept stays, for the same address.
+        #[schema(format = Password)]
+        #[serde(default)]
+        community: Option<String>,
         version: UpsSnmpVersion,
     },
     Server {
@@ -241,9 +253,9 @@ impl From<Overview> for UpsOverview {
                     Source::Usb { driver, vendor_id, product_id, serial } => {
                         UpsSource::Usb { driver, vendor_id, product_id, serial }
                     }
-                    Source::Snmp { address, community, version } => UpsSource::Snmp {
+                    Source::Snmp { address, version, .. } => UpsSource::Snmp {
                         address,
-                        community,
+                        community_set: true,
                         version: match version {
                             SnmpVersion::V1 => UpsSnmpVersion::V1,
                             SnmpVersion::V2c => UpsSnmpVersion::V2c,
@@ -340,7 +352,7 @@ async fn ups(
         (status = OK, body = UpsOverview),
         (status = FORBIDDEN, body = Problem, description = "`forbidden`, `csrf_rejected`"),
         (status = CONFLICT, body = Problem, description = "`ups_not_installed`, `ups_snmp_missing`, `refused`"),
-        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`; `ups_password_needed`: no password is kept for that account"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`; `ups_password_needed`: no password is kept for that account; `ups_community_needed`: no community is kept for that address"),
         (status = BAD_GATEWAY, body = Problem, description = "`agent_failed`"),
     )
 )]

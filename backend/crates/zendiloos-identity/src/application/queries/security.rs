@@ -56,6 +56,16 @@ impl CheckAddress {
         Self { context }
     }
 
+    /// Whether every request from `ip` is refused: blocked by hand. A block
+    /// made after failed sign-ins refuses only the sign-ins (and the other
+    /// passwords given) from there, not the sessions signed in.
+    pub async fn refuses_requests(&self, ip: Option<IpAddr>) -> Result<bool, PortError> {
+        let c = &self.context;
+        Ok(c.defences().await?.refuses_requests(ip, c.now()))
+    }
+
+    /// Whether sign-ins from `ip` are refused: blocked by hand or after
+    /// failed sign-ins.
     pub async fn is_blocked(&self, ip: Option<IpAddr>) -> Result<bool, PortError> {
         let c = &self.context;
         Ok(c.defences().await?.blocks(ip, c.now()))

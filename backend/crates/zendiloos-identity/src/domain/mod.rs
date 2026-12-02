@@ -26,7 +26,7 @@ pub use preferences::{
 pub use role::{Permission, Role};
 pub use security::{
     AddressRange, AutoBlock, BlockedAddress, FailureLimit, InvalidAddressRange, InvalidSecuritySettings,
-    MAX_ALLOWED, SecuritySettings, is_blocked,
+    MAX_ALLOWED, SecuritySettings, is_blocked, refuses_requests,
 };
 pub use session::{NewSession, Session, SessionDetails, SessionId, SessionPolicy, TokenHash};
 pub use setup_code::SetupCode;

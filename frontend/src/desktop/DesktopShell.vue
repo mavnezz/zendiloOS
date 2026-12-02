@@ -126,8 +126,28 @@ const widgetsCovered = computed(() =>
 const area = ref<HTMLElement | null>(null)
 let observer: ResizeObserver | null = null
 
+/**
+ * A change of the web server waiting for confirmation: straight to it. After
+ * a new HTTPS port the browser signs in at the new address, whose page held
+ * no session, and the time to confirm runs while it does.
+ */
+async function openWaitingWebServerChange(): Promise<void> {
+  if (!session.can('system.manage')) return
+  try {
+    const setup = await queryClient.fetchQuery({
+      queryKey: ['system', 'web-server'],
+      queryFn: () => unwrap(api.GET('/api/v1/system/web-server')),
+    })
+    const settings = findApp(SETTINGS_APP)
+    if (setup.pending && settings) windows.open(settings, 'web-interface')
+  } catch {
+    // The page tells it when opened.
+  }
+}
+
 onMounted(() => {
   windows.restore(session.info?.account.name ?? '')
+  void openWaitingWebServerChange()
   observer = new ResizeObserver(([entry]) => {
     if (entry) {
       windows.resized({

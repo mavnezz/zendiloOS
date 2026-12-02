@@ -2,6 +2,7 @@
 import { Boxes } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 
+import { withLinkToken } from '@/shared/api/session-secrets'
 import type { DockerProject } from '@/shared/api/types'
 
 /** A project's tile: the app's icon for one made by the App Center, else boxes. */
@@ -11,7 +12,9 @@ const failed = ref(false)
 const src = computed(() => {
   const template = props.project?.template
   if (!template || failed.value) return null
-  return `/api/v1/apps/catalog/${template.source_id}/${encodeURIComponent(template.app)}/icon`
+  return withLinkToken(
+    `/api/v1/apps/catalog/${template.source_id}/${encodeURIComponent(template.app)}/icon`,
+  )
 })
 watch(
   () => props.project?.template,

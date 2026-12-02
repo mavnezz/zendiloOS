@@ -17,9 +17,9 @@ use crate::domain::{AccountId, AccountName, Permission, Role, SessionId, Session
 use context::Context;
 pub use error::IdentityError;
 use ports::{
-    AccountObserver, AccountRepository, GroupObserver, GroupRepository, OneTimeCodes, PasswordHasher,
-    PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens, SetupCodes, SystemAccounts,
-    TwoFactorRepository,
+    AccountObserver, AccountRepository, GroupObserver, GroupRepository, LocalNetworks, OneTimeCodes,
+    PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens, SetupCodes,
+    SystemAccounts, TwoFactorRepository,
 };
 
 /// Adapters for every port of this context, plugged in by the composition
@@ -42,6 +42,8 @@ pub struct IdentityPorts {
     pub hasher: Arc<dyn PasswordHasher>,
     pub tokens: Arc<dyn SessionTokens>,
     pub setup_codes: Arc<dyn SetupCodes>,
+    /// Which IPv6 clients count by their address, not their /64.
+    pub networks: Arc<dyn LocalNetworks>,
     pub audit: Arc<dyn AuditLog>,
     pub clock: Arc<dyn Clock>,
 }
@@ -175,19 +177,47 @@ pub struct SecondFactorChallenge {
     pub expires_at: Timestamp,
 }
 
-/// A session that was just started. The token goes into the cookie and is
-/// never shown again.
+/// A session that was just started. Its secrets are handed out now and
+/// never again: the token goes into the cookie, the CSRF and link tokens to
+/// the page that signed in.
 #[derive(Debug)]
 pub struct SignedIn {
     pub token: Secret,
+    pub csrf_token: Secret,
+    pub link_token: Secret,
     pub session: AuthContext,
+}
+
+impl SignedIn {
+    /// What the page that signed in shows with its requests.
+    pub fn credentials(&self) -> Credentials {
+        Credentials { token: self.token.clone(), proof: SessionProof::CsrfToken(self.csrf_token.clone()) }
+    }
+}
+
+/// What a request shows of its session. The cookie's token alone is not
+/// enough: browsers send it to every port of the host name, so a service on
+/// another port of the NAS would get it too.
+#[derive(Debug, Clone)]
+pub struct Credentials {
+    /// From the cookie.
+    pub token: Secret,
+    pub proof: SessionProof,
+}
+
+/// The session's second secret, which only the page that signed in knows.
+#[derive(Debug, Clone)]
+pub enum SessionProof {
+    /// Sent with every request of the session.
+    CsrfToken(Secret),
+    /// In the address of what the browser loads by itself; only reads take it.
+    LinkToken(Secret),
 }
 
 /// The authenticated caller of a request.
 #[derive(Debug, Clone)]
 pub struct AuthContext {
     pub session_id: SessionId,
-    pub csrf_token: Secret,
     pub expires_at: Timestamp,
     pub account: AccountSummary,
 }

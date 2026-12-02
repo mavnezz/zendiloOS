@@ -13,14 +13,15 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-import type { SessionInfo } from '@/shared/api/types'
+import { sessionSecrets } from '@/shared/api/session-secrets'
+import type { StartedSession } from '@/shared/api/types'
 
 import { useSessionStore } from '../store'
 import ChangePasswordForm from './ChangePasswordForm.vue'
 import PasswordChangePage from './PasswordChangePage.vue'
 import SetupPage from './SetupPage.vue'
 
-const session: SessionInfo = {
+const session: StartedSession = {
   account: {
     id: 1,
     name: 'admin',
@@ -32,6 +33,7 @@ const session: SessionInfo = {
     created_at: 1_700_000_000,
   },
   csrf_token: 'csrf-1',
+  link_token: 'link-1',
   expires_at: 0,
 }
 
@@ -159,7 +161,8 @@ describe('the setup', () => {
       name: 'admin',
       password: 'correct horse battery',
     })
-    expect(useSessionStore().info?.csrf_token).toBe('csrf-1')
+    expect(sessionSecrets()).toEqual({ csrf: 'csrf-1', link: 'link-1' })
+    expect(useSessionStore().info?.account.name).toBe('admin')
     expect(router.currentRoute.value.name).toBe('desktop')
   })
 

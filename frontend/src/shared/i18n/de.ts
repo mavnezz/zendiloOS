@@ -788,7 +788,7 @@ const de: Messages = {
     releaseDays: 'Tagen',
     days: 'Tagen',
     blockHint:
-      'Gilt für die Weboberfläche. Dieses Gerät selbst und freigegebene Adressen werden nie gesperrt.',
+      'Gilt für die Weboberfläche: Eine nach fehlgeschlagenen Anmeldungen gesperrte Adresse kann sich nicht mehr anmelden, wer von dort angemeldet ist, arbeitet weiter; eine von Hand gesperrte wird ganz abgewiesen. Eine IPv6-Adresse in einem Netz dieses NAS wird allein gesperrt, jede andere mit ihrem /64-Netz, das ein Anbieter einem Anschluss ganz gibt. Dieses Gerät selbst und freigegebene Adressen werden nie gesperrt.',
     manageBlocks: 'Gesperrte Adressen verwalten',
     tls: 'TLS-Version',
     tls12: 'TLS 1.2 und neuer (empfohlen)',
@@ -1869,14 +1869,25 @@ const de: Messages = {
     noCertificates: 'Zertifikate, denen Browser vertrauen, kommen vom ACME-Client im App Center.',
     invalidPort: 'Ein Port ist eine Zahl von 1 bis 65535.',
     samePorts: 'HTTP und HTTPS brauchen verschiedene Ports.',
+    hsts: 'Nur HTTPS (HSTS)',
+    hstsOn: 'Browser verwenden für diesen Namen nur noch HTTPS',
+    hstsOff: 'Aus',
+    hstsHint:
+      'Browser, die die Weboberfläche einmal geöffnet haben, verwenden für ihren Namen ein Jahr lang nur noch HTTPS, sodass niemand im Netz eine erste unverschlüsselte Anfrage an ihrer Stelle beantworten kann. Das gilt für jeden Port dieses Namens: Apps, die unter ihm über einfaches HTTP geöffnet werden, lassen sich nicht mehr öffnen; öffnen Sie sie unter einem anderen Namen oder über die Adresse. Läuft das Zertifikat ab, etwa weil seine Erneuerung scheitert, verweigern diese Browser die Weboberfläche unter diesem Namen, ohne dass sich ihre Warnung übergehen lässt, bis wieder ein gültiges Zertifikat verwendet wird; über die Adresse des NAS öffnet sie sich weiterhin. Ausgeschaltet, sagt die Weboberfläche den Browsern ein Jahr lang bei jedem Öffnen, dass sie es vergessen sollen; bis dahin muss ein anderes Zertifikat jeden Namen des verwendeten enthalten.',
+    hstsOwn:
+      'Nur mit einem Zertifikat, dem Browser vertrauen: Die Warnung zum eigenen Zertifikat dieses NAS ließe sich sonst nicht mehr übergehen, ebenso wenig die zu einem ausgestellten Zertifikat, das abgelaufen ist.',
+    namesUnderHsts:
+      'Solange „Nur HTTPS (HSTS)“ an ist oder es im letzten Jahr war, muss ein anderes Zertifikat jeden Namen des verwendeten enthalten ({names}): Browser, die HSTS für einen davon gesehen haben, würden ein Zertifikat ohne ihn bis zu einem Jahr lang verweigern, ohne dass sich ihre Warnung übergehen lässt. Zertifikate, denen einer fehlt, lassen sich nicht wählen, und das verwendete Zertifikat behält seine Namen.',
+    ownAfterHsts:
+      'Das eigene Zertifikat dieses NAS lässt sich wählen, sobald „Nur HTTPS (HSTS)“ aus ist: Browser, die es gesehen haben, würden es sonst bis zu einem Jahr lang verweigern, ohne dass sich ihre Warnung übergehen lässt. Schalten Sie es zuerst aus, behalten Sie dieses Zertifikat und öffnen Sie die Weboberfläche einmal in jedem Browser, der sie verwendet hat.',
     pending: {
       title: 'Die Weboberfläche antwortet mit neuen Einstellungen',
       hint: 'Bestätigen Sie sie, sonst kehren die alten in {seconds} Sekunden zurück.',
       elsewhere:
-        'Sie antwortet jetzt unter einer neuen Adresse. Öffnen Sie sie, melden Sie sich an und bestätigen Sie dort, auf dieser Seite:',
+        'Sie antwortet jetzt unter einer neuen Adresse. Öffnen Sie sie und melden Sie sich dort an; diese Seite öffnet sich dann von selbst zum Bestätigen:',
       confirm: 'Neue Einstellungen behalten',
     },
-    help: 'Eine Änderung gilt sofort. Erreicht der Browser die Weboberfläche danach nicht, kehrt sie nach anderthalb Minuten von selbst zurück.',
+    help: 'Eine Änderung gilt sofort. Erreicht der Browser die Weboberfläche danach nicht, kehrt sie nach anderthalb Minuten von selbst zurück, nach fünf Minuten, wenn sich der HTTPS-Port ändert, da sich der Browser unter der neuen Adresse neu anmeldet.',
   },
   network: {
     change: {
@@ -4086,6 +4097,8 @@ const de: Messages = {
       address: 'Adresse',
       addressHint: 'Der Hostname oder die IPv4-Adresse der Netzwerkkarte der USV.',
       community: 'Community',
+      communityHint:
+        'Bleibt auf dem NAS und wird nie wieder angezeigt: Wer sie kennt, kann die Einstellungen der Karte ändern oder die USV abschalten.',
       version: 'Version',
     },
     server: {
@@ -4129,6 +4142,7 @@ const de: Messages = {
       address: 'Füllen Sie die Adresse und die Namen aus.',
       port: 'Ein Port ist eine Zahl von 1 bis 65535.',
       password: 'Geben Sie das Passwort ein.',
+      community: 'Geben Sie die Community ein.',
       account: 'Nennen Sie das Konto.',
       percent: 'Der Ladestand zum Herunterfahren liegt zwischen 5 und 95 Prozent.',
       minutes: 'Die Zeit auf Akku liegt zwischen 1 und 720 Minuten.',
@@ -4810,6 +4824,7 @@ const de: Messages = {
     ups_installed: 'Die Network UPS Tools sind bereits installiert.',
     ups_snmp_missing: 'Der SNMP-Treiber von NUT ist nicht installiert (das Paket nut-snmp).',
     ups_password_needed: 'Geben Sie das Passwort ein.',
+    ups_community_needed: 'Geben Sie die Community ein.',
     folder_taken: 'Eine andere Aufgabe sichert in diesen Ordner',
     task_running: 'Die Aufgabe läuft; warten Sie, bis sie fertig ist, oder stoppen Sie sie.',
     task_not_running: 'Die Aufgabe läuft nicht.',

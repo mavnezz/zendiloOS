@@ -4,7 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-import type { SessionInfo } from '@/shared/api/types'
+import type { StartedSession } from '@/shared/api/types'
+import { sessionSecrets } from '@/shared/api/session-secrets'
 import { i18n } from '@/shared/i18n'
 
 import { logout } from '../api'
@@ -13,7 +14,7 @@ import PasswordChangePage from './PasswordChangePage.vue'
 
 vi.mock('../api', () => ({ logout: vi.fn(), fetchSession: vi.fn() }))
 
-const session: SessionInfo = {
+const session: StartedSession = {
   account: {
     id: 1,
     name: 'alice',
@@ -25,6 +26,7 @@ const session: SessionInfo = {
     created_at: 1_700_000_000,
   },
   csrf_token: 'csrf-1',
+  link_token: 'link-1',
   expires_at: 0,
 }
 
@@ -69,6 +71,7 @@ describe('PasswordChangePage', () => {
 
     expect(logout).toHaveBeenCalledOnce()
     expect(queryClient.getQueryData(['shares'])).toBeUndefined()
+    expect(sessionSecrets()).toBeNull()
     expect(router.currentRoute.value.name).toBe('login')
   })
 })

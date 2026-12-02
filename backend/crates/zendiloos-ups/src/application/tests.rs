@@ -125,10 +125,42 @@ async fn a_ups_needs_nut_and_snmp_its_driver() {
     *fakes.host.facts.lock().unwrap() = HostFacts { installed: true, snmp: false };
     let snmp = SourceInput::Snmp {
         address: "10.0.0.9".into(),
-        community: "public".into(),
+        community: Some("public".into()),
         version: SnmpVersion::V2c,
     };
     assert!(matches!(ups.set(input(Some(snmp)), &alice(), &context()).await, Err(UpsError::SnmpMissing)));
+}
+
+#[tokio::test]
+async fn a_community_left_out_stays_the_one_kept_for_the_same_address() {
+    let fakes = Fakes::default();
+    *fakes.host.facts.lock().unwrap() = HostFacts { installed: true, snmp: true };
+    let ups = ups(&fakes);
+    let snmp = |address: &str, community: Option<&str>| {
+        input(Some(SourceInput::Snmp {
+            address: address.into(),
+            community: community.map(str::to_owned),
+            version: SnmpVersion::V1,
+        }))
+    };
+
+    // None is kept yet: it has to be typed.
+    assert!(matches!(
+        ups.set(snmp("10.0.0.9", None), &alice(), &context()).await,
+        Err(UpsError::CommunityNeeded)
+    ));
+    ups.set(snmp("10.0.0.9", Some("private")), &alice(), &context()).await.unwrap();
+    for left_out in [None, Some("")] {
+        let overview = ups.set(snmp("10.0.0.9", left_out), &alice(), &context()).await.unwrap();
+        assert!(
+            matches!(&overview.settings.source, Some(Source::Snmp { community, .. }) if community == "private")
+        );
+    }
+    // Another card does not get it.
+    assert!(matches!(
+        ups.set(snmp("10.0.0.10", None), &alice(), &context()).await,
+        Err(UpsError::CommunityNeeded)
+    ));
 }
 
 #[tokio::test]
@@ -313,7 +345,7 @@ async fn a_new_battery_asked_for_is_told_once_also_when_zendiloosd_starts_again(
     let snmp = SettingsInput {
         source: Some(SourceInput::Snmp {
             address: "192.168.1.30".into(),
-            community: "public".into(),
+            community: Some("public".into()),
             version: crate::domain::SnmpVersion::V2c,
         }),
         ..input(None)

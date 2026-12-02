@@ -27,7 +27,7 @@ use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 use utoipa_axum::router::OpenApiRouter;
 
-pub use auth::CSRF_HEADER;
+pub use auth::{CSRF_HEADER, CSRF_PROTOCOL_PREFIX};
 pub use error::{ApiError, Problem};
 pub use state::{ApiState, UseCases};
 
@@ -63,8 +63,8 @@ pub const API_V1: &str = "/api/v1";
 struct ApiDoc;
 
 /// Documents the session cookie. Operations that need it say
-/// `security(("session" = []))`; state-changing ones additionally need the
-/// session's CSRF token in the `X-CSRF-Token` header.
+/// `security(("session" = []))`; every one of them also needs the session's
+/// CSRF token in the `X-CSRF-Token` header (see [`auth`]).
 struct SessionSecurity;
 
 impl Modify for SessionSecurity {
@@ -74,7 +74,11 @@ impl Modify for SessionSecurity {
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                 "__Host-zendiloos_session",
-                "Set by login or setup. Named `zendiloos_session` where secure cookies are off.",
+                "Set by login or setup. Named `zendiloos_session` where secure cookies are off. \
+                 Not enough on its own: every request of the session also sends the CSRF token the \
+                 sign-in answered in `X-CSRF-Token` (on a WebSocket as the protocol \
+                 `zendiloos.csrf.<token>`; downloads, previews and icons may take the link token \
+                 in `link_token` instead).",
             ))),
         );
     }
@@ -137,8 +141,9 @@ async fn run_to_the_end(request: axum::extract::Request, next: Next) -> Response
     }
 }
 
-/// Refuses every request from an address the web interface blocks; the
-/// health check stays open for monitoring.
+/// Refuses every request from an address blocked by hand; the health check
+/// stays open for monitoring. A block made after failed sign-ins refuses
+/// only those, in the identity context.
 async fn refuse_blocked(
     State(state): State<ApiState>,
     request: axum::extract::Request,
@@ -152,7 +157,7 @@ async fn refuse_blocked(
         Ok(extract::Client(client)) => client,
         Err(never) => match never {},
     };
-    match state.identity.check_address.is_blocked(client.client_ip).await {
+    match state.identity.check_address.refuses_requests(client.client_ip).await {
         Ok(false) => next.run(axum::extract::Request::from_parts(parts, body)).await,
         Ok(true) => ApiError::address_blocked().into_response(),
         Err(error) => ApiError::internal(error).into_response(),

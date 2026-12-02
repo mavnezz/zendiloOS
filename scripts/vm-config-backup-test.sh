@@ -12,7 +12,9 @@
 #      written kept of three, written as the file manager writes for the
 #      administrator; names put there by someone else (one stamped years
 #      ahead, another machine's) neither count nor go
-#   4. restores refused: the wrong passphrase, something not a backup
+#   4. restores refused: the wrong passphrase, something not a backup; one
+#      without a session (or instead of a setup that is done) at once,
+#      before its body is through, which nginx passes on as it comes
 #   On a fresh third VM (the target, installed but never set up):
 #   5. the backup restored instead of the first setup, with the setup code;
 #      zendiloosd starts again with it
@@ -113,6 +115,20 @@ cleanup_cfgdel() {
         sudo zfs destroy -r $pool/cfgdel; \
         sudo -u zendiloos sqlite3 /var/lib/zendiloos/zendiloos.db \
             \"PRAGMA foreign_keys = ON; DELETE FROM shares WHERE name = 'cfgdel'\"" >/dev/null 2>&1
+}
+
+# slow_restore VM PATH: a restore of 100 MB sent at 20 KB/s; the HTTP
+# status within 15 seconds (000: none). nginx passes the body on as it
+# comes, so zendiloosd answers one it refuses at once; collected first,
+# nothing would come before the whole body. From a file, not a pipe: curl
+# reads a pipe before it reads the answer, and would wait for the pipe.
+slow_restore() {
+    local vm=$1 path=$2
+    [[ -e $work/slow.bin ]] || truncate -s 100M "$work/slow.bin"
+    rm -f "$work/slow.json"
+    curl -sk -o "$work/slow.json" -w '%{http_code}' --max-time 15 --limit-rate 20K -X POST -T "$work/slow.bin" \
+        -H "Origin: $(base "$vm")" -H 'Content-Type: application/octet-stream' \
+        -H "X-Zendiloos-Passphrase: $(printf x | base64 -w0)" "$(base "$vm")/api/v1$path" || true
 }
 cleanup() {
     set +e
@@ -220,6 +236,11 @@ head -c 4096 /dev/urandom >"$work/noise"
 [[ $(restore "$source_vm" /configuration/restore "$work/noise" "$passphrase") == 422 ]] \
     && jq -e '.code == "not_a_backup"' "$work/restored.json" >/dev/null || fail "noise: $(cat "$work/restored.json")"
 check "a wrong passphrase, noise"
+code=$(slow_restore "$source_vm" /configuration/restore)
+[[ $code == 401 ]] || fail "a restore without a session was not refused before its body ($code): $(cat "$work/slow.json" 2>/dev/null)"
+code=$(slow_restore "$source_vm" /setup/restore)
+[[ $code == 409 ]] || fail "a restore instead of a finished setup was not refused before its body ($code): $(cat "$work/slow.json" 2>/dev/null)"
+check "without a session, and instead of a finished setup: refused before the body is through"
 
 say "5. Restored on VM $target_vm instead of its first setup"
 code=$(on "$target_vm" 'sudo cat /var/lib/zendiloos/setup-code 2>/dev/null || true')

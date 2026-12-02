@@ -25,12 +25,12 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use futures_util::SinkExt;
-use zendiloos_identity::application::AuthContext;
+use zendiloos_identity::application::{AuthContext, Credentials};
 use zendiloos_identity::domain::Permission;
-use zendiloos_kernel::{RequestContext, Secret};
+use zendiloos_kernel::RequestContext;
 use zendiloos_vms::application::VmsError;
 
-use crate::auth::{Auth, check_same_origin, session_token};
+use crate::auth::{Auth, check_same_origin, credentials};
 use crate::error::ApiError;
 use crate::extract::{ApiPath as Path, Client};
 use crate::state::ApiState;
@@ -59,11 +59,11 @@ async fn upgrade(
     check_same_origin(&headers)?;
     auth.require(Permission::VmsManage)?;
     let upgrade = upgrade.map_err(|rejection| ApiError::BadRequest(rejection.body_text()))?;
-    let token = session_token(&headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
+    let credentials = credentials(&headers, state.secure_cookies).ok_or(ApiError::Unauthenticated)?;
     Ok(upgrade
         .protocols(["binary"])
         .max_message_size(MAX_CLIENT_MESSAGE)
-        .on_upgrade(move |socket| serve(socket, state, token, auth.0, client, id)))
+        .on_upgrade(move |socket| serve(socket, state, credentials, auth.0, client, id)))
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &str) {
@@ -86,7 +86,7 @@ enum Event {
 async fn serve(
     mut socket: WebSocket,
     state: ApiState,
-    token: Secret,
+    credentials: Credentials,
     viewer: AuthContext,
     client: RequestContext,
     id: String,
@@ -147,7 +147,7 @@ async fn serve(
                     break;
                 }
             }
-            Event::CheckSession => match state.identity.authenticate.verify(&token).await {
+            Event::CheckSession => match state.identity.authenticate.verify(&credentials).await {
                 Ok(fresh) if fresh.can(Permission::VmsManage) => {}
                 _ => {
                     close(&mut socket, 4001, "session").await;

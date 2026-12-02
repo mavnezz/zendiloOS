@@ -6,6 +6,8 @@ import { Terminal } from '@xterm/xterm'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { socketProtocols } from '@/shared/api/session-secrets'
+
 import { terminalUrl } from '../api'
 
 /** `active`: shown, so it takes the keyboard and its size. */
@@ -41,7 +43,10 @@ onMounted(() => {
   terminal.loadAddon(fit)
   terminal.open(box.value!)
   resize()
-  socket = new WebSocket(terminalUrl(props.container, props.command, terminal.cols, terminal.rows))
+  socket = new WebSocket(
+    terminalUrl(props.container, props.command, terminal.cols, terminal.rows),
+    socketProtocols('zendiloos'),
+  )
   socket.binaryType = 'arraybuffer'
   socket.onopen = () => emit('state', 'open')
   socket.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {

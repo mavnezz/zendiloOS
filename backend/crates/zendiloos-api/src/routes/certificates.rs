@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use zendiloos_certificates::application::{CONFIRM_WITHIN_SECONDS, CertificatesError, WebServerSettings};
+use zendiloos_certificates::application::{
+    CONFIRM_MOVED_WITHIN_SECONDS, CONFIRM_WITHIN_SECONDS, CertificatesError, WebServerSettings,
+};
 use zendiloos_certificates::domain::{
     self as certificates, AcmeServer, ChallengeMethod, DNS_PROVIDERS, KeyType, dns_provider,
 };
@@ -631,8 +633,9 @@ async fn create_certificate(
     Ok((StatusCode::CREATED, Json(certificate.into())))
 }
 
-/// Changes a certificate; it takes effect at its next issuance. Needs
-/// `system.manage`.
+/// Changes a certificate; it takes effect at its next issuance. The one the
+/// web interface shows keeps its names while it holds and browsers may hold
+/// HSTS for them (it is on, or was within a year). Needs `system.manage`.
 #[utoipa::path(
     put,
     path = "/certificates/{id}",
@@ -643,7 +646,7 @@ async fn create_certificate(
     responses(
         (status = NO_CONTENT),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
-        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`, also a name of the certificate in use left out while browsers may hold HSTS for it"),
     )
 )]
 async fn update_certificate(
@@ -718,17 +721,36 @@ pub struct WebServer {
     pub https_port: u16,
     /// An issued certificate; none: the machine's own, self-signed one.
     pub certificate_id: Option<i64>,
+    /// Send `Strict-Transport-Security: max-age=31536000`: browsers that
+    /// saw it use nothing but HTTPS for the name for a year, on every port,
+    /// so apps opened over plain HTTP under that name no longer open. Only
+    /// with an issued certificate; off unless given. Turned off, `max-age=0`
+    /// is sent with an issued certificate for a year, so browsers forget it.
+    #[serde(default)]
+    pub hsts: bool,
 }
 
 impl From<certificates::WebServer> for WebServer {
     fn from(web: certificates::WebServer) -> Self {
-        Self { http_port: web.http_port, https_port: web.https_port, certificate_id: web.certificate_id }
+        Self {
+            http_port: web.http_port,
+            https_port: web.https_port,
+            certificate_id: web.certificate_id,
+            hsts: web.hsts,
+        }
     }
 }
 
 impl From<WebServer> for certificates::WebServer {
     fn from(web: WebServer) -> Self {
-        Self { http_port: web.http_port, https_port: web.https_port, certificate_id: web.certificate_id }
+        Self {
+            http_port: web.http_port,
+            https_port: web.https_port,
+            certificate_id: web.certificate_id,
+            hsts: web.hsts,
+            // Kept from the settings before by the change.
+            hsts_off_at: None,
+        }
     }
 }
 
@@ -745,6 +767,15 @@ pub struct WebServerSetup {
     pub pending: Option<PendingWebServer>,
     /// How long a change waits for confirmation, in seconds.
     pub confirm_within: u16,
+    /// How long a change of the HTTPS port waits, in seconds: the browser
+    /// signs in again at the new address first.
+    pub confirm_moved_within: u16,
+    /// HSTS is off, but browsers that saw it may hold it until then (a year
+    /// after it was turned off), in Unix seconds; meanwhile the web
+    /// interface tells them to forget it, and the names of the certificate
+    /// in use, while it holds, are kept by another one or a change of its
+    /// names. None while HSTS is on, or if it never was.
+    pub hsts_held_until: Option<i64>,
 }
 
 fn setup_dto(settings: WebServerSettings) -> WebServerSetup {
@@ -754,6 +785,8 @@ fn setup_dto(settings: WebServerSettings) -> WebServerSetup {
             .pending
             .map(|(web, until)| PendingWebServer { settings: web.into(), revert_at: until.unix_seconds() }),
         confirm_within: CONFIRM_WITHIN_SECONDS,
+        confirm_moved_within: CONFIRM_MOVED_WITHIN_SECONDS,
+        hsts_held_until: settings.current.hsts_held_until().map(|until| until.unix_seconds()),
     }
 }
 
@@ -776,9 +809,13 @@ async fn web_server(
 }
 
 /// Applies new ports or another certificate at once; nginx is checked and
-/// reloaded. Unless they are confirmed within `confirm_within` seconds
+/// reloaded. Unless they are confirmed within `confirm_within` seconds, or
+/// `confirm_moved_within` if the HTTPS port changed
 /// (`POST /system/web-server/confirm`, from the new address), the old ones
-/// return by themselves. Needs `system.manage`.
+/// return by themselves. While the issued certificate in use holds, the
+/// machine's own certificate is refused while HSTS is on, and a certificate
+/// without one of its names while HSTS is on or was within a year (see
+/// `hsts_held_until`). Needs `system.manage`.
 #[utoipa::path(
     put,
     path = "/system/web-server",
@@ -788,7 +825,7 @@ async fn web_server(
     responses(
         (status = ACCEPTED, body = WebServerSetup, description = "Applied; waits for confirmation."),
         (status = CONFLICT, body = Problem, description = "`change_pending`, `port_in_use`, or `refused`"),
-        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a reserved port, the same port twice, a certificate that does not hold"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a reserved port, the same port twice, a certificate that does not hold, the own certificate while HSTS is on, a certificate without a name of the one in use while browsers may hold HSTS"),
         (status = BAD_GATEWAY, body = Problem, description = "`web_server_failed`: nginx refused the settings; nothing changed"),
     )
 )]

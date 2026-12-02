@@ -36,6 +36,7 @@ export function signIn(permissions: string[] = ADMIN): void {
       created_at: 1_700_000_000,
     },
     csrf_token: 'csrf',
+    link_token: 'link',
     expires_at: 2_000_000_000,
   })
 }

@@ -31,7 +31,7 @@ use zendiloos_system::domain::{
     TimeSettings, TimeStatus, TlsMinimum,
 };
 
-use crate::{ApiState, CSRF_HEADER, UseCases, openapi, router};
+use crate::{ApiState, CSRF_HEADER, CSRF_PROTOCOL_PREFIX, UseCases, openapi, router};
 
 pub(crate) const HOST: &str = "nas.local";
 pub(crate) const PASSWORD: &str = "correct horse battery";
@@ -468,14 +468,16 @@ pub(crate) struct Session {
     /// `name=value`, as sent back in the `Cookie` header.
     pub(crate) cookie: String,
     pub(crate) csrf: String,
+    pub(crate) link: String,
 }
 
 impl Session {
-    fn from(reply: &Reply) -> Self {
+    pub(crate) fn from(reply: &Reply) -> Self {
         let set_cookie = reply.header(header::SET_COOKIE);
         Self {
             cookie: set_cookie.split(';').next().unwrap().to_owned(),
             csrf: reply.body["csrf_token"].as_str().unwrap().to_owned(),
+            link: reply.body["link_token"].as_str().unwrap().to_owned(),
         }
     }
 }
@@ -809,12 +811,34 @@ pub(crate) fn empty(builder: request::Builder) -> Request<Body> {
     builder.body(Body::empty()).unwrap()
 }
 
-pub(crate) fn with_cookie(builder: request::Builder, session: &Session) -> request::Builder {
+/// A request of the signed-in page: the cookie and the session's CSRF
+/// token, which goes with every request.
+pub(crate) fn with_csrf(builder: request::Builder, session: &Session) -> request::Builder {
+    cookie_only(builder, session).header(CSRF_HEADER, &session.csrf)
+}
+
+/// The cookie alone, as another port of the host name gets it.
+pub(crate) fn cookie_only(builder: request::Builder, session: &Session) -> request::Builder {
     builder.header(header::COOKIE, &session.cookie)
 }
 
-pub(crate) fn with_csrf(builder: request::Builder, session: &Session) -> request::Builder {
-    with_cookie(builder, session).header(CSRF_HEADER, &session.csrf)
+/// A WebSocket upgrade as the page opens it: the cookie, the origin, and
+/// the CSRF token as a protocol next to `protocol`, the one the server is to
+/// answer with.
+pub(crate) fn socket_request(
+    url: &str,
+    session: &Session,
+    origin: &str,
+    protocol: &str,
+) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = url.into_client_request().unwrap();
+    let headers = request.headers_mut();
+    headers.insert(header::COOKIE, session.cookie.parse().unwrap());
+    headers.insert(header::ORIGIN, origin.parse().unwrap());
+    let protocols = format!("{protocol}, {CSRF_PROTOCOL_PREFIX}{}", session.csrf);
+    headers.insert(header::SEC_WEBSOCKET_PROTOCOL, protocols.parse().unwrap());
+    request
 }
 
 pub(crate) fn assert_problem(reply: &Reply, status: StatusCode, code: &str) {
@@ -871,7 +895,7 @@ async fn reads_the_page_made_on_its_own_keep_no_session_alive() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::Admin).await;
     let background =
-        || empty(with_cookie(get("/api/v1/auth/session"), &session).header("x-zendiloos-background", "1"));
+        || empty(with_csrf(get("/api/v1/auth/session"), &session).header("x-zendiloos-background", "1"));
 
     // Polled for longer than the idle timeout: the session ends.
     for _ in 0..4 {
@@ -890,7 +914,7 @@ async fn what_the_person_does_keeps_the_session_alive() {
     let session = h.sign_in("alice", Role::Admin).await;
     for _ in 0..4 {
         h.identity.clock.advance(std::time::Duration::from_secs(10 * 60));
-        let reply = h.send(empty(with_cookie(get("/api/v1/auth/session"), &session))).await;
+        let reply = h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await;
         assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     }
 }
@@ -899,7 +923,7 @@ async fn what_the_person_does_keeps_the_session_alive() {
 async fn a_path_parameter_that_is_no_number_is_a_problem() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::Admin).await;
-    let reply = h.send(empty(with_cookie(get("/api/v1/jobs/abc"), &session))).await;
+    let reply = h.send(empty(with_csrf(get("/api/v1/jobs/abc"), &session))).await;
     assert_problem(&reply, StatusCode::BAD_REQUEST, "bad_request");
     assert_eq!(reply.headers[header::CONTENT_TYPE], "application/problem+json");
 }
@@ -931,7 +955,7 @@ async fn system_info_returns_the_host_facts() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::ReadOnly).await;
 
-    let reply = h.send(empty(with_cookie(get("/api/v1/system/info"), &session))).await;
+    let reply = h.send(empty(with_csrf(get("/api/v1/system/info"), &session))).await;
 
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
@@ -962,7 +986,7 @@ async fn adapter_failures_are_generic_500s() {
     let h = Harness::with(FailingProvider, true);
     let session = h.sign_in("alice", Role::Admin).await;
 
-    let reply = h.send(empty(with_cookie(get("/api/v1/system/info"), &session))).await;
+    let reply = h.send(empty(with_csrf(get("/api/v1/system/info"), &session))).await;
 
     assert_problem(&reply, StatusCode::INTERNAL_SERVER_ERROR, "internal");
     assert!(!reply.body.to_string().contains("secret"), "internal details leaked: {:?}", reply.body);
@@ -1005,10 +1029,10 @@ async fn power_actions_need_the_csrf_token() {
     let session = h.sign_in("alice", Role::Admin).await;
 
     let reply = h
-        .send(json(with_cookie(post("/api/v1/system/power"), &session), json!({ "action": "reboot" })))
+        .send(json(cookie_only(post("/api/v1/system/power"), &session), json!({ "action": "reboot" })))
         .await;
 
-    assert_problem(&reply, StatusCode::FORBIDDEN, "csrf_rejected");
+    assert_problem(&reply, StatusCode::UNAUTHORIZED, "unauthenticated");
     assert!(h.power.0.lock().unwrap().is_empty());
 }
 
@@ -1019,7 +1043,7 @@ async fn no_reboot_nor_update_while_a_job_runs() {
     let check = h.send(empty(with_csrf(post("/api/v1/system/updates/check"), &session))).await;
     assert_eq!(check.status, StatusCode::ACCEPTED);
     for _ in 0..100 {
-        let found = h.send(empty(with_cookie(get("/api/v1/system/updates"), &session))).await;
+        let found = h.send(empty(with_csrf(get("/api/v1/system/updates"), &session))).await;
         if found.body["phase"] == "idle" && found.body["checked_at"] != Value::Null {
             break;
         }
@@ -1060,11 +1084,11 @@ async fn docker_is_for_those_who_manage_containers() {
     let admin = h.sign_in("alice", Role::Admin).await;
 
     assert_problem(
-        &h.send(empty(with_cookie(get("/api/v1/docker/overview"), &viewer))).await,
+        &h.send(empty(with_csrf(get("/api/v1/docker/overview"), &viewer))).await,
         StatusCode::FORBIDDEN,
         "forbidden",
     );
-    let overview = h.send(empty(with_cookie(get("/api/v1/docker/overview"), &admin))).await;
+    let overview = h.send(empty(with_csrf(get("/api/v1/docker/overview"), &admin))).await;
     assert_eq!(overview.status, StatusCode::OK, "{:?}", overview.body);
     assert_eq!(
         (overview.body["containers_running"].clone(), overview.body["containers"].clone()),
@@ -1077,7 +1101,7 @@ async fn docker_is_for_those_who_manage_containers() {
         .send(empty(with_csrf(changing(Method::DELETE, "/api/v1/docker/containers/stack-web-id"), &admin)))
         .await;
     assert_problem(&running, StatusCode::BAD_GATEWAY, "host_failed");
-    let images = h.send(empty(with_cookie(get("/api/v1/docker/images"), &admin))).await;
+    let images = h.send(empty(with_csrf(get("/api/v1/docker/images"), &admin))).await;
     let nginx = images.body.as_array().unwrap().iter().find(|i| i["id"] == "sha256:nginx").unwrap();
     assert_eq!(nginx["used_by"], json!(["stack-web"]));
     let bridge =
@@ -1098,7 +1122,7 @@ async fn newer_images_are_looked_for_and_taken_on_a_schedule() {
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
 
-    assert_eq!(h.send(empty(with_cookie(get("/api/v1/docker/updates"), &admin))).await.body, Value::Null);
+    assert_eq!(h.send(empty(with_csrf(get("/api/v1/docker/updates"), &admin))).await.body, Value::Null);
     let checked = h.send(empty(with_csrf(post("/api/v1/docker/updates/check"), &admin))).await;
     let nginx = checked.body["images"]
         .as_array()
@@ -1143,7 +1167,7 @@ async fn dockers_data_moves_to_another_pool() {
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
 
-    let location = h.send(empty(with_cookie(get("/api/v1/docker/data"), &admin))).await;
+    let location = h.send(empty(with_csrf(get("/api/v1/docker/data"), &admin))).await;
     assert_eq!(location.body["current"]["pool"], "tank");
     let targets: Vec<_> =
         location.body["targets"].as_array().unwrap().iter().map(|t| t["pool"].clone()).collect();
@@ -1165,7 +1189,7 @@ async fn a_project_is_checked_shown_and_made_with_consent() {
     let admin = h.sign_in("alice", Role::Admin).await;
     let compose = "services:\n  app:\n    image: nginx\n    privileged: true\n";
 
-    let places = h.send(empty(with_cookie(get("/api/v1/docker/places"), &admin))).await;
+    let places = h.send(empty(with_csrf(get("/api/v1/docker/places"), &admin))).await;
     assert_eq!(places.body, json!([{ "share_id": 1, "share": "docker" }]));
     let check = h
         .send(json(
@@ -1185,21 +1209,21 @@ async fn a_project_is_checked_shown_and_made_with_consent() {
     assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
     assert_eq!(made.body["job"]["kind"], "containers.project_deploy");
 
-    let projects = h.send(empty(with_cookie(get("/api/v1/docker/projects"), &admin))).await;
+    let projects = h.send(empty(with_csrf(get("/api/v1/docker/projects"), &admin))).await;
     let kinds: Vec<_> =
         projects.body.as_array().unwrap().iter().map(|p| (p["name"].clone(), p["kind"].clone())).collect();
     assert_eq!(
         kinds,
         [(json!("kuma"), json!("app")), (json!("stack"), json!("foreign")), (json!("tesla"), json!("own"))]
     );
-    let app = h.send(empty(with_cookie(get("/api/v1/docker/projects/kuma/compose"), &admin))).await;
+    let app = h.send(empty(with_csrf(get("/api/v1/docker/projects/kuma/compose"), &admin))).await;
     assert_problem(&app, StatusCode::CONFLICT, "app_project");
-    let foreign = h.send(empty(with_cookie(get("/api/v1/docker/projects/stack/compose"), &admin))).await;
+    let foreign = h.send(empty(with_csrf(get("/api/v1/docker/projects/stack/compose"), &admin))).await;
     assert_eq!(
         (foreign.body["editable"].clone(), foreign.body["files"][0]["path"].clone()),
         (json!(false), json!("/opt/stack/compose.yml"))
     );
-    let own = h.send(empty(with_cookie(get("/api/v1/docker/projects/tesla/compose"), &admin))).await;
+    let own = h.send(empty(with_csrf(get("/api/v1/docker/projects/tesla/compose"), &admin))).await;
     assert_eq!(
         (own.body["editable"].clone(), own.body["files"][0]["content"].clone()),
         (json!(true), json!(compose))
@@ -1221,7 +1245,7 @@ async fn admins_set_the_defences_of_the_web_interface() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/security/settings"), session), body))
     };
 
-    let state = h.send(empty(with_cookie(get("/api/v1/security/settings"), &admin))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/security/settings"), &admin))).await;
     assert_eq!(state.status, StatusCode::OK);
     assert_eq!(state.body["idle_minutes"], 30);
     assert_eq!(
@@ -1229,7 +1253,7 @@ async fn admins_set_the_defences_of_the_web_interface() {
         json!({ "failures": 10, "window_minutes": 5, "release_after_days": 1 })
     );
     assert_problem(
-        &h.send(empty(with_cookie(get("/api/v1/security/settings"), &viewer))).await,
+        &h.send(empty(with_csrf(get("/api/v1/security/settings"), &viewer))).await,
         StatusCode::FORBIDDEN,
         "forbidden",
     );
@@ -1286,7 +1310,7 @@ async fn blocked_addresses_are_refused_everywhere_but_the_health_check() {
         ))
         .await;
     assert_problem(&own, StatusCode::CONFLICT, "own_address");
-    let listed = h.send(empty(with_cookie(get("/api/v1/security/blocked"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/security/blocked"), &admin))).await;
     assert_eq!(listed.body.as_array().map(Vec::len), Some(1));
 
     let unblock = |address: &str| {
@@ -1302,6 +1326,14 @@ async fn blocked_addresses_are_refused_everywhere_but_the_health_check() {
 async fn an_address_guessing_passwords_is_blocked() {
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
+    h.identity.add_account("bob", PASSWORD, Role::User);
+    let bob = h
+        .send(json(
+            from_address(post("/api/v1/auth/login"), "198.51.100.9"),
+            json!({ "name": "bob", "password": PASSWORD }),
+        ))
+        .await;
+    let bob = Session::from(&bob);
     for _ in 0..10 {
         let guess = json(
             from_address(post("/api/v1/auth/login"), "198.51.100.9"),
@@ -1318,10 +1350,16 @@ async fn an_address_guessing_passwords_is_blocked() {
         .await;
 
     assert_problem(&next, StatusCode::FORBIDDEN, "address_blocked");
-    let listed = h.send(empty(with_cookie(get("/api/v1/security/blocked"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/security/blocked"), &admin))).await;
     assert_eq!(listed.body[0]["address"], "198.51.100.9");
     assert_eq!(listed.body[0]["automatic"], true);
     assert!(listed.body[0]["until"].is_i64(), "lifted after a day");
+    // Only signing in is refused there: who is signed in goes on.
+    let still =
+        h.send(empty(from_address(with_csrf(get("/api/v1/auth/session"), &bob), "198.51.100.9"))).await;
+    assert_eq!(still.status, StatusCode::OK, "{:?}", still.body);
+    let open = h.send(empty(from_address(get("/api/v1/setup"), "198.51.100.9"))).await;
+    assert_eq!(open.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1330,7 +1368,7 @@ async fn admins_see_every_session_and_end_one() {
     let bob = h.sign_in("bob", Role::User).await;
     let admin = h.sign_in("alice", Role::Admin).await;
 
-    let sessions = h.send(empty(with_cookie(get("/api/v1/security/sessions"), &admin))).await;
+    let sessions = h.send(empty(with_csrf(get("/api/v1/security/sessions"), &admin))).await;
 
     assert_eq!(sessions.status, StatusCode::OK);
     let list = sessions.body.as_array().unwrap();
@@ -1344,7 +1382,7 @@ async fn admins_see_every_session_and_end_one() {
         .send(empty(with_csrf(changing(Method::DELETE, &format!("/api/v1/security/sessions/{id}")), &admin)))
         .await;
     assert_eq!(ended.status, StatusCode::NO_CONTENT);
-    let signed_out = h.send(empty(with_cookie(get("/api/v1/system/info"), &bob))).await;
+    let signed_out = h.send(empty(with_csrf(get("/api/v1/system/info"), &bob))).await;
     assert_problem(&signed_out, StatusCode::UNAUTHORIZED, "unauthenticated");
 }
 
@@ -1357,7 +1395,7 @@ async fn admins_choose_the_oldest_tls_version() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/system/tls"), session), body))
     };
 
-    let state = h.send(empty(with_cookie(get("/api/v1/system/tls"), &admin))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/system/tls"), &admin))).await;
     assert_eq!(state.body, json!({ "minimum": "tls1_2" }));
     assert_problem(&put(&viewer, json!({ "minimum": "tls1_3" })).await, StatusCode::FORBIDDEN, "forbidden");
     let reply = put(&admin, json!({ "minimum": "tls1_3" })).await;
@@ -1376,7 +1414,7 @@ async fn admins_turn_ssh_on_and_off() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/system/ssh"), session), body))
     };
 
-    let state = h.send(empty(with_cookie(get("/api/v1/system/ssh"), &viewer))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/system/ssh"), &viewer))).await;
     assert_eq!(state.status, StatusCode::OK);
     assert_eq!((state.body["running"].clone(), state.body["port"].clone()), (json!(false), json!(22)));
 
@@ -1414,7 +1452,7 @@ async fn admins_rename_the_machine_and_what_follows_its_name_is_told() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/system/hostname"), session), body))
     };
 
-    let state = h.send(empty(with_cookie(get("/api/v1/system/hostname"), &viewer))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/system/hostname"), &viewer))).await;
     assert_eq!(state.status, StatusCode::OK);
     assert_eq!(state.body, json!({ "name": "zendiloos", "max_length": 15 }));
 
@@ -1429,7 +1467,7 @@ async fn admins_rename_the_machine_and_what_follows_its_name_is_told() {
     assert_eq!(h.host_name.followed.lock().unwrap()[..], ["office"], "the notifications follow");
     let entry = h.identity.audit.entries().last().cloned().unwrap();
     assert_eq!((entry.action, entry.target.as_deref()), ("system.host_name_update", Some("office")));
-    let state = h.send(empty(with_cookie(get("/api/v1/system/hostname"), &viewer))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/system/hostname"), &viewer))).await;
     assert_eq!(state.body["name"], "office");
 
     for bad in ["", "nas.local", "a-very-long-name", "1234", "-nas", "localhost", "küche"] {
@@ -1457,7 +1495,7 @@ async fn admins_set_the_time_zone_and_servers() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/system/time"), session), body))
     };
 
-    let state = h.send(empty(with_cookie(get("/api/v1/system/time"), &viewer))).await;
+    let state = h.send(empty(with_csrf(get("/api/v1/system/time"), &viewer))).await;
     assert_eq!(state.status, StatusCode::OK);
     assert_eq!(state.body["zone"], "Etc/UTC");
     assert_eq!(state.body["zones"], json!(["Etc/UTC", "Europe/Berlin"]));
@@ -1499,14 +1537,42 @@ async fn the_live_socket_needs_a_session_and_our_origin() {
 
     let session = h.sign_in("alice", Role::User).await;
     let foreign = get("/api/v1/ws").header(header::ORIGIN, "https://evil.example");
-    let hijack = h.send(empty(with_cookie(foreign, &session))).await;
+    let hijack = h.send(empty(with_csrf(foreign, &session))).await;
     assert_problem(&hijack, StatusCode::FORBIDDEN, "csrf_rejected");
+}
+
+/// A browser cannot add a header to a WebSocket: the page names the CSRF
+/// token as a protocol, and the cookie alone opens nothing, also not for a
+/// client that sends no origin (a program on another port of the host
+/// name that got the cookie).
+#[tokio::test]
+async fn the_live_socket_takes_the_csrf_token_as_a_protocol_and_not_the_cookie_alone() {
+    let h = Harness::new();
+    let session = h.sign_in("alice", Role::User).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
+    let url = format!("ws://{address}/api/v1/ws");
+
+    let request = socket_request(&url, &session, &format!("http://{address}"), "zendiloos");
+    let (_, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(response.headers()[header::SEC_WEBSOCKET_PROTOCOL], "zendiloos");
+
+    let mut stolen = socket_request(&url, &session, "http://elsewhere", "zendiloos");
+    stolen.headers_mut().remove(header::ORIGIN);
+    stolen.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, "zendiloos".parse().unwrap());
+    let refused = tokio_tungstenite::connect_async(stolen).await.unwrap_err();
+    assert!(refused.to_string().contains("401"), "{refused}");
+    let mut guessed = socket_request(&url, &session, &format!("http://{address}"), "zendiloos");
+    let protocols = format!("zendiloos, {CSRF_PROTOCOL_PREFIX}{}", session.link);
+    guessed.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, protocols.parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(guessed).await.is_err(), "the link token is no CSRF token");
 }
 
 #[tokio::test]
 async fn the_live_socket_streams_metrics() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use tokio_tungstenite::tungstenite::Message;
 
     let h = Harness::new();
     let session = h.sign_in("alice", Role::User).await;
@@ -1514,9 +1580,12 @@ async fn the_live_socket_streams_metrics() {
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
 
-    let mut request = format!("ws://{address}/api/v1/ws").into_client_request().unwrap();
-    request.headers_mut().insert(header::COOKIE, session.cookie.parse().unwrap());
-    request.headers_mut().insert(header::ORIGIN, format!("http://{address}").parse().unwrap());
+    let request = socket_request(
+        &format!("ws://{address}/api/v1/ws"),
+        &session,
+        &format!("http://{address}"),
+        "zendiloos",
+    );
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
 
     socket.send(Message::Text(r#"{"type":"subscribe","topic":"metrics"}"#.into())).await.unwrap();
@@ -1535,7 +1604,7 @@ async fn the_live_socket_streams_metrics() {
 #[tokio::test]
 async fn the_live_socket_streams_job_changes() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use tokio_tungstenite::tungstenite::Message;
 
     let h = Harness::new();
     // Users see only their own jobs; this one is the system's.
@@ -1543,9 +1612,12 @@ async fn the_live_socket_streams_job_changes() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
-    let mut request = format!("ws://{address}/api/v1/ws").into_client_request().unwrap();
-    request.headers_mut().insert(header::COOKIE, session.cookie.parse().unwrap());
-    request.headers_mut().insert(header::ORIGIN, format!("http://{address}").parse().unwrap());
+    let request = socket_request(
+        &format!("ws://{address}/api/v1/ws"),
+        &session,
+        &format!("http://{address}"),
+        "zendiloos",
+    );
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
 
     socket.send(Message::Text(r#"{"type":"subscribe","topic":"jobs"}"#.into())).await.unwrap();
@@ -1602,9 +1674,11 @@ async fn setup_creates_the_admin_and_sets_a_strict_session_cookie() {
     );
 
     let session = Session::from(&reply);
-    let me = h.send(empty(with_cookie(get("/api/v1/auth/session"), &session))).await;
+    assert_eq!((session.csrf.as_str(), session.link.as_str()), ("csrf-1", "link-1"));
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await;
     assert_eq!(me.body["account"]["name"], "alice");
-    assert_eq!(me.body["csrf_token"], session.csrf.as_str());
+    assert_eq!(me.body.get("csrf_token"), None, "told only when the session starts: {:?}", me.body);
+    assert_eq!(me.body.get("link_token"), None);
 }
 
 #[tokio::test]
@@ -1747,10 +1821,7 @@ async fn cookies_are_plain_where_secure_cookies_are_off() {
     assert!(cookie.starts_with("zendiloos_session="), "{cookie}");
     assert!(!cookie.contains("Secure"), "{cookie}");
     let session = Session::from(&reply);
-    assert_eq!(
-        h.send(empty(with_cookie(get("/api/v1/auth/session"), &session))).await.status,
-        StatusCode::OK
-    );
+    assert_eq!(h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1778,18 +1849,42 @@ async fn state_changing_requests_need_the_csrf_token_and_our_origin() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::User).await;
 
-    let no_token = h.send(empty(with_cookie(post("/api/v1/auth/logout"), &session))).await;
+    let no_token = h.send(empty(cookie_only(post("/api/v1/auth/logout"), &session))).await;
     let wrong_token = h
-        .send(empty(with_cookie(post("/api/v1/auth/logout"), &session).header(CSRF_HEADER, "csrf-999")))
+        .send(empty(cookie_only(post("/api/v1/auth/logout"), &session).header(CSRF_HEADER, "csrf-999")))
         .await;
+    for reply in [no_token, wrong_token] {
+        assert_problem(&reply, StatusCode::UNAUTHORIZED, "unauthenticated");
+    }
     let foreign = request(Method::POST, "/api/v1/auth/logout").header(header::ORIGIN, "https://evil.example");
     let foreign = h.send(empty(with_csrf(foreign, &session))).await;
-
-    for reply in [no_token, wrong_token, foreign] {
-        assert_problem(&reply, StatusCode::FORBIDDEN, "csrf_rejected");
-    }
-    let me = h.send(empty(with_cookie(get("/api/v1/auth/session"), &session))).await;
+    assert_problem(&foreign, StatusCode::FORBIDDEN, "csrf_rejected");
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await;
     assert_eq!(me.status, StatusCode::OK, "the session survived");
+}
+
+/// Browsers send the cookie to every port of the host name: a service on
+/// another port (an app's web interface) gets it. On its own it opens no
+/// route, reads included, and the session route does not tell the CSRF
+/// token for it.
+#[tokio::test]
+async fn the_cookie_alone_authenticates_no_request() {
+    let h = Harness::new();
+    let session = h.sign_in("alice", Role::Admin).await;
+
+    for uri in ["/api/v1/auth/session", "/api/v1/system/info", "/api/v1/notifications"] {
+        let alone = h.send(empty(cookie_only(get(uri), &session))).await;
+        assert_problem(&alone, StatusCode::UNAUTHORIZED, "unauthenticated");
+        let wrong = h.send(empty(cookie_only(get(uri), &session).header(CSRF_HEADER, "csrf-2"))).await;
+        assert_problem(&wrong, StatusCode::UNAUTHORIZED, "unauthenticated");
+        let link = format!("{uri}?link_token={}", session.link);
+        let link = h.send(empty(cookie_only(get(&link), &session))).await;
+        assert_problem(&link, StatusCode::UNAUTHORIZED, "unauthenticated");
+        let read = h.send(empty(with_csrf(get(uri), &session))).await;
+        assert_eq!(read.status, StatusCode::OK, "{uri}: {:?}", read.body);
+    }
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await;
+    assert_eq!(me.body.get("csrf_token"), None);
 }
 
 #[tokio::test]
@@ -1802,7 +1897,7 @@ async fn logout_ends_the_session_and_removes_the_cookie() {
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     let cookie = reply.header(header::SET_COOKIE);
     assert!(cookie.starts_with("__Host-zendiloos_session=;") && cookie.contains("Max-Age=0"), "{cookie}");
-    let me = h.send(empty(with_cookie(get("/api/v1/auth/session"), &session))).await;
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &session))).await;
     assert_problem(&me, StatusCode::UNAUTHORIZED, "unauthenticated");
 }
 
@@ -1816,14 +1911,14 @@ async fn a_pending_password_change_blocks_everything_else() {
     let session = Session::from(&reply);
     assert_eq!(reply.body["account"]["password_change_required"], true);
 
-    let blocked = h.send(empty(with_cookie(get("/api/v1/system/info"), &session))).await;
+    let blocked = h.send(empty(with_csrf(get("/api/v1/system/info"), &session))).await;
     assert_problem(&blocked, StatusCode::FORBIDDEN, "password_change_required");
 
     let change = json!({ "current_password": PASSWORD, "new_password": "a much better passphrase" });
     let changed = h.send(json(with_csrf(post("/api/v1/auth/password"), &session), change)).await;
     assert_eq!(changed.status, StatusCode::NO_CONTENT, "{:?}", changed.body);
 
-    let allowed = h.send(empty(with_cookie(get("/api/v1/system/info"), &session))).await;
+    let allowed = h.send(empty(with_csrf(get("/api/v1/system/info"), &session))).await;
     assert_eq!(allowed.status, StatusCode::OK);
     let account =
         h.identity.accounts.all().into_iter().find(|a| a.name == AccountName::parse("alice").unwrap());
@@ -2147,7 +2242,7 @@ fn openapi_documents_every_route() {
 async fn storage_lists_disks_arrays_and_volumes() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::ReadOnly).await;
-    let read = |uri: &'static str| h.send(empty(with_cookie(get(uri), &session)));
+    let read = |uri: &'static str| h.send(empty(with_csrf(get(uri), &session)));
 
     let disks = read("/api/v1/storage/disks").await;
     assert_eq!(disks.status, StatusCode::OK);
@@ -2207,19 +2302,19 @@ async fn smart_reports_are_assessed_and_only_for_existing_disks() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::ReadOnly).await;
 
-    let report = h.send(empty(with_cookie(get("/api/v1/storage/disks/sda/smart"), &session))).await;
+    let report = h.send(empty(with_csrf(get("/api/v1/storage/disks/sda/smart"), &session))).await;
     assert_eq!(report.status, StatusCode::OK);
     assert_eq!(report.body["status"], "available");
     assert_eq!(report.body["health"], "good");
     assert_eq!(report.body["temperature_celsius"], 33);
 
-    let sleeping = h.send(empty(with_cookie(get("/api/v1/storage/disks/sdb/smart"), &session))).await;
+    let sleeping = h.send(empty(with_csrf(get("/api/v1/storage/disks/sdb/smart"), &session))).await;
     assert_eq!(sleeping.body["status"], "standby");
     assert_eq!(sleeping.body["health"], Value::Null);
 
     for missing in ["sdz", "nvme0n1p1", "..%2Fsda"] {
         let uri = format!("/api/v1/storage/disks/{missing}/smart");
-        let reply = h.send(empty(with_cookie(get(&uri), &session))).await;
+        let reply = h.send(empty(with_csrf(get(&uri), &session))).await;
         assert_problem(&reply, StatusCode::NOT_FOUND, "not_found");
     }
 }
@@ -2236,7 +2331,7 @@ async fn storage_needs_the_view_permission() {
         "/api/v1/storage/pools",
         "/api/v1/storage/volumes",
     ] {
-        let reply = h.send(empty(with_cookie(get(uri), &session))).await;
+        let reply = h.send(empty(with_csrf(get(uri), &session))).await;
         assert_problem(&reply, StatusCode::FORBIDDEN, "forbidden");
     }
 }
@@ -2289,14 +2384,14 @@ async fn admins_manage_accounts_that_must_change_their_password() {
     let again = h.send(json(with_csrf(post("/api/v1/accounts"), &admin), body)).await;
     assert_problem(&again, StatusCode::CONFLICT, "name_taken");
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/accounts"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/accounts"), &admin))).await;
     let names: Vec<_> = listed.body.as_array().unwrap().iter().map(|a| a["name"].clone()).collect();
     assert_eq!(names, [json!("alice"), json!("bob")]);
 
     // Bob may sign in, but must change the password before anything else.
     let login = json!({ "name": "bob", "password": "initial passphrase" });
     let bob = Session::from(&h.send(json(post("/api/v1/auth/login"), login)).await);
-    let blocked = h.send(empty(with_cookie(get("/api/v1/system/info"), &bob))).await;
+    let blocked = h.send(empty(with_csrf(get("/api/v1/system/info"), &bob))).await;
     assert_problem(&blocked, StatusCode::FORBIDDEN, "password_change_required");
 }
 
@@ -2309,7 +2404,7 @@ async fn accounts_carry_details_and_follow_the_password_policy() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/password-policy"), session), body))
     };
 
-    let policy = h.send(empty(with_cookie(get("/api/v1/password-policy"), &user))).await;
+    let policy = h.send(empty(with_csrf(get("/api/v1/password-policy"), &user))).await;
     assert_eq!(
         policy.body,
         json!({ "min_length": 10, "mixed_case": false, "digit": false, "symbol": false, "max_age_days": null })
@@ -2417,7 +2512,7 @@ async fn admins_manage_groups() {
     assert_eq!(updated.body["description"], Value::Null);
     assert_eq!(updated.body.get("pending_shares"), None, "nothing follows in the background");
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/groups"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/groups"), &admin))).await;
     assert_eq!(listed.body.as_array().unwrap().len(), 1);
     let deleted = h.send(empty(with_csrf(changing(Method::DELETE, &uri), &admin))).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
@@ -2428,7 +2523,7 @@ async fn only_admins_manage_accounts_and_groups() {
     let h = Harness::new();
     let session = h.sign_in("carol", Role::ReadOnly).await;
     for uri in ["/api/v1/accounts", "/api/v1/groups"] {
-        let reply = h.send(empty(with_cookie(get(uri), &session))).await;
+        let reply = h.send(empty(with_csrf(get(uri), &session))).await;
         assert_problem(&reply, StatusCode::FORBIDDEN, "forbidden");
     }
     let body = json!({ "name": "eve", "role": "admin", "password": "initial passphrase" });
@@ -2441,7 +2536,7 @@ async fn only_admins_manage_accounts_and_groups() {
 async fn the_journal_is_read_through_fixed_views() {
     let h = Harness::new();
     let session = h.sign_in("alice", Role::ReadOnly).await;
-    let read = |uri: &'static str| h.send(empty(with_cookie(get(uri), &session)));
+    let read = |uri: &'static str| h.send(empty(with_csrf(get(uri), &session)));
 
     let page = read("/api/v1/logs/journal?source=sharing&priority=warning&limit=1000&before=s%3D9").await;
     assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
@@ -2474,7 +2569,7 @@ async fn the_audit_log_is_paged_newest_first() {
     let logout = h.sign_in("bob", Role::Admin).await;
     h.send(empty(with_csrf(post("/api/v1/auth/logout"), &logout))).await;
 
-    let page = h.send(empty(with_cookie(get("/api/v1/logs/audit?limit=2"), &session))).await;
+    let page = h.send(empty(with_csrf(get("/api/v1/logs/audit?limit=2"), &session))).await;
     assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
     let actions: Vec<_> =
         page.body["entries"].as_array().unwrap().iter().map(|e| e["action"].clone()).collect();
@@ -2483,7 +2578,7 @@ async fn the_audit_log_is_paged_newest_first() {
     let older = page.body["older"].as_i64().unwrap();
 
     let uri = format!("/api/v1/logs/audit?before={older}");
-    let rest = h.send(empty(with_cookie(get(&uri), &session))).await;
+    let rest = h.send(empty(with_csrf(get(&uri), &session))).await;
     assert_eq!(rest.body["entries"][0]["actor"], "alice");
     assert_eq!(rest.body["older"], Value::Null);
 }
@@ -2493,7 +2588,7 @@ async fn logs_need_the_view_permission() {
     let h = Harness::new();
     let session = h.sign_in("bob", Role::User).await;
     for uri in ["/api/v1/logs/journal", "/api/v1/logs/audit"] {
-        let reply = h.send(empty(with_cookie(get(uri), &session))).await;
+        let reply = h.send(empty(with_csrf(get(uri), &session))).await;
         assert_problem(&reply, StatusCode::FORBIDDEN, "forbidden");
     }
 }
@@ -2528,16 +2623,16 @@ async fn jobs_are_listed_newest_first() {
         h.jobs.start("storage.scrub", Some(target.into()), None, |_| async { Ok(()) }).await.unwrap();
     }
 
-    let list = h.send(empty(with_cookie(get("/api/v1/jobs"), &session))).await;
+    let list = h.send(empty(with_csrf(get("/api/v1/jobs"), &session))).await;
     assert_eq!(list.status, StatusCode::OK);
     let targets: Vec<_> = list.body.as_array().unwrap().iter().map(|j| j["target"].clone()).collect();
     assert_eq!(targets, [json!("backup"), json!("tank")]);
     assert_eq!(list.body[0]["kind"], "storage.scrub");
 
     let id = list.body[1]["id"].as_i64().unwrap();
-    let one = h.send(empty(with_cookie(get(&format!("/api/v1/jobs/{id}")), &session))).await;
+    let one = h.send(empty(with_csrf(get(&format!("/api/v1/jobs/{id}")), &session))).await;
     assert_eq!(one.body["target"], "tank");
-    let missing = h.send(empty(with_cookie(get("/api/v1/jobs/999"), &session))).await;
+    let missing = h.send(empty(with_csrf(get("/api/v1/jobs/999"), &session))).await;
     assert_problem(&missing, StatusCode::NOT_FOUND, "not_found");
 }
 
@@ -2664,7 +2759,7 @@ async fn pools_are_destroyed_replaced_and_scrubbed_by_admins_only() {
 async fn a_stick_plugged_in_is_mounted_when_listed_and_ejected_by_admins_only() {
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
-    let list = || h.send(empty(with_cookie(get("/api/v1/storage/removable"), &admin)));
+    let list = || h.send(empty(with_csrf(get("/api/v1/storage/removable"), &admin)));
     let eject = |id: &str, body: Value| {
         h.send(json(with_csrf(post(&format!("/api/v1/storage/removable/{id}/eject")), &admin), body))
     };
@@ -2741,7 +2836,7 @@ async fn removable_drives_are_for_administrators_only() {
     let h = Harness::new();
     h.storage.plug_stick();
     let viewer = h.sign_in("bob", Role::ReadOnly).await;
-    let listed = h.send(empty(with_cookie(get("/api/v1/storage/removable"), &viewer))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/storage/removable"), &viewer))).await;
     assert_problem(&listed, StatusCode::FORBIDDEN, "forbidden");
     for action in ["mount", "eject"] {
         let uri = format!("/api/v1/storage/removable/1A2B-3C4D/{action}");
@@ -2767,12 +2862,12 @@ async fn administrators_work_on_a_mounted_stick_and_copy_from_it_into_a_share() 
         .await;
     let share = created.body["id"].as_i64().unwrap();
     let stick = "/api/v1/files/removable/1A2B-3C4D";
-    let folder = || h.send(empty(with_cookie(get(&format!("{stick}/folder?path=Photos")), &admin)));
+    let folder = || h.send(empty(with_csrf(get(&format!("{stick}/folder?path=Photos")), &admin)));
 
     assert_problem(&folder().await, StatusCode::NOT_FOUND, "not_found");
     h.storage.plug_stick();
     assert_problem(&folder().await, StatusCode::NOT_FOUND, "not_found");
-    h.send(empty(with_cookie(get("/api/v1/storage/removable"), &admin))).await;
+    h.send(empty(with_csrf(get("/api/v1/storage/removable"), &admin))).await;
     let listed = folder().await;
     assert_eq!(
         (listed.status, listed.body["path"].clone()),
@@ -2792,9 +2887,9 @@ async fn administrators_work_on_a_mounted_stick_and_copy_from_it_into_a_share() 
         .await;
     assert_eq!(renamed.body["path"], "old");
     let download =
-        h.send(empty(with_cookie(get(&format!("{stick}/download?path=Photos/a.jpg")), &admin))).await;
+        h.send(empty(with_csrf(get(&format!("{stick}/download?path=Photos/a.jpg")), &admin))).await;
     assert_eq!((download.status, download.body.clone()), (StatusCode::OK, json!("abcdefghij")));
-    let archive = h.send(empty(with_cookie(get(&format!("{stick}/archive?path=")), &admin))).await;
+    let archive = h.send(empty(with_csrf(get(&format!("{stick}/archive?path=")), &admin))).await;
     assert_eq!(
         archive.header(header::CONTENT_DISPOSITION),
         "attachment; filename=\"STICK.tar\"; filename*=UTF-8''STICK.tar"
@@ -2825,7 +2920,7 @@ async fn administrators_work_on_a_mounted_stick_and_copy_from_it_into_a_share() 
     job_done(&h, deleted.body["id"].as_i64().unwrap()).await;
 
     // Everyone else: not even a look, nor onto a drive from a share.
-    let refused = h.send(empty(with_cookie(get(&format!("{stick}/folder")), &bob))).await;
+    let refused = h.send(empty(with_csrf(get(&format!("{stick}/folder")), &bob))).await;
     assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
     let refused = h.send(json(with_csrf(post(&format!("{shares_files}/transfer")), &bob), onto)).await;
     assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
@@ -2855,7 +2950,7 @@ async fn notifications_are_listed_newest_first() {
     h.notifier.notify(NewNotification::new(Level::Warning, "pool_trouble").with("pool", "tank")).await;
     h.notifier.notify(NewNotification::new(Level::Success, "pool_recovered").with("pool", "tank")).await;
 
-    let list = h.send(empty(with_cookie(get("/api/v1/notifications"), &session))).await;
+    let list = h.send(empty(with_csrf(get("/api/v1/notifications"), &session))).await;
     assert_eq!(list.status, StatusCode::OK);
     let listed = &list.body["notifications"];
     assert_eq!(listed[0]["code"], "pool_recovered");
@@ -2883,14 +2978,14 @@ async fn each_account_reads_and_clears_its_notifications_in_every_browser() {
         h.send(json(with_csrf(post("/api/v1/notifications/clear"), &bob), json!({ "up_to": 1 }))).await;
     assert_eq!(cleared.status, StatusCode::NO_CONTENT, "{:?}", cleared.body);
 
-    let list = h.send(empty(with_cookie(get("/api/v1/notifications"), &alice))).await;
+    let list = h.send(empty(with_csrf(get("/api/v1/notifications"), &alice))).await;
     assert_eq!((ids(&list), list.body["read_up_to"].as_i64()), (vec![3, 2, 1], Some(2)));
-    let list = h.send(empty(with_cookie(get("/api/v1/notifications"), &bob))).await;
+    let list = h.send(empty(with_csrf(get("/api/v1/notifications"), &bob))).await;
     assert_eq!((ids(&list), list.body["read_up_to"].as_i64()), (vec![3, 2], Some(1)));
 
     let forged =
-        h.send(json(with_cookie(post("/api/v1/notifications/read"), &alice), json!({ "up_to": 3 }))).await;
-    assert_problem(&forged, StatusCode::FORBIDDEN, "csrf_rejected");
+        h.send(json(cookie_only(post("/api/v1/notifications/read"), &alice), json!({ "up_to": 3 }))).await;
+    assert_problem(&forged, StatusCode::UNAUTHORIZED, "unauthenticated");
 }
 
 #[tokio::test]
@@ -2902,7 +2997,7 @@ async fn admins_switch_file_services_and_set_the_workgroup() {
         h.send(json(with_csrf(changing(Method::PUT, "/api/v1/file-services"), session), body))
     };
 
-    let current = h.send(empty(with_cookie(get("/api/v1/file-services"), &viewer))).await;
+    let current = h.send(empty(with_csrf(get("/api/v1/file-services"), &viewer))).await;
     assert_eq!(current.status, StatusCode::OK);
     assert_eq!(
         current.body,
@@ -2979,7 +3074,7 @@ async fn a_group_can_be_denied_a_share_and_its_members_see_it() {
     .await;
     assert_eq!(denied.status, StatusCode::NO_CONTENT, "{:?}", denied.body);
 
-    let seen = h.send(empty(with_cookie(get(&format!("/api/v1/shares/access/account/{bob}")), &admin))).await;
+    let seen = h.send(empty(with_csrf(get(&format!("/api/v1/shares/access/account/{bob}")), &admin))).await;
     assert_eq!(seen.status, StatusCode::OK);
     assert_eq!(
         seen.body,
@@ -2989,7 +3084,7 @@ async fn a_group_can_be_denied_a_share_and_its_members_see_it() {
     let calls = h.share_host.calls();
     assert!(calls.ends_with(&["apply 1".to_owned(), "close photos".to_owned()]), "bob is out: {calls:?}");
 
-    let unknown = h.send(empty(with_cookie(get("/api/v1/shares/access/group/999"), &admin))).await;
+    let unknown = h.send(empty(with_csrf(get("/api/v1/shares/access/group/999"), &admin))).await;
     assert_problem(&unknown, StatusCode::UNPROCESSABLE_ENTITY, "unknown_subject");
     let twice = put(
         format!("/api/v1/shares/access/account/{bob}"),
@@ -3001,7 +3096,7 @@ async fn a_group_can_be_denied_a_share_and_its_members_see_it() {
         put(format!("/api/v1/shares/access/group/{kids}"), json!({ "rules": [{ "share_id": photos }] }))
             .await;
     assert_eq!(cleared.status, StatusCode::NO_CONTENT);
-    let seen = h.send(empty(with_cookie(get(&format!("/api/v1/shares/access/account/{bob}")), &admin))).await;
+    let seen = h.send(empty(with_csrf(get(&format!("/api/v1/shares/access/account/{bob}")), &admin))).await;
     assert_eq!(seen.body[0]["effective"], "read_write");
 }
 
@@ -3025,29 +3120,29 @@ async fn personal_folders_are_switched_on_and_given_to_accounts() {
     let small = put(format!("/api/v1/homes/{bob}"), json!({ "enabled": true, "quota_bytes": 1024 })).await;
     assert_problem(&small, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
 
-    let mine = h.send(empty(with_cookie(get("/api/v1/files/shares"), &bob_session))).await;
+    let mine = h.send(empty(with_csrf(get("/api/v1/files/shares"), &bob_session))).await;
     assert_eq!(mine.body[0]["id"], 0);
     assert_eq!((&mine.body[0]["name"], &mine.body[0]["home"]), (&json!("home"), &json!(true)));
-    let admins = h.send(empty(with_cookie(get("/api/v1/files/shares"), &admin))).await;
+    let admins = h.send(empty(with_csrf(get("/api/v1/files/shares"), &admin))).await;
     assert!(admins.body.as_array().unwrap().iter().all(|s| s["home"] == false), "alice has none");
     let calls = h.share_host.calls();
     assert!(calls.contains(&"prepare_homes tank 1".to_owned()), "{calls:?}");
     assert!(calls.contains(&"set_home tank 1 bob Some(10737418240)".to_owned()), "{calls:?}");
 
     // Administrators see every account's personal folder on its volume, private to its account.
-    let volumes = h.send(empty(with_cookie(get("/api/v1/files/volumes"), &admin))).await;
+    let volumes = h.send(empty(with_csrf(get("/api/v1/files/volumes"), &admin))).await;
     let tank = volumes.body.as_array().unwrap().iter().find(|v| v["pool"] == "tank").unwrap();
     assert_eq!(tank["personal_folders"], json!([{ "account_id": bob, "name": "bob", "own": false }]));
-    let bobs = h.send(empty(with_cookie(get("/api/v1/files/volumes"), &bob_session))).await;
+    let bobs = h.send(empty(with_csrf(get("/api/v1/files/volumes"), &bob_session))).await;
     assert!(
         bobs.body.as_array().unwrap().iter().all(|v| v["personal_folders"] == json!([])),
         "bob sees only his own, as the personal folder: {}",
         bobs.body
     );
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/homes"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/homes"), &admin))).await;
     assert_eq!(listed.body["homes"], json!([{ "account_id": bob, "quota_bytes": 10_737_418_240_u64 }]));
-    let refused = h.send(empty(with_cookie(get("/api/v1/homes"), &bob_session))).await;
+    let refused = h.send(empty(with_csrf(get("/api/v1/homes"), &bob_session))).await;
     assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
     let off = put("/api/v1/homes".into(), json!({ "pool": null })).await;
     assert_eq!(off.body["location"], Value::Null);
@@ -3073,7 +3168,7 @@ async fn folders_on_a_volume_go_on_and_off_the_network_and_show_in_the_file_mana
     let private = create(json!({ "name": "private", "description": null, "pool": "tank" })).await;
     assert_eq!(private.body["shared"], true, "on the network unless asked otherwise");
 
-    let all = h.send(empty(with_cookie(get("/api/v1/files/volumes"), &admin))).await;
+    let all = h.send(empty(with_csrf(get("/api/v1/files/volumes"), &admin))).await;
     assert_eq!(all.status, StatusCode::OK, "{:?}", all.body);
     let tank = all.body.as_array().unwrap().iter().find(|v| v["pool"] == "tank").unwrap();
     assert_eq!(tank["volume"], 1);
@@ -3088,7 +3183,7 @@ async fn folders_on_a_volume_go_on_and_off_the_network_and_show_in_the_file_mana
         [("docker", false, Value::Null), ("private", true, Value::Null)],
         "listed, not to open"
     );
-    let bobs = h.send(empty(with_cookie(get("/api/v1/files/volumes"), &bob_session))).await;
+    let bobs = h.send(empty(with_csrf(get("/api/v1/files/volumes"), &bob_session))).await;
     let bobs = bobs.body.as_array().unwrap();
     assert_eq!(bobs.len(), 1);
     assert_eq!(
@@ -3139,7 +3234,7 @@ async fn admins_create_change_and_delete_shares() {
         "bob writes no more: {calls:?}"
     );
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/shares"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/shares"), &admin))).await;
     assert_eq!(listed.body.as_array().unwrap().len(), 1);
 
     let wrong =
@@ -3202,7 +3297,7 @@ async fn shares_validate_their_rules() {
     assert_problem(&network, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
 
     let user = h.sign_in("bob", Role::User).await;
-    let denied = h.send(empty(with_cookie(get("/api/v1/shares"), &user))).await;
+    let denied = h.send(empty(with_csrf(get("/api/v1/shares"), &user))).await;
     assert_problem(&denied, StatusCode::FORBIDDEN, "forbidden");
 }
 
@@ -3240,7 +3335,7 @@ async fn what_is_in_a_folder_is_counted_for_who_may_see_it() {
         .await;
     let files = format!("/api/v1/files/shares/{}", created.body["id"]);
     let facts = |session: &Session, query: &str| {
-        h.send(empty(with_cookie(get(&format!("{files}/facts?{query}")), session)))
+        h.send(empty(with_csrf(get(&format!("{files}/facts?{query}")), session)))
     };
 
     let top = facts(&carol, "path=").await;
@@ -3258,10 +3353,10 @@ async fn what_is_in_a_folder_is_counted_for_who_may_see_it() {
 
     // A drive, for someone who manages storage, while it is mounted.
     let stick = "/api/v1/files/removable/1A2B-3C4D/facts?path=";
-    let on_stick = |session: &Session| h.send(empty(with_cookie(get(stick), session)));
+    let on_stick = |session: &Session| h.send(empty(with_csrf(get(stick), session)));
     assert_problem(&on_stick(&carol).await, StatusCode::FORBIDDEN, "forbidden");
     h.storage.plug_stick();
-    h.send(empty(with_cookie(get("/api/v1/storage/removable"), &admin))).await;
+    h.send(empty(with_csrf(get("/api/v1/storage/removable"), &admin))).await;
     assert_eq!(on_stick(&admin).await.status, StatusCode::OK);
 }
 
@@ -3281,7 +3376,7 @@ async fn a_search_looks_below_a_folder_the_user_may_see() {
         .await;
     let files = format!("/api/v1/files/shares/{}", created.body["id"]);
     let search = |session: &Session, query: &str| {
-        h.send(empty(with_cookie(get(&format!("{files}/search?{query}")), session)))
+        h.send(empty(with_csrf(get(&format!("{files}/search?{query}")), session)))
     };
 
     let found = search(&carol, "path=2024&text=Beach").await;
@@ -3308,11 +3403,11 @@ async fn a_search_looks_below_a_folder_the_user_may_see() {
 
     // A drive, for someone who manages storage, while it is mounted.
     let stick = "/api/v1/files/removable/1A2B-3C4D/search?text=song";
-    let on_stick = |session: &Session| h.send(empty(with_cookie(get(stick), session)));
+    let on_stick = |session: &Session| h.send(empty(with_csrf(get(stick), session)));
     assert_problem(&on_stick(&carol).await, StatusCode::FORBIDDEN, "forbidden");
     assert_problem(&on_stick(&admin).await, StatusCode::NOT_FOUND, "not_found");
     h.storage.plug_stick();
-    h.send(empty(with_cookie(get("/api/v1/storage/removable"), &admin))).await;
+    h.send(empty(with_csrf(get("/api/v1/storage/removable"), &admin))).await;
     let songs = on_stick(&admin).await;
     assert_eq!((songs.status, songs.body["path"].clone()), (StatusCode::OK, json!("")), "{:?}", songs.body);
     assert_eq!(
@@ -3354,7 +3449,7 @@ async fn the_file_manager_holds_each_account_to_its_rule_on_the_share() {
         .await;
     let share = created.body["id"].as_i64().unwrap();
     let files = format!("/api/v1/files/shares/{share}");
-    let listing = |session: &Session| h.send(empty(with_cookie(get(&format!("{files}/folder")), session)));
+    let listing = |session: &Session| h.send(empty(with_csrf(get(&format!("{files}/folder")), session)));
 
     // A writer: listed writable, and changes go through.
     let writer = listing(&bob).await;
@@ -3367,8 +3462,7 @@ async fn the_file_manager_holds_each_account_to_its_rule_on_the_share() {
     // before the files agent hears of it.
     let reader = listing(&carol).await;
     assert_eq!((reader.status, &reader.body["writable"]), (StatusCode::OK, &json!(false)));
-    let download =
-        h.send(empty(with_cookie(get(&format!("{files}/download?path=2024/a.jpg")), &carol))).await;
+    let download = h.send(empty(with_csrf(get(&format!("{files}/download?path=2024/a.jpg")), &carol))).await;
     assert_eq!(download.status, StatusCode::OK);
     let before = h.file_host.calls().len();
     let changes = [
@@ -3400,9 +3494,9 @@ async fn the_file_manager_holds_each_account_to_its_rule_on_the_share() {
     for session in [&dora, &erin] {
         assert_problem(&listing(session).await, StatusCode::NOT_FOUND, "not_found");
         let download =
-            h.send(empty(with_cookie(get(&format!("{files}/download?path=2024/a.jpg")), session))).await;
+            h.send(empty(with_csrf(get(&format!("{files}/download?path=2024/a.jpg")), session))).await;
         assert_problem(&download, StatusCode::NOT_FOUND, "not_found");
-        let mine = h.send(empty(with_cookie(get("/api/v1/files/shares"), session))).await;
+        let mine = h.send(empty(with_csrf(get("/api/v1/files/shares"), session))).await;
         assert_eq!(mine.body, json!([]));
     }
 }
@@ -3429,23 +3523,23 @@ async fn users_work_with_files_in_their_shares() {
     let share = created.body["id"].as_i64().unwrap();
     let files = format!("/api/v1/files/shares/{share}");
 
-    let mine = h.send(empty(with_cookie(get("/api/v1/files/shares"), &carol))).await;
+    let mine = h.send(empty(with_csrf(get("/api/v1/files/shares"), &carol))).await;
     assert_eq!(
         (mine.body[0]["name"].clone(), mine.body[0]["access"].clone()),
         (json!("photos"), json!("read"))
     );
-    let admins = h.send(empty(with_cookie(get("/api/v1/files/shares"), &admin))).await;
+    let admins = h.send(empty(with_csrf(get("/api/v1/files/shares"), &admin))).await;
     assert_eq!(admins.body, json!([]), "administrators need a rule too");
 
-    let folder = h.send(empty(with_cookie(get(&format!("{files}/folder?path=2024")), &carol))).await;
+    let folder = h.send(empty(with_csrf(get(&format!("{files}/folder?path=2024")), &carol))).await;
     assert_eq!(folder.status, StatusCode::OK, "{:?}", folder.body);
     assert_eq!(
         (folder.body["path"].clone(), folder.body["entries"][0]["name"].clone()),
         (json!("2024"), json!("a.jpg"))
     );
-    let foreign = h.send(empty(with_cookie(get(&format!("{files}/folder")), &admin))).await;
+    let foreign = h.send(empty(with_csrf(get(&format!("{files}/folder")), &admin))).await;
     assert_problem(&foreign, StatusCode::NOT_FOUND, "not_found");
-    let escape = h.send(empty(with_cookie(get(&format!("{files}/folder?path=../x")), &carol))).await;
+    let escape = h.send(empty(with_csrf(get(&format!("{files}/folder?path=../x")), &carol))).await;
     assert_problem(&escape, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
 
     let upload = |session: &Session, name: &str| {
@@ -3460,8 +3554,7 @@ async fn users_work_with_files_in_their_shares() {
     assert_eq!((stored.status, stored.body["path"].clone()), (StatusCode::CREATED, json!("2024/b.jpg")));
     assert_problem(&upload(&bob, "taken.jpg").await, StatusCode::CONFLICT, "name_taken");
 
-    let download =
-        h.send(empty(with_cookie(get(&format!("{files}/download?path=2024/a.jpg")), &carol))).await;
+    let download = h.send(empty(with_csrf(get(&format!("{files}/download?path=2024/a.jpg")), &carol))).await;
     assert_eq!(download.status, StatusCode::OK);
     assert_eq!(
         download.header(header::CONTENT_DISPOSITION),
@@ -3534,7 +3627,7 @@ async fn each_account_keeps_its_interface_preferences() {
     let alice = h.sign_in("alice", Role::ReadOnly).await;
     let bob = h.sign_in("bob", Role::User).await;
 
-    let none = h.send(empty(with_cookie(get("/api/v1/preferences"), &alice))).await;
+    let none = h.send(empty(with_csrf(get("/api/v1/preferences"), &alice))).await;
     assert_eq!(
         (none.status, none.body.clone()),
         (
@@ -3564,8 +3657,8 @@ async fn each_account_keeps_its_interface_preferences() {
         h.send(json(with_csrf(changing(Method::PATCH, "/api/v1/preferences"), &alice), chosen.clone())).await;
     assert_eq!(saved.status, StatusCode::NO_CONTENT, "{:?}", saved.body);
 
-    assert_eq!(h.send(empty(with_cookie(get("/api/v1/preferences"), &alice))).await.body, chosen);
-    assert_eq!(h.send(empty(with_cookie(get("/api/v1/preferences"), &bob))).await.body["theme"], json!(null));
+    assert_eq!(h.send(empty(with_csrf(get("/api/v1/preferences"), &alice))).await.body, chosen);
+    assert_eq!(h.send(empty(with_csrf(get("/api/v1/preferences"), &bob))).await.body["theme"], json!(null));
 
     let unknown = json!({ "language": "fr", "theme": "dark" });
     let refused =
@@ -3598,7 +3691,7 @@ async fn the_star_prompt_only_moves_forward() {
     // A browser that loaded the preferences before the reminder appeared.
     assert_eq!(h.send(change(json!({ "theme": "light" }))).await.status, StatusCode::NO_CONTENT);
 
-    let kept = h.send(empty(with_cookie(get("/api/v1/preferences"), &alice))).await.body;
+    let kept = h.send(empty(with_csrf(get("/api/v1/preferences"), &alice))).await.body;
     assert_eq!((&kept["theme"], &kept["star_prompt"]), (&json!("light"), &declined));
 }
 
@@ -3625,7 +3718,7 @@ async fn a_preference_change_keeps_what_it_leaves_out() {
         StatusCode::NO_CONTENT
     );
 
-    let kept = h.send(empty(with_cookie(get("/api/v1/preferences"), &alice))).await.body;
+    let kept = h.send(empty(with_csrf(get("/api/v1/preferences"), &alice))).await.body;
     let mut expected = chosen;
     expected["theme"] = json!("light");
     expected["widgets"] = json!([]);
@@ -3640,7 +3733,7 @@ async fn the_session_says_when_the_account_was_created() {
     let h = Harness::new();
     let alice = h.sign_in("alice", Role::Admin).await;
 
-    let me = h.send(empty(with_cookie(get("/api/v1/auth/session"), &alice))).await;
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &alice))).await;
 
     let created = h.identity.accounts.all()[0].created_at.unix_seconds();
     assert_eq!(me.body["account"]["created_at"], json!(created));
@@ -3651,7 +3744,7 @@ async fn every_account_sees_how_the_machine_is_connected() {
     let h = Harness::new();
     let session = h.sign_in("bob", Role::ReadOnly).await;
 
-    let reply = h.send(empty(with_cookie(get("/api/v1/network"), &session))).await;
+    let reply = h.send(empty(with_csrf(get("/api/v1/network"), &session))).await;
 
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert_eq!(reply.body["interfaces"][0]["name"], "enp1s0");
@@ -3697,7 +3790,7 @@ async fn no_path_leads_out_of_a_share_and_new_names_are_safe() {
     ] {
         for operation in ["folder", "download"] {
             let reply =
-                h.send(empty(with_cookie(get(&format!("{files}/{operation}?path={path}")), &bob))).await;
+                h.send(empty(with_csrf(get(&format!("{files}/{operation}?path={path}")), &bob))).await;
             assert_problem(&reply, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
         }
     }
@@ -3738,7 +3831,7 @@ async fn administrators_stop_a_running_scrub() {
     assert_problem(&stop(&admin).await, StatusCode::CONFLICT, "not_scrubbing");
     let started = h.send(empty(with_csrf(post("/api/v1/storage/pools/tank/scrub"), &admin))).await;
     assert_eq!(started.status, StatusCode::NO_CONTENT);
-    let pools = h.send(empty(with_cookie(get("/api/v1/storage/pools"), &viewer))).await;
+    let pools = h.send(empty(with_csrf(get("/api/v1/storage/pools"), &viewer))).await;
     assert_eq!(
         (pools.body[0]["scan"]["kind"].clone(), pools.body[0]["scan"]["state"].clone()),
         (json!("scrub"), json!("running"))
@@ -3747,7 +3840,7 @@ async fn administrators_stop_a_running_scrub() {
 
     assert_problem(&stop(&viewer).await, StatusCode::FORBIDDEN, "forbidden");
     assert_eq!(stop(&admin).await.status, StatusCode::NO_CONTENT);
-    let pools = h.send(empty(with_cookie(get("/api/v1/storage/pools"), &viewer))).await;
+    let pools = h.send(empty(with_csrf(get("/api/v1/storage/pools"), &viewer))).await;
     assert_eq!(pools.body[0]["scan"]["state"], "canceled");
 }
 
@@ -3756,7 +3849,7 @@ async fn charts_start_with_the_last_minutes() {
     let h = Harness::new();
     let session = h.sign_in("bob", Role::ReadOnly).await;
 
-    let reply = h.send(empty(with_cookie(get("/api/v1/system/metrics/history"), &session))).await;
+    let reply = h.send(empty(with_csrf(get("/api/v1/system/metrics/history"), &session))).await;
 
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert_eq!(reply.body["at"], json!([98, 100]));
@@ -3799,12 +3892,12 @@ async fn administrators_take_schedule_and_delete_snapshots_of_a_share() {
         .await;
     assert_problem(&refused, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
 
-    let listed = h.send(empty(with_cookie(get(&base), &admin))).await;
+    let listed = h.send(empty(with_csrf(get(&base), &admin))).await;
     assert_eq!(
         (listed.body["snapshots"][0]["note"].clone(), listed.body["schedules"].as_array().unwrap().len()),
         (json!("before the move"), 2)
     );
-    assert_problem(&h.send(empty(with_cookie(get(&base), &bob))).await, StatusCode::FORBIDDEN, "forbidden");
+    assert_problem(&h.send(empty(with_csrf(get(&base), &bob))).await, StatusCode::FORBIDDEN, "forbidden");
 
     // Rolled back, the rules of now hold; the share had share-level access
     // then too, so nothing walks it.
@@ -3823,7 +3916,7 @@ async fn administrators_take_schedule_and_delete_snapshots_of_a_share() {
     assert_problem(&missing, StatusCode::NOT_FOUND, "not_found");
     let deleted = h.send(empty(with_csrf(post(&format!("{base}/{label}/delete")), &admin))).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
-    assert_eq!(h.send(empty(with_cookie(get(&base), &admin))).await.body["snapshots"], json!([]));
+    assert_eq!(h.send(empty(with_csrf(get(&base), &admin))).await.body["snapshots"], json!([]));
 }
 
 #[tokio::test]
@@ -3852,21 +3945,19 @@ async fn users_see_their_own_jobs_and_no_storage_notifications() {
     let job = deleted.body["id"].as_i64().unwrap();
     job_done(&h, job).await;
 
-    let mine = h.send(empty(with_cookie(get("/api/v1/jobs"), &bob))).await;
+    let mine = h.send(empty(with_csrf(get("/api/v1/jobs"), &bob))).await;
     assert_eq!(
         mine.body.as_array().unwrap().iter().map(|j| j["id"].as_i64().unwrap()).collect::<Vec<_>>(),
         [job]
     );
-    assert_eq!(h.send(empty(with_cookie(get("/api/v1/jobs"), &carol))).await.body, json!([]));
-    let foreign = h.send(empty(with_cookie(get(&format!("/api/v1/jobs/{job}")), &carol))).await;
+    assert_eq!(h.send(empty(with_csrf(get("/api/v1/jobs"), &carol))).await.body, json!([]));
+    let foreign = h.send(empty(with_csrf(get(&format!("/api/v1/jobs/{job}")), &carol))).await;
     assert_problem(&foreign, StatusCode::NOT_FOUND, "not_found");
-    assert!(
-        !h.send(empty(with_cookie(get("/api/v1/jobs"), &admin))).await.body.as_array().unwrap().is_empty()
-    );
+    assert!(!h.send(empty(with_csrf(get("/api/v1/jobs"), &admin))).await.body.as_array().unwrap().is_empty());
 
-    let notices = h.send(empty(with_cookie(get("/api/v1/notifications"), &bob))).await;
+    let notices = h.send(empty(with_csrf(get("/api/v1/notifications"), &bob))).await;
     assert_problem(&notices, StatusCode::FORBIDDEN, "forbidden");
-    assert_eq!(h.send(empty(with_cookie(get("/api/v1/notifications"), &admin))).await.status, StatusCode::OK);
+    assert_eq!(h.send(empty(with_csrf(get("/api/v1/notifications"), &admin))).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -3884,7 +3975,7 @@ async fn shares_have_a_quota_compression_and_record_size_and_show_their_usage() 
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     assert_eq!(created.body["settings"], settings);
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/shares"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/shares"), &admin))).await;
     assert_eq!(listed.body[0]["settings"]["compression"], "zstd");
     assert_eq!(listed.body[0]["used_bytes"], 0);
 
@@ -3943,7 +4034,7 @@ async fn administrators_plan_self_tests_everyone_with_storage_view_sees_them() {
     assert_eq!(saved.body["plans"][1]["last_run_at"], serde_json::Value::Null);
     assert!(saved.body["utc_offset_seconds"].is_i64());
 
-    let seen = h.send(empty(with_cookie(get("/api/v1/storage/self-test-plans"), &viewer))).await;
+    let seen = h.send(empty(with_csrf(get("/api/v1/storage/self-test-plans"), &viewer))).await;
     assert_eq!(seen.status, StatusCode::OK);
     assert_eq!(seen.body["plans"], saved.body["plans"]);
     assert_problem(&put(&viewer, plans).await, StatusCode::FORBIDDEN, "forbidden");
@@ -3966,7 +4057,7 @@ async fn downloads_resume_and_harmless_kinds_show_in_the_browser() {
         .await;
     let files = format!("/api/v1/files/shares/{}", created.body["id"]);
     let fetch = |query: &str, headers: &[(header::HeaderName, &str)]| {
-        let mut request = with_cookie(get(&format!("{files}/download?{query}")), &carol);
+        let mut request = with_csrf(get(&format!("{files}/download?{query}")), &carol);
         for (name, value) in headers {
             request = request.header(name, *value);
         }
@@ -3996,7 +4087,7 @@ async fn downloads_resume_and_harmless_kinds_show_in_the_browser() {
     assert_eq!(beyond.status, StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(beyond.header(header::CONTENT_RANGE), "bytes */10");
 
-    let folder = h.send(empty(with_cookie(get(&format!("{files}/archive?path=2024")), &carol))).await;
+    let folder = h.send(empty(with_csrf(get(&format!("{files}/archive?path=2024")), &carol))).await;
     assert_eq!(folder.status, StatusCode::OK);
     assert_eq!(folder.header(header::CONTENT_TYPE), "application/x-tar");
     assert_eq!(
@@ -4011,7 +4102,7 @@ async fn downloads_resume_and_harmless_kinds_show_in_the_browser() {
     };
     let saved = put_favourites(json!({ "favourites": [{ "share_id": share_id, "path": "2024" }] })).await;
     assert_eq!(saved.body, json!([{ "share_id": share_id, "share_name": "photos", "path": "2024" }]));
-    let listed = h.send(empty(with_cookie(get("/api/v1/files/favourites"), &carol))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/files/favourites"), &carol))).await;
     assert_eq!(listed.body, saved.body);
     let foreign = put_favourites(json!({ "favourites": [{ "share_id": share_id + 1 }] })).await;
     assert_problem(&foreign, StatusCode::NOT_FOUND, "not_found");
@@ -4023,6 +4114,135 @@ async fn downloads_resume_and_harmless_kinds_show_in_the_browser() {
     let page = fetch("path=page.html&inline=true", &[]).await;
     assert_eq!(page.header(header::CONTENT_TYPE), "application/octet-stream");
     assert!(page.header(header::CONTENT_DISPOSITION).starts_with("attachment;"), "never shown");
+}
+
+/// A picture shown, a file saved, a folder packed: the browser loads them by
+/// their address, which carries the session's link token in place of the
+/// header. The link token opens these reads and nothing else.
+#[tokio::test]
+async fn what_the_browser_loads_by_its_address_takes_the_link_token() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let carol = h.sign_in("carol", Role::User).await;
+    let carol_id =
+        h.identity.accounts.all().into_iter().find(|a| a.name.as_str() == "carol").unwrap().id.get();
+    let created = h
+        .send(json(
+            with_csrf(post("/api/v1/shares"), &admin),
+            json!({ "name": "photos", "pool": "tank", "access": [{ "kind": "account", "id": carol_id, "access": "read" }] }),
+        ))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let files = format!("/api/v1/files/shares/{}", created.body["id"]);
+    let load = |address: String| h.send(empty(cookie_only(get(&address), &carol)));
+
+    let picture = load(format!("{files}/download?path=a.jpg&inline=true&link_token={}", carol.link)).await;
+    assert_eq!((picture.status, picture.body), (StatusCode::OK, json!("abcdefghij")));
+    let folder = load(format!("{files}/archive?path=2024&link_token={}", carol.link)).await;
+    assert_eq!(folder.status, StatusCode::OK, "{:?}", folder.body);
+
+    for token in [admin.link.as_str(), carol.csrf.as_str(), ""] {
+        let refused = load(format!("{files}/download?path=a.jpg&link_token={token}")).await;
+        assert_problem(&refused, StatusCode::UNAUTHORIZED, "unauthenticated");
+    }
+    let not_a_link = load(format!("{files}/folder?path=&link_token={}", carol.link)).await;
+    assert_problem(&not_a_link, StatusCode::UNAUTHORIZED, "unauthenticated");
+    let change = cookie_only(post(&format!("{files}/folders?link_token={}", carol.link)), &carol);
+    let change = h.send(json(change, json!({ "path": "new" }))).await;
+    assert_problem(&change, StatusCode::UNAUTHORIZED, "unauthenticated");
+}
+
+/// What the link token opens: every documented `GET` route that needs a
+/// session is sent the cookie and a valid link token (and no CSRF token);
+/// all refuse it but the reads of what the browser loads by its address.
+/// Asked of the routes themselves, so a handler that takes
+/// [`crate::auth::LinkAuth`] without documenting the parameter is caught
+/// too; the document must name the parameter on exactly those.
+#[tokio::test]
+async fn only_what_the_browser_loads_by_its_address_takes_the_link_token() {
+    const TAKING: [&str; 5] = [
+        "/api/v1/apps/catalog/{source}/{app}/icon",
+        "/api/v1/files/removable/{drive}/archive",
+        "/api/v1/files/removable/{drive}/download",
+        "/api/v1/files/shares/{id}/archive",
+        "/api/v1/files/shares/{id}/download",
+    ];
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let document = serde_json::to_value(openapi()).unwrap();
+    let mut documented = Vec::new();
+    let mut opened = Vec::new();
+    let mut sent = 0;
+    for (path, item) in document["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            let parameters = operation["parameters"].as_array().map(Vec::as_slice).unwrap_or_default();
+            if parameters.iter().any(|parameter| parameter["name"] == "link_token") {
+                documented.push(format!("{method} {path}"));
+            }
+            let needs_session = operation["security"].as_array().is_some_and(|security| !security.is_empty());
+            if method != "get" || !needs_session {
+                continue;
+            }
+            // Every path parameter a plausible value, so the request reaches
+            // the guard; the guard comes before the handler reads the rest.
+            let mut uri = String::new();
+            for (index, part) in path.split(['{', '}']).enumerate() {
+                uri.push_str(if index % 2 == 1 { "1" } else { part });
+            }
+            let uri = format!("{uri}?link_token={}", admin.link);
+            let reply = h.send(empty(cookie_only(get(&uri), &admin))).await;
+            sent += 1;
+            if reply.status != StatusCode::UNAUTHORIZED {
+                opened.push(path.clone());
+            }
+        }
+    }
+    opened.sort();
+    documented.sort();
+
+    assert!(sent > 100, "only {sent} routes asked");
+    assert_eq!(opened, TAKING, "the routes a link token opens");
+    let documented_paths: Vec<&str> =
+        documented.iter().map(|route| route.strip_prefix("get ").unwrap_or(route)).collect();
+    assert_eq!(documented_paths, TAKING, "the routes that document the link token: {documented:?}");
+}
+
+/// The three WebSockets, which the document does not list: the live
+/// socket, a container's terminal and a VM's console. A link token opens
+/// none of them, neither in the query nor named as the protocol of the
+/// CSRF token.
+#[tokio::test]
+async fn the_link_token_opens_no_socket() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
+    let origin = format!("http://{address}");
+    let sockets = [
+        ("/api/v1/ws", "zendiloos"),
+        ("/api/v1/docker/containers/1/terminal", "zendiloos"),
+        ("/api/v1/vms/1/console", "binary"),
+    ];
+
+    for (path, protocol) in sockets {
+        // With the CSRF token, the guard lets it through to the handler.
+        let opened = socket_request(&format!("ws://{address}{path}"), &admin, &origin, protocol);
+        if let Err(error) = tokio_tungstenite::connect_async(opened).await {
+            assert!(!error.to_string().contains("401"), "{path}, with the CSRF token: {error}");
+        }
+        let url = format!("ws://{address}{path}?link_token={}", admin.link);
+        let mut in_query = socket_request(&url, &admin, &origin, protocol);
+        in_query.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, protocol.parse().unwrap());
+        let refused = tokio_tungstenite::connect_async(in_query).await.unwrap_err();
+        assert!(refused.to_string().contains("401"), "{path}, in the query: {refused}");
+
+        let mut as_protocol = socket_request(&url, &admin, &origin, protocol);
+        let protocols = format!("{protocol}, {CSRF_PROTOCOL_PREFIX}{}", admin.link);
+        as_protocol.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, protocols.parse().unwrap());
+        let refused = tokio_tungstenite::connect_async(as_protocol).await.unwrap_err();
+        assert!(refused.to_string().contains("401"), "{path}, as the protocol: {refused}");
+    }
 }
 
 #[tokio::test]
@@ -4037,7 +4257,7 @@ async fn administrators_set_up_the_mail_server_and_never_see_its_password_again(
             None => empty(request),
         })
     };
-    let none = h.send(empty(with_cookie(get("/api/v1/notification-mail-server"), &admin))).await;
+    let none = h.send(empty(with_csrf(get("/api/v1/notification-mail-server"), &admin))).await;
     assert_eq!((none.status, none.body.clone()), (StatusCode::OK, Value::Null));
 
     let server = json!({ "server": "mail.example.org", "port": 587, "security": "starttls",
@@ -4055,7 +4275,7 @@ async fn administrators_set_up_the_mail_server_and_never_see_its_password_again(
         (kept.body["from"].clone(), kept.body["password_set"].clone()),
         (json!("alerts@example.org"), json!(true))
     );
-    let read = h.send(empty(with_cookie(get("/api/v1/notification-mail-server"), &admin))).await;
+    let read = h.send(empty(with_csrf(get("/api/v1/notification-mail-server"), &admin))).await;
     assert_eq!(read.body, kept.body);
 
     // The stored password goes to the server it was typed for only.
@@ -4073,7 +4293,7 @@ async fn administrators_set_up_the_mail_server_and_never_see_its_password_again(
     let relay = send(Method::PUT, "/api/v1/notification-mail-server", &admin, Some(removed)).await;
     assert_eq!((relay.status, relay.body["password_set"].clone()), (StatusCode::OK, json!(false)));
 
-    let forbidden = h.send(empty(with_cookie(get("/api/v1/notification-mail-server"), &viewer))).await;
+    let forbidden = h.send(empty(with_csrf(get("/api/v1/notification-mail-server"), &viewer))).await;
     assert_problem(&forbidden, StatusCode::FORBIDDEN, "forbidden");
 }
 
@@ -4169,7 +4389,7 @@ async fn administrators_send_to_accounts_and_addresses_and_webhooks() {
         queued(3, QueueState::Waiting, 1300, "Temporary failure in name resolution"),
     ]);
 
-    let listed = h.send(empty(with_cookie(get("/api/v1/notification-channels"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/notification-channels"), &admin))).await;
     let names: Vec<&str> =
         listed.body.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["Chat", "Household"]);
@@ -4201,7 +4421,7 @@ async fn administrators_send_to_accounts_and_addresses_and_webhooks() {
     });
     let refused = send(Method::POST, "/api/v1/notification-channels", &admin, Some(with_server)).await;
     assert!(refused.status.is_client_error(), "a channel names its recipients only");
-    let forbidden = h.send(empty(with_cookie(get("/api/v1/notification-channels"), &viewer))).await;
+    let forbidden = h.send(empty(with_csrf(get("/api/v1/notification-channels"), &viewer))).await;
     assert_problem(&forbidden, StatusCode::FORBIDDEN, "forbidden");
     assert_eq!(send(Method::DELETE, &channel, &admin, None).await.status, StatusCode::NO_CONTENT);
     assert_problem(&send(Method::DELETE, &channel, &admin, None).await, StatusCode::NOT_FOUND, "not_found");
@@ -4229,7 +4449,7 @@ async fn administrators_choose_where_each_kind_of_notification_goes() {
         routes.as_array().unwrap().iter().find(|r| r["kind"] == kind).cloned().unwrap()
     };
 
-    let routes = h.send(empty(with_cookie(get("/api/v1/notification-routes"), &admin))).await;
+    let routes = h.send(empty(with_csrf(get("/api/v1/notification-routes"), &admin))).await;
     assert_eq!(routes.status, StatusCode::OK);
     assert_eq!(routes.body.as_array().unwrap().len(), zendiloos_notify::routes::KINDS.len());
     assert_eq!(
@@ -4254,13 +4474,13 @@ async fn administrators_choose_where_each_kind_of_notification_goes() {
     assert_eq!((scrub["in_app"].clone(), scrub["channels"].clone()), (json!(false), json!([chat_id])));
     assert_eq!(kind(&changed.body, "pool_trouble")["channels"], json!([]));
     assert_eq!(kind(&changed.body, "disk_health")["channels"], json!([chat_id]), "the others keep theirs");
-    let read = h.send(empty(with_cookie(get("/api/v1/notification-routes"), &admin))).await;
+    let read = h.send(empty(with_csrf(get("/api/v1/notification-routes"), &admin))).await;
     assert_eq!(read.body, changed.body);
 
     // A kind not kept in zendiloOS stays out of the notification center.
     h.notifier.notify(NewNotification::new(Level::Info, "scrub_finished").with("pool", "tank")).await;
     h.notifier.notify(NewNotification::new(Level::Warning, "pool_trouble").with("pool", "tank")).await;
-    let listed = h.send(empty(with_cookie(get("/api/v1/notifications"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/notifications"), &admin))).await;
     let codes: Vec<&str> = listed.body["notifications"]
         .as_array()
         .unwrap()
@@ -4275,12 +4495,12 @@ async fn administrators_choose_where_each_kind_of_notification_goes() {
     let nowhere = json!({ "kinds": [{ "kind": "pool_trouble", "in_app": true, "channels": [99] }] });
     let refused = send(Method::PUT, "/api/v1/notification-routes", &admin, Some(nowhere)).await;
     assert_problem(&refused, StatusCode::NOT_FOUND, "not_found");
-    let forbidden = h.send(empty(with_cookie(get("/api/v1/notification-routes"), &viewer))).await;
+    let forbidden = h.send(empty(with_csrf(get("/api/v1/notification-routes"), &viewer))).await;
     assert_problem(&forbidden, StatusCode::FORBIDDEN, "forbidden");
 
     // A channel deleted takes its routes along.
     send(Method::DELETE, &format!("/api/v1/notification-channels/{chat_id}"), &admin, None).await;
-    let read = h.send(empty(with_cookie(get("/api/v1/notification-routes"), &admin))).await;
+    let read = h.send(empty(with_csrf(get("/api/v1/notification-routes"), &admin))).await;
     assert_eq!(kind(&read.body, "scrub_finished")["channels"], json!([]));
 }
 
@@ -4306,7 +4526,7 @@ async fn administrators_change_an_interface_and_confirm_it() {
     let applied = put(&admin, fixed.clone()).await;
     assert_eq!(applied.status, StatusCode::ACCEPTED, "{:?}", applied.body);
     assert_eq!(applied.body["pending"]["interface"], "enp1s0");
-    let seen = h.send(empty(with_cookie(get("/api/v1/network/setup"), &viewer))).await;
+    let seen = h.send(empty(with_csrf(get("/api/v1/network/setup"), &viewer))).await;
     assert_eq!(
         (seen.body["managed"].clone(), seen.body["pending"]["interface"].clone()),
         (json!(true), json!("enp1s0"))
@@ -4334,28 +4554,26 @@ async fn administrators_browse_catalogs_and_add_their_own() {
 
     let refreshed = send(Method::POST, "/api/v1/apps/sources/refresh", None).await;
     assert_eq!(refreshed.body[0]["official"], true);
-    let listed = h.send(empty(with_cookie(get("/api/v1/apps/catalog"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/apps/catalog"), &admin))).await;
     let names: Vec<&str> =
         listed.body.as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["Immich", "Jellyfin"]);
     // Their images are amd64's, which the test's NAS is.
     assert!(listed.body.as_array().unwrap().iter().all(|app| app["runs_here"] == true), "{:?}", listed.body);
     let source = listed.body[0]["source_id"].as_i64().unwrap();
-    let forbidden = h.send(empty(with_cookie(get("/api/v1/apps/catalog"), &user))).await;
+    let forbidden = h.send(empty(with_csrf(get("/api/v1/apps/catalog"), &user))).await;
     assert_problem(&forbidden, StatusCode::FORBIDDEN, "forbidden");
 
-    let one =
-        h.send(empty(with_cookie(get(&format!("/api/v1/apps/catalog/{source}/jellyfin")), &admin))).await;
+    let one = h.send(empty(with_csrf(get(&format!("/api/v1/apps/catalog/{source}/jellyfin")), &admin))).await;
     assert_eq!(
         (one.body["id"].clone(), one.body["ports"][0]["default"].clone()),
         (json!("jellyfin"), json!(8096))
     );
-    let icon = h
-        .send(empty(with_cookie(get(&format!("/api/v1/apps/catalog/{source}/jellyfin/icon")), &admin)))
-        .await;
+    let icon =
+        h.send(empty(with_csrf(get(&format!("/api/v1/apps/catalog/{source}/jellyfin/icon")), &admin))).await;
     assert_eq!(icon.header(header::CONTENT_TYPE), "image/png");
     let missing =
-        h.send(empty(with_cookie(get(&format!("/api/v1/apps/catalog/{source}/nothing")), &admin))).await;
+        h.send(empty(with_csrf(get(&format!("/api/v1/apps/catalog/{source}/nothing")), &admin))).await;
     assert_problem(&missing, StatusCode::NOT_FOUND, "not_found");
 
     h.catalogs.serve(
@@ -4398,7 +4616,7 @@ async fn administrators_browse_catalogs_and_add_their_own() {
 async fn administrators_put_dockers_data_on_a_pool() {
     let h = Harness::new();
     let admin = h.sign_in("alice", Role::Admin).await;
-    let before = h.send(empty(with_cookie(get("/api/v1/apps/docker"), &admin))).await;
+    let before = h.send(empty(with_csrf(get("/api/v1/apps/docker"), &admin))).await;
     assert_eq!((before.body["installed"].clone(), before.body["volume"].clone()), (json!(true), Value::Null));
     assert_eq!(before.body["volumes"][0]["pool"], "tank");
 
@@ -4464,11 +4682,11 @@ async fn administrators_make_projects_from_apps_of_a_catalog() {
     .await;
     assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
     assert_eq!(made.body["job"]["kind"], "containers.project_deploy");
-    let project = h.send(empty(with_cookie(get("/api/v1/docker/projects/media"), &admin))).await;
+    let project = h.send(empty(with_csrf(get("/api/v1/docker/projects/media"), &admin))).await;
     assert_eq!(project.body["kind"], "own");
     assert_eq!(project.body["template"], json!({ "source_id": 1, "app": "jellyfin" }));
 
-    let projects = h.send(empty(with_cookie(get("/api/v1/apps/projects"), &admin))).await;
+    let projects = h.send(empty(with_csrf(get("/api/v1/apps/projects"), &admin))).await;
     assert_eq!(projects.status, StatusCode::OK, "{:?}", projects.body);
     let listed = &projects.body[0];
     assert_eq!((listed["project"].clone(), listed["id"].clone()), (json!("media"), json!("jellyfin")));
@@ -4476,7 +4694,7 @@ async fn administrators_make_projects_from_apps_of_a_catalog() {
         (listed["name"].clone(), listed["digest"].clone()),
         (json!("Jellyfin"), json!("sha256:jellyfin"))
     );
-    let forbidden = h.send(empty(with_cookie(get("/api/v1/apps/projects"), &user))).await;
+    let forbidden = h.send(empty(with_csrf(get("/api/v1/apps/projects"), &user))).await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
     let refused =
         h.send(json(with_csrf(post("/api/v1/apps/catalog/1/jellyfin/compose"), &user), place("media"))).await;
@@ -4518,21 +4736,21 @@ async fn apps_installed_the_earlier_way_are_run_and_removed() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(h.app_host.calls().last().unwrap(), "start jellyfin");
-    let listed = h.send(empty(with_cookie(get("/api/v1/apps/installed"), &admin))).await;
+    let listed = h.send(empty(with_csrf(get("/api/v1/apps/installed"), &admin))).await;
     assert_eq!(listed.body[0]["id"], "jellyfin");
     assert_eq!(listed.body[0]["state"], "installed");
     assert_eq!(listed.body[0]["run_state"], "running");
     assert_eq!(listed.body[0]["ports"]["web"], 8200);
-    let forbidden = h.send(empty(with_cookie(get("/api/v1/apps/installed"), &user))).await;
+    let forbidden = h.send(empty(with_csrf(get("/api/v1/apps/installed"), &user))).await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
 
     assert_eq!(
         send(Method::POST, "/api/v1/apps/installed/jellyfin/stop", None).await.status,
         StatusCode::NO_CONTENT
     );
-    let stopped = h.send(empty(with_cookie(get("/api/v1/apps/installed/jellyfin"), &admin))).await;
+    let stopped = h.send(empty(with_csrf(get("/api/v1/apps/installed/jellyfin"), &admin))).await;
     assert_eq!(stopped.body["run_state"], "stopped");
-    let logs = h.send(empty(with_cookie(get("/api/v1/apps/installed/jellyfin/logs?lines=50"), &admin))).await;
+    let logs = h.send(empty(with_csrf(get("/api/v1/apps/installed/jellyfin/logs?lines=50"), &admin))).await;
     assert_eq!(logs.body["text"], "jellyfin: 50 lines\n");
     let gone =
         send(Method::POST, "/api/v1/apps/installed", Some(json!({ "source": 1, "app": "jellyfin" }))).await;
@@ -4545,7 +4763,7 @@ async fn apps_installed_the_earlier_way_are_run_and_removed() {
         send(Method::DELETE, "/api/v1/apps/installed/jellyfin", Some(json!({ "confirm": "jellyfin" }))).await;
     assert_eq!(removing.status, StatusCode::ACCEPTED);
     job_done(&h, removing.body["id"].as_i64().unwrap()).await;
-    let gone = h.send(empty(with_cookie(get("/api/v1/apps/installed/jellyfin"), &admin))).await;
+    let gone = h.send(empty(with_csrf(get("/api/v1/apps/installed/jellyfin"), &admin))).await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
 }
 

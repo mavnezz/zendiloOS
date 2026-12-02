@@ -225,6 +225,7 @@ for body in \
     '{"source":{"kind":"simulated"},"shutdown":{"kind":"charge_below","percent":2}}' \
     '{"source":{"kind":"simulated"},"shutdown":{"kind":"after_minutes","minutes":0}}' \
     "{\"source\":{\"kind\":\"snmp\",\"address\":\"10.0.0.9; reboot\",\"community\":\"public\",\"version\":\"v2c\"},$low}" \
+    "{\"source\":{\"kind\":\"snmp\",\"address\":\"10.0.0.9\",\"version\":\"v2c\"},$low}" \
     "{\"source\":{\"kind\":\"server\",\"host\":\"nas.local\",\"user\":\"monuser\"},$low}" \
     "{\"source\":{\"kind\":\"server\",\"host\":\"nas.local\",\"user\":\"monuser\",\"password\":\"x\"},$low,\"cut_power\":true}" \
     "{\"source\":{\"kind\":\"simulated\"},$low,\"serve\":{\"user\":\"upsmon_local\",\"password\":\"x\"}}" \

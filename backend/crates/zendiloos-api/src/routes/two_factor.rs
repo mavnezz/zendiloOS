@@ -14,7 +14,7 @@ use utoipa_axum::routes;
 use zendiloos_identity::domain::AccountId;
 use zendiloos_kernel::Secret;
 
-use super::identity::{SessionInfo, signed_in};
+use super::identity::{StartedSession, signed_in};
 use crate::auth::{Auth, SameOrigin};
 use crate::error::{ApiError, Problem};
 use crate::extract::{ApiJson, ApiPath as Path, Client};
@@ -52,7 +52,7 @@ pub struct SecondFactorRequest {
     tag = "identity",
     request_body = SecondFactorRequest,
     responses(
-        (status = OK, body = SessionInfo, description = "Signed in; the session cookie is set."),
+        (status = OK, body = StartedSession, description = "Signed in; the session cookie is set."),
         (status = UNAUTHORIZED, body = Problem, description = "`sign_in_expired`: sign in with the password again"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_code`"),
         (status = FORBIDDEN, body = Problem, description = "`account_disabled`, `csrf_rejected`"),
@@ -65,7 +65,7 @@ async fn complete_sign_in(
     Client(client): Client,
     jar: CookieJar,
     ApiJson(request): ApiJson<SecondFactorRequest>,
-) -> Result<(CookieJar, Json<SessionInfo>), ApiError> {
+) -> Result<(CookieJar, Json<StartedSession>), ApiError> {
     let (token, code) = (Secret::new(request.token), Secret::new(request.code));
     let session = state.identity.complete_sign_in.execute(&token, &code, &client).await?;
     Ok(signed_in(jar, &session, &state))
