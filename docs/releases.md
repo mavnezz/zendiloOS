@@ -9,7 +9,7 @@ The NAS updates zendiloOS from this repository's GitHub Releases
 | --- | --- | --- |
 | Stable | releases | a tag `vX.Y.Z` |
 | Test | pre-releases: release candidates and betas, and stable ones | a tag `vX.Y.Z-rc.N` or `vX.Y.Z-beta.N` |
-| Development | the build of the latest commit on `main`, and all others | every push to `main` (the rolling release `dev`) |
+| Development | the build of the latest commit on `main` that passed the VM tests, and all others | every push to `main` (the rolling release `dev`) |
 
 Versions follow Debian's order (`scripts/release-version.sh`):
 
@@ -126,11 +126,15 @@ hand (`apt install ./zendiloos_….deb`).
 
 CI checks, builds both packages with the tag's version (arm64's
 cross-compiled in the same container, see below), runs the backend's tests
-on an arm64 machine too, signs `SHA256SUMS` and creates the GitHub release (a pre-release for a tag with a `-`), with
-notes generated from the pull requests. They are what the NAS shows as the
+on an arm64 machine too, runs every group of the VM tests with the amd64
+package it built (docs/testing.md, about forty minutes), and only then signs
+`SHA256SUMS` and creates the GitHub release (a pre-release for a tag with a `-`), with
+notes generated from the pull requests. A group that failed can be run
+again from the run's page (*Re-run failed jobs*); the release follows once
+it passes. They are what the NAS shows as the
 release notes, so replace them with notes written for people:
 `gh release edit v1.2.0-rc.1 --notes-file notes.md`. Pushes to `main` replace the
-release `dev`; its notes list the changes since the last release tag (the
+release `dev` the same way, once the VM tests passed; its notes list the changes since the last release tag (the
 newest 50 commit subjects). A run of `main` is never cancelled halfway, so
 `dev` is not left deleted; one that `main` has moved past publishes
 nothing, and the version counts from the commit's time, so a re-run of an

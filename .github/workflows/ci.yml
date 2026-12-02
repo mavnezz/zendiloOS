@@ -10,7 +10,8 @@
 #
 # A push to main or of a tag `v*` also publishes a release
 # (docs/releases.md): a tag `v1.2.3` a stable one, `v1.2.3-rc.1` a test one,
-# main the rolling development build `dev`.
+# main the rolling development build `dev`; each only once the VM tests
+# passed with its amd64 package (.github/workflows/vm-tests.yml).
 name: CI
 
 on:
@@ -183,10 +184,24 @@ jobs:
           path: dist/*_${{ matrix.arch }}.deb
           if-no-files-found: error
 
+  # The VM tests (docs/testing.md), every group, with the amd64 package
+  # this run built: what is published passed them, the development build
+  # too. About forty minutes; a group that failed can be run again from the
+  # run's page (Re-run failed jobs), and the release follows if it passes.
+  vm-tests:
+    name: VM tests
+    needs: package
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/vm-tests.yml
+    with:
+      package: zendiloos-deb-amd64
+    permissions:
+      contents: read
+
   release:
     name: Release
     runs-on: ubuntu-24.04
-    needs: [package, rust-arm64]
+    needs: [package, rust-arm64, vm-tests]
     if: github.event_name == 'push'
     # The signing key lives in this environment, which only main and the
     # tags v* may deploy to (docs/releases.md).
@@ -326,7 +341,7 @@ jobs:
             # installed (scripts/release-notes.sh).
             notes=dist/dev-notes.md
             {
-              printf 'The state of main at %s. Untested; for the development channel only.\n\n' "$GITHUB_SHA"
+              printf 'The state of main at %s, which passed the VM tests; for the development channel only.\n\n' "$GITHUB_SHA"
               scripts/release-notes.sh "$VERSION"
             } > "$notes"
             gh release delete dev --cleanup-tag --yes 2>/dev/null || true
