@@ -630,9 +630,15 @@ pub enum Request {
     /// Writes NUT's configuration for `config` and starts what it needs:
     /// the driver and the server for a UPS on this machine, the monitor in
     /// every case. Without one, NUT is switched off (`MODE=none`) and its
-    /// units stopped.
+    /// units stopped. With `put_back`, should writing or a step after it
+    /// fail, NUT's files are put back as they were and NUT follows them
+    /// again: for a change zendiloosd keeps only once NUT took it. Without,
+    /// they stay as written: settings zendiloosd keeps already and asks
+    /// for again.
     SetUps {
         config: Option<UpsConfig>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        put_back: bool,
     },
     /// The web interface's TLS settings zendiloOS wrote. Answers
     /// [`Response::WebTlsState`].

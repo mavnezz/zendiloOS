@@ -427,9 +427,17 @@ impl Ups {
         Ok(Response::UpsFound { devices: found(&listing) })
     }
 
-    pub(crate) async fn set(&self, config: Option<&UpsConfig>) -> Result<Response, OperationError> {
+    /// NUT's files for `config`, and NUT following them. With `put_back`,
+    /// a failure to write them, or of a step after it, puts the files from
+    /// before back, and NUT follows those again; without, they stay as
+    /// written, the settings zendiloosd keeps, and the failure is told.
+    pub(crate) async fn set(
+        &self,
+        config: Option<&UpsConfig>,
+        put_back: bool,
+    ) -> Result<Response, OperationError> {
         let Some(config) = config else {
-            return self.off().await;
+            return self.off(put_back).await;
         };
         let config = &config.clone().checked().map_err(|error| OperationError::Refused(error.to_string()))?;
         if !self.installed() {
@@ -439,8 +447,8 @@ impl Ups {
             return Err(OperationError::Setup("NUT's SNMP driver is not installed (nut-snmp)".into()));
         }
         let local = config.source.is_local();
-        let before = self.files_now();
-        let written = self.write_all(Some(config)).inspect_err(|_| self.put_back(&before))?;
+        let before = put_back.then(|| self.files_now());
+        let written = self.write_all(Some(config)).inspect_err(|_| self.put_back(before.as_ref()))?;
         // In force already, as when zendiloosd asks again at its start:
         // NUT is not interrupted for it.
         if !written.any && self.all_active(if local { &[SERVER, MONITOR] } else { &[MONITOR] }).await {
@@ -448,7 +456,7 @@ impl Ups {
         }
         let mode = if local { Mode::Local } else { Mode::Client };
         if let Err(error) = self.follow(mode, written.driver).await {
-            self.go_back(&before).await;
+            self.go_back(before.as_ref()).await;
             return Err(error);
         }
         Ok(Response::Done)
@@ -457,17 +465,17 @@ impl Ups {
     /// No UPS: nothing of NUT runs, and its files say so. A NUT that is
     /// not installed, or was set up by hand and never through zendiloOS, is
     /// not zendiloOS's to switch off.
-    async fn off(&self) -> Result<Response, OperationError> {
+    async fn off(&self, put_back: bool) -> Result<Response, OperationError> {
         if !self.installed() || !self.ours() {
             return Ok(Response::Done);
         }
-        let before = self.files_now();
-        let written = self.write_all(None).inspect_err(|_| self.put_back(&before))?;
+        let before = put_back.then(|| self.files_now());
+        let written = self.write_all(None).inspect_err(|_| self.put_back(before.as_ref()))?;
         if !written.any && !self.any_active(&[MONITOR, SERVER]).await {
             return Ok(Response::Done);
         }
         if let Err(error) = self.follow(Mode::Off, written.driver).await {
-            self.go_back(&before).await;
+            self.go_back(before.as_ref()).await;
             return Err(error);
         }
         Ok(Response::Done)
@@ -529,7 +537,9 @@ impl Ups {
     }
 
     /// Writes NUT's files back as `kept` has them; a failure is logged.
-    fn put_back(&self, kept: &Kept) {
+    /// The files `kept` back as they were; with none kept, nothing.
+    fn put_back(&self, kept: Option<&Kept>) {
+        let Some(kept) = kept else { return };
         let group = fs::metadata(&self.paths.dir).map(|meta| meta.gid()).ok();
         for (name, file) in kept {
             let path = self.paths.dir.join(name);
@@ -554,12 +564,17 @@ impl Ups {
         }
     }
 
-    /// NUT did not take new files: those from before go back, and NUT
-    /// follows them again as their `MODE` says. Whatever fails on the way
-    /// is logged; the caller hears what failed first.
-    async fn go_back(&self, before: &Kept) {
+    /// NUT did not take new files: those from before go back, if kept,
+    /// and NUT follows them again as their `MODE` says. Whatever fails on
+    /// the way is logged; the caller hears what failed first. Without files
+    /// kept the new ones stay, for zendiloosd to ask for again.
+    async fn go_back(&self, before: Option<&Kept>) {
+        let Some(before) = before else {
+            tracing::warn!("ups: NUT did not take the settings; its files stay as written");
+            return;
+        };
         tracing::warn!("ups: NUT did not take the new settings; the files from before are put back");
-        self.put_back(before);
+        self.put_back(Some(before));
         let nut_conf =
             before.iter().find(|(name, _)| *name == "nut.conf").and_then(|(_, file)| file.as_ref());
         let mode = Mode::of(nut_conf.map(|(content, _)| String::from_utf8_lossy(content)).as_deref());

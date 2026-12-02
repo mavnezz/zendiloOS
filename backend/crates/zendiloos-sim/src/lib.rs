@@ -1190,7 +1190,7 @@ impl AgentTransport for SimulatedAgent {
                     }],
                 }
             }
-            Request::SetUps { config } => {
+            Request::SetUps { config, .. } => {
                 let mut ups = self.ups.lock().unwrap_or_else(PoisonError::into_inner);
                 match config {
                     None => ups.config = None,

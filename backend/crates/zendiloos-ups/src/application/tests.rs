@@ -268,6 +268,28 @@ async fn at_the_start_the_host_is_given_the_settings_kept() {
     assert!(matches!(ups.apply_kept(&context()).await, Err(UpsError::Refused(_))));
 }
 
+/// A change on the page is kept only once NUT took it: should it not, the
+/// host puts NUT's files from before back. The settings kept already, at
+/// the start (after a configuration was restored, they may say another UPS
+/// than NUT's files) and after NUT's installation, are what the database
+/// describes: NUT's files stay as written for them, never go back to what
+/// was there.
+#[tokio::test]
+async fn only_a_change_puts_nuts_files_back_when_nut_does_not_take_it() {
+    let fakes = Fakes::default();
+    let ups = ups(&fakes);
+    ups.set(input(Some(usb())), &alice(), &context()).await.unwrap();
+    ups.apply_kept(&context()).await.unwrap();
+    *fakes.host.facts.lock().unwrap() = HostFacts { installed: false, snmp: false };
+    let job = ups.install(&alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+
+    assert_eq!(
+        *fakes.host.if_not_taken.lock().unwrap(),
+        [IfNotTaken::PutBack, IfNotTaken::Keep, IfNotTaken::Keep]
+    );
+}
+
 #[tokio::test]
 async fn the_watch_tells_a_power_cut_its_end_and_a_ups_gone_silent() {
     let fakes = Fakes::default();

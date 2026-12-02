@@ -4510,7 +4510,12 @@ monitor does not restart with the new files, a unit cannot be enabled),
 the agent writes back the files as they were before the change and has
 NUT follow them again as their `MODE` says, then answers with what failed:
 the change fails, and NUT runs on the settings the database and the page
-still hold.
+still hold. Only a change on the page asks for that (`put_back` in
+`SetUps`): the settings zendiloosd puts in force at its start and after
+NUT's installation are the database's already, which may differ from
+NUT's files after a configuration was restored; should NUT not take them,
+its files stay as written for them, and zendiloosd asks again at its next
+start.
 
 Settings that are in force already change nothing and interrupt nothing:
 no file is written and no unit restarted when the files say what they

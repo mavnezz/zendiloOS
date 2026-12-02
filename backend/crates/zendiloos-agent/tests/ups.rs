@@ -89,8 +89,15 @@ impl Host {
         fs::metadata(self.root.join("nut").join(name)).unwrap().permissions().mode() & 0o777
     }
 
+    /// A change on the page: put back should NUT not take it.
     async fn set(&self, config: Option<UpsConfig>) -> Response {
-        self.agent.execute(&Request::SetUps { config }).await
+        self.agent.execute(&Request::SetUps { config, put_back: true }).await
+    }
+
+    /// Settings zendiloosd keeps already, at its start or after NUT's
+    /// installation: they stay written should NUT not take them.
+    async fn set_kept(&self, config: Option<UpsConfig>) -> Response {
+        self.agent.execute(&Request::SetUps { config, put_back: false }).await
     }
 }
 
@@ -377,6 +384,28 @@ async fn a_change_nut_does_not_take_puts_the_files_from_before_back() {
     // Asked again, it is taken.
     assert!(matches!(host.set(Some(config(server()))).await, Response::Done));
     assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=netclient"));
+}
+
+/// Settings zendiloosd keeps already (after a configuration was restored,
+/// the database says another UPS than NUT's files): should NUT not take
+/// them, the files stay as the database describes them, and NUT is not
+/// sent back to the files from before.
+#[tokio::test]
+async fn settings_kept_already_stay_written_when_nut_does_not_take_them() {
+    let host = Host::new(true, false);
+    assert!(matches!(host.set(Some(config(usb()))).await, Response::Done));
+    fs::write(host.root.join("fail-monitor"), "").unwrap();
+    let before = host.calls().len();
+
+    let answer = host.set_kept(Some(config(server()))).await;
+
+    let Response::Error { code, message } = answer else { panic!("taken: {answer:?}") };
+    assert_eq!(code, ErrorCode::Failed);
+    assert!(message.contains("upsmon failed"), "{message}");
+    assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=netclient"), "as written");
+    let calls = host.calls()[before..].to_vec();
+    assert_eq!(calls.last().map(String::as_str), Some("systemctl restart nut-monitor.service"));
+    assert!(!calls.iter().any(|call| call.contains("nut-server.service nut-monitor.service")), "{calls:?}");
 }
 
 #[tokio::test]

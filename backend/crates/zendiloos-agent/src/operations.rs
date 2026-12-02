@@ -396,7 +396,7 @@ impl Operations {
             Request::SetSsh { config } => self.ssh.set(config).await,
             Request::UpsFacts {} => Ok(self.ups.facts()),
             Request::ScanUps {} => self.ups.scan().await,
-            Request::SetUps { config } => self.ups.set(config.as_ref()).await,
+            Request::SetUps { config, put_back } => self.ups.set(config.as_ref(), *put_back).await,
             Request::WebTlsState {} => self.web.state(),
             Request::DockerContainers {} => self.docker.containers().await,
             Request::DockerStats {} => self.docker.stats().await,

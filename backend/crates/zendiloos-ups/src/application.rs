@@ -62,10 +62,27 @@ pub trait UpsHost: Send + Sync {
     /// Installs NUT from Debian; returns when it is done.
     async fn install(&self, context: &RequestContext) -> Result<(), HostError>;
     /// Writes NUT's files for `stored` and starts what they need; without
-    /// a UPS, stops everything.
-    async fn apply(&self, stored: &Stored, context: &RequestContext) -> Result<(), HostError>;
+    /// a UPS, stops everything. `if_not_taken` says what becomes of the
+    /// files should NUT not take them.
+    async fn apply(
+        &self,
+        stored: &Stored,
+        if_not_taken: IfNotTaken,
+        context: &RequestContext,
+    ) -> Result<(), HostError>;
     /// The UPSes found on USB.
     async fn scan(&self, context: &RequestContext) -> Result<Vec<Found>, HostError>;
+}
+
+/// What becomes of NUT's files when NUT does not take them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfNotTaken {
+    /// Those from before go back: a change that is kept only once NUT
+    /// took it, so that NUT runs on what the page still shows.
+    PutBack,
+    /// They stay as written: settings kept already, which the database
+    /// describes and which are asked for again.
+    Keep,
 }
 
 /// Where a UPS is asked for its state: a NUT server and the UPS's name.
@@ -341,7 +358,7 @@ impl Ups {
         }
         if facts.installed {
             let stored = Stored { settings: settings.clone(), local_password: kept.local_password };
-            self.ports.host.apply(&stored, context).await?;
+            self.ports.host.apply(&stored, IfNotTaken::PutBack, context).await?;
         }
         self.ports.store.save(&settings, self.ports.clock.now()).await?;
         if settings.source != kept.settings.source {
@@ -355,13 +372,15 @@ impl Ups {
     /// At zendiloosd's start: the machine follows the settings kept, as
     /// after a configuration was restored on it. Where they are in force
     /// already the host changes nothing. Without NUT there is nothing to
-    /// do: settings that wait are put in force once it is installed.
+    /// do: settings that wait are put in force once it is installed. Should
+    /// NUT not take them, its files stay as the settings say, not as they
+    /// were.
     pub async fn apply_kept(&self, context: &RequestContext) -> Result<(), UpsError> {
         if !self.ports.host.facts(context).await?.installed {
             return Ok(());
         }
         let stored = self.ports.store.load().await?;
-        self.ports.host.apply(&stored, context).await?;
+        self.ports.host.apply(&stored, IfNotTaken::Keep, context).await?;
         Ok(())
     }
 
@@ -392,7 +411,7 @@ impl Ups {
         self.ports.host.install(context).await?;
         let stored = self.ports.store.load().await?;
         if stored.settings.source.is_some() {
-            self.ports.host.apply(&stored, context).await?;
+            self.ports.host.apply(&stored, IfNotTaken::Keep, context).await?;
         }
         Ok(())
     }
