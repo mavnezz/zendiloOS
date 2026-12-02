@@ -181,6 +181,10 @@ pub(crate) struct Ups {
     upsmon: Program,
     scanner: Program,
     paths: UpsPaths,
+    /// One change of NUT's files at a time, from reading those it may put
+    /// back to NUT following them: two changes at once would each keep the
+    /// other's files as the ones from before.
+    serial: tokio::sync::Mutex<()>,
 }
 
 /// NUT's mode for `nut.conf`.
@@ -387,6 +391,7 @@ impl Ups {
             upsmon: Program::new(&tools.upsmon)?,
             scanner: Program::new(&tools.nut_scanner)?,
             paths,
+            serial: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -436,6 +441,7 @@ impl Ups {
         config: Option<&UpsConfig>,
         put_back: bool,
     ) -> Result<Response, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
         let Some(config) = config else {
             return self.off(put_back).await;
         };

@@ -47,13 +47,15 @@ impl SettingsStore for MemoryStore {
 
 /// The NAS as NUT's host: what is installed, what was applied and what
 /// was to become of the files NUT did not take, what the scanner finds; it
-/// refuses to apply while `refuses` holds a reason.
+/// refuses to apply while `refuses` holds a reason. The next apply answers
+/// only once `hold` is notified, if one is there.
 pub struct FakeHost {
     pub facts: Mutex<HostFacts>,
     pub applied: Mutex<Vec<Stored>>,
     pub if_not_taken: Mutex<Vec<IfNotTaken>>,
     pub found: Mutex<Vec<Found>>,
     pub refuses: Mutex<Option<String>>,
+    pub hold: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
 
 impl Default for FakeHost {
@@ -64,6 +66,7 @@ impl Default for FakeHost {
             if_not_taken: Mutex::default(),
             found: Mutex::default(),
             refuses: Mutex::default(),
+            hold: Mutex::default(),
         }
     }
 }
@@ -90,6 +93,10 @@ impl UpsHost for FakeHost {
             return Err(HostError::Refused(reason));
         }
         self.applied.lock().unwrap().push(stored.clone());
+        let hold = self.hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
         Ok(())
     }
 

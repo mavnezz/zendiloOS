@@ -181,6 +181,10 @@ pub struct Overview {
 pub struct Ups {
     ports: Arc<UpsPorts>,
     watch: Arc<Mutex<Watch>>,
+    /// One change of the settings at a time, from reading those kept to
+    /// keeping the new ones: two at once could leave NUT on one and the
+    /// database on the other.
+    changing: Arc<Mutex<()>>,
 }
 
 /// Where the UPS of `settings` is asked: NUT's server on the NAS for a UPS
@@ -295,7 +299,7 @@ fn job_error(error: &UpsError) -> JobError {
 
 impl Ups {
     pub fn new(ports: UpsPorts) -> Self {
-        Self { ports: Arc::new(ports), watch: Arc::default() }
+        Self { ports: Arc::new(ports), watch: Arc::default(), changing: Arc::default() }
     }
 
     async fn state(&self, settings: &Settings) -> Option<UpsState> {
@@ -345,6 +349,7 @@ impl Ups {
     }
 
     async fn change(&self, input: SettingsInput, context: &RequestContext) -> Result<Settings, UpsError> {
+        let _changing = self.changing.lock().await;
         let kept = self.ports.store.load().await?;
         let settings = merged(input, &kept.settings)?.checked()?;
         let facts = self.ports.host.facts(context).await?;
@@ -379,6 +384,7 @@ impl Ups {
         if !self.ports.host.facts(context).await?.installed {
             return Ok(());
         }
+        let _changing = self.changing.lock().await;
         let stored = self.ports.store.load().await?;
         self.ports.host.apply(&stored, IfNotTaken::Keep, context).await?;
         Ok(())
@@ -409,6 +415,7 @@ impl Ups {
 
     async fn installed(&self, context: &RequestContext) -> Result<(), UpsError> {
         self.ports.host.install(context).await?;
+        let _changing = self.changing.lock().await;
         let stored = self.ports.store.load().await?;
         if stored.settings.source.is_some() {
             self.ports.host.apply(&stored, IfNotTaken::Keep, context).await?;

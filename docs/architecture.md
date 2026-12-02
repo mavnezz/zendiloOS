@@ -4530,7 +4530,11 @@ still hold. Only a change on the page asks for that (`put_back` in
 NUT's installation are the database's already, which may differ from
 NUT's files after a configuration was restored; should NUT not take them,
 its files stay as written for them, and zendiloosd asks again at its next
-start.
+start. Changes come one at a time: the agent writes NUT's files for one
+`SetUps` only after the one before has NUT following its files or has put
+those from before back, and zendiloosd keeps one change at a time from
+reading the settings kept to keeping the new ones, so NUT and the database
+never end on two different changes.
 
 Settings that are in force already change nothing and interrupt nothing:
 no file is written and no unit restarted when the files say what they
