@@ -390,6 +390,57 @@ async fn a_deletion_that_fails_offers_the_share_again() {
     assert!(s.sharing.create(input("photos", "tank"), &alice(), &request).await.is_ok(), "free again");
 }
 
+/// Its dataset gone, or there but unmounted: offered again, it would be
+/// served from the empty folder beneath its mount.
+#[tokio::test]
+async fn a_deletion_whose_outcome_is_not_known_or_left_unmounted_stays_hidden_for_the_next_start() {
+    for silent in [true, false] {
+        let s = setup();
+        let request = RequestContext::default();
+        let share = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+        let (flag, code) = if silent {
+            (&s.host.silent_destroy, "no_answer")
+        } else {
+            (&s.host.strand_destroy, "not_mounted_again")
+        };
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        let job = s.sharing.delete(share.id, "photos", &alice(), &request).await.unwrap();
+
+        let done = finished(&s.jobs, job).await;
+        assert_eq!(done.state, JobState::Failed);
+        assert_eq!(done.error.map(|error| error.code).as_deref(), Some(code));
+        assert!(s.sharing.list().await.unwrap().is_empty(), "not offered again ({code})");
+        assert_eq!(s.shares.deleting().await.unwrap().len(), 1, "left for the next start ({code})");
+        let offered =
+            s.host.configs.lock().unwrap().last().unwrap().smb.iter().any(|spec| spec.name == share.name);
+        assert!(!offered, "Samba does not offer it ({code})");
+
+        // The next start finishes it from what is there then.
+        flag.store(false, std::sync::atomic::Ordering::Relaxed);
+        let before = s.host.calls().len();
+        assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 0);
+        let finished_with = if silent { "unmount tank 1 photos" } else { "destroy tank 1 photos" };
+        assert_eq!(&s.host.calls()[before..], [finished_with]);
+        assert!(s.host.datasets.lock().unwrap().is_empty());
+        assert!(s.shares.deleting().await.unwrap().is_empty(), "forgotten ({code})");
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_asks_the_agent_with_the_configurations_pool() {
+    let s = setup();
+    let request = RequestContext::default();
+    s.shares.10.lock().unwrap().insert("tank".into(), 1);
+    let share = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+
+    let job = s.sharing.delete(share.id, "photos", &alice(), &request).await.unwrap();
+
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+    let asked = s.host.destroyed_with.lock().unwrap().clone();
+    assert_eq!(asked, [DatasetGuids { dataset: Some(1001), pool: Some(1) }], "the agent checks the pool too");
+}
+
 #[tokio::test]
 async fn a_deletion_left_over_goes_when_zendiloos_starts_again() {
     let s = setup();

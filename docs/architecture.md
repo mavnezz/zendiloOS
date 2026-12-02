@@ -1172,12 +1172,21 @@ TLS is rustls with ring and the system's certificate authorities
   record and dataset. Deleting hides the share first (it is offered no
   more and its name stays taken) and forgets it only once its dataset is
   gone. If applying fails, the job does not start, or its data does not go
-  (busy, refused, or its pool gone in between), it is back as it was,
-  never left hidden: the agent stops the share's mount before it destroys
-  the dataset and starts it again if the dataset stays. A deletion that
-  zendiloosd stopped in the middle of goes on when it starts again. While
-  an update installs or a configuration is restored, a deletion is refused
-  before the share is hidden.
+  (busy, refused, or its pool gone in between), it is back as it was: the
+  agent stops the share's mount before it destroys the dataset and starts
+  it again if the dataset stays. It stays hidden only where offering it
+  again would serve it from the empty folder beneath its mount: when the
+  agent gave no answer (it stopped, or the time ran out, after the request
+  reached it: `no_answer`), so that the dataset may be gone or unmounted,
+  and when its mount did not start again (`ShareUnmounted`,
+  `not_mounted_again`). Such a deletion, like one that zendiloosd stopped
+  in the middle of, goes on when zendiloosd starts again, from what is
+  there then. Once the dataset has gone, the agent answers done even if
+  the mount's unit cannot be removed: it logs that, and the unit left
+  mounts nothing, but keeps a share of the name from being made on that
+  volume until it is removed by hand. While an update installs or a
+  configuration is restored, a deletion is refused before the share is
+  hidden.
   A deletion destroys only the dataset the share was served from: its ZFS
   GUID is noted with the share (`shares.dataset_guid`, migration `0065`),
   and the agent destroys `<pool>/<name>` only if it still carries it
@@ -1218,6 +1227,10 @@ TLS is rustls with ring and the system's certificate authorities
   has its name; one from before GUIDs were noted is noted from the dataset
   of its name on the configuration's pool then, which no other share can
   have taken while it keeps the name.
+  **Known limit:** a share whose pool is not imported cannot be deleted
+  (`pool_not_imported`). If the pool is gone for good (its disks dead, or
+  destroyed outside zendiloOS), its shares and the pool's record stay.
+  **[Later]** a way to forget a pool that is gone, with its shares.
 
 ### 4.5 Login, Sessions, CSRF
 

@@ -216,6 +216,14 @@ pub enum HostError {
     /// What was asked for is not there (any more); nothing was done.
     #[error("not there: {0}")]
     Gone(String),
+    /// What was asked for reached the host, but no answer came (the agent
+    /// stopped, or the time ran out): what of it was done cannot be told.
+    #[error("no answer; what was asked may have been done in part")]
+    NoAnswer(#[source] PortError),
+    /// A share's dataset that could not be destroyed stays, but its mount
+    /// did not start again: its folder is the one beneath it.
+    #[error("not mounted again after {0}")]
+    Unmounted(String),
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -238,7 +246,9 @@ pub trait ShareHost: Send + Sync {
     /// `guids.pool`, only on the pool that carries it (another pool
     /// imported under the name is not touched: [`HostError::Refused`]).
     /// With no dataset of the name, only the mount goes. A dataset that
-    /// cannot go is mounted again. Fails while the pool is not imported.
+    /// cannot go is mounted again; if that fails too,
+    /// [`HostError::Unmounted`]. Fails while the pool is not imported;
+    /// [`HostError::NoAnswer`] when what was done cannot be told.
     async fn destroy_dataset(
         &self,
         pool: &str,

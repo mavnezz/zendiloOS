@@ -137,9 +137,9 @@ fn host(erasable: Erasable) -> Host {
             "case \"$*\" in\n\
              *'-s local -d 0'*) echo 1 ;;\n\
              *'-o name -d 1 tank') printf 'tank\\ntank/photos\\n' ;;\n\
-             *'destroy -r tank/busy') echo \"cannot destroy 'tank/busy': dataset is busy\" >&2; exit 1 ;;\n\
-             *'-o name,guid -d 1 tank') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\n' ;;\n\
-             *'-d 1 -o name,guid') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\n' ;;\n\
+             *'destroy -r tank/busy'|*'destroy -r tank/stuck') echo \"cannot destroy '${3}': dataset is busy\" >&2; exit 1 ;;\n\
+             *'-o name,guid -d 1 tank') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\ntank/stuck\\t45\\ntank/kept\\t46\\ntank/stubborn\\t47\\n' ;;\n\
+             *'-d 1 -o name,guid') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\ntank/stuck\\t45\\ntank/kept\\t46\\ntank/stubborn\\t47\\n' ;;\n\
              *' tank') echo 1 ;;\n\
              *) echo - ;;\n\
              esac",
@@ -148,10 +148,17 @@ fn host(erasable: Erasable) -> Host {
         wipefs: script("wipefs", ""),
         udevadm: script("udevadm", ""),
         // `busy` makes the volume's mount busy, as an open file would.
+        // The share `stuck` does not mount again, `stubborn` does not
+        // unmount, the unit of `kept` cannot be disabled.
         systemctl: script(
             "systemctl",
             &format!(
-                "[ -f {} ] && [ \"$1 $2\" = 'stop volume1.mount' ] && {{ echo 'target is busy' >&2; exit 1; }}\nexit 0",
+                "[ -f {} ] && [ \"$1 $2\" = 'stop volume1.mount' ] && {{ echo 'target is busy' >&2; exit 1; }}\n\
+                 case \"$*\" in\n\
+                 'start volume1-stuck.mount') echo 'mount failed' >&2; exit 1 ;;\n\
+                 'stop volume1-stubborn.mount') echo 'target is busy' >&2; exit 1 ;;\n\
+                 *' volume1-kept.mount') [ \"$1\" = disable ] && {{ echo 'Failed to disable' >&2; exit 1; }} ;;\n\
+                 esac\nexit 0",
                 root.join("busy").display()
             ),
         ),
@@ -591,6 +598,45 @@ async fn a_share_is_destroyed_only_on_the_configurations_pool_and_only_as_far_as
 
     assert_eq!(host.run(destroy("photos", Some(9001))).await, Response::Done);
     assert_eq!(host.calls().iter().filter(|call| *call == "zfs destroy -r tank/photos").count(), 1);
+}
+
+#[tokio::test]
+async fn a_share_whose_dataset_stays_unmounted_or_whose_unit_stays_is_answered_as_such() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let destroy = |name: &str| Request::DestroyShare {
+        pool: PoolName::parse("tank").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+        name: share(name),
+        guid: None,
+        pool_guid: Some(9001),
+    };
+    for name in ["stuck", "kept", "stubborn"] {
+        fs::write(host.path(&format!("units/volume1-{name}.mount")), "[Mount]\n").unwrap();
+    }
+
+    // A mount that does not stop is started again all the same, in case
+    // it stopped in part.
+    assert_refused(host.run(destroy("stubborn")).await, ErrorCode::Failed, "target is busy");
+    let calls = host.calls();
+    assert!(calls.contains(&"systemctl start volume1-stubborn.mount".to_owned()), "{calls:#?}");
+    assert!(!calls.iter().any(|call| call.starts_with("zfs destroy")), "{calls:#?}");
+
+    // The dataset stays, and its mount does not start again: said apart
+    // from a failure after which the share is served from it again.
+    let answer = host.run(destroy("stuck")).await;
+    assert!(
+        matches!(&answer, Response::ShareUnmounted { reason } if reason.contains("dataset is busy")),
+        "{answer:?}"
+    );
+    let calls = host.calls();
+    assert!(calls.contains(&"systemctl start volume1-stuck.mount".to_owned()), "tried: {calls:#?}");
+    assert!(host.path("units/volume1-stuck.mount").exists(), "its unit kept, to mount it at the next boot");
+
+    // The dataset has gone: done, though its unit could not be removed.
+    assert_eq!(host.run(destroy("kept")).await, Response::Done);
+    let calls = host.calls();
+    assert!(calls.contains(&"zfs destroy -r tank/kept".to_owned()), "{calls:#?}");
+    assert!(calls.contains(&"systemctl disable --no-reload --now volume1-kept.mount".to_owned()));
 }
 
 #[tokio::test]

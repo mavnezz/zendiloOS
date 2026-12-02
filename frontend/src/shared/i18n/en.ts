@@ -2879,6 +2879,10 @@ const en = {
       refused: 'The system refused for safety reasons.',
       not_the_shares_dataset:
         'Nothing was deleted: the dataset of the share’s name is not the one the share had. If its pool is the configuration’s (Storage → Pools), delete the share again to delete it.',
+      no_answer:
+        'The system did not answer, so what of the share was deleted cannot be told. It stays hidden; its deletion is finished the next time zendiloOS starts.',
+      not_mounted_again:
+        'The share’s data could not be deleted, and its folder could not be mounted again. The share stays hidden; its deletion is finished the next time zendiloOS starts.',
       change_pending: 'Another change waits for confirmation.',
       not_carried_over: 'ifupdown sets up something zendiloOS does not carry over.',
       partly_moved:

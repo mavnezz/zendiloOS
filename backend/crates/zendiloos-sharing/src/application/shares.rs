@@ -87,7 +87,8 @@ impl From<HostError> for SharingError {
             HostError::Refused(reason) => SharingError::Refused(reason),
             HostError::Gone(reason) => SharingError::NotTheSharesDataset(reason),
             HostError::Conflict => SharingError::NameTaken,
-            HostError::Port(error) => SharingError::Port(error),
+            HostError::NoAnswer(error) | HostError::Port(error) => SharingError::Port(error),
+            HostError::Unmounted(reason) => SharingError::Port(PortError::new("share's mount", reason)),
         }
     }
 }
@@ -681,7 +682,9 @@ impl SharingUseCases {
     /// share is hidden while an update or a restore holds work back, while
     /// no pool of its pool's name is imported, and while the one imported
     /// is another than the configuration's. If the job does not start, or
-    /// its data does not go, the share is offered again.
+    /// its data does not go, the share is offered again; it stays hidden,
+    /// for the next start to finish its deletion, only while what of it
+    /// went cannot be told (no answer) or its dataset stays unmounted.
     pub async fn delete(
         &self,
         id: ShareId,
@@ -765,27 +768,53 @@ impl SharingUseCases {
                         .host
                         .destroy_dataset(&share.pool, share.volume, &share.name, guids, &request_owned)
                         .await;
-                    // Whatever kept its data (refused before anything went,
-                    // as something still uses it or the pool imported under
-                    // its pool's name is another since; the dataset of its
-                    // name not the one noted; or a failure, after which the
-                    // agent mounts it again), the share is offered again,
-                    // never left hidden. For another dataset, its GUID is
-                    // forgotten, to be noted anew from the configuration's
-                    // pool when it is deleted again. Once its data has gone,
-                    // a record that cannot be removed now is removed at the
-                    // next start (finish_deletions).
-                    if let Err(error) = &destroyed {
-                        let forget = matches!(error, HostError::Gone(_));
-                        let _changes = this.changes.lock().await;
-                        if let Err(back) = this.offer_again(share.id, forget, &request_owned).await {
-                            tracing::error!(share = share.name.as_str(), error = %back, why = %error, "a share whose deletion did nothing is not offered again");
+                    let outcome = match destroyed {
+                        // Once its data has gone, a record that cannot be
+                        // removed now is removed at the next start
+                        // (finish_deletions).
+                        Ok(()) => this
+                            .ports
+                            .shares
+                            .delete(share.id)
+                            .await
+                            .map_err(|error| JobError::new("agent_failed", Some(error.to_string()))),
+                        // What of it went cannot be told, or its dataset
+                        // stays unmounted: offered again, it would be served
+                        // from the folder beneath its mount, or from nothing.
+                        // It stays hidden, and its deletion is finished at
+                        // the next start (finish_deletions), from what is
+                        // there then.
+                        Err(error @ (HostError::NoAnswer(_) | HostError::Unmounted(_))) => {
+                            tracing::error!(share = share.name.as_str(), %error, "a share whose deletion did not finish stays hidden until zendiloosd starts again");
+                            let code = match error {
+                                HostError::NoAnswer(_) => "no_answer",
+                                _ => "not_mounted_again",
+                            };
+                            Err(JobError::new(code, Some(error.to_string())))
                         }
-                    }
-                    let mut outcome = destroyed.map_err(SharingError::from);
-                    if outcome.is_ok() {
-                        outcome = this.ports.shares.delete(share.id).await.map_err(SharingError::from);
-                    }
+                        // Whatever else kept its data (refused before
+                        // anything went, as something still uses it or the
+                        // pool imported under its pool's name is another
+                        // since; the dataset of its name not the one noted;
+                        // or a failure, after which the agent mounted it
+                        // again), the share is offered again, never left
+                        // hidden. For another dataset, its GUID is
+                        // forgotten, to be noted anew from the
+                        // configuration's pool when it is deleted again.
+                        Err(error) => {
+                            let forget = matches!(error, HostError::Gone(_));
+                            let _changes = this.changes.lock().await;
+                            if let Err(back) = this.offer_again(share.id, forget, &request_owned).await {
+                                tracing::error!(share = share.name.as_str(), error = %back, why = %error, "a share whose deletion did nothing is not offered again");
+                            }
+                            Err(match SharingError::from(error) {
+                                SharingError::NotTheSharesDataset(reason) => {
+                                    JobError::new("not_the_shares_dataset", Some(reason))
+                                }
+                                error => JobError::new("agent_failed", Some(error.to_string())),
+                            })
+                        }
+                    };
                     let audit = if outcome.is_ok() { Outcome::Success } else { Outcome::Failure };
                     this.audit(
                         "sharing.share_delete",
@@ -795,12 +824,7 @@ impl SharingUseCases {
                         &request_owned,
                     )
                     .await;
-                    outcome.map_err(|error| match error {
-                        SharingError::NotTheSharesDataset(reason) => {
-                            JobError::new("not_the_shares_dataset", Some(reason))
-                        }
-                        error => JobError::new("agent_failed", Some(error.to_string())),
-                    })
+                    outcome
                 },
             )
             .await;

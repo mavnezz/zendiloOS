@@ -331,6 +331,10 @@ pub struct Host {
     /// The agent refuses to destroy a dataset before doing anything, as
     /// when a project mounts something of it.
     pub deny_destroy: std::sync::atomic::AtomicBool,
+    /// Destroying a dataset fails, and its mount does not start again.
+    pub strand_destroy: std::sync::atomic::AtomicBool,
+    /// The agent destroys a dataset but stops before it answers.
+    pub silent_destroy: std::sync::atomic::AtomicBool,
     /// The datasets below the pools (`tank/photos`) with their GUIDs: each
     /// made gets the next, from 1001. Listed with the pool `tank` (GUID 1),
     /// unless `tank_gone`.
@@ -428,8 +432,15 @@ impl ShareHost for Host {
             calls.push(format!("failed {dataset}"));
             return Err(HostError::Port(PortError::new("agent", "dataset is busy")));
         }
+        if self.strand_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("unmounted {dataset}"));
+            return Err(HostError::Unmounted("dataset is busy".into()));
+        }
         calls.push(format!("destroy {pool} {volume} {name}"));
         self.datasets.lock().unwrap().remove(&dataset);
+        if self.silent_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(HostError::NoAnswer(PortError::new("agent", "connection reset")));
+        }
         Ok(())
     }
 

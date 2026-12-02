@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use zendiloos_agent_proto::{
-    AgentTransport, ErrorCode, PROTOCOL_VERSION, Report, Request, RequestId, Response,
+    AgentTransport, ErrorCode, PROTOCOL_VERSION, Report, Request, RequestId, Response, TransportError,
 };
 use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_system::application::ports::PowerControl;
@@ -61,9 +61,19 @@ async fn call_raw(
     request: Request,
     context: &RequestContext,
 ) -> Result<Response, PortError> {
+    call_transport(transport, request, context).await.map_err(|error| PortError::new(WHAT, error))
+}
+
+/// As [`call_raw`], the transport's error as it is: whether the request
+/// reached the agent depends on it.
+async fn call_transport(
+    transport: &dyn AgentTransport,
+    request: Request,
+    context: &RequestContext,
+) -> Result<Response, TransportError> {
     // Request IDs come from zendiloosd itself (UUIDs); anything else is dropped.
     let request_id = context.request_id.as_deref().and_then(|id| RequestId::parse(id).ok());
-    transport.call(request, request_id).await.map_err(|error| PortError::new(WHAT, error))
+    transport.call(request, request_id).await
 }
 
 /// As [`call_raw`], telling `report` what the agent reports on the way.

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use zendiloos_agent_proto::{
     self as proto, AgentTransport, ErrorCode, GroupName, NfsClient, NfsExport, Request, Response,
     ShareAccess, ShareComment, ShareCompression, ShareRecordSize, SmbShare, SnapshotFrequency, SnapshotLabel,
-    SnapshotNote, UserName,
+    SnapshotNote, TransportError, UserName,
 };
 use zendiloos_kernel::{PortError, RequestContext, Timestamp};
 use zendiloos_sharing::application::ports::{
@@ -16,7 +16,7 @@ use zendiloos_sharing::domain::{
 };
 use zendiloos_storage::application::ports::ZfsSource;
 
-use super::{WHAT, agent_error, call_raw, call_raw_reporting, refusal, unexpected};
+use super::{WHAT, agent_error, call_raw, call_raw_reporting, call_transport, refusal, unexpected};
 use crate::agent::AgentStorage;
 
 /// [`ShareHost`] through the agents: datasets and server configuration
@@ -307,11 +307,20 @@ impl ShareHost for AgentSharing {
             guid: guids.dataset,
             pool_guid: guids.pool,
         };
-        // Not the share's dataset (any more): nothing was done.
-        match call_raw(self.system.as_ref(), request, context).await? {
+        let response = match call_transport(self.system.as_ref(), request, context).await {
+            Ok(response) => response,
+            // Not reached: nothing was done.
+            Err(error @ TransportError::Connect { .. }) => return Err(PortError::new(WHAT, error).into()),
+            // Sent, but no answer came: the agent may have stopped the
+            // mount, destroyed the dataset, or neither.
+            Err(error) => return Err(HostError::NoAnswer(PortError::new(WHAT, error))),
+        };
+        match response {
+            // Not the share's dataset (any more): nothing was done.
             Response::Error { code: ErrorCode::NotFound, message } if guids.dataset.is_some() => {
                 Err(HostError::Gone(message.strip_prefix("not there: ").unwrap_or(&message).to_owned()))
             }
+            Response::ShareUnmounted { reason } => Err(HostError::Unmounted(reason)),
             response => answered(response),
         }
     }
@@ -560,6 +569,50 @@ mod tests {
         assert!(matches!(error, Err(HostError::Port(_))), "an odd name is not sent: {error:?}");
         let error = host(&odd, &odd).create_dataset("tank", 0, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "nor volume 0: {error:?}");
+    }
+
+    /// A transport that fails as `UnixTransport` does: before the request
+    /// went (`connect`), or after (the agent stopped, the time ran out).
+    struct Breaking {
+        connect: bool,
+        timeout: bool,
+    }
+
+    #[async_trait]
+    impl AgentTransport for Breaking {
+        async fn call(&self, _: Request, _: Option<proto::RequestId>) -> Result<Response, TransportError> {
+            let lost = || std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+            Err(match (self.connect, self.timeout) {
+                (true, _) => {
+                    TransportError::Connect { path: "/run/zendiloos/agent.sock".into(), source: lost() }
+                }
+                (false, true) => TransportError::Timeout(std::time::Duration::from_secs(1)),
+                (false, false) => TransportError::Io(lost()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deletion_without_an_answer_or_left_unmounted_is_told_apart() {
+        let context = RequestContext::default();
+        let guids = DatasetGuids { dataset: Some(42), pool: Some(9) };
+        for timeout in [false, true] {
+            let silent = Arc::new(Breaking { connect: false, timeout });
+            let error = AgentSharing::new(silent.clone(), silent)
+                .destroy_dataset("tank", 1, &photos(), guids, &context)
+                .await;
+            assert!(matches!(error, Err(HostError::NoAnswer(_))), "what was done is not known: {error:?}");
+        }
+        let closed = Arc::new(Breaking { connect: true, timeout: false });
+        let error = AgentSharing::new(closed.clone(), closed)
+            .destroy_dataset("tank", 1, &photos(), guids, &context)
+            .await;
+        assert!(matches!(error, Err(HostError::Port(_))), "not reached, nothing done: {error:?}");
+
+        let unmounted =
+            Arc::new(Scripted::answering([Response::ShareUnmounted { reason: "dataset is busy".into() }]));
+        let error = host(&unmounted, &unmounted).destroy_dataset("tank", 1, &photos(), guids, &context).await;
+        assert!(matches!(error, Err(HostError::Unmounted(ref why)) if why == "dataset is busy"), "{error:?}");
     }
 
     #[tokio::test]

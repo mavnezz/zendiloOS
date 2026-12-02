@@ -2934,6 +2934,10 @@ const de: Messages = {
       refused: 'Das System hat aus Sicherheitsgründen abgelehnt.',
       not_the_shares_dataset:
         'Nichts wurde gelöscht: Das Dataset mit dem Namen der Freigabe ist nicht das, das sie hatte. Ist sein Pool der der Konfiguration (Speicher → Pools), löschen Sie die Freigabe erneut, um es zu löschen.',
+      no_answer:
+        'Das System hat nicht geantwortet; was von der Freigabe gelöscht wurde, lässt sich nicht sagen. Sie bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
+      not_mounted_again:
+        'Die Daten der Freigabe ließen sich nicht löschen, und ihr Ordner ließ sich nicht wieder einhängen. Die Freigabe bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
       change_pending: 'Eine andere Änderung wartet auf Bestätigung.',
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
       partly_moved:

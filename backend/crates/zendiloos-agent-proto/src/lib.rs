@@ -1045,7 +1045,9 @@ pub enum Request {
     /// touched and the request answered [`ErrorCode::NotFound`]. With no
     /// dataset of the name at all, only the share's mount goes, and the
     /// request is done. If the dataset cannot be destroyed, its mount is
-    /// started again.
+    /// started again; if that fails too, the answer is
+    /// [`Response::ShareUnmounted`]. Once the dataset has gone, the request
+    /// is done, even if the mount's unit cannot be removed.
     DestroyShare {
         pool: PoolName,
         volume: VolumeNumber,
@@ -1892,6 +1894,12 @@ pub enum Response {
         zfs_list: String,
         /// `zpool list -H -p -o name,guid`.
         zpool_list: String,
+    },
+    /// A share's dataset could not be destroyed ([`Request::DestroyShare`],
+    /// for `reason`), and its mount, stopped before, did not start again:
+    /// the dataset stays, and the share's folder is the one beneath it.
+    ShareUnmounted {
+        reason: String,
     },
     /// A removable drive is mounted; `read_only` if it could not be
     /// written (write-protected, or NTFS that Windows left hibernated).

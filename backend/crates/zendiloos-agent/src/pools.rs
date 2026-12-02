@@ -451,7 +451,9 @@ impl Pools {
     /// With `pool_guid`, only on the pool that carries it: another pool
     /// imported under the name is not touched. The mount is stopped before
     /// the dataset goes and started again if it cannot go, so that a share
-    /// offered again is served from its dataset.
+    /// offered again is served from its dataset; if it does not start, the
+    /// answer is [`Response::ShareUnmounted`]. Once the dataset has gone,
+    /// the answer is done, even if its unit cannot be removed.
     pub(crate) async fn destroy_share(
         &self,
         pool: &PoolName,
@@ -488,19 +490,32 @@ impl Pools {
         }
         self.release_nfs().await?;
         let unit = share_unit_name(volume, name);
-        if there {
-            let mounted = self.paths.units.join(&unit).exists();
+        if !there {
+            self.remove_unit(&unit).await?;
+            return Ok(Response::Done);
+        }
+        let mounted = self.paths.units.join(&unit).exists();
+        let destroyed = async {
             if mounted {
                 run(&self.systemctl, &["stop", &unit]).await?;
             }
-            if let Err(error) = run(&self.zfs, &["destroy", "-r", &dataset]).await {
-                if mounted {
-                    self.mount_again(&[unit.as_str()]).await;
-                }
-                return Err(error);
-            }
+            run(&self.zfs, &["destroy", "-r", &dataset]).await
         }
-        self.remove_unit(&unit).await?;
+        .await;
+        if let Err(error) = destroyed {
+            // Its folder would be the empty one beneath its mount: said
+            // apart, so that zendiloosd does not offer the share over it.
+            if mounted && let Err(again) = run(&self.systemctl, &["start", &unit]).await {
+                tracing::error!(%unit, %error, %again, "a share's dataset that could not be destroyed is not mounted again");
+                return Ok(Response::ShareUnmounted { reason: error.to_string() });
+            }
+            return Err(error);
+        }
+        // Its data has gone: a unit left behind mounts nothing, and the
+        // share is no more.
+        if let Err(error) = self.remove_unit(&unit).await {
+            tracing::error!(%unit, %error, "the mount unit of a share whose dataset was destroyed is not removed");
+        }
         Ok(Response::Done)
     }
 
