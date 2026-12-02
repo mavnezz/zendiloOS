@@ -11,7 +11,7 @@ use std::sync::{Arc, PoisonError};
 use zendiloos_jobs::{Job, JobError};
 use zendiloos_kernel::{Actor, Outcome, RequestContext};
 
-use super::{Busy, HostError, JobSteps, Progress, Vms, VmsError, job_error, outcome};
+use super::{Busy, HostError, JobSteps, Progress, Vms, VmsError, Working, job_error, outcome};
 use crate::domain::{
     self, BackupPlace, BackupTarget, Location, Network, NewVmBackup, PowerState, RestoreAs, Vm, VmBackup,
     VmSettings,
@@ -90,11 +90,33 @@ impl Vms {
     }
 
     /// The VM's work begins: it is busy, and a cancel reaches the job.
-    fn begin_work(&self, id: &str, what: &'static str) -> Result<(Busy, Arc<tokio::sync::Notify>), VmsError> {
-        let busy = self.take_busy(id, what)?;
+    fn begin_work(
+        &self,
+        vm: &Vm,
+        what: &'static str,
+        place: &BackupPlace,
+    ) -> Result<(Busy, Arc<tokio::sync::Notify>), VmsError> {
+        let busy = self.take_busy(&vm.id, what)?;
         let cancel = Arc::new(tokio::sync::Notify::new());
-        self.work.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), Arc::clone(&cancel));
+        let working = Working {
+            cancel: Arc::clone(&cancel),
+            name: vm.settings.name.clone(),
+            what,
+            place: place.clone(),
+        };
+        self.work.lock().unwrap_or_else(PoisonError::into_inner).insert(vm.id.clone(), working);
         Ok((busy, cancel))
+    }
+
+    /// The backups and restores under way to or from the removable drive
+    /// `drive`, each named for a person to read: it is not to be ejected
+    /// meanwhile.
+    pub fn drive_users(&self, drive: &str) -> Vec<String> {
+        let work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        work.values()
+            .filter(|working| matches!(&working.place, BackupPlace::Drive { drive: on } if on == drive))
+            .map(|working| format!("the virtual machine {} being {}", working.name, working.what))
+            .collect()
     }
 
     fn end_of_work(&self, id: &str) {
@@ -112,7 +134,12 @@ impl Vms {
         if !domain::is_vm_id(id) {
             return Err(VmsError::NotFound);
         }
-        let cancel = self.work.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned();
+        let cancel = self
+            .work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .map(|working| Arc::clone(&working.cancel));
         let Some(cancel) = cancel else {
             return Err(VmsError::Refused("no backup or restore of the virtual machine runs".into()));
         };
@@ -137,7 +164,7 @@ impl Vms {
         let vm = self.ready(id).await?;
         let folder = domain::backup_folder(folder)?;
         let place = self.place(&target).await?;
-        let (busy, cancel) = self.begin_work(&vm.id, "backed up")?;
+        let (busy, cancel) = self.begin_work(&vm, "backed up", &place)?;
         let this = self.clone();
         let (who, context_owned) = (actor.clone(), context.clone());
         let started = self
@@ -314,7 +341,7 @@ impl Vms {
             }
         }
         drop(_library);
-        let (busy, cancel) = match self.begin_work(&vm.id, "restored") {
+        let (busy, cancel) = match self.begin_work(&vm, "restored", &backup.place) {
             Ok(work) => work,
             Err(error) => {
                 if !over {

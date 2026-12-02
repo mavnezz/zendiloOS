@@ -14,6 +14,13 @@
 //! - nothing on that disk is mounted, used as swap, or held, except the
 //!   drive itself at its own place.
 //!
+//! Before it unmounts a drive, and again before it powers its disk off, it
+//! looks through every process's mounts (`/proc/<pid>/mountinfo`) for the
+//! drive's file system: a unit with a mount namespace of its own (the
+//! backup plugin's runs and restores, `MountFlags=private`) keeps the drive
+//! mounted there although the host's `umount` succeeds, and the file system
+//! alive; it is refused as busy until that unit ended.
+//!
 //! Mounting and unmounting happen in the host's mount namespace, outside
 //! the agent's sandbox, which only sees the result: `systemd-mount` asks
 //! systemd for a transient mount unit, which is gone at the next boot and
@@ -228,6 +235,66 @@ fn mounted(mountinfo: &str, place: &str) -> Option<String> {
     })
 }
 
+/// Whether a line of a mountinfo mounts the file system of the device
+/// `number` (`major:minor`, field 3) and, with `private_only`, does so in
+/// a mount that neither shares nor follows another's (no `shared:` or
+/// `master:` among its optional fields): one the host's unmounting does not
+/// reach, which stays mounted when the host's `umount` succeeds.
+fn mounts_device(line: &str, number: &str, private_only: bool) -> bool {
+    let mut fields = line.split_whitespace();
+    if fields.nth(2) != Some(number) {
+        return false;
+    }
+    if !private_only {
+        return true;
+    }
+    // Mount point, its options, then the optional fields up to `-`.
+    let mut optional = fields.skip(3).take_while(|field| *field != "-");
+    !optional.any(|field| field.starts_with("shared:") || field.starts_with("master:"))
+}
+
+/// The processes below `processes` (`/proc`) whose mount namespace has the
+/// file system of the device `number` mounted (with `private_only`, in a
+/// mount the host's unmounting does not reach), each named by its unit
+/// (`zendiloos-backup-….service`) or else its command, once. A process
+/// gone meanwhile, or one whose mounts cannot be read, is passed over.
+fn holders(processes: &Path, number: &str, private_only: bool) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(processes) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter(|entry| {
+            fs::read_to_string(entry.path().join("mountinfo"))
+                .is_ok_and(|mounts| mounts.lines().any(|line| mounts_device(line, number, private_only)))
+        })
+        .map(|entry| process_name(&entry.path()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// A process as a person finds it: its unit, from its cgroup
+/// (`0::/system.slice/zendiloos-backup-7-run.service`), or its command.
+fn process_name(process: &Path) -> String {
+    let unit = fs::read_to_string(process.join("cgroup")).ok().and_then(|cgroup| {
+        cgroup.lines().find_map(|line| {
+            let path = line.splitn(3, ':').nth(2)?;
+            path.rsplit('/')
+                .find(|part| part.ends_with(".service") || part.ends_with(".scope"))
+                .map(str::to_owned)
+        })
+    });
+    unit.or_else(|| fs::read_to_string(process.join("comm")).ok().map(|comm| comm.trim().to_owned()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let pid = process.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            format!("process {pid}")
+        })
+}
+
 /// The places with something mounted at them, below `place`: mount point
 /// and source device (after the `-` separator: type, source).
 fn mounts_below(mountinfo: &str, place: &str) -> Vec<(String, String)> {
@@ -280,6 +347,13 @@ impl Removable {
     fn mountinfo(&self) -> Result<String, OperationError> {
         let path = &self.paths.mountinfo;
         fs::read_to_string(path).map_err(|e| OperationError::Read(path.clone(), e))
+    }
+
+    /// The device number of the drive's file system, `major:minor`.
+    fn device_number(&self, drive: &Drive) -> Result<String, OperationError> {
+        let path = self.paths.sys_block.join(&drive.device).join("dev");
+        let number = fs::read_to_string(&path).map_err(|e| OperationError::Read(path.clone(), e))?;
+        Ok(number.trim().to_owned())
     }
 
     pub(crate) async fn mount(&self, id: &RemovableId) -> Result<Response, OperationError> {
@@ -352,12 +426,24 @@ impl Removable {
         let place_text = place.to_string_lossy().into_owned();
         // Checked as for mounting: nothing else is ever powered off.
         let drive = find(&self.devices().await?, id, &place_text)?;
+        // A unit with mounts of its own keeps the file system in use where
+        // the host's unmounting does not reach: the drive stays as it is.
+        let number = self.device_number(&drive)?;
+        let held = holders(&self.paths.processes, &number, true);
+        if !held.is_empty() {
+            return Err(OperationError::Busy(format!("the drive is mounted for {}", held.join(", "))));
+        }
         if mounted(&self.mountinfo()?, &place_text).is_some() {
             self.unmount(&place_text, false).await?;
         }
-        // Never a disk whose file system is still mounted.
+        // Never a disk whose file system is still mounted, here or for any
+        // process: one that came meanwhile keeps it in use.
         if mounted(&self.mountinfo()?, &place_text).is_some() {
             return Err(OperationError::Busy("the drive is still mounted".to_owned()));
+        }
+        let held = holders(&self.paths.processes, &number, false);
+        if !held.is_empty() {
+            return Err(OperationError::Busy(format!("the drive is still mounted for {}", held.join(", "))));
         }
         if place.exists() {
             self.remove_place(&place_text).await?;
@@ -606,6 +692,59 @@ mod tests {
                 ("/run/zendiloos-removable/9F".to_owned(), "/dev/sdg1".to_owned())
             ]
         );
+    }
+
+    /// The host's mount is shared, a sandboxed unit's follows it (both go
+    /// with the host's `umount`, or make it fail as busy); a unit with
+    /// mounts of its own keeps its own, which the host's unmounting does
+    /// not reach.
+    #[test]
+    fn mounts_of_a_namespace_of_its_own_are_told_from_those_that_follow_the_hosts() {
+        let host = "90 22 8:81 / /run/zendiloos-removable/1A2B-3C4D rw,nosuid shared:61 - vfat /dev/sdf1 rw";
+        let following =
+            "411 380 8:81 / /run/zendiloos-removable/1A2B-3C4D rw,nosuid master:61 - vfat /dev/sdf1 rw";
+        let both =
+            "411 380 8:81 / /run/zendiloos-removable/1A2B-3C4D rw shared:70 master:61 - vfat /dev/sdf1 rw";
+        let own = "520 500 8:81 /nas /run/zendiloos-removable/1A2B-3C4D/nas rw,nosuid - vfat /dev/sdf1 rw";
+        for line in [host, following, both] {
+            assert!(mounts_device(line, "8:81", false), "{line}");
+            assert!(!mounts_device(line, "8:81", true), "{line}");
+        }
+        assert!(mounts_device(own, "8:81", true));
+        assert!(!mounts_device(own, "8:97", false), "another device");
+        assert!(!mounts_device("garbage", "8:81", false));
+    }
+
+    #[test]
+    fn processes_holding_a_drive_are_named_by_their_unit_or_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let process = |pid: &str, mountinfo: &str, cgroup: Option<&str>, comm: &str| {
+            let folder = dir.path().join(pid);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("mountinfo"), mountinfo).unwrap();
+            if let Some(cgroup) = cgroup {
+                fs::write(folder.join("cgroup"), cgroup).unwrap();
+            }
+            fs::write(folder.join("comm"), comm).unwrap();
+        };
+        let root = "22 1 0:21 / / rw,relatime shared:1 - ext4 /dev/vda2 rw\n";
+        let shared = "90 22 8:81 / /run/zendiloos-removable/1A2B-3C4D rw shared:61 - vfat /dev/sdf1 rw\n";
+        let own = "520 500 8:81 /nas /run/zendiloos-removable/1A2B-3C4D/nas rw - vfat /dev/sdf1 rw\n";
+        process("1", &format!("{root}{shared}"), Some("0::/init.scope\n"), "systemd\n");
+        let unit = "0::/system.slice/zendiloos-backup-7-run.service\n";
+        process("4242", &format!("{root}{own}"), Some(unit), "rsync\n");
+        process("4243", &format!("{root}{own}"), Some(unit), "zendiloos-agent\n");
+        process("4300", &format!("{root}{own}"), None, "rclone\n");
+        process("self", &format!("{root}{own}"), None, "not a process\n");
+        fs::write(dir.path().join("swaps"), "").unwrap();
+
+        assert_eq!(holders(dir.path(), "8:81", true), ["rclone", "zendiloos-backup-7-run.service"]);
+        assert_eq!(
+            holders(dir.path(), "8:81", false),
+            ["init.scope", "rclone", "zendiloos-backup-7-run.service"]
+        );
+        assert!(holders(dir.path(), "8:97", false).is_empty());
+        assert!(holders(&dir.path().join("missing"), "8:81", false).is_empty());
     }
 
     /// A sysfs tree: the disk's device below a USB device.

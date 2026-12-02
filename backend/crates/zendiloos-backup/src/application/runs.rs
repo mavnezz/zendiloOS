@@ -10,7 +10,7 @@ use zendiloos_kernel::{Actor, RequestContext};
 use zendiloos_notify::{Level, NewNotification};
 
 use super::ports::{Location, NewRun, RunEnd, RunMode, RunPlan, RunReport, Secrets, Steps};
-use super::{BackupError, Backups, Claim, audited, job_error};
+use super::{BackupError, Backups, Claim, Using, audited, job_error};
 use crate::domain::{
     INCOMPLETE, Mode, Outcome, REMOVED, Run, TargetState, Task, Trigger, beyond_retention, removed_beyond,
     version_name,
@@ -275,7 +275,8 @@ impl Backups {
         actor: Option<&Actor>,
         context: &RequestContext,
     ) -> Result<Job, BackupError> {
-        let claim = self.claim(task.id, false)?;
+        let using = Using::drives(task.name(), &[task.settings.target.nas()]);
+        let claim = self.claim(task.id, false, using)?;
         let plan = self.plan(&task, context).await?;
         let secrets = self.secrets(&task).await?;
         let this = self.clone();

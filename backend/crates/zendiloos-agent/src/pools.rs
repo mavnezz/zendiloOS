@@ -103,6 +103,9 @@ pub struct HostPaths {
     /// What the firmware says about the machine, `/sys/class/dmi/id`.
     pub dmi: PathBuf,
     pub mountinfo: PathBuf,
+    /// Every process, each with the mounts of its mount namespace
+    /// (`/proc/<pid>/mountinfo`): `/proc`.
+    pub processes: PathBuf,
     pub swaps: PathBuf,
     pub units: PathBuf,
     /// Where `/volume<N>` directories are: `/`.
@@ -156,6 +159,7 @@ impl Default for HostPaths {
             sys_block: PathBuf::from("/sys/class/block"),
             dmi: PathBuf::from("/sys/class/dmi/id"),
             mountinfo: PathBuf::from("/proc/self/mountinfo"),
+            processes: PathBuf::from("/proc"),
             swaps: PathBuf::from("/proc/swaps"),
             units: PathBuf::from("/etc/systemd/system"),
             volumes: PathBuf::from("/"),

@@ -340,6 +340,9 @@ async fn a_backup_can_be_canceled_and_keeps_the_vm_from_changing_meanwhile() {
     let vm = test.vms.get(&id, &context()).await.unwrap().vm;
     let busy = test.vms.update(&id, change_of(&vm), None, &alice(), &context()).await;
     assert!(matches!(&busy, Err(VmsError::Refused(why)) if why.contains("being backed up")), "{busy:?}");
+    // Nor is its drive ejected.
+    assert_eq!(test.vms.drive_users("1234-ABCD"), ["the virtual machine big being backed up"]);
+    assert!(test.vms.drive_users("9F00-0001").is_empty());
     assert!(
         test.vms.back_up(&id, BackupTarget::Share { share_id: 1 }, "", &alice(), &context()).await.is_err()
     );
@@ -350,6 +353,7 @@ async fn a_backup_can_be_canceled_and_keeps_the_vm_from_changing_meanwhile() {
     assert!(test.host.calls().contains(&format!("end_work {id}")));
     assert!(test.vms.backups().await.unwrap().is_empty(), "nothing recorded");
     assert!(test.vms.cancel_work(&id, &alice(), &context()).await.is_err(), "nothing runs any more");
+    assert!(test.vms.drive_users("1234-ABCD").is_empty());
     assert!(test.vms.update(&id, change_of(&vm), None, &alice(), &context()).await.is_ok());
     assert!(
         test.vms

@@ -128,6 +128,25 @@ struct Slot {
 struct Busy {
     runs: BTreeMap<i64, Slot>,
     restores: std::collections::BTreeSet<i64>,
+    /// The removable drives each run or restore works on (by task, and
+    /// whether a restore), with the task's name: a drive in use is not
+    /// ejected ([`Backups::drive_users`]).
+    drives: BTreeMap<(i64, bool), (String, Vec<String>)>,
+}
+
+/// What a run or restore claims besides its task: the task's name and the
+/// removable drives it reads or writes.
+#[derive(Debug, Default)]
+struct Using {
+    name: String,
+    drives: Vec<String>,
+}
+
+impl Using {
+    fn drives(name: &str, places: &[Option<&NasPlace>]) -> Self {
+        let drives = places.iter().flatten().filter_map(|place| place.drive()).map(str::to_owned).collect();
+        Self { name: name.to_owned(), drives }
+    }
 }
 
 /// A task's run claimed, given back when dropped.
@@ -145,6 +164,7 @@ impl Drop for Claim {
         } else {
             busy.runs.remove(&self.task);
         }
+        busy.drives.remove(&(self.task, self.restore));
     }
 }
 
@@ -249,8 +269,9 @@ impl Backups {
         self.lock().runs.contains_key(&task)
     }
 
-    /// Claims a task for a run (or a restore): one of either at a time.
-    fn claim(&self, task: i64, restore: bool) -> Result<Claim, BackupError> {
+    /// Claims a task for a run (or a restore): one of either at a time;
+    /// `using` the drives it works on until the claim is given back.
+    fn claim(&self, task: i64, restore: bool, using: Using) -> Result<Claim, BackupError> {
         let mut busy = self.lock();
         if busy.runs.contains_key(&task) {
             return Err(BackupError::Running);
@@ -263,7 +284,27 @@ impl Backups {
         } else {
             busy.runs.insert(task, Slot::default());
         }
+        if !using.drives.is_empty() {
+            busy.drives.insert((task, restore), (using.name, using.drives));
+        }
         Ok(Claim { busy: Arc::clone(&self.busy), task, restore })
+    }
+
+    /// The runs and restores that work on the removable drive `drive` now,
+    /// each named for a person to read: it is not to be ejected meanwhile.
+    pub fn drive_users(&self, drive: &str) -> Vec<String> {
+        let busy = self.lock();
+        busy.drives
+            .iter()
+            .filter(|(_, (_, drives))| drives.iter().any(|used| used == drive))
+            .map(|((_, restore), (name, _))| {
+                if *restore {
+                    format!("a restore of the backup task {name}")
+                } else {
+                    format!("the backup task {name}")
+                }
+            })
+            .collect()
     }
 
     async fn find(&self, id: i64) -> Result<crate::domain::Task, BackupError> {

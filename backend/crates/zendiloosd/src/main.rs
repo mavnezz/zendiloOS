@@ -47,6 +47,7 @@ use zendiloos_infra::notify::NetworkChannels;
 use zendiloos_infra::recovery::{
     AgentBackupFolders, ConfigurationRestorer, ConfigurationSnapshots, ProcessRestart,
 };
+use zendiloos_infra::removable::DriveUsersElsewhere;
 use zendiloos_infra::sharing::{DrivesForFiles, SharingFollowsVolumes};
 use zendiloos_infra::sqlite::{
     Database, Occupants, SqliteAccountAddresses, SqliteAccounts, SqliteAppSources, SqliteAuditLog,
@@ -225,6 +226,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Samba and NFS follow a volume whose mounts came back; Sharing is made
     // below.
     let volumes_followed = SharingFollowsVolumes::new();
+    // A drive a backup or restore works on is not ejected; the backup
+    // plugin and the VMs are made below.
+    let drive_users = DriveUsersElsewhere::new();
     let storage = StorageUseCases::new(StoragePorts {
         devices: agent_storage.clone(),
         smart: agent_storage.clone(),
@@ -240,6 +244,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         enclosure: Arc::new(SqliteEnclosure::new(database.clone())),
         inventory: Arc::new(SqliteDiskInventory::new(database.clone())),
         ejected: Arc::new(SqliteEjectedDrives::new(database.clone())),
+        drive_users: Arc::new(drive_users.clone()),
         admin: agent_storage,
         jobs: jobs.clone(),
         audit: audit.clone(),
@@ -448,6 +453,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
+    drive_users.follow_vms(vms.clone());
     // Images being copied or uploaded when zendiloosd stopped were cut off,
     // and so were VMs being made or restored as new ones: what of them is
     // on the host goes, with their records.
@@ -489,6 +495,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         0 => {}
         interrupted => tracing::warn!(interrupted, "backup: runs were cut off when zendiloosd stopped"),
     }
+    drive_users.follow_backups(backup.clone());
     let backup_schedule = spawn_backup_schedule(backup.clone());
 
     // The machine follows the UPS's settings kept, as after a restored

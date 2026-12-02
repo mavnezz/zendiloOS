@@ -108,6 +108,9 @@ impl From<StorageError> for ApiError {
             StorageError::InvalidSelfTestPlan(e) => ApiError::InvalidInput(e.to_string()),
             StorageError::RemovableNotFound => ApiError::NotFound,
             StorageError::DriveBusy => rejected(StatusCode::CONFLICT, "drive_in_use", None),
+            StorageError::DriveUsed(users) => {
+                rejected(StatusCode::CONFLICT, "drive_in_use", Some(users.join(", ")))
+            }
             StorageError::InvalidEnclosure(e) => ApiError::InvalidInput(e.to_string()),
             StorageError::InvalidInventory(e) => ApiError::InvalidInput(e.to_string()),
             e @ StorageError::LocateTime => ApiError::InvalidInput(e.to_string()),

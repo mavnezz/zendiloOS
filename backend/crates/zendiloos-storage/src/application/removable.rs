@@ -18,7 +18,7 @@ use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, R
 use zendiloos_notify::{Level, NewNotification, Notifier};
 
 use crate::application::StorageError;
-use crate::application::ports::{AdminError, BlockDeviceSource, EjectedDrives, RemovableHost};
+use crate::application::ports::{AdminError, BlockDeviceSource, DriveUsers, EjectedDrives, RemovableHost};
 use crate::domain::{self, RemovableDrive};
 
 /// A drive as listed: what it is, and why it is not mounted if it is not.
@@ -62,6 +62,7 @@ pub struct RemovableDrives {
     devices: Arc<dyn BlockDeviceSource>,
     host: Arc<dyn RemovableHost>,
     store: Arc<dyn EjectedDrives>,
+    users: Arc<dyn DriveUsers>,
     audit: Arc<dyn AuditLog>,
     clock: Arc<dyn Clock>,
     notifier: Notifier,
@@ -74,11 +75,12 @@ impl RemovableDrives {
         devices: Arc<dyn BlockDeviceSource>,
         host: Arc<dyn RemovableHost>,
         store: Arc<dyn EjectedDrives>,
+        users: Arc<dyn DriveUsers>,
         audit: Arc<dyn AuditLog>,
         clock: Arc<dyn Clock>,
         notifier: Notifier,
     ) -> Self {
-        Self { devices, host, store, audit, clock, notifier, watched: tokio::sync::Mutex::default() }
+        Self { devices, host, store, users, audit, clock, notifier, watched: tokio::sync::Mutex::default() }
     }
 
     /// The removable drives plugged in, after mounting the new ones.
@@ -237,10 +239,10 @@ impl RemovableDrives {
         Ok(ListedDrive { drive, hold: None })
     }
 
-    /// Unmounts a drive, refused while files on it are open; with
-    /// `power_off` its disk goes off the bus, ready to be pulled out.
-    /// Otherwise it stays plugged in, not mounted, until it is pulled out
-    /// or mounted again.
+    /// Unmounts a drive, refused while a backup or restore works on it
+    /// ([`DriveUsers`]) or files on it are open; with `power_off` its disk
+    /// goes off the bus, ready to be pulled out. Otherwise it stays plugged
+    /// in, not mounted, until it is pulled out or mounted again.
     pub async fn eject(
         &self,
         id: &str,
@@ -250,6 +252,11 @@ impl RemovableDrives {
     ) -> Result<(), StorageError> {
         let mut watched = self.watched.lock().await;
         let drive = self.find(id, context).await?;
+        let users = self.users.users(id).await?;
+        if !users.is_empty() {
+            self.record("storage.eject_removable", false, id, actor, context).await;
+            return Err(StorageError::DriveUsed(users));
+        }
         let outcome = self.host.eject(&drive, power_off, context).await;
         self.record("storage.eject_removable", outcome.is_ok(), id, actor, context).await;
         outcome.map_err(removable_error)?;
@@ -390,6 +397,8 @@ mod tests {
         unreadable: Mutex<bool>,
         /// udev does not tell when it set the disk up while set.
         udev_busy: Mutex<bool>,
+        /// What works on drives elsewhere, by drive.
+        users: Mutex<Vec<(String, String)>>,
     }
 
     impl Fake {
@@ -406,6 +415,20 @@ mod tests {
 
         fn ejected(&self) -> Vec<(String, Option<String>)> {
             self.ejected.lock().unwrap().clone().into_iter().collect()
+        }
+    }
+
+    #[async_trait]
+    impl DriveUsers for Fake {
+        async fn users(&self, id: &str) -> Result<Vec<String>, PortError> {
+            Ok(self
+                .users
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(drive, _)| drive == id)
+                .map(|(_, what)| what.clone())
+                .collect())
         }
     }
 
@@ -526,6 +549,7 @@ mod tests {
         let notifications = Arc::new(MemoryNotifications::default());
         let notifier = Notifier::new(notifications.clone(), Arc::new(FixedClock));
         let drives = RemovableDrives::new(
+            fake.clone(),
             fake.clone(),
             fake.clone(),
             fake.clone(),
@@ -730,6 +754,34 @@ mod tests {
         assert!(matches!(unknown, Err(StorageError::RemovableNotFound)), "{unknown:?}");
         *fake.refuse.lock().unwrap() = Some(AdminError::Refused("no".into()));
         drives.eject(ID, false, &admin(), &context()).await.unwrap_err();
+    }
+
+    /// A backup that writes to the drive, or a restore that reads it, keeps
+    /// it from being ejected, powered off or not: the agent is not asked.
+    #[tokio::test]
+    async fn a_drive_a_backup_works_on_is_not_ejected() {
+        let fake = Arc::new(Fake::default());
+        *fake.plugged.lock().unwrap() = true;
+        let (drives, _) = drives(&fake);
+        drives.list(&context()).await.unwrap();
+        fake.users.lock().unwrap().push((ID.into(), "the backup task photos".into()));
+        fake.users
+            .lock()
+            .unwrap()
+            .push(("9F00-0001".into(), "the virtual machine web being backed up".into()));
+
+        for power_off in [true, false] {
+            let used = drives.eject(ID, power_off, &admin(), &context()).await;
+            assert!(
+                matches!(&used, Err(StorageError::DriveUsed(users)) if users == &["the backup task photos"]),
+                "{used:?}"
+            );
+        }
+        assert!(!fake.calls().iter().any(|call| call.starts_with("eject")), "{:?}", fake.calls());
+        assert!(drives.list(&context()).await.unwrap()[0].drive.is_mounted());
+
+        fake.users.lock().unwrap().clear();
+        drives.eject(ID, true, &admin(), &context()).await.unwrap();
     }
 
     #[tokio::test]

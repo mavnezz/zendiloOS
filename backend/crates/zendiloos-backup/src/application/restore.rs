@@ -7,7 +7,7 @@ use zendiloos_kernel::{Actor, RequestContext, Timestamp};
 
 use super::ports::{Location, RestorePlan};
 use super::runs::JobSteps;
-use super::{BackupError, Backups, audited, job_error};
+use super::{BackupError, Backups, Using, audited, job_error};
 use crate::domain::{
     CURRENT, Entry, Existing, Invalid, NasPlace, Place, TargetState, Task, is_folder_path, version_name,
 };
@@ -126,7 +126,9 @@ impl Backups {
                 .into());
             }
         };
-        let claim = self.claim(id, true)?;
+        // It reads the task's target and writes into `to`.
+        let using = Using::drives(task.name(), &[task.settings.target.nas(), Some(&to)]);
+        let claim = self.claim(id, true, using)?;
         let (to, drive) = self.locate(&to, context).await?;
         if drive.is_some_and(|d| d.read_only) {
             return Err(BackupError::DriveReadOnly);

@@ -21,6 +21,7 @@ mod https;
 pub mod identity;
 pub mod notify;
 pub mod recovery;
+pub mod removable;
 pub mod sharing;
 pub mod sqlite;
 mod storage;

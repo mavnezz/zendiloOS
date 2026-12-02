@@ -12,7 +12,7 @@ use zendiloos_jobs::Jobs;
 use zendiloos_kernel::{AuditLog, Clock, PortError, RequestContext};
 
 use crate::application::ports::{
-    AdminError, ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, EjectedDrives,
+    AdminError, ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, DriveUsers, EjectedDrives,
     EnclosureCatalog, EnclosureStore, KnownPools, MachineSource, Mounted, NewPool, PlanTokens, PoolAdmin,
     PoolImport, RemovableHost, SeenDisk, SelfTestPlanStore, SmartSource, Steps, VolumeObserver,
     VolumeOccupants, ZfsSource,
@@ -43,6 +43,8 @@ pub struct FakeStorage {
     pub stick: Mutex<Option<bool>>,
     /// Ejecting the stick fails as for open files while set.
     pub stick_busy: Mutex<bool>,
+    /// What other contexts do on drives now, by drive id.
+    pub drive_users: Mutex<Vec<(String, String)>>,
     /// How often the stick was plugged in: each time udev sets its disk up
     /// anew.
     pub stick_plugged: Mutex<u64>,
@@ -246,6 +248,7 @@ impl FakeStorage {
             locator: fake.clone(),
             inventory: fake.clone(),
             ejected: fake.clone(),
+            drive_users: fake.clone(),
         };
         (ports, fake)
     }
@@ -805,6 +808,14 @@ impl EnclosureStore for FakeStorage {
     async fn save(&self, choice: Option<&EnclosureChoice>) -> Result<(), PortError> {
         *self.chosen.lock().unwrap() = choice.cloned();
         Ok(())
+    }
+}
+
+#[async_trait]
+impl DriveUsers for FakeStorage {
+    async fn users(&self, id: &str) -> Result<Vec<String>, PortError> {
+        let users = self.drive_users.lock().unwrap();
+        Ok(users.iter().filter(|(drive, _)| drive == id).map(|(_, what)| what.clone()).collect())
     }
 }
 

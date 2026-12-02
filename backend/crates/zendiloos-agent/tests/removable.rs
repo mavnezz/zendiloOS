@@ -31,6 +31,9 @@ impl Host {
         fs::write(&mountinfo, "22 1 0:21 / / rw,relatime - ext4 /dev/vda2 rw\n").unwrap();
         fs::write(root.join("group"), "root:x:0:\nzendiloos-users:x:990:\n").unwrap();
         fs::create_dir_all(root.join("sys-block/sdf1")).unwrap();
+        fs::write(root.join("sys-block/sdf1/dev"), "8:81\n").unwrap();
+        // The host's processes, with the mounts of their namespaces.
+        fs::create_dir_all(root.join("proc/1")).unwrap();
         let script = |name: &str, body: &str| -> PathBuf {
             let path = root.join(name);
             fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> {}\n{body}\n", log.display()))
@@ -117,6 +120,7 @@ impl Host {
         };
         let host = HostPaths {
             mountinfo,
+            processes: root.join("proc"),
             removable: root.join("removable"),
             sys_block: root.join("sys-block"),
             agent: script("agent", ""),
@@ -217,7 +221,8 @@ async fn a_drive_on_a_usb_device_a_vm_is_given_is_not_mounted() {
     }
     fs::create_dir_all(host.root.join("usb")).unwrap();
     std::os::unix::fs::symlink(&device, host.root.join("usb/1-2")).unwrap();
-    fs::remove_dir(host.root.join("sys-block/sdf1")).unwrap();
+    fs::remove_dir_all(host.root.join("sys-block/sdf1")).unwrap();
+    fs::write(partition.join("dev"), "8:81\n").unwrap();
     std::os::unix::fs::symlink(&partition, host.root.join("sys-block/sdf1")).unwrap();
     // A VM given another device: mounted as ever.
     fs::create_dir_all(host.root.join("vms")).unwrap();
@@ -330,6 +335,44 @@ async fn a_drive_in_use_is_not_ejected() {
     assert!(message.contains("still open"), "{message}");
     assert!(host.mountinfo().contains(&host.place()), "still mounted");
     assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+}
+
+/// The backup plugin's units have mounts of their own (`MountFlags=private`)
+/// with the folder they write bound in: the host's `umount` succeeds while
+/// they write, and the file system lives on in their namespace. Such a
+/// drive is neither unmounted nor powered off.
+#[tokio::test]
+async fn a_drive_a_unit_has_mounted_on_its_own_is_neither_unmounted_nor_powered_off() {
+    let host = Host::new();
+    host.stick(false);
+    host.agent.execute(&Request::MountRemovable { id: id() }).await;
+    host.stick(true);
+    let unit = host.root.join("proc/4242");
+    fs::create_dir_all(&unit).unwrap();
+    let place = host.place();
+    fs::write(
+        unit.join("mountinfo"),
+        format!("520 500 8:81 /nas {place}/nas rw,nosuid,nodev,noexec - vfat /dev/sdf1 rw\n"),
+    )
+    .unwrap();
+    fs::write(unit.join("cgroup"), "0::/system.slice/zendiloos-backup-7-run.service\n").unwrap();
+
+    for power_off in [true, false] {
+        let answer = host.agent.execute(&Request::EjectRemovable { id: id(), power_off }).await;
+        let Response::Error { code, message } = answer else { panic!("ejected") };
+        assert_eq!(code, ErrorCode::Conflict);
+        assert!(message.contains("zendiloos-backup-7-run.service"), "{message}");
+    }
+    assert!(host.mountinfo().contains(&place), "still mounted");
+    assert!(!host.calls().iter().any(|call| call.starts_with("umount")), "{:?}", host.calls());
+    assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+
+    // The unit ended: ejected as ever.
+    fs::remove_dir_all(&unit).unwrap();
+    assert_eq!(
+        host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await,
+        Response::Done
+    );
 }
 
 #[tokio::test]

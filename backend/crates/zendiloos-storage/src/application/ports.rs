@@ -224,6 +224,16 @@ pub trait RemovableHost: Send + Sync {
     async fn clean(&self, context: &RequestContext) -> Result<Vec<String>, AdminError>;
 }
 
+/// What other contexts do on removable drives now: a backup task's run or
+/// restore, a VM's backup or restore. A drive in use is not ejected; the
+/// agent checks too, but cannot name what uses it.
+#[async_trait]
+pub trait DriveUsers: Send + Sync {
+    /// What works on the drive `id` (its file system's UUID) now, each named
+    /// for a person to read; none: nothing does.
+    async fn users(&self, id: &str) -> Result<Vec<String>, PortError>;
+}
+
 /// Unguessable tokens for confirming plans.
 pub trait PlanTokens: Send + Sync {
     fn token(&self) -> String;

@@ -207,6 +207,7 @@ fn host(erasable: Erasable) -> Host {
             sys_block: root.join("sys"),
             dmi: root.join("dmi"),
             mountinfo: root.join("mountinfo"),
+            processes: root.join("proc"),
             swaps: root.join("swaps"),
             units: root.join("units"),
             volumes: root.clone(),

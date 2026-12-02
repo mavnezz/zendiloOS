@@ -636,6 +636,7 @@ impl BackupHost for FakeHost {
         _: &RequestContext,
     ) -> Result<RestoreReport, HostError> {
         self.call(HostCall::Restore(plan.clone()));
+        let _gate = self.gate.lock().await;
         steps.step("restoring", Some(100));
         Ok(RestoreReport { files: 2, bytes: 20, partial: None, token: self.refreshed() })
     }

@@ -2788,6 +2788,12 @@ async fn a_stick_plugged_in_is_mounted_when_listed_and_ejected_by_admins_only() 
     assert_problem(&eject("1A2B-3C4D", json!({})).await, StatusCode::CONFLICT, "drive_in_use");
     assert_eq!(list().await.body[0]["state"], "mounted");
     *h.storage.stick_busy.lock().unwrap() = false;
+    // A backup writes to it: refused, naming what.
+    h.storage.drive_users.lock().unwrap().push(("1A2B-3C4D".into(), "the backup task photos".into()));
+    let used = eject("1A2B-3C4D", json!({})).await;
+    assert_problem(&used, StatusCode::CONFLICT, "drive_in_use");
+    assert_eq!(used.body["detail"], "the backup task photos");
+    h.storage.drive_users.lock().unwrap().clear();
 
     // Ejected without powering it off: it stays, not mounted, until asked.
     assert_eq!(eject("1A2B-3C4D", json!({ "power_off": false })).await.status, StatusCode::NO_CONTENT);
@@ -2821,6 +2827,7 @@ async fn a_stick_plugged_in_is_mounted_when_listed_and_ejected_by_admins_only() 
     assert_eq!(
         actions,
         [
+            ("storage.eject_removable", Outcome::Failure),
             ("storage.eject_removable", Outcome::Failure),
             ("storage.eject_removable", Outcome::Success),
             ("storage.mount_removable", Outcome::Success),

@@ -4,7 +4,7 @@ use zendiloos_jobs::Job;
 use zendiloos_kernel::{Actor, RequestContext, Secret, Timestamp};
 
 use super::ports::{Crypt, HostFacts, HostKey, Location, NewTask, PasswordChange, Readers, Secrets};
-use super::{BackupError, Backups, audited};
+use super::{BackupError, Backups, Using, audited};
 use crate::domain::{
     Entry, Invalid, Mode, NasPlace, Place, RemotePlace, Run, Settings, Task, TaskSettings, folder_name,
     folders_overlap, is_host,
@@ -328,7 +328,7 @@ impl Backups {
     /// Forgets a task and its log; what it backed up stays where it is.
     pub async fn delete(&self, id: i64, actor: &Actor, context: &RequestContext) -> Result<(), BackupError> {
         let task = self.find(id).await?;
-        let _claim = self.claim(id, false)?;
+        let _claim = self.claim(id, false, Using::default())?;
         let done = self.ports.tasks.delete(id).await;
         self.audit("backup.task_delete", audited(&done), task.name(), Some(actor), context).await;
         done?;

@@ -422,6 +422,41 @@ async fn plugging_in_its_drive_starts_a_task() {
     assert_eq!(fakes.runs.all()[0].trigger, Trigger::Plug);
 }
 
+/// A drive is not ejected while a run writes to it or a restore reads from
+/// it or writes to it: each names the task.
+#[tokio::test]
+async fn runs_and_restores_name_the_drives_they_work_on() {
+    let (backups, fakes) = backups();
+    fakes.drives.plug(DISK, "ext4", "boot1:100");
+    fakes.drives.plug(STICK, "vfat", "boot1:1");
+    let mut settings = local("to disk");
+    settings.target = Place::Nas(NasPlace::Drive { drive: DISK.into(), path: "nas".into() });
+    let id = backups.create(settings, None, None, &alice(), &context()).await.unwrap().task.id;
+    assert!(backups.drive_users(DISK).is_empty());
+
+    let gate = fakes.host.gate.lock().await;
+    let job = backups.run_now(id, &alice(), &context()).await.unwrap();
+    assert_eq!(backups.drive_users(DISK), ["the backup task to disk"]);
+    assert!(backups.drive_users(STICK).is_empty());
+    drop(gate);
+    finished(&fakes, &job).await;
+    assert!(backups.drive_users(DISK).is_empty(), "once the run ended");
+
+    let gate = fakes.host.gate.lock().await;
+    let onto_stick = RestoreRequest {
+        version: None,
+        paths: vec![],
+        to: Some(NasPlace::Drive { drive: STICK.into(), path: "back".into() }),
+        existing: Existing::Skip,
+    };
+    let job = backups.restore(id, onto_stick, &alice(), &context()).await.unwrap();
+    assert_eq!(backups.drive_users(DISK), ["a restore of the backup task to disk"]);
+    assert_eq!(backups.drive_users(STICK), ["a restore of the backup task to disk"]);
+    drop(gate);
+    finished(&fakes, &job).await;
+    assert!(backups.drive_users(STICK).is_empty());
+}
+
 #[tokio::test]
 async fn a_drive_without_links_takes_mirrors_only_and_a_missing_one_is_told() {
     let (backups, fakes) = backups();
