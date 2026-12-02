@@ -65,10 +65,13 @@ pub enum AdminError {
     /// use.
     #[error("refused: {0}")]
     Refused(String),
-    /// The pool name is taken on the host (for a removable drive: it is in
-    /// use).
+    /// The pool name is taken on the host.
     #[error("the name is taken")]
     Conflict,
+    /// A removable drive is in use, in the agent's words: files on it are
+    /// open, or a unit or a container has it mounted, named.
+    #[error("in use: {0}")]
+    Busy(String),
     /// The volume number is another pool's on the host.
     #[error("the volume number is taken")]
     VolumeTaken,
@@ -208,7 +211,7 @@ pub trait PoolAdmin: Send + Sync {
 
 /// Mounting and ejecting removable drives; needs the privileged agent,
 /// which checks every drive again before it mounts it or powers its disk
-/// off. [`AdminError::Conflict`] means the drive is in use.
+/// off. [`AdminError::Busy`] means the drive is in use.
 #[async_trait]
 pub trait RemovableHost: Send + Sync {
     /// Mounts `drive` at its place; whether it is read-only there (it may

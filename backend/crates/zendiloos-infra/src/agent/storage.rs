@@ -189,21 +189,7 @@ impl AgentStorage {
 
     /// As [`Self::change`], for a request with an answer of its own.
     async fn answer(&self, request: Request, context: &RequestContext) -> Result<Response, AdminError> {
-        let request_id = context.request_id.as_deref().and_then(|id| RequestId::parse(id).ok());
-        let answer = self
-            .transport
-            .call_reporting(request, request_id, &|_: &str, _: Option<u8>| {})
-            .await
-            .map_err(|error| PortError::new(WHAT, error))?;
-        match answer {
-            Response::Error { code: ErrorCode::Forbidden, message } => {
-                Err(AdminError::Refused(refusal(&message)))
-            }
-            Response::Error { code: ErrorCode::Conflict, .. } => Err(AdminError::Conflict),
-            Response::Error { code: ErrorCode::VolumeTaken, .. } => Err(AdminError::VolumeTaken),
-            Response::Error { code, message } => Err(super::agent_error(code, &message).into()),
-            other => Ok(other),
-        }
+        admin_answer(self.ask(request, &NoSteps, context).await?)
     }
 
     /// As [`Self::change`], passing on the steps the agent reports.
@@ -213,23 +199,39 @@ impl AgentStorage {
         steps: &dyn Steps,
         context: &RequestContext,
     ) -> Result<(), AdminError> {
-        let request_id = context.request_id.as_deref().and_then(|id| RequestId::parse(id).ok());
-        let report = |step: &str, percent: Option<u8>| steps.step(step, percent);
-        let answer = self
-            .transport
-            .call_reporting(request, request_id, &report)
-            .await
-            .map_err(|error| PortError::new(WHAT, error))?;
-        match answer {
+        match admin_answer(self.ask(request, steps, context).await?)? {
             Response::Done => Ok(()),
-            Response::Error { code: ErrorCode::Forbidden, message } => {
-                Err(AdminError::Refused(refusal(&message)))
-            }
-            Response::Error { code: ErrorCode::Conflict, .. } => Err(AdminError::Conflict),
-            Response::Error { code: ErrorCode::VolumeTaken, .. } => Err(AdminError::VolumeTaken),
-            Response::Error { code, message } => Err(super::agent_error(code, &message).into()),
             other => Err(unexpected(other).into()),
         }
+    }
+
+    /// The agent's answer as it is, the steps it reports passed on.
+    async fn ask(
+        &self,
+        request: Request,
+        steps: &dyn Steps,
+        context: &RequestContext,
+    ) -> Result<Response, PortError> {
+        let request_id = context.request_id.as_deref().and_then(|id| RequestId::parse(id).ok());
+        let report = |step: &str, percent: Option<u8>| steps.step(step, percent);
+        self.transport
+            .call_reporting(request, request_id, &report)
+            .await
+            .map_err(|error| PortError::new(WHAT, error))
+    }
+}
+
+/// The agent's refusals and failures as Storage knows them; any other
+/// answer as it is.
+fn admin_answer(answer: Response) -> Result<Response, AdminError> {
+    match answer {
+        Response::Error { code: ErrorCode::Forbidden, message } => {
+            Err(AdminError::Refused(refusal(&message)))
+        }
+        Response::Error { code: ErrorCode::Conflict, .. } => Err(AdminError::Conflict),
+        Response::Error { code: ErrorCode::VolumeTaken, .. } => Err(AdminError::VolumeTaken),
+        Response::Error { code, message } => Err(super::agent_error(code, &message).into()),
+        other => Ok(other),
     }
 }
 
@@ -247,13 +249,21 @@ impl RemovableHost for AgentStorage {
         }
     }
 
+    /// A drive in use is refused with what holds it, in the agent's words.
     async fn eject(
         &self,
         drive: &RemovableDrive,
         power_off: bool,
         context: &RequestContext,
     ) -> Result<(), AdminError> {
-        self.change(Request::EjectRemovable { id: removable_id(&drive.id)?, power_off }, context).await
+        let request = Request::EjectRemovable { id: removable_id(&drive.id)?, power_off };
+        match self.ask(request, &NoSteps, context).await? {
+            Response::Error { code: ErrorCode::Conflict, message } => Err(AdminError::Busy(message)),
+            answer => match admin_answer(answer)? {
+                Response::Done => Ok(()),
+                other => Err(unexpected(other).into()),
+            },
+        }
     }
 
     async fn clean(&self, context: &RequestContext) -> Result<Vec<String>, AdminError> {
@@ -525,7 +535,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_drive_in_use_is_a_conflict_and_odd_ids_never_reach_the_agent() {
+    async fn a_drive_in_use_is_refused_with_what_holds_it_and_odd_ids_never_reach_the_agent() {
         let context = RequestContext::default();
         let busy = AgentStorage::new(Arc::new(Scripted::refusing(ErrorCode::Conflict, "in use: files open")));
         let drive = |id: &str| RemovableDrive {
@@ -541,7 +551,8 @@ mod tests {
             space: None,
             plugged_in: None,
         };
-        assert!(matches!(busy.eject(&drive("1A2B-3C4D"), true, &context).await, Err(AdminError::Conflict)));
+        let held = busy.eject(&drive("1A2B-3C4D"), true, &context).await;
+        assert!(matches!(&held, Err(AdminError::Busy(why)) if why == "in use: files open"), "{held:?}");
         let refused = AgentStorage::new(Arc::new(Scripted::refusing(ErrorCode::Forbidden, "on a SATA disk")));
         let why = refused.mount(&drive("1A2B-3C4D"), &context).await;
         assert!(matches!(why, Err(AdminError::Refused(ref why)) if why == "on a SATA disk"), "{why:?}");

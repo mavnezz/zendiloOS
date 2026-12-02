@@ -1133,7 +1133,8 @@ TLS is rustls with ring and the system's certificate authorities
   context's `RemovableDrives::mounted`, through a port of the Sharing
   context); write-protected, it is read only. "Eject" (the context menu of
   the drive in the tree, or of empty space in it) unmounts and powers it
-  off, saying so when files on it are still open (`drive_in_use`); an
+  off, saying so when files on it are still open or a backup, a unit or a
+  container holds it, named (`drive_in_use`); an
   ejected drive, or
   one that could not be mounted (its reason shown), offers "Mount". A
   drive ejected or pulled out while looked into sends the explorer back

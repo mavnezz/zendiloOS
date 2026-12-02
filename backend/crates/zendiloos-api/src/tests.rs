@@ -2824,9 +2824,11 @@ async fn a_stick_plugged_in_is_mounted_when_listed_and_ejected_by_admins_only() 
     // Mounted now: what it holds is known from the next look on.
     assert_eq!(list().await.body[0]["available_bytes"], 24_600_000_000_u64);
 
-    // In use: refused, still mounted.
+    // In use: refused, naming what holds it, still mounted.
     *h.storage.stick_busy.lock().unwrap() = true;
-    assert_problem(&eject("1A2B-3C4D", json!({})).await, StatusCode::CONFLICT, "drive_in_use");
+    let held = eject("1A2B-3C4D", json!({})).await;
+    assert_problem(&held, StatusCode::CONFLICT, "drive_in_use");
+    assert_eq!(held.body["detail"], "the drive is mounted for zendiloos-vm-backup-0a1b2c3d4e5f.service");
     assert_eq!(list().await.body[0]["state"], "mounted");
     *h.storage.stick_busy.lock().unwrap() = false;
     // A backup writes to it: refused, naming what.

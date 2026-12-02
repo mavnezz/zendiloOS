@@ -46,8 +46,9 @@ pub enum StorageError {
     /// Files on the drive are open: it cannot be ejected now.
     #[error("the drive is in use")]
     DriveBusy,
-    /// A backup or restore works on the drive: it cannot be ejected now.
-    #[error("the drive is in use by {}", .0.join(", "))]
+    /// A backup or restore works on the drive, or a program holds it, each
+    /// named: it cannot be ejected now.
+    #[error("the drive is in use: {}", .0.join(", "))]
     DriveUsed(Vec<String>),
     /// Shares, apps, the personal folders or Docker's data live on the pool.
     #[error("the pool holds data of shares, apps or Docker")]
@@ -74,6 +75,7 @@ impl From<AdminError> for StorageError {
         match error {
             AdminError::Refused(reason) => StorageError::Refused(reason),
             AdminError::Conflict => StorageError::Conflict,
+            AdminError::Busy(holder) => StorageError::DriveUsed(vec![holder]),
             AdminError::VolumeTaken => StorageError::VolumeTaken,
             AdminError::Port(error) => StorageError::Port(error),
         }

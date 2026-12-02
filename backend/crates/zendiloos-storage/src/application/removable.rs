@@ -344,15 +344,18 @@ fn reason(error: AdminError) -> String {
     match error {
         AdminError::Refused(reason) => reason,
         AdminError::Conflict => "the drive is in use".to_owned(),
+        AdminError::Busy(reason) => reason,
         AdminError::VolumeTaken => "the volume number is taken".to_owned(),
         AdminError::Port(error) => error.to_string(),
     }
 }
 
-/// The agent says "conflict" for a drive in use: files on it are open.
+/// The agent says "conflict" for a drive in use, naming what holds it:
+/// files on it are open, or a unit or a container has it mounted.
 fn removable_error(error: AdminError) -> StorageError {
     match error {
         AdminError::Conflict => StorageError::DriveBusy,
+        AdminError::Busy(holder) => StorageError::DriveUsed(vec![holder]),
         other => other.into(),
     }
 }
@@ -748,6 +751,12 @@ mod tests {
         let busy = drives.eject(ID, true, &admin(), &context()).await;
 
         assert!(matches!(busy, Err(StorageError::DriveBusy)), "{busy:?}");
+        assert!(drives.list(&context()).await.unwrap()[0].drive.is_mounted());
+        // What holds it, as the agent names it, is passed on.
+        let holder = "the drive is mounted for zendiloos-vm-backup-0a1b2c3d4e5f.service";
+        *fake.refuse.lock().unwrap() = Some(AdminError::Busy(holder.into()));
+        let held = drives.eject(ID, true, &admin(), &context()).await;
+        assert!(matches!(&held, Err(StorageError::DriveUsed(named)) if named == &[holder]), "{held:?}");
         assert!(drives.list(&context()).await.unwrap()[0].drive.is_mounted());
         let unknown = drives.eject("9F00-0001", true, &admin(), &context()).await;
         assert!(matches!(unknown, Err(StorageError::RemovableNotFound)), "{unknown:?}");

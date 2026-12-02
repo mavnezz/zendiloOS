@@ -229,6 +229,7 @@ fn job_error(error: AdminError) -> JobError {
     match error {
         AdminError::Refused(reason) => JobError::new("refused", Some(reason)),
         AdminError::Conflict => JobError::new("name_taken", None),
+        AdminError::Busy(reason) => JobError::new("refused", Some(reason)),
         AdminError::VolumeTaken => JobError::new("volume_taken", None),
         AdminError::Port(error) => {
             let mut detail = error.to_string();

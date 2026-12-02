@@ -4659,7 +4659,7 @@ const en = {
     pool_in_use:
       'The pool still holds data that would be lost without notice. Delete or move it first, each in its own place',
     drive_in_use:
-      'The drive is still in use: a backup or restore works on it, or files on it are still open in the file manager or an app. Wait for the backup or close the files, then eject it again.',
+      'The drive is still in use: a backup or restore works on it, a program has it mounted, or files on it are still open in the file manager or an app. Wait for the backup, stop the program or close the files, then eject it again.',
     project_unconfirmed:
       'This project was made before zendiloOS kept what you confirmed. Open its Compose file and save it once; from then on it runs as saved, not from the file in the share.',
     compose_risks: 'The Compose file needs your confirmation',

@@ -41,7 +41,7 @@ pub struct FakeStorage {
     /// A USB stick (`sdf`, FAT, id [`STICK_ID`]) while plugged in, and
     /// whether it is mounted.
     pub stick: Mutex<Option<bool>>,
-    /// Ejecting the stick fails as for open files while set.
+    /// Ejecting the stick fails while set, as when a unit has it mounted.
     pub stick_busy: Mutex<bool>,
     /// What other contexts do on drives now, by drive id.
     pub drive_users: Mutex<Vec<(String, String)>>,
@@ -505,7 +505,9 @@ impl RemovableHost for FakeStorage {
     ) -> Result<(), AdminError> {
         self.record(format!("eject {} {power_off}", drive.id));
         if *self.stick_busy.lock().unwrap() {
-            return Err(AdminError::Conflict);
+            return Err(AdminError::Busy(
+                "the drive is mounted for zendiloos-vm-backup-0a1b2c3d4e5f.service".into(),
+            ));
         }
         let mut stick = self.stick.lock().unwrap();
         *stick = if power_off { None } else { Some(false) };

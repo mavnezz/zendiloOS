@@ -4751,7 +4751,7 @@ const de: Messages = {
     pool_in_use:
       'Auf dem Pool liegen noch Daten, die sonst unbemerkt verloren gingen. Löschen oder verschieben Sie sie zuerst, jeweils an ihrer eigenen Stelle',
     drive_in_use:
-      'Der Datenträger wird noch verwendet: Eine Sicherung oder Wiederherstellung arbeitet darauf, oder Dateien darauf sind im Dateimanager oder in einer App geöffnet. Warten Sie die Sicherung ab oder schließen Sie die Dateien und werfen Sie ihn dann erneut aus.',
+      'Der Datenträger wird noch verwendet: Eine Sicherung oder Wiederherstellung arbeitet darauf, ein Programm hat ihn eingebunden, oder Dateien darauf sind im Dateimanager oder in einer App geöffnet. Warten Sie die Sicherung ab, beenden Sie das Programm oder schließen Sie die Dateien und werfen Sie ihn dann erneut aus.',
     project_unconfirmed:
       'Dieses Projekt stammt aus der Zeit, bevor zendiloOS das Bestätigte aufbewahrt hat. Öffnen Sie seine Compose-Datei und speichern Sie sie einmal; danach läuft es so wie gespeichert, nicht aus der Datei in der Freigabe.',
     compose_risks: 'Die Compose-Datei braucht Ihre Bestätigung',

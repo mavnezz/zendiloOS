@@ -20276,7 +20276,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `drive_in_use`: a backup or restore works on it (the detail names them), or files on it are open; `refused` */
+            /** @description `drive_in_use`: a backup or restore works on it, files on it are open, or a unit or a container has it mounted (the detail names what); `refused` */
             409: {
                 headers: {
                     [name: string]: unknown;
