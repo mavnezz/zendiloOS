@@ -500,10 +500,13 @@ impl Pools {
         Ok(None)
     }
 
-    /// The datasets directly below the pools, with their GUIDs.
+    /// The datasets directly below the pools, and the pools, with their
+    /// GUIDs.
     pub(crate) async fn share_guids(&self) -> Result<Response, OperationError> {
         let args = ["list", "-H", "-p", "-t", "filesystem", "-d", "1", "-o", "name,guid"];
-        Ok(Response::ShareGuids { zfs_list: output(&self.zfs, &args).await? })
+        let zfs_list = output(&self.zfs, &args).await?;
+        let zpool_list = output(&self.zpool, &["list", "-H", "-p", "-o", "name,guid"]).await?;
+        Ok(Response::ShareGuids { zfs_list, zpool_list })
     }
 
     /// `<pool>/<share>`, if that dataset exists directly below the pool.

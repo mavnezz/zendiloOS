@@ -87,11 +87,19 @@ impl Schedule {
     }
 
     /// Whether a backup is due at `now` for a plan noted at `since`. A
-    /// `since` later than now was noted while the clock was ahead: due at
-    /// once, so that the plan is noted anew at the time that holds, rather
-    /// than wait until the clock reaches it.
+    /// `since` later than now was noted while the clock was ahead: not due,
+    /// as a backup was written then (or the plan set); the plan is noted
+    /// anew at the time that holds ([`Self::noted_ahead`]), and is due at
+    /// its next time from there.
     pub fn is_due(&self, since: Timestamp, now: Timestamp, offsets: UtcOffsets<'_>) -> bool {
-        since > now || self.latest(now, offsets) > since
+        since <= now && self.latest(now, offsets) > since
+    }
+
+    /// Whether `since` was noted while the clock was ahead of `now`: the
+    /// plan is to be noted anew at `now`, rather than wait until the clock
+    /// reaches it.
+    pub fn noted_ahead(since: Timestamp, now: Timestamp) -> bool {
+        since > now
     }
 }
 
@@ -128,12 +136,18 @@ mod tests {
     }
 
     #[test]
-    fn noted_while_the_clock_was_ahead_is_due_at_once() {
+    fn noted_while_the_clock_was_ahead_is_not_due_again_at_once() {
         let daily = Schedule::default();
-        let ahead =
+        // Started at 03:00 by a clock an hour ahead (02:00 by the right one);
+        // then the clock was put right.
+        let ahead = at(11, 12, 3, 0);
+        assert!(!daily.is_due(ahead, at(11, 12, 2, 1), &utc), "it ran: not a second time");
+        assert!(Schedule::noted_ahead(ahead, at(11, 12, 2, 1)), "noted anew instead");
+        assert!(!Schedule::noted_ahead(at(11, 12, 2, 1), at(11, 12, 2, 1)));
+        assert!(daily.is_due(at(11, 12, 2, 1), at(11, 13, 3, 0), &utc), "then on its schedule again");
+        let years =
             UtcTime { year: 2027, month: 11, day: 12, hour: 3, minute: 0, second: 0 }.timestamp().unwrap();
-        assert!(daily.is_due(ahead, at(11, 12, 12, 0), &utc), "not a year later");
-        assert!(!daily.is_due(at(11, 12, 12, 0), at(11, 12, 12, 1), &utc), "then on its schedule again");
+        assert!(!daily.is_due(years, at(11, 13, 3, 0), &utc), "not due until noted anew");
     }
 
     #[test]

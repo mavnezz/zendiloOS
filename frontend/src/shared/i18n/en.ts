@@ -2877,6 +2877,8 @@ const en = {
       invalid_operation: 'Not possible.',
       agent_failed: 'The system could not do it.',
       refused: 'The system refused for safety reasons.',
+      not_the_shares_dataset:
+        'Nothing was deleted: the dataset of the share’s name is not the one the share had. If its pool is the configuration’s (Storage → Pools), delete the share again to delete it.',
       change_pending: 'Another change waits for confirmation.',
       not_carried_over: 'ifupdown sets up something zendiloOS does not carry over.',
       partly_moved:
@@ -4666,6 +4668,10 @@ const en = {
     share_used_by_apps: 'Apps use this share; remove them first',
     share_used_by_projects:
       'Docker projects live in this share or mount folders of it; remove them or change their Compose files first',
+    pool_not_the_configurations:
+      'Another pool than the configuration’s is imported under the share’s pool name, so nothing was deleted: its folder of that name is not this share’s. First import the configuration’s pool, or take this one as it, under Storage → Pools',
+    not_the_shares_dataset:
+      'Nothing was deleted: the dataset of the share’s name is not the one the share had. If its pool is the configuration’s (Storage → Pools), delete the share again to delete it.',
     volume_not_found: 'The volume does not exist or is not mounted.',
     unknown_subject: 'An account or group in the permissions does not exist.',
     duplicate_rule: 'An account, group or network is listed twice.',

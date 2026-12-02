@@ -2932,6 +2932,8 @@ const de: Messages = {
       invalid_operation: 'Nicht möglich.',
       agent_failed: 'Das System konnte es nicht ausführen.',
       refused: 'Das System hat aus Sicherheitsgründen abgelehnt.',
+      not_the_shares_dataset:
+        'Nichts wurde gelöscht: Das Dataset mit dem Namen der Freigabe ist nicht das, das sie hatte. Ist sein Pool der der Konfiguration (Speicher → Pools), löschen Sie die Freigabe erneut, um es zu löschen.',
       change_pending: 'Eine andere Änderung wartet auf Bestätigung.',
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
       partly_moved:
@@ -4761,6 +4763,10 @@ const de: Messages = {
     share_used_by_apps: 'Apps nutzen diese Freigabe; entfernen Sie sie zuerst',
     share_used_by_projects:
       'Docker-Projekte liegen in dieser Freigabe oder binden Ordner daraus ein; entfernen Sie sie oder ändern Sie zuerst ihre Compose-Dateien',
+    pool_not_the_configurations:
+      'Unter dem Poolnamen der Freigabe ist ein anderer Pool als der der Konfiguration importiert, daher wurde nichts gelöscht: Sein Ordner dieses Namens ist nicht der dieser Freigabe. Importieren Sie zuerst unter Speicher → Pools den Pool der Konfiguration oder übernehmen Sie diesen als ihn',
+    not_the_shares_dataset:
+      'Nichts wurde gelöscht: Das Dataset mit dem Namen der Freigabe ist nicht das, das sie hatte. Ist sein Pool der der Konfiguration (Speicher → Pools), löschen Sie die Freigabe erneut, um es zu löschen.',
     volume_not_found: 'Das Volume gibt es nicht oder es ist nicht eingehängt.',
     unknown_subject: 'Ein Konto oder eine Gruppe in den Rechten gibt es nicht.',
     duplicate_rule: 'Ein Konto, eine Gruppe oder ein Netz ist doppelt aufgeführt.',

@@ -799,16 +799,22 @@ impl Host {
         Ok(())
     }
 
-    /// Like `zfs list -H -p -t filesystem -d 1 -o name,guid`.
+    /// Like `zfs list -H -p -t filesystem -d 1 -o name,guid`: a pool's own
+    /// dataset has a GUID of its own, as in ZFS, not the pool's.
     pub fn share_guids(&self) -> String {
         let mut text = String::new();
         for pool in &self.pools {
-            text.push_str(&format!("{}\t{}\n", pool.name, pool.guid));
+            text.push_str(&format!("{}\t{}\n", pool.name, pool.guid.rotate_left(17)));
             for (share, guid) in &pool.share_guids {
                 text.push_str(&format!("{}/{share}\t{guid}\n", pool.name));
             }
         }
         text
+    }
+
+    /// Like `zpool list -H -p -o name,guid`.
+    pub fn pool_guids(&self) -> String {
+        self.pools.iter().map(|pool| format!("{}\t{}\n", pool.name, pool.guid)).collect()
     }
 
     pub fn create_snapshot(

@@ -412,8 +412,12 @@ async fn a_restored_database_forgets_what_the_backed_up_machine_was_in_the_middl
         sqlx::query_scalar::<_, i64>(sql).fetch_one(db.pool()).await.unwrap()
     }
     let count = |sql| number(&db, sql);
-    assert_eq!(count("SELECT count(*) FROM shares WHERE name = 'photos' AND dataset_guid IS NULL").await, 1);
-    assert_eq!(count("SELECT count(*) FROM shares").await, 1, "media is forgotten, its data left alone");
+    assert_eq!(count("SELECT count(*) FROM shares WHERE dataset_guid IS NULL").await, 2, "noted anew");
+    assert_eq!(
+        count("SELECT count(*) FROM shares WHERE deleting = 0").await,
+        2,
+        "media is offered again, its data left alone, to be deleted again"
+    );
     assert_eq!(count("SELECT count(*) FROM vms WHERE name = 'made'").await, 1);
     assert_eq!(count("SELECT count(*) FROM vm_images").await, 1);
     assert_eq!(count("SELECT count(*) FROM notification_deliveries").await, 1, "the failed one stays");

@@ -555,7 +555,8 @@ pub fn restore_to_follow_up(state: &Path) -> bool {
 /// work, forgotten by [`forget_unfinished_work`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Forgotten {
-    /// Shares being deleted: their data is not destroyed.
+    /// Shares being deleted: offered again, their data not destroyed; the
+    /// user may delete them again.
     pub shares: u64,
     /// Containers a volume's backup or restore had stopped: not started.
     pub container_starts: u64,
@@ -575,17 +576,20 @@ pub struct Forgotten {
 /// act on what is here today by names and IDs the backup took: destroy
 /// the dataset of a share since made anew under the name of one being
 /// deleted then, start containers stopped on purpose since, remove a VM or
-/// an image whose making ended after the backup. Sessions go too, also
-/// those ended since; the shares' datasets are noted anew from the pool
-/// (`shares.dataset_guid`), and the configuration backups written from it
-/// (`configuration_backup_files`) at the plan's next run.
+/// an image whose making ended after the backup. A share being deleted is
+/// offered again rather than forgotten: forgotten, its dataset would stay
+/// mounted with its name taken and no share to delete it by. Sessions go
+/// too, also those ended since; the shares' datasets are noted anew from
+/// the configuration's pools (`shares.dataset_guid`), and the
+/// configuration backups written from it (`configuration_backup_files`) at
+/// the plan's next run.
 pub async fn forget_unfinished_work(database: &Database) -> Result<Forgotten, PortError> {
     async fn run(connection: &mut sqlx::SqliteConnection, sql: &'static str) -> Result<u64, PortError> {
         Ok(sqlx::query(sql).execute(connection).await.map_err(port)?.rows_affected())
     }
     let mut tx = database.pool().begin().await.map_err(port)?;
     let forgotten = Forgotten {
-        shares: run(&mut tx, "DELETE FROM shares WHERE deleting = 1").await?,
+        shares: run(&mut tx, "UPDATE shares SET deleting = 0 WHERE deleting = 1").await?,
         container_starts: run(&mut tx, "DELETE FROM docker_owed_starts").await?,
         vms: run(&mut tx, "DELETE FROM vms WHERE ready = 0").await?,
         images: run(

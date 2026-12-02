@@ -40,7 +40,18 @@ pub trait ShareRepository: Send + Sync {
     /// being deleted: their deletion destroys only that dataset.
     async fn dataset_guids(&self) -> Result<HashMap<ShareId, u64>, PortError>;
 
-    async fn set_dataset_guid(&self, id: ShareId, guid: u64) -> Result<(), PortError>;
+    /// Notes the GUID of the share's dataset, or forgets it (`None`), to be
+    /// noted anew.
+    async fn set_dataset_guid(&self, id: ShareId, guid: Option<u64>) -> Result<(), PortError>;
+
+    /// Forgets the GUIDs noted of the datasets of the shares on `pool` that
+    /// are not being deleted, to be noted anew from the pool of that name.
+    async fn forget_dataset_guids(&self, pool: &str) -> Result<(), PortError>;
+
+    /// The GUID of each pool as the configuration records it (Storage keeps
+    /// them, for the pools made or imported), by the pool's name: the pool
+    /// a share's dataset is the configuration's on.
+    async fn pool_guids(&self) -> Result<HashMap<String, u64>, PortError>;
 
     /// Remembers an upload under way, its hidden file at `at` written as
     /// `user`, so that what one left when zendiloosd stopped in the middle
@@ -173,6 +184,17 @@ pub trait ShareProjects: Send + Sync {
     async fn using(&self, share: ShareId, path: &str) -> Result<Vec<String>, PortError>;
 }
 
+/// The pools imported and the datasets directly below them, as ZFS lists
+/// them now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostDatasets {
+    /// Each pool (`tank`) with the pool's own GUID, as the configuration
+    /// records it ([`ShareRepository::pool_guids`]).
+    pub pools: Vec<(String, u64)>,
+    /// Each dataset directly below a pool (`tank/photos`) with its GUID.
+    pub datasets: Vec<(String, u64)>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
     /// A safety check on the host refused.
@@ -212,9 +234,9 @@ pub trait ShareHost: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), HostError>;
 
-    /// The datasets directly below the pools (`tank`, `tank/photos`), each
-    /// with its GUID.
-    async fn dataset_guids(&self, context: &RequestContext) -> Result<Vec<(String, u64)>, HostError>;
+    /// The pools imported and the datasets directly below them, each with
+    /// its GUID.
+    async fn dataset_guids(&self, context: &RequestContext) -> Result<HostDatasets, HostError>;
 
     /// Replaces what the SMB and NFS servers offer; then the open SMB
     /// connections of `close` end, so that clients connect again under the

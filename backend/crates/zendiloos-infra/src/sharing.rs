@@ -13,7 +13,8 @@ use zendiloos_storage::domain::VolumeNumber;
 /// Storage's [`VolumeObserver`] through the Sharing context: once a
 /// volume's mounts came back, Samba's and NFS's configuration is written
 /// again, so NFS exports the datasets mounted now rather than the folders
-/// beneath them. Sharing is made after Storage, so it is handed over once
+/// beneath them; once a pool is imported or taken as the configuration's,
+/// the GUIDs of its shares' datasets are noted anew from it. Sharing is made after Storage, so it is handed over once
 /// it is there ([`SharingFollowsVolumes::follow`]); before, nothing follows.
 #[derive(Clone, Default)]
 pub struct SharingFollowsVolumes {
@@ -36,6 +37,18 @@ impl VolumeObserver for SharingFollowsVolumes {
         let Some(sharing) = self.sharing.get() else { return };
         if let Err(error) = sharing.apply(context).await {
             tracing::warn!(volume = volume.get(), %error, "sharing: cannot follow a volume mounted again");
+        }
+    }
+
+    async fn pool_imported(&self, pool: &str, context: &RequestContext) {
+        let Some(sharing) = self.sharing.get() else { return };
+        match sharing.pool_imported(pool, context).await {
+            Ok(noted) => {
+                tracing::info!(pool, noted, "sharing: the shares' datasets noted anew from the pool")
+            }
+            Err(error) => {
+                tracing::warn!(pool, %error, "sharing: the shares' datasets are noted anew at the next start");
+            }
         }
     }
 }

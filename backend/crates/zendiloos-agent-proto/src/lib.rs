@@ -1017,7 +1017,9 @@ pub enum Request {
     ShareUsage {},
     /// The GUIDs of the datasets directly below the pools, the share
     /// datasets among them (`zfs list -d 1`): what a share's deletion
-    /// destroys only if it still carries it ([`Request::DestroyShare`]).
+    /// destroys only if it still carries it ([`Request::DestroyShare`]);
+    /// and of the pools themselves (`zpool list`), as the configuration
+    /// records them, to tell whether a pool is the configuration's.
     ShareGuids {},
     /// What the console login prompt shows: where the web interface is and,
     /// while the initial setup is pending, the setup code, or that the setup
@@ -1876,6 +1878,8 @@ pub enum Response {
     ShareGuids {
         /// `zfs list -H -p -t filesystem -d 1 -o name,guid`.
         zfs_list: String,
+        /// `zpool list -H -p -o name,guid`.
+        zpool_list: String,
     },
     /// A removable drive is mounted; `read_only` if it could not be
     /// written (write-protected, or NTFS that Windows left hibernated).

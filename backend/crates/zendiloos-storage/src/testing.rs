@@ -84,6 +84,8 @@ pub struct FakeStorage {
     pub mounts_change: Mutex<bool>,
     /// The volumes whose mounts came back, as told.
     pub volumes_back: Mutex<Vec<u16>>,
+    /// The pools imported or taken as the configuration's, as told.
+    pub pools_imported: Mutex<Vec<String>>,
     /// The pools' GUIDs kept and forgotten, in order: `(name, Some(guid))`
     /// or `(name, None)`; kept ones go to [`FakeStorage::known`] too.
     pub guids: Mutex<Vec<(String, Option<u64>)>>,
@@ -432,6 +434,10 @@ impl KnownPools for FakeStorage {
 impl VolumeObserver for FakeStorage {
     async fn volume_back(&self, volume: VolumeNumber, _: &RequestContext) {
         self.volumes_back.lock().unwrap().push(volume.get());
+    }
+
+    async fn pool_imported(&self, pool: &str, _: &RequestContext) {
+        self.pools_imported.lock().unwrap().push(pool.to_owned());
     }
 }
 

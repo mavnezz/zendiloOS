@@ -1373,7 +1373,10 @@ impl AgentTransport for SimulatedAgent {
                 changed(self.host().share_present(volume.get(), share.as_str()))
             }
             Request::ShareUsage {} => Response::ShareUsage { zfs_list: self.host().share_usage() },
-            Request::ShareGuids {} => Response::ShareGuids { zfs_list: self.host().share_guids() },
+            Request::ShareGuids {} => {
+                let host = self.host();
+                Response::ShareGuids { zfs_list: host.share_guids(), zpool_list: host.pool_guids() }
+            }
             Request::CreateShare { pool, volume, name } => {
                 let created = self.host().create_share(pool.as_str(), volume.get(), name.as_str());
                 if let (Ok(()), Some(directory)) =
@@ -1897,10 +1900,12 @@ mod tests {
             &agent.call(access(ShareName::parse("nothing").unwrap()), None).await.unwrap(),
             ErrorCode::Forbidden,
         );
-        let Response::ShareGuids { zfs_list } = agent.call(Request::ShareGuids {}, None).await.unwrap()
+        let Response::ShareGuids { zfs_list, zpool_list } =
+            agent.call(Request::ShareGuids {}, None).await.unwrap()
         else {
             panic!("no GUIDs")
         };
+        assert!(zpool_list.starts_with("tank\t"), "the pool's own GUID: {zpool_list}");
         let guid: u64 = zfs_list
             .lines()
             .find_map(|line| line.strip_prefix("tank/photos\t"))

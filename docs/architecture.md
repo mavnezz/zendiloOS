@@ -1173,17 +1173,38 @@ TLS is rustls with ring and the system's certificate authorities
   more and its name stays taken) and forgets it only once its dataset is
   gone; if applying fails, it is back as it was, and data that cannot go
   yet (busy, or zendiloosd stopped) goes when zendiloosd starts again.
+  While an update installs or a configuration is restored, a deletion is
+  refused before the share is hidden; one whose job does not start is
+  offered again at once.
   A deletion destroys only the dataset the share was served from: its ZFS
-  GUID is noted with the share (`shares.dataset_guid`, migration `0065`;
-  when it is made, and at every start for the shares that have none, from
-  the dataset of their name), and the agent destroys `<pool>/<name>` only
-  if it still carries it (`DestroyShare` with `guid`, read with `zfs list
-  -o name,guid`). A dataset of the name with another GUID (a share made
-  anew under the name, a configuration from before restored onto today's
-  pool) is not touched and the share is forgotten; with no dataset of the
-  name, only its mount goes. A deletion left from before GUIDs were noted
-  is noted from the dataset of its name at the start, which no other
-  share can have taken while it keeps the name.
+  GUID is noted with the share (`shares.dataset_guid`, migration `0065`),
+  and the agent destroys `<pool>/<name>` only if it still carries it
+  (`DestroyShare` with `guid`, read with `zfs list -o name,guid`). The GUID
+  is noted when the share is made, from the dataset made; otherwise (shares
+  from before, all after a restore, at every start, when a pool is imported
+  or taken as the configuration's, when it is deleted) from the dataset of
+  its name, but only on the configuration's pool: the pool of that name
+  imported whose GUID (`zpool list -o name,guid`) is the one the
+  configuration records (`pool_guids`, 4.15). Where it records none (a
+  configuration from before they were kept), the pool of the name is
+  taken, as Storage takes it then. When a pool is imported or taken as the
+  configuration's, the GUIDs of its shares are noted anew from it; those
+  of shares being deleted are kept. This guards against what the database
+  cannot know, not against everything: a dataset that is the share's by
+  its name and pool is taken as the share's, however it came there.
+  Deleting a share whose pool of that name is another than the
+  configuration's is refused (`pool_not_the_configurations`), nothing
+  hidden. When the agent finds a dataset of the name with another GUID
+  than the one noted, nothing is destroyed: a deletion asked for fails
+  (`not_the_shares_dataset`), the share is offered again and its GUID
+  forgotten, so that deleting it again notes the dataset there then (on the
+  configuration's pool) and destroys it; a deletion left over at a start
+  forgets the share and leaves the dataset (a share made anew under the
+  name). With no dataset of the name, only its mount goes. A deletion left
+  from before GUIDs were noted is noted from the dataset of its name on the
+  configuration's pool at the start, which no other share can have taken
+  while it keeps the name; it waits while that pool is not imported or
+  another has its name.
 
 ### 4.5 Login, Sessions, CSRF
 
@@ -4013,9 +4034,12 @@ that has none recorded (written before the record was kept, or before the
 machine was set up anew or its configuration restored) are taken on once,
 at the next run, oldest first: named after this machine and stamped no
 later than that run. A plan noted while the clock was ahead (set or last
-started at a time later than now) is due at once and noted anew, so a
-clock put right does not stop it until it catches up; while an update
-installs or a configuration is restored, a backup due waits. It needs neither the Backup
+started at a time later than now) is noted anew at the time that holds
+and runs at its next time from there: a clock put right does not stop it
+until it catches up, nor does it run a second time at once (a clock an
+hour ahead at boot, put right by NTP, would otherwise back up twice and
+keep one older backup fewer); while an update installs or a
+configuration is restored, a backup due waits. It needs neither the Backup
 plugin nor rsync: zendiloosd writes the file through the files agent with
 the access of the administrator who set the plan up (as the file manager
 uploads: a hidden upload, then renamed), so the folder's rules hold; an
@@ -4075,16 +4099,20 @@ takes the live one's place, a mark is left beside it (`restore/follow-up`);
 once the database is open and migrated, and before anything acts on it,
 zendiloosd forgets what the backed-up machine was in the middle of, never
 finishing it here: it would act by names and IDs the backup took on what
-is here today. Shares being deleted are forgotten, their data not
+is here today. Shares being deleted are offered again, their data not
 destroyed (a share made since under such a name would go, with its
-snapshots); containers a volume's backup or restore had stopped are not
+snapshots): forgotten, the dataset would stay mounted with its name taken
+and no share to delete it by; offered, it can be deleted again, its
+dataset then the one of its name on the configuration's pool; containers a volume's backup or restore had stopped are not
 started (one stopped on purpose since, or another of the name, would);
 VMs and images being made, copied or restored are forgotten, what of them
 is on the host left as it is (one whose making ended after the backup
 would be removed). The sessions go, and the notifications waiting to go
 out by email or webhook (they went out, or would tell of the backed-up
-machine's past). The shares' dataset GUIDs are noted anew from the pools
-at that start (4.4), and the configuration backups written are taken on
+machine's past). The shares' dataset GUIDs are noted anew at that start
+from the configuration's pools (4.4), those on a pool imported under its
+name that is another not until it is imported or taken as the
+configuration's, and the configuration backups written are taken on
 anew from the folder at the plan's next run. What else the backup held
 under way is harmless to keep: running jobs, backup runs and volume
 backups are marked cut off, apps being installed or removed failed, and

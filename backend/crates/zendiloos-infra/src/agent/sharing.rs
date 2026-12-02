@@ -7,7 +7,7 @@ use zendiloos_agent_proto::{
     SnapshotNote, UserName,
 };
 use zendiloos_kernel::{PortError, RequestContext, Timestamp};
-use zendiloos_sharing::application::ports::{HostError, ShareHost, Volume, Volumes};
+use zendiloos_sharing::application::ports::{HostDatasets, HostError, ShareHost, Volume, Volumes};
 use zendiloos_sharing::domain::{
     Compression, Frequency, Permission, Principal, RecordSize, ShareName, ShareSettings, ShareUsage,
     SharingConfig, SmbEncryption, SmbProtocol, SmbSigning, Snapshot, is_label,
@@ -137,8 +137,8 @@ pub fn parse_snapshots(text: &str) -> Vec<Snapshot> {
     snapshots
 }
 
-/// `zfs list -H -p -t filesystem -d 1 -o name,guid`: the pools and the
-/// datasets directly below them, each with its GUID.
+/// `zfs list -H -p -t filesystem -d 1 -o name,guid` or `zpool list -H -p
+/// -o name,guid`: each name with its GUID.
 pub fn parse_guids(text: &str) -> Vec<(String, u64)> {
     text.lines()
         .filter_map(|line| {
@@ -313,9 +313,13 @@ impl ShareHost for AgentSharing {
         }
     }
 
-    async fn dataset_guids(&self, context: &RequestContext) -> Result<Vec<(String, u64)>, HostError> {
+    async fn dataset_guids(&self, context: &RequestContext) -> Result<HostDatasets, HostError> {
         match call_raw(self.system.as_ref(), Request::ShareGuids {}, context).await? {
-            Response::ShareGuids { zfs_list } => Ok(parse_guids(&zfs_list)),
+            // A pool's own dataset (`tank`) is not one below it.
+            Response::ShareGuids { zfs_list, zpool_list } => Ok(HostDatasets {
+                pools: parse_guids(&zpool_list),
+                datasets: parse_guids(&zfs_list).into_iter().filter(|(name, _)| name.contains('/')).collect(),
+            }),
             Response::Error { code, message } => Err(agent_error(code, &message).into()),
             other => Err(unexpected(other).into()),
         }
@@ -607,13 +611,19 @@ mod tests {
     async fn the_datasets_guids_are_read_from_the_agents_answer() {
         let context = RequestContext::default();
         let system = Arc::new(Scripted::answering([
-            Response::ShareGuids { zfs_list: "tank\t11\ntank/photos\t18446744073709551615\nodd\tx\n".into() },
+            Response::ShareGuids {
+                zfs_list: "tank\t11\ntank/photos\t18446744073709551615\nodd\tx\n".into(),
+                zpool_list: "tank\t9001\nbad\t-\n".into(),
+            },
             Response::Error { code: ErrorCode::Failed, message: "zfs".into() },
         ]));
         let sharing = host(&system, &system);
         assert_eq!(
             sharing.dataset_guids(&context).await.unwrap(),
-            [("tank".to_owned(), 11), ("tank/photos".to_owned(), u64::MAX)]
+            HostDatasets {
+                pools: vec![("tank".to_owned(), 9001)],
+                datasets: vec![("tank/photos".to_owned(), u64::MAX)],
+            }
         );
         assert!(sharing.dataset_guids(&context).await.is_err());
     }

@@ -125,6 +125,7 @@ fn host(erasable: Erasable) -> Host {
             &format!(
                 "case \"$1 $2 $3\" in\n\
                  'list -H -o') echo tank ;;\n\
+                 'list -H -p') printf 'tank\\t9001\\n' ;;\n\
                  'list -H -P') printf 'tank\\t8G\\n\\t{}/ata-MEMBER-part1\\t8G\\n' ;;\n\
                  esac",
                 by_id.display()
@@ -568,10 +569,12 @@ async fn a_share_is_destroyed_only_as_the_dataset_it_was_made_with() {
     );
     assert!(!host.path("units/volume1-media.mount").exists());
 
-    let Response::ShareGuids { zfs_list } = host.run(Request::ShareGuids {}).await else {
+    let Response::ShareGuids { zfs_list, zpool_list } = host.run(Request::ShareGuids {}).await else {
         panic!("no GUIDs")
     };
     assert!(zfs_list.contains("tank/photos\t42"), "{zfs_list}");
+    assert_eq!(zpool_list, "tank\t9001\n", "the pools' own GUIDs");
+    assert!(host.calls().contains(&"zpool list -H -p -o name,guid".to_owned()));
 }
 
 #[tokio::test]

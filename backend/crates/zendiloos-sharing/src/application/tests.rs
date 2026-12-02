@@ -454,18 +454,145 @@ async fn shares_get_their_datasets_noted_at_the_start() {
 }
 
 #[tokio::test]
-async fn a_share_whose_dataset_is_another_is_deleted_without_touching_it() {
+async fn a_share_whose_dataset_is_another_is_not_deleted_and_can_be_deleted_again() {
     let s = setup();
     let request = RequestContext::default();
+    s.shares.10.lock().unwrap().insert("tank".into(), 1);
     let share = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    // The dataset of its name is another than the one noted (received
+    // anew from a backup, say).
     s.host.datasets.lock().unwrap().insert("tank/photos".into(), 3003);
 
     let job = s.sharing.delete(share.id, "photos", &alice(), &request).await.unwrap();
 
-    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+    let done = finished(&s.jobs, job).await;
+    assert_eq!(done.state, JobState::Failed);
+    assert_eq!(done.error.map(|error| error.code).as_deref(), Some("not_the_shares_dataset"));
     assert!(!s.host.calls().iter().any(|call| call.starts_with("destroy")), "{:?}", s.host.calls());
-    assert!(s.sharing.list().await.unwrap().is_empty());
+    assert_eq!(s.host.datasets.lock().unwrap().get("tank/photos"), Some(&3003));
+    assert_eq!(s.sharing.list().await.unwrap().len(), 1, "offered again, not forgotten");
     assert!(s.shares.deleting().await.unwrap().is_empty());
+    let offered =
+        s.host.configs.lock().unwrap().last().unwrap().smb.iter().any(|spec| spec.name == share.name);
+    assert!(offered, "Samba offers it again");
+    assert_eq!(s.shares.dataset_guids().await.unwrap().get(&share.id), None, "to be noted anew");
+
+    // Deleted again: the dataset of its name on the configuration's pool
+    // is taken as the share's.
+    let job = s.sharing.delete(share.id, "photos", &alice(), &request).await.unwrap();
+
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+    assert!(s.host.calls().contains(&"destroy tank 1 photos".to_owned()));
+    assert!(s.host.datasets.lock().unwrap().is_empty());
+    assert!(s.sharing.list().await.unwrap().is_empty());
+}
+
+/// A machine set up anew whose new pool took the name `tank` before the
+/// configuration was restored: its datasets are not the shares', until
+/// the configuration's own `tank` is imported.
+#[tokio::test]
+async fn shares_are_noted_only_from_the_configurations_pool() {
+    let s = setup();
+    let request = RequestContext::default();
+    s.shares.10.lock().unwrap().insert("tank".into(), 1);
+    let photos = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    // Restored: nothing noted; the `tank` imported is the new one.
+    s.shares.9.lock().unwrap().clear();
+    s.host.other_tank.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.host.datasets.lock().unwrap().insert("tank/photos".into(), 5005);
+
+    assert_eq!(s.sharing.note_datasets(&request).await.unwrap(), 0, "not from another pool");
+    assert!(s.shares.dataset_guids().await.unwrap().is_empty());
+    let refused = s.sharing.delete(photos.id, "photos", &alice(), &request).await;
+    assert!(
+        matches!(refused, Err(SharingError::NotTheConfigurationsPool(ref pool)) if pool == "tank"),
+        "{refused:?}"
+    );
+    assert!(!s.host.calls().iter().any(|call| call.starts_with("destroy")));
+    assert_eq!(s.sharing.list().await.unwrap().len(), 1, "nothing hidden");
+    assert!(s.shares.deleting().await.unwrap().is_empty());
+
+    // The configuration's own `tank` imported instead.
+    s.host.other_tank.store(false, std::sync::atomic::Ordering::Relaxed);
+    s.host.datasets.lock().unwrap().insert("tank/photos".into(), 1001);
+    assert_eq!(s.sharing.pool_imported("tank", &request).await.unwrap(), 1);
+    assert_eq!(s.shares.dataset_guids().await.unwrap().get(&photos.id), Some(&1001));
+
+    let job = s.sharing.delete(photos.id, "photos", &alice(), &request).await.unwrap();
+
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+    assert!(s.host.calls().contains(&"destroy tank 1 photos".to_owned()));
+}
+
+#[tokio::test]
+async fn a_pool_imported_or_taken_has_its_shares_noted_anew() {
+    let s = setup();
+    let request = RequestContext::default();
+    let photos = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    let media = s.sharing.create(input("media", "tank"), &alice(), &request).await.unwrap();
+    s.shares.set_deleting(media.id, true).await.unwrap();
+    // Another pool imported as `tank` and taken as the configuration's:
+    // its datasets are the shares' now.
+    s.shares.10.lock().unwrap().insert("tank".into(), 2);
+    s.host.other_tank.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.host
+        .datasets
+        .lock()
+        .unwrap()
+        .extend([("tank/photos".to_owned(), 7007), ("tank/media".to_owned(), 8008)]);
+
+    assert_eq!(s.sharing.pool_imported("tank", &request).await.unwrap(), 1);
+
+    let noted = s.shares.dataset_guids().await.unwrap();
+    assert_eq!(noted.get(&photos.id), Some(&7007));
+    assert_eq!(noted.get(&media.id), Some(&1002), "one being deleted keeps the dataset it had");
+    assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 0);
+    assert_eq!(s.host.datasets.lock().unwrap().get("tank/media"), Some(&8008), "not destroyed");
+    let other = s.sharing.pool_imported("cold", &request).await.unwrap();
+    assert_eq!(other, 0, "another pool's shares keep theirs");
+    assert_eq!(s.shares.dataset_guids().await.unwrap().get(&photos.id), Some(&7007));
+}
+
+#[tokio::test]
+async fn a_deletion_held_back_leaves_the_share_offered() {
+    struct Holds(std::sync::atomic::AtomicUsize, usize);
+
+    #[async_trait]
+    impl zendiloos_kernel::WorkHold for Holds {
+        /// Holds from its `1`-th question on.
+        async fn holding(&self) -> Option<String> {
+            let asked = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (asked >= self.1).then(|| "configuration.restore".to_owned())
+        }
+    }
+
+    for from in [0, 1] {
+        let s = setup();
+        let request = RequestContext::default();
+        let share = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+        // Held from the start, or from the moment the job would start.
+        s.jobs.hold_while(Arc::new(Holds(Default::default(), from)));
+
+        let held = s.sharing.delete(share.id, "photos", &alice(), &request).await;
+
+        let why = held.as_ref().err().and_then(|error| {
+            let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+            while let Some(error) = cause {
+                if let Some(held) = error.downcast_ref::<zendiloos_kernel::WorkHeld>() {
+                    return Some(held.0.clone());
+                }
+                cause = error.source();
+            }
+            None
+        });
+        assert_eq!(why.as_deref(), Some("configuration.restore"), "{held:?}");
+        assert_eq!(s.sharing.list().await.unwrap().len(), 1, "offered as before ({from})");
+        assert!(s.shares.deleting().await.unwrap().is_empty(), "not left to be destroyed at the next start");
+        let offered =
+            s.host.configs.lock().unwrap().last().unwrap().smb.iter().any(|spec| spec.name == share.name);
+        assert!(offered, "Samba offers it ({from})");
+        assert!(!s.host.calls().iter().any(|call| call.starts_with("destroy")));
+    }
 }
 
 #[tokio::test]

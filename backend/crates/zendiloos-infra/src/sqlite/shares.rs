@@ -234,13 +234,35 @@ impl ShareRepository for SqliteShares {
             .collect()
     }
 
-    async fn set_dataset_guid(&self, id: ShareId, guid: u64) -> Result<(), PortError> {
-        let (id, guid) = (id.get(), guid.to_string());
+    async fn set_dataset_guid(&self, id: ShareId, guid: Option<u64>) -> Result<(), PortError> {
+        let (id, guid) = (id.get(), guid.map(|guid| guid.to_string()));
         sqlx::query!("UPDATE shares SET dataset_guid = ? WHERE id = ?", guid, id)
             .execute(self.db.pool())
             .await
             .map_err(db_error)?;
         Ok(())
+    }
+
+    async fn forget_dataset_guids(&self, pool: &str) -> Result<(), PortError> {
+        sqlx::query!("UPDATE shares SET dataset_guid = NULL WHERE pool = ? AND deleting = 0", pool)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Storage's record of the pools' GUIDs (`pool_guids`).
+    async fn pool_guids(&self) -> Result<HashMap<String, u64>, PortError> {
+        let rows = sqlx::query!("SELECT pool, guid FROM pool_guids")
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        rows.into_iter()
+            .map(|row| {
+                let guid = row.guid.parse().map_err(|_| PortError::new("stored shares", "a pool's GUID"))?;
+                Ok((row.pool, guid))
+            })
+            .collect()
     }
 
     async fn add_upload(&self, user: &str, at: &FileLocation, started: Timestamp) -> Result<i64, PortError> {
@@ -930,6 +952,37 @@ mod tests {
             settings: ShareSettings::default(),
             created_at: Timestamp::from_unix_seconds(100),
         }
+    }
+
+    #[tokio::test]
+    async fn the_datasets_guids_are_noted_and_forgotten_by_pool() {
+        let (_dir, db) = temporary_database().await;
+        let shares = SqliteShares::new(db.clone());
+        let photos = shares.create(share_named("photos")).await.unwrap().unwrap().id;
+        let media = shares.create(share_named("media")).await.unwrap().unwrap().id;
+        shares.set_dataset_guid(photos, Some(u64::MAX)).await.unwrap();
+        shares.set_dataset_guid(media, Some(7)).await.unwrap();
+        assert_eq!(shares.dataset_guids().await.unwrap(), HashMap::from([(photos, u64::MAX), (media, 7)]));
+
+        shares.set_deleting(media, true).await.unwrap();
+        shares.forget_dataset_guids("cold").await.unwrap();
+        assert_eq!(shares.dataset_guids().await.unwrap().len(), 2, "another pool's");
+        shares.forget_dataset_guids("tank").await.unwrap();
+        assert_eq!(
+            shares.dataset_guids().await.unwrap(),
+            HashMap::from([(media, 7)]),
+            "one being deleted keeps it"
+        );
+        shares.set_dataset_guid(media, None).await.unwrap();
+        assert!(shares.dataset_guids().await.unwrap().is_empty());
+
+        assert!(shares.pool_guids().await.unwrap().is_empty());
+        sqlx::query("INSERT INTO pool_guids (pool, guid) VALUES ('tank', '18446744073709551615')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(shares.pool_guids().await.unwrap(), HashMap::from([("tank".to_owned(), u64::MAX)]));
+        db.close().await;
     }
 
     #[tokio::test]

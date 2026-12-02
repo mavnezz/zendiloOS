@@ -279,16 +279,34 @@ async fn this_machines_backups_from_before_are_taken_on_once() {
 }
 
 #[tokio::test]
-async fn a_plan_noted_while_the_clock_was_ahead_backs_up_at_once() {
+async fn a_plan_noted_while_the_clock_was_ahead_runs_at_its_next_time_not_again_at_once() {
     let (recovery, fakes) = recovery();
+    // Set at NOW (2027-01-15 08:00 UTC), daily at 03:00.
     recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
-    fakes.plans.0.lock().unwrap().since = zendiloos_kernel::Timestamp::from_unix_seconds(NOW + 365 * 86_400);
-
-    let job = recovery.run_due().await.expect("due at once");
-
+    let day = 86_400;
+    // The next morning the clock starts an hour ahead (a hardware clock in
+    // local time): the backup missed at 03:00 runs.
+    fakes.clock.0.store(NOW + day - 3 * 3_600 + 3_600, Ordering::SeqCst);
+    let job = recovery.run_due().await.expect("missed: due");
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
-    assert_eq!(fakes.plans.0.lock().unwrap().since.unix_seconds(), NOW, "noted at the time that holds");
-    assert!(recovery.run_due().await.is_none(), "then on its schedule again");
+    assert_eq!(fakes.plans.1.lock().unwrap().len(), 1);
+
+    // NTP puts it right: it ran, so it does not run again now.
+    let right = NOW + day - 3 * 3_600 + 60;
+    fakes.clock.0.store(right, Ordering::SeqCst);
+    assert!(recovery.run_due().await.is_none(), "not a second time");
+    assert_eq!(fakes.plans.0.lock().unwrap().since.unix_seconds(), right, "noted at the time that holds");
+    assert!(recovery.run_due().await.is_none());
+    assert_eq!(fakes.plans.1.lock().unwrap().len(), 1, "no backup more, none less kept");
+
+    // At its next time it runs, also after a clock that was a year ahead.
+    fakes.clock.0.store(NOW + 2 * day - 5 * 3_600, Ordering::SeqCst);
+    let job = recovery.run_due().await.expect("due at its next time");
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    fakes.plans.0.lock().unwrap().since = zendiloos_kernel::Timestamp::from_unix_seconds(NOW + 365 * day);
+    assert!(recovery.run_due().await.is_none());
+    fakes.clock.0.store(NOW + 3 * day - 5 * 3_600, Ordering::SeqCst);
+    assert!(recovery.run_due().await.is_some(), "not a year later");
 }
 
 #[tokio::test]

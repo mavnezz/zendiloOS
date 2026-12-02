@@ -23,8 +23,9 @@
 #      a backup of the target's after a migration row from the future
 #   8. on the second VM, a backup taken while a share was being deleted,
 #      restored after a share of that name was made anew: today's share
-#      keeps its data, the one being deleted is forgotten, and the
-#      sessions of the backup are not taken back
+#      keeps its data, the one being deleted is offered again (on today's
+#      dataset of its name) and can be deleted, and the sessions of the
+#      backup are not taken back
 #
 # Needs both VMs running with the package installed: the second set up
 # (account and password as for vm-storage-test.sh) with a pool and a share
@@ -92,9 +93,28 @@ restore() {
     curl "${args[@]}" "$(base "$vm")/api/v1$path"
 }
 
-ssh_before= zone_before= plan_before= restored_source=
+ssh_before= zone_before= plan_before= restored_source= cfgdel_made=
+# The share step 8 makes, its dataset and its mount gone: through the API
+# where it is offered, by hand otherwise (also its row).
+cleanup_cfgdel() {
+    local id job
+    id=$(call "$source_vm" GET /shares | jq -r '.[]? | select(.name == "cfgdel") | .id' 2>/dev/null)
+    if [[ -n $id ]] && job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id 2>/dev/null)
+    then
+        for _ in $(seq 1 60); do
+            [[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state 2>/dev/null) != running ]] && break
+            sleep 1
+        done
+    fi
+    on "$source_vm" "sudo systemctl disable --now volume$share_volume-cfgdel.mount; \
+        sudo rm -f /etc/systemd/system/volume$share_volume-cfgdel.mount; sudo systemctl daemon-reload; \
+        sudo zfs destroy -r $pool/cfgdel; \
+        sudo -u zendiloos sqlite3 /var/lib/zendiloos/zendiloos.db \
+            \"PRAGMA foreign_keys = ON; DELETE FROM shares WHERE name = 'cfgdel'\"" >/dev/null 2>&1
+}
 cleanup() {
     set +e
+    [[ $cfgdel_made == yes ]] && cleanup_cfgdel
     if [[ -s $work/$source_vm.csrf ]]; then
         say "Putting the second VM back"
         id=$(call "$source_vm" GET /accounts | jq -r '.[] | select(.name == "cfgtest") | .id')
@@ -248,6 +268,7 @@ make_share() {
         | jq -er .id
 }
 id=$(make_share) || fail "no share cfgdel"
+cfgdel_made=yes
 # As a deletion that could not finish leaves it: hidden, its data still there.
 sql "UPDATE shares SET deleting = 1 WHERE id = $id"
 curl -skf -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" -H "X-CSRF-Token: $(cat "$work/$source_vm.csrf")" \
@@ -259,13 +280,8 @@ wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) !=
 [[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] || fail "cfgdel's deletion failed"
 make_share >/dev/null || fail "cfgdel not made anew"
 on "$source_vm" "echo today | sudo tee /volume$share_volume/cfgdel/today.txt >/dev/null"
-cleanup_cfgdel() {
-    on "$source_vm" "sudo systemctl disable --now volume$share_volume-cfgdel.mount; \
-        sudo rm -f /etc/systemd/system/volume$share_volume-cfgdel.mount; sudo systemctl daemon-reload; \
-        sudo zfs destroy -r $pool/cfgdel" >/dev/null 2>&1
-}
 status=$(restore "$source_vm" /configuration/restore "$work/deleting.tar.zst.age" "$passphrase")
-[[ $status == 200 ]] || { cleanup_cfgdel; fail "not restored ($status): $(cat "$work/restored.json")"; }
+[[ $status == 200 ]] || fail "not restored ($status): $(cat "$work/restored.json")"
 restored_source=yes
 sleep 5
 wait_for "zendiloosd on VM $source_vm" "curl -skf $(base "$source_vm")/api/v1/health" 180
@@ -275,10 +291,19 @@ sign_in "$source_vm" || fail "cannot sign in on VM $source_vm after the restore"
 # What the start does with shares runs in the background: give it time.
 sleep 20
 on "$source_vm" "sudo zfs list -H -o name $pool/cfgdel >/dev/null && sudo grep -q today /volume$share_volume/cfgdel/today.txt" \
-    || { cleanup_cfgdel; fail "today's cfgdel was destroyed by the restore"; }
-call "$source_vm" GET /shares | jq -e 'all(.[]; .name != "cfgdel")' >/dev/null \
-    || { cleanup_cfgdel; fail "the share being deleted came back"; }
-cleanup_cfgdel
-check "today's cfgdel kept its data, the one being deleted forgotten, the backup's session not good again"
+    || fail "today's cfgdel was destroyed by the restore"
+shares=$(call "$source_vm" GET /shares)
+[[ $(jq -r '.[] | select(.name == "cfgdel") | .id' <<<"$shares") == "$id" ]] \
+    || fail "the share being deleted is not offered again: $shares"
+noted=$(sql "SELECT dataset_guid FROM shares WHERE id = $id")
+today=$(on "$source_vm" "sudo zfs get -H -p -o value guid $pool/cfgdel")
+[[ -n $today && $noted == "$today" ]] \
+    || fail "the share offered again is noted with $noted, not today's dataset of its name ($today)"
+job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id) || fail "cfgdel not deleted again"
+wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 120
+[[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] || fail "cfgdel's deletion failed again"
+on "$source_vm" "! sudo zfs list -H -o name $pool/cfgdel >/dev/null 2>&1" || fail "cfgdel's dataset stayed"
+cfgdel_made=
+check "today's cfgdel kept its data, the one being deleted offered again and deleted, the backup's session not good again"
 
 say "Passed: download, schedule with retention, refusals, a restore onto a fresh machine with its accounts, SMB passwords and settings, a restore that finishes nothing the backup had under way"

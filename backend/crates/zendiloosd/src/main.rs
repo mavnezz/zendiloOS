@@ -263,8 +263,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let sharing = SharingUseCases::new(sharing_ports.clone());
     volumes_followed.follow(sharing.clone());
     // The datasets of shares not noted yet (made before they were, or a
-    // restore), then shares whose data could not go before (busy, or
-    // zendiloosd stopped).
+    // restore), from the configuration's pools only, then shares whose
+    // data could not go before (busy, or zendiloosd stopped).
     let unfinished = sharing.clone();
     tokio::spawn(async move {
         match unfinished.note_datasets(&RequestContext::default()).await {
@@ -1134,12 +1134,13 @@ async fn open_database(config: &Config) -> anyhow::Result<Database> {
 
 /// At the first start after a restore, before anything acts on the
 /// restored database: what the backed-up machine was in the middle of is
-/// forgotten, never finished here (shares being deleted, containers to
-/// start again, VMs and images being made), and so are its sessions; the
-/// network's and the firewall's settings, the backed-up machine's, are set
-/// aside, to be applied with confirmation on the Network page and the
-/// Firewall tab (docs/architecture.md, 4.15). This machine keeps its
-/// network files as they are and starts with the firewall's defaults.
+/// forgotten, never finished here (shares being deleted are offered again,
+/// containers to start again, VMs and images being made), and so are its
+/// sessions; the network's and the firewall's settings, the backed-up
+/// machine's, are set aside, to be applied with confirmation on the Network
+/// page and the Firewall tab (docs/architecture.md, 4.15). This machine
+/// keeps its network files as they are and starts with the firewall's
+/// defaults.
 async fn follow_up_restore(config: &Config, database: &Database) -> anyhow::Result<()> {
     if !zendiloos_infra::recovery::restore_to_follow_up(&config.state_dir) {
         return Ok(());

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE shares SET dataset_guid = NULL WHERE pool = ? AND deleting = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "0b2966bdd79c578a7d2509fdf309dd3b208b3a37f7102f614f97183ce0ed4780"
+}

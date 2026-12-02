@@ -79,6 +79,9 @@ pub struct Shares(
     pub Mutex<std::collections::HashMap<ShareId, Timestamp>>,
     /// The GUIDs of the shares' datasets noted.
     pub Mutex<std::collections::HashMap<ShareId, u64>>,
+    /// The pools' GUIDs the configuration records, by name: none at first,
+    /// as for a configuration from before they were kept.
+    pub Mutex<std::collections::HashMap<String, u64>>,
 );
 
 impl Shares {
@@ -119,9 +122,30 @@ impl ShareRepository for Shares {
         Ok(self.9.lock().unwrap().clone())
     }
 
-    async fn set_dataset_guid(&self, id: ShareId, guid: u64) -> Result<(), PortError> {
-        self.9.lock().unwrap().insert(id, guid);
+    async fn set_dataset_guid(&self, id: ShareId, guid: Option<u64>) -> Result<(), PortError> {
+        match guid {
+            Some(guid) => self.9.lock().unwrap().insert(id, guid),
+            None => self.9.lock().unwrap().remove(&id),
+        };
         Ok(())
+    }
+
+    async fn forget_dataset_guids(&self, pool: &str) -> Result<(), PortError> {
+        let hidden = self.6.lock().unwrap();
+        let on_pool: Vec<ShareId> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|share| share.pool == pool && !hidden.contains(&share.id))
+            .map(|share| share.id)
+            .collect();
+        self.9.lock().unwrap().retain(|id, _| !on_pool.contains(id));
+        Ok(())
+    }
+
+    async fn pool_guids(&self) -> Result<std::collections::HashMap<String, u64>, PortError> {
+        Ok(self.10.lock().unwrap().clone())
     }
 
     async fn add_upload(&self, user: &str, at: &FileLocation, started: Timestamp) -> Result<i64, PortError> {
@@ -307,9 +331,12 @@ pub struct Host {
     /// when a project mounts something of it.
     pub deny_destroy: std::sync::atomic::AtomicBool,
     /// The datasets below the pools (`tank/photos`) with their GUIDs: each
-    /// made gets the next, from 1001. Listed with the pool `tank`, unless
-    /// `tank_gone`.
+    /// made gets the next, from 1001. Listed with the pool `tank` (GUID 1),
+    /// unless `tank_gone`.
     pub datasets: Mutex<std::collections::BTreeMap<String, u64>>,
+    /// The pool imported as `tank` is another than the one of GUID 1: its
+    /// GUID is 2.
+    pub other_tank: std::sync::atomic::AtomicBool,
     /// The pool `tank` is not imported: neither it nor its datasets are
     /// listed.
     pub tank_gone: std::sync::atomic::AtomicBool,
@@ -375,17 +402,19 @@ impl ShareHost for Host {
         Ok(())
     }
 
-    async fn dataset_guids(&self, _: &RequestContext) -> Result<Vec<(String, u64)>, HostError> {
+    async fn dataset_guids(&self, _: &RequestContext) -> Result<ports::HostDatasets, HostError> {
         if self.refuse_guids.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(HostError::Port(PortError::new("agent", "zfs does not answer")));
         }
         if self.tank_gone.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(Vec::new());
+            return Ok(ports::HostDatasets::default());
         }
+        let tank = if self.other_tank.load(std::sync::atomic::Ordering::Relaxed) { 2 } else { 1 };
         let datasets = self.datasets.lock().unwrap();
-        let mut listed = vec![("tank".to_owned(), 1)];
-        listed.extend(datasets.iter().map(|(name, guid)| (name.clone(), *guid)));
-        Ok(listed)
+        Ok(ports::HostDatasets {
+            pools: vec![("tank".to_owned(), tank)],
+            datasets: datasets.iter().map(|(name, guid)| (name.clone(), *guid)).collect(),
+        })
     }
 
     async fn apply(

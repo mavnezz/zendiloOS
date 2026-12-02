@@ -106,6 +106,12 @@ pub trait KnownPools: Send + Sync {
 #[async_trait]
 pub trait VolumeObserver: Send + Sync {
     async fn volume_back(&self, volume: VolumeNumber, context: &RequestContext);
+
+    /// A pool was imported, or taken as the configuration's, under the name
+    /// `pool`, before its volume's mounts are made: it may be another pool
+    /// than the one of that name before, so what was noted of that one (the
+    /// GUIDs of the shares' datasets) is noted anew.
+    async fn pool_imported(&self, pool: &str, context: &RequestContext);
 }
 
 /// A pool to import: by its identifier, named `name`, as volume `volume`;

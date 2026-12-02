@@ -127,6 +127,8 @@ const KNOWN_PROBLEMS = [
   'host_failed',
   'share_used_by_apps',
   'share_used_by_projects',
+  'pool_not_the_configurations',
+  'not_the_shares_dataset',
   'snapshot_taken',
   'volume_not_found',
   'unknown_subject',
@@ -215,6 +217,8 @@ export function problemMessage(error: unknown): string {
     'host_failed',
     'share_used_by_apps',
     'share_used_by_projects',
+    // The pool's name.
+    'pool_not_the_configurations',
     'pool_in_use',
     'jobs_running',
     'in_use',

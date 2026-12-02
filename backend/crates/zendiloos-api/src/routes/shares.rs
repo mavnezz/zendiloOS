@@ -54,6 +54,12 @@ impl From<SharingError> for ApiError {
                 rejected(StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch", None)
             }
             SharingError::Refused(reason) => rejected(StatusCode::CONFLICT, "refused", Some(reason)),
+            SharingError::NotTheConfigurationsPool(pool) => {
+                rejected(StatusCode::CONFLICT, "pool_not_the_configurations", Some(pool))
+            }
+            SharingError::NotTheSharesDataset(reason) => {
+                rejected(StatusCode::CONFLICT, "not_the_shares_dataset", Some(reason))
+            }
             SharingError::UsedByApps(apps) => {
                 rejected(StatusCode::CONFLICT, "share_used_by_apps", Some(apps))
             }

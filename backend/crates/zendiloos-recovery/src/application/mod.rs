@@ -233,8 +233,22 @@ impl Recovery {
                 return None;
             }
         };
-        let offsets = |at| self.ports.clock.utc_offset(at);
-        if !plan.enabled || !plan.schedule.is_due(plan.since, self.ports.clock.now(), &offsets) {
+        let (now, offsets) = (self.ports.clock.now(), |at| self.ports.clock.utc_offset(at));
+        if !plan.enabled {
+            return None;
+        }
+        // Noted while the clock was ahead (one an hour ahead at boot, put
+        // right by NTP): it ran then, so it is noted anew at the time that
+        // holds and runs at its next time, rather than a second time now,
+        // which would leave one backup kept fewer.
+        if Schedule::noted_ahead(plan.since, now) {
+            tracing::info!("configuration backup: the plan was noted while the clock was ahead; noted anew");
+            if let Err(error) = self.ports.plans.save(&Plan { since: now, ..plan }).await {
+                tracing::warn!(%error, "configuration backup: cannot note the plan anew");
+            }
+            return None;
+        }
+        if !plan.schedule.is_due(plan.since, now, &offsets) {
             return None;
         }
         // An update installing or a restore: due once it is done.
