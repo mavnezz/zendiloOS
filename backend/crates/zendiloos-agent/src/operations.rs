@@ -517,8 +517,8 @@ impl Operations {
                 }
             }
             Request::CreateShare { pool, volume, name } => self.pools.create_share(pool, *volume, name).await,
-            Request::DestroyShare { pool, volume, name, guid } => {
-                self.pools.destroy_share(pool, *volume, name, *guid).await
+            Request::DestroyShare { pool, volume, name, guid, pool_guid } => {
+                self.pools.destroy_share(pool, *volume, name, *guid, *pool_guid).await
             }
             Request::ApplySharing { smb, nfs, services, homes, close } => {
                 self.sharing.apply(smb, nfs, services, homes.as_ref(), close).await

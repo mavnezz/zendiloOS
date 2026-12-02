@@ -276,7 +276,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             Ok(0) => {}
             Ok(left) => tracing::warn!(
                 left,
-                "the data of deleted shares is still there; tried again at the next start"
+                "deleted shares wait, their data still there or their pool not imported or not the \
+                 configuration's; tried again at the next start"
             ),
             Err(error) => tracing::error!(%error, "cannot finish deleting shares"),
         }

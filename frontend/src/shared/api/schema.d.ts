@@ -18933,7 +18933,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `share_used_by_apps`, `share_used_by_projects`: the detail names them; `refused`: its one-time walk to share-level access is under way */
+            /** @description `share_used_by_apps`, `share_used_by_projects`: the detail names them; `refused`: its one-time walk to share-level access is under way; `pool_not_imported`, `pool_not_the_configurations`: no pool of its pool's name is imported, or another than the configuration's, named in the detail; nothing was hidden */
             409: {
                 headers: {
                     [name: string]: unknown;

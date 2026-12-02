@@ -444,28 +444,40 @@ impl Pools {
         Ok(Response::Done)
     }
 
-    /// Unmounts a share and destroys its dataset with all files; with
+    /// Unmounts a share and destroys its dataset with all files. With
     /// `guid`, only the dataset that carries it: one of the name with
     /// another is not the share's (a share made anew under the name since)
-    /// and is left as it is, and none of the name leaves only the mount to
-    /// go.
+    /// and is left as it is. With none of the name, only the mount goes.
+    /// With `pool_guid`, only on the pool that carries it: another pool
+    /// imported under the name is not touched. The mount is stopped before
+    /// the dataset goes and started again if it cannot go, so that a share
+    /// offered again is served from its dataset.
     pub(crate) async fn destroy_share(
         &self,
         pool: &PoolName,
         volume: VolumeNumber,
         name: &ShareName,
         guid: Option<u64>,
+        pool_guid: Option<u64>,
     ) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         self.require_managed(pool, Some(volume)).await?;
+        if let Some(expected) = pool_guid {
+            let found = self.pool_guid(pool).await?;
+            if found != expected {
+                return Err(refused(format!(
+                    "the pool {} imported is not the configuration's",
+                    pool.as_str()
+                )));
+            }
+        }
         let dataset = format!("{}/{}", pool.as_str(), name.as_str());
-        let there = match guid {
-            None => true,
-            Some(guid) => match self.dataset_guid(pool, &dataset).await? {
-                Some(found) if found == guid => true,
-                Some(_) => return Err(OperationError::Gone(format!("{dataset} is not the share's dataset"))),
-                None => false,
-            },
+        // Only what is there goes, looked up under the lock.
+        let there = match (self.dataset_guid(pool, &dataset).await?, guid) {
+            (Some(found), Some(guid)) if found != guid => {
+                return Err(OperationError::Gone(format!("{dataset} is not the share's dataset")));
+            }
+            (found, _) => found.is_some(),
         };
         // Its mount's stop would stop theirs, and their containers lose
         // what they mount.
@@ -475,11 +487,30 @@ impl Pools {
             return Err(refused(format!("{} mount folders of it", users.join(", "))));
         }
         self.release_nfs().await?;
-        self.remove_unit(&share_unit_name(volume, name)).await?;
+        let unit = share_unit_name(volume, name);
         if there {
-            run(&self.zfs, &["destroy", "-r", &dataset]).await?;
+            let mounted = self.paths.units.join(&unit).exists();
+            if mounted {
+                run(&self.systemctl, &["stop", &unit]).await?;
+            }
+            if let Err(error) = run(&self.zfs, &["destroy", "-r", &dataset]).await {
+                if mounted {
+                    self.mount_again(&[unit.as_str()]).await;
+                }
+                return Err(error);
+            }
         }
+        self.remove_unit(&unit).await?;
         Ok(Response::Done)
+    }
+
+    /// The pool's own GUID, as `zpool list -o name,guid` lists it.
+    async fn pool_guid(&self, pool: &PoolName) -> Result<u64, OperationError> {
+        let value = output(&self.zpool, &["get", "-H", "-p", "-o", "value", "guid", pool.as_str()]).await?;
+        value
+            .trim()
+            .parse()
+            .map_err(|_| OperationError::Failed(format!("zpool lists {} without a GUID", pool.as_str())))
     }
 
     /// The GUID of `dataset`, directly below `pool`, if there is one.

@@ -1171,11 +1171,13 @@ TLS is rustls with ring and the system's certificate authorities
   step.** A share that cannot be applied after it was stored goes again,
   record and dataset. Deleting hides the share first (it is offered no
   more and its name stays taken) and forgets it only once its dataset is
-  gone; if applying fails, it is back as it was, and data that cannot go
-  yet (busy, or zendiloosd stopped) goes when zendiloosd starts again.
-  While an update installs or a configuration is restored, a deletion is
-  refused before the share is hidden; one whose job does not start is
-  offered again at once.
+  gone. If applying fails, the job does not start, or its data does not go
+  (busy, refused, or its pool gone in between), it is back as it was,
+  never left hidden: the agent stops the share's mount before it destroys
+  the dataset and starts it again if the dataset stays. A deletion that
+  zendiloosd stopped in the middle of goes on when it starts again. While
+  an update installs or a configuration is restored, a deletion is refused
+  before the share is hidden.
   A deletion destroys only the dataset the share was served from: its ZFS
   GUID is noted with the share (`shares.dataset_guid`, migration `0065`),
   and the agent destroys `<pool>/<name>` only if it still carries it
@@ -1192,19 +1194,30 @@ TLS is rustls with ring and the system's certificate authorities
   of shares being deleted are kept. This guards against what the database
   cannot know, not against everything: a dataset that is the share's by
   its name and pool is taken as the share's, however it came there.
-  Deleting a share whose pool of that name is another than the
-  configuration's is refused (`pool_not_the_configurations`), nothing
-  hidden. When the agent finds a dataset of the name with another GUID
-  than the one noted, nothing is destroyed: a deletion asked for fails
+  A deletion acts only on the configuration's pool, whether a GUID is noted
+  or not. Deleting a share is refused, nothing hidden, while no pool of its
+  pool's name is imported (`pool_not_imported`) or the one imported is
+  another than the configuration's (`pool_not_the_configurations`): another
+  zendiloOS pool of the name and volume, imported by hand, which Storage
+  only flags. `DestroyShare` carries the pool's GUID as the configuration
+  records it (`pool_guid`); the agent compares it with `zpool get guid`
+  under its lock and refuses another pool before it touches anything. It
+  is left out only where the configuration records none (until Storage
+  records the GUID of the pool of the name at the next start), and when
+  the dataset of a share whose making failed goes again. When the agent
+  finds a dataset of the name with another GUID than the one noted,
+  nothing is destroyed: a deletion asked for fails
   (`not_the_shares_dataset`), the share is offered again and its GUID
   forgotten, so that deleting it again notes the dataset there then (on the
   configuration's pool) and destroys it; a deletion left over at a start
   forgets the share and leaves the dataset (a share made anew under the
-  name). With no dataset of the name, only its mount goes. A deletion left
-  from before GUIDs were noted is noted from the dataset of its name on the
-  configuration's pool at the start, which no other share can have taken
-  while it keeps the name; it waits while that pool is not imported or
-  another has its name.
+  name). With no dataset of the name (one that went after a backup was
+  taken while the share was being deleted, say), the agent, looking under
+  its lock, removes only the mount, and the share goes. A deletion left
+  over waits for a later start while its pool is not imported or another
+  has its name; one from before GUIDs were noted is noted from the dataset
+  of its name on the configuration's pool then, which no other share can
+  have taken while it keeps the name.
 
 ### 4.5 Login, Sessions, CSRF
 

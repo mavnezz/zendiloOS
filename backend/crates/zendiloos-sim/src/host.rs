@@ -559,6 +559,8 @@ pub(crate) enum Refusal {
     Conflict,
     /// Not there (any more); nothing was done.
     Gone(String),
+    /// A program failed, as `zfs` on a pool not imported.
+    Failed(String),
 }
 
 impl Host {
@@ -780,15 +782,27 @@ impl Host {
         Ok(())
     }
 
-    /// With `guid`, only the dataset that carries it.
+    /// As the agent: fails while no pool of the name is imported, refuses
+    /// another pool than the one of `pool_guid`; with `guid`, only the
+    /// dataset that carries it; with none of the name, only the mount goes.
     pub fn destroy_share(
         &mut self,
         pool: &str,
         volume: u16,
         name: &str,
         guid: Option<u64>,
+        pool_guid: Option<u64>,
     ) -> Result<(), Refusal> {
+        if !self.pools.iter().any(|p| p.name == pool) {
+            return Err(Refusal::Failed(format!("cannot open '{pool}': no such pool")));
+        }
         let pool = self.managed_pool(pool, volume)?;
+        if pool_guid.is_some_and(|expected| expected != pool.guid) {
+            return Err(Refusal::Refused(format!(
+                "the pool {} imported is not the configuration's",
+                pool.name
+            )));
+        }
         if let (Some(wanted), Some(found)) = (guid, pool.share_guids.get(name))
             && wanted != *found
         {

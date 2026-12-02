@@ -195,6 +195,17 @@ pub struct HostDatasets {
     pub datasets: Vec<(String, u64)>,
 }
 
+/// What a share's dataset to destroy is known by; what is `None` is not
+/// checked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DatasetGuids {
+    /// The GUID of the dataset, as noted with the share.
+    pub dataset: Option<u64>,
+    /// The GUID of its pool, as the configuration records it
+    /// ([`ShareRepository::pool_guids`]).
+    pub pool: Option<u64>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
     /// A safety check on the host refused.
@@ -221,16 +232,19 @@ pub trait ShareHost: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), HostError>;
 
-    /// Unmounts the share and destroys its dataset. With `guid`, only the
-    /// dataset that carries it: one of the name that does not is not
-    /// touched ([`HostError::Gone`]), and with none of the name only the
-    /// mount goes.
+    /// Unmounts the share and destroys its dataset, looked at as it is
+    /// then: with `guids.dataset`, only the dataset that carries it (one of
+    /// the name that does not is not touched: [`HostError::Gone`]); with
+    /// `guids.pool`, only on the pool that carries it (another pool
+    /// imported under the name is not touched: [`HostError::Refused`]).
+    /// With no dataset of the name, only the mount goes. A dataset that
+    /// cannot go is mounted again. Fails while the pool is not imported.
     async fn destroy_dataset(
         &self,
         pool: &str,
         volume: u16,
         name: &ShareName,
-        guid: Option<u64>,
+        guids: DatasetGuids,
         context: &RequestContext,
     ) -> Result<(), HostError>;
 

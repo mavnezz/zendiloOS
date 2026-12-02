@@ -4670,6 +4670,8 @@ const en = {
       'Docker projects live in this share or mount folders of it; remove them or change their Compose files first',
     pool_not_the_configurations:
       'Another pool than the configuration’s is imported under the share’s pool name, so nothing was deleted: its folder of that name is not this share’s. First import the configuration’s pool, or take this one as it, under Storage → Pools',
+    pool_not_imported:
+      'The share’s pool is not imported, so nothing was deleted: what of the share is on it cannot be told. First import it under Storage → Pools',
     not_the_shares_dataset:
       'Nothing was deleted: the dataset of the share’s name is not the one the share had. If its pool is the configuration’s (Storage → Pools), delete the share again to delete it.',
     volume_not_found: 'The volume does not exist or is not mounted.',

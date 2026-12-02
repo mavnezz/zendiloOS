@@ -325,7 +325,8 @@ pub struct Host {
     pub refuse_all_off: std::sync::atomic::AtomicBool,
     /// Every apply is refused, as when smbd does not restart.
     pub refuse_apply: std::sync::atomic::AtomicBool,
-    /// Destroying a dataset fails, as when it is busy.
+    /// Destroying a dataset fails, as when it is busy; the agent mounts it
+    /// again.
     pub refuse_destroy: std::sync::atomic::AtomicBool,
     /// The agent refuses to destroy a dataset before doing anything, as
     /// when a project mounts something of it.
@@ -338,8 +339,10 @@ pub struct Host {
     /// GUID is 2.
     pub other_tank: std::sync::atomic::AtomicBool,
     /// The pool `tank` is not imported: neither it nor its datasets are
-    /// listed.
+    /// listed, and destroying a dataset on it fails.
     pub tank_gone: std::sync::atomic::AtomicBool,
+    /// What each dataset to destroy was known by, in the order asked.
+    pub destroyed_with: Mutex<Vec<ports::DatasetGuids>>,
     /// The pools cannot be asked for their datasets.
     pub refuse_guids: std::sync::atomic::AtomicBool,
     /// Walks to share-level access wait in the agent until `let_walks_on`
@@ -356,6 +359,11 @@ pub struct Host {
 impl Host {
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// The GUID of the pool imported as `tank`.
+    fn tank_guid(&self) -> u64 {
+        if self.other_tank.load(std::sync::atomic::Ordering::Relaxed) { 2 } else { 1 }
     }
 }
 
@@ -375,29 +383,52 @@ impl ShareHost for Host {
         Ok(())
     }
 
+    /// As the agent: fails while the pool is not imported (its `zfs get`
+    /// fails), refuses on another pool than the one of `guids.pool`, leaves
+    /// a dataset of another GUID than `guids.dataset`, and with none of the
+    /// name removes only the mount.
     async fn destroy_dataset(
         &self,
         pool: &str,
         volume: u16,
         name: &ShareName,
-        guid: Option<u64>,
+        guids: ports::DatasetGuids,
         _: &RequestContext,
     ) -> Result<(), HostError> {
         let dataset = format!("{pool}/{name}");
+        self.destroyed_with.lock().unwrap().push(guids);
+        let mut calls = self.calls.lock().unwrap();
+        if self.tank_gone.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("failed {dataset}"));
+            return Err(HostError::Port(PortError::new(
+                "agent",
+                format!("cannot open '{pool}': no such pool"),
+            )));
+        }
+        if guids.pool.is_some_and(|expected| expected != self.tank_guid()) {
+            calls.push(format!("refused {dataset}"));
+            return Err(HostError::Refused(format!("the pool {pool} imported is not the configuration's")));
+        }
         let found = self.datasets.lock().unwrap().get(&dataset).copied();
-        if let (Some(wanted), Some(found)) = (guid, found)
+        if let (Some(wanted), Some(found)) = (guids.dataset, found)
             && wanted != found
         {
-            self.calls.lock().unwrap().push(format!("left {dataset}"));
+            calls.push(format!("left {dataset}"));
             return Err(HostError::Gone(format!("{dataset} is not the share's dataset")));
         }
-        self.calls.lock().unwrap().push(format!("destroy {pool} {volume} {name}"));
         if self.deny_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("refused {dataset}"));
             return Err(HostError::Refused("a project mounts something of it".into()));
         }
+        if found.is_none() {
+            calls.push(format!("unmount {pool} {volume} {name}"));
+            return Ok(());
+        }
         if self.refuse_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("failed {dataset}"));
             return Err(HostError::Port(PortError::new("agent", "dataset is busy")));
         }
+        calls.push(format!("destroy {pool} {volume} {name}"));
         self.datasets.lock().unwrap().remove(&dataset);
         Ok(())
     }
@@ -409,10 +440,9 @@ impl ShareHost for Host {
         if self.tank_gone.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(ports::HostDatasets::default());
         }
-        let tank = if self.other_tank.load(std::sync::atomic::Ordering::Relaxed) { 2 } else { 1 };
         let datasets = self.datasets.lock().unwrap();
         Ok(ports::HostDatasets {
-            pools: vec![("tank".to_owned(), tank)],
+            pools: vec![("tank".to_owned(), self.tank_guid())],
             datasets: datasets.iter().map(|(name, guid)| (name.clone(), *guid)).collect(),
         })
     }

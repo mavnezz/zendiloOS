@@ -1042,8 +1042,10 @@ pub enum Request {
     /// Unmounts and destroys a share's dataset with all its files. With
     /// `guid`, only the dataset that carries it: a dataset of the name with
     /// another GUID (another share made under the name since) is not
-    /// touched and the request answered [`ErrorCode::NotFound`]; with no
-    /// dataset of the name at all, only the share's mount goes.
+    /// touched and the request answered [`ErrorCode::NotFound`]. With no
+    /// dataset of the name at all, only the share's mount goes, and the
+    /// request is done. If the dataset cannot be destroyed, its mount is
+    /// started again.
     DestroyShare {
         pool: PoolName,
         volume: VolumeNumber,
@@ -1051,6 +1053,16 @@ pub enum Request {
         /// Sent only when known, so an older agent still understands it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         guid: Option<u64>,
+        /// The GUID of the pool as the configuration records it: when the
+        /// pool imported under `pool` has another (another pool of the
+        /// name, imported by hand), nothing is touched and the request is
+        /// refused ([`ErrorCode::Forbidden`]). Absent where the
+        /// configuration records none: one from before pool GUIDs were
+        /// kept, until Storage records the GUID of the pool of the name at
+        /// the next start; and when the dataset of a share whose making
+        /// failed is removed again, moments after it was made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pool_guid: Option<u64>,
     },
     /// Writes the Samba shares and NFS exports zendiloos manages, checks
     /// them and makes the servers load them; starts and enables the

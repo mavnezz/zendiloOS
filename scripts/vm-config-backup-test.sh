@@ -25,7 +25,9 @@
 #      restored after a share of that name was made anew: today's share
 #      keeps its data, the one being deleted is offered again (on today's
 #      dataset of its name) and can be deleted, and the sessions of the
-#      backup are not taken back
+#      backup are not taken back; restored once more after that deletion,
+#      the share is offered again with no dataset of its name and is
+#      deleted all the same
 #
 # Needs both VMs running with the package installed: the second set up
 # (account and password as for vm-storage-test.sh) with a pool and a share
@@ -303,7 +305,26 @@ job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -e
 wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 120
 [[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] || fail "cfgdel's deletion failed again"
 on "$source_vm" "! sudo zfs list -H -o name $pool/cfgdel >/dev/null 2>&1" || fail "cfgdel's dataset stayed"
-cfgdel_made=
 check "today's cfgdel kept its data, the one being deleted offered again and deleted, the backup's session not good again"
+# Restored once more, now that no dataset of its name is left (as when the
+# deletion the backup caught finished after it): offered again, and its
+# deletion removes what there is, not failing on what is not.
+status=$(restore "$source_vm" /configuration/restore "$work/deleting.tar.zst.age" "$passphrase")
+[[ $status == 200 ]] || fail "not restored again ($status): $(cat "$work/restored.json")"
+sleep 5
+wait_for "zendiloosd on VM $source_vm" "curl -skf $(base "$source_vm")/api/v1/health" 180
+sign_in "$source_vm" || fail "cannot sign in on VM $source_vm after the second restore"
+sleep 20
+[[ $(call "$source_vm" GET /shares | jq -r '.[] | select(.name == "cfgdel") | .id') == "$id" ]] \
+    || fail "the share being deleted is not offered again without its dataset: $(call "$source_vm" GET /shares)"
+job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id) \
+    || fail "cfgdel without a dataset not deleted: $(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}')"
+wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 120
+[[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] \
+    || fail "cfgdel without a dataset: $(call "$source_vm" GET "/jobs/$job" | jq -c '{error_code, error_detail}')"
+call "$source_vm" GET /shares | jq -e 'all(.[]; .name != "cfgdel")' >/dev/null || fail "cfgdel is still offered"
+[[ -z $(sql "SELECT id FROM shares WHERE name = 'cfgdel'") ]] || fail "cfgdel's record stayed"
+cfgdel_made=
+check "restored again with no dataset of its name, cfgdel offered again and deleted"
 
 say "Passed: download, schedule with retention, refusals, a restore onto a fresh machine with its accounts, SMB passwords and settings, a restore that finishes nothing the backup had under way"

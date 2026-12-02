@@ -7,7 +7,9 @@ use zendiloos_agent_proto::{
     SnapshotNote, UserName,
 };
 use zendiloos_kernel::{PortError, RequestContext, Timestamp};
-use zendiloos_sharing::application::ports::{HostDatasets, HostError, ShareHost, Volume, Volumes};
+use zendiloos_sharing::application::ports::{
+    DatasetGuids, HostDatasets, HostError, ShareHost, Volume, Volumes,
+};
 use zendiloos_sharing::domain::{
     Compression, Frequency, Permission, Principal, RecordSize, ShareName, ShareSettings, ShareUsage,
     SharingConfig, SmbEncryption, SmbProtocol, SmbSigning, Snapshot, is_label,
@@ -295,18 +297,19 @@ impl ShareHost for AgentSharing {
         pool_name: &str,
         number: u16,
         name: &ShareName,
-        guid: Option<u64>,
+        guids: DatasetGuids,
         context: &RequestContext,
     ) -> Result<(), HostError> {
         let request = Request::DestroyShare {
             pool: pool(pool_name)?,
             volume: volume(number)?,
             name: share(name)?,
-            guid,
+            guid: guids.dataset,
+            pool_guid: guids.pool,
         };
         // Not the share's dataset (any more): nothing was done.
         match call_raw(self.system.as_ref(), request, context).await? {
-            Response::Error { code: ErrorCode::NotFound, message } if guid.is_some() => {
+            Response::Error { code: ErrorCode::NotFound, message } if guids.dataset.is_some() => {
                 Err(HostError::Gone(message.strip_prefix("not there: ").unwrap_or(&message).to_owned()))
             }
             response => answered(response),
@@ -521,22 +524,37 @@ mod tests {
         let error = host(&taken, &taken).create_dataset("tank", 1, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Conflict)), "{error:?}");
         let failed = Arc::new(Scripted::refusing(ErrorCode::Failed, "zfs failed"));
-        let error = host(&failed, &failed).destroy_dataset("tank", 1, &photos(), None, &context).await;
+        let error = host(&failed, &failed)
+            .destroy_dataset("tank", 1, &photos(), DatasetGuids::default(), &context)
+            .await;
         assert!(matches!(error, Err(HostError::Port(_))), "{error:?}");
+        let another = Arc::new(Scripted::refusing(
+            ErrorCode::Forbidden,
+            "refused: the pool tank imported is not the configuration's",
+        ));
+        let guids = DatasetGuids { dataset: Some(42), pool: Some(9) };
+        let error = host(&another, &another).destroy_dataset("tank", 1, &photos(), guids, &context).await;
+        assert!(
+            matches!(error, Err(HostError::Refused(ref why)) if why.contains("not the configuration's")),
+            "{error:?}"
+        );
         let gone = Arc::new(Scripted::refusing(
             ErrorCode::NotFound,
             "not there: tank/photos is not the share's dataset",
         ));
-        let error = host(&gone, &gone).destroy_dataset("tank", 1, &photos(), Some(42), &context).await;
+        let guids = DatasetGuids { dataset: Some(42), pool: None };
+        let error = host(&gone, &gone).destroy_dataset("tank", 1, &photos(), guids, &context).await;
         assert!(
             matches!(error, Err(HostError::Gone(ref why)) if why == "tank/photos is not the share's dataset"),
             "{error:?}"
         );
         let gone = Arc::new(Scripted::refusing(ErrorCode::NotFound, "no such dataset"));
-        let error = host(&gone, &gone).destroy_dataset("tank", 1, &photos(), None, &context).await;
+        let error =
+            host(&gone, &gone).destroy_dataset("tank", 1, &photos(), DatasetGuids::default(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "without a GUID, a failure: {error:?}");
         let odd = Arc::new(Scripted::answering([Response::ShareUsage { zfs_list: String::new() }]));
-        let error = host(&odd, &odd).destroy_dataset("tank", 1, &photos(), None, &context).await;
+        let error =
+            host(&odd, &odd).destroy_dataset("tank", 1, &photos(), DatasetGuids::default(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "{error:?}");
         let error = host(&odd, &odd).create_dataset("not a pool!", 1, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "an odd name is not sent: {error:?}");
@@ -559,7 +577,8 @@ mod tests {
             sharing.set_properties("tank", 1, &photos(), &settings, &context).await.unwrap();
         }
         sharing.create_dataset("tank", 1, &photos(), &context).await.unwrap();
-        sharing.destroy_dataset("tank", 1, &photos(), Some(42), &context).await.unwrap();
+        let guids = DatasetGuids { dataset: Some(42), pool: Some(9) };
+        sharing.destroy_dataset("tank", 1, &photos(), guids, &context).await.unwrap();
         let schedules = [Frequency::Hourly, Frequency::Daily, Frequency::Weekly, Frequency::Monthly];
         sharing
             .create_snapshot("tank", 1, &photos(), &label, &schedules, Some("before"), &context)
@@ -577,7 +596,7 @@ mod tests {
                 if *q == 1 << 30
         ));
         assert!(matches!(&asked[3], Request::CreateShare { name, .. } if name.as_str() == "photos"));
-        assert!(matches!(&asked[4], Request::DestroyShare { guid: Some(42), .. }));
+        assert!(matches!(&asked[4], Request::DestroyShare { guid: Some(42), pool_guid: Some(9), .. }));
         assert!(
             matches!(&asked[5], Request::CreateSnapshot { schedules, note: Some(_), .. } if schedules.len() == 4)
         );

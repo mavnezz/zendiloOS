@@ -128,6 +128,7 @@ const KNOWN_PROBLEMS = [
   'share_used_by_apps',
   'share_used_by_projects',
   'pool_not_the_configurations',
+  'pool_not_imported',
   'not_the_shares_dataset',
   'snapshot_taken',
   'volume_not_found',
@@ -219,6 +220,7 @@ export function problemMessage(error: unknown): string {
     'share_used_by_projects',
     // The pool's name.
     'pool_not_the_configurations',
+    'pool_not_imported',
     'pool_in_use',
     'jobs_running',
     'in_use',

@@ -4765,6 +4765,8 @@ const de: Messages = {
       'Docker-Projekte liegen in dieser Freigabe oder binden Ordner daraus ein; entfernen Sie sie oder ändern Sie zuerst ihre Compose-Dateien',
     pool_not_the_configurations:
       'Unter dem Poolnamen der Freigabe ist ein anderer Pool als der der Konfiguration importiert, daher wurde nichts gelöscht: Sein Ordner dieses Namens ist nicht der dieser Freigabe. Importieren Sie zuerst unter Speicher → Pools den Pool der Konfiguration oder übernehmen Sie diesen als ihn',
+    pool_not_imported:
+      'Der Pool der Freigabe ist nicht importiert, daher wurde nichts gelöscht: Was von der Freigabe auf ihm liegt, lässt sich nicht feststellen. Importieren Sie ihn zuerst unter Speicher → Pools',
     not_the_shares_dataset:
       'Nichts wurde gelöscht: Das Dataset mit dem Namen der Freigabe ist nicht das, das sie hatte. Ist sein Pool der der Konfiguration (Speicher → Pools), löschen Sie die Freigabe erneut, um es zu löschen.',
     volume_not_found: 'Das Volume gibt es nicht oder es ist nicht eingehängt.',

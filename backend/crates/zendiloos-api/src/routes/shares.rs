@@ -57,6 +57,9 @@ impl From<SharingError> for ApiError {
             SharingError::NotTheConfigurationsPool(pool) => {
                 rejected(StatusCode::CONFLICT, "pool_not_the_configurations", Some(pool))
             }
+            SharingError::PoolNotImported(pool) => {
+                rejected(StatusCode::CONFLICT, "pool_not_imported", Some(pool))
+            }
             SharingError::NotTheSharesDataset(reason) => {
                 rejected(StatusCode::CONFLICT, "not_the_shares_dataset", Some(reason))
             }
@@ -484,7 +487,7 @@ pub struct DeleteShareRequest {
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
-        (status = CONFLICT, body = Problem, description = "`share_used_by_apps`, `share_used_by_projects`: the detail names them; `refused`: its one-time walk to share-level access is under way"),
+        (status = CONFLICT, body = Problem, description = "`share_used_by_apps`, `share_used_by_projects`: the detail names them; `refused`: its one-time walk to share-level access is under way; `pool_not_imported`, `pool_not_the_configurations`: no pool of its pool's name is imported, or another than the configuration's, named in the detail; nothing was hidden"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]
