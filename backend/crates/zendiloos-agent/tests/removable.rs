@@ -71,8 +71,9 @@ impl Host {
                     "for a; do device=$place; place=$a; done\n\
                      case \"$*\" in *,rw,*) [ -f {ro} ] && {{ echo 'write-protected' >&2; exit 1; }} ;; esac\n\
                      options=$(printf '%s\\n' \"$@\" | sed -n 's/^--options=//p')\n\
+                     case \",$options,\" in *,ro,*) fs=ro ;; *) fs=rw ;; esac\n\
                      mkdir -p \"$place\"\n\
-                     echo \"90 22 8:81 / $place $options - vfat $device rw\" >> {table}",
+                     echo \"90 22 8:81 / $place $options - vfat $device $fs\" >> {table}",
                     ro = root.join("read-only").display()
                 ),
             ),
@@ -456,6 +457,41 @@ async fn a_drive_mounted_elsewhere_meanwhile_is_mounted_at_its_place_again() {
     assert!(host.mountinfo().contains(&format!(" {place} ")), "mounted at its place again");
     assert!(host.mountinfo().contains(",rw,"), "writable as before: {}", host.mountinfo());
     assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+}
+
+/// A drive mounted before the agent started shows in the agent's own
+/// sandbox (`ProtectSystem=strict`) as a read-only copy, while its file
+/// system is writable: it is said to be writable, and once an eject was
+/// refused after unmounting it, it is mounted at its place again writable,
+/// as it was.
+#[tokio::test]
+async fn a_drive_the_agents_sandbox_shows_read_only_is_writable_all_the_same() {
+    let host = Host::new();
+    host.stick(true);
+    let place = host.place();
+    fs::create_dir_all(&place).unwrap();
+    fs::write(
+        host.root.join("mountinfo"),
+        format!(
+            "22 1 0:21 / / ro,relatime master:1 - ext4 /dev/vda2 rw\n\
+             90 22 8:81 / {place} ro,nosuid,nodev,noexec,noatime master:61 - vfat /dev/sdf1 rw,fmask=0117\n"
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        host.agent.execute(&Request::MountRemovable { id: id() }).await,
+        Response::RemovableMounted { read_only: false }
+    );
+    fs::write(host.root.join("appears"), format!("520 500 8:81 /nas {place}/nas rw - vfat /dev/sdf1 rw\n"))
+        .unwrap();
+    let answer = host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await;
+    let Response::Error { code, .. } = answer else { panic!("ejected") };
+    assert_eq!(code, ErrorCode::Conflict);
+    let again: Vec<String> =
+        host.calls().into_iter().filter(|call| call.starts_with("systemd-mount ")).collect();
+    assert_eq!(again.len(), 1, "mounted again: {:?}", host.calls());
+    assert!(again[0].contains(",rw,") && !again[0].contains(",ro,"), "writable as before: {}", again[0]);
 }
 
 #[tokio::test]

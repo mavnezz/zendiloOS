@@ -229,15 +229,23 @@ fn options(filesystem: RemovableFilesystem, gid: u32, read_only: bool) -> String
     options.join(",")
 }
 
-/// The options of what is mounted at `place`, as `/proc/self/mountinfo`
-/// has them (field 5 the mount point, 6 its options); none if nothing is.
+/// The options of the file system mounted at `place`, as
+/// `/proc/self/mountinfo` has them (field 5 the mount point; after the `-`
+/// its type, its source and the file system's options); none if nothing
+/// is. The file system's options, not the mount's: those are the same in
+/// every namespace, while the agent's own sandbox (`ProtectSystem=strict`)
+/// shows a drive mounted before it started as a read-only copy.
 fn mounted(mountinfo: &str, place: &str) -> Option<String> {
     mountinfo.lines().rev().find_map(|line| {
-        let mut fields = line.split_whitespace().skip(4);
-        let point = fields.next()?;
-        let options = fields.next()?;
+        let point = line.split_whitespace().nth(4)?;
+        let options = line.split_once(" - ")?.1.split_whitespace().nth(2)?;
         (point == place).then(|| options.to_owned())
     })
+}
+
+/// Whether file system options (`ro,fmask=…`) say read-only.
+fn read_only(options: &str) -> bool {
+    options.split(',').any(|option| option == "ro")
 }
 
 /// A line of a mountinfo: the mount's id and its parent's (fields 1 and 2),
@@ -421,8 +429,7 @@ impl Removable {
         let place_text = place.to_string_lossy().into_owned();
         let drive = find(&self.devices().await?, id, &place_text)?;
         if let Some(options) = mounted(&self.mountinfo()?, &place_text) {
-            let read_only = options.split(',').any(|option| option == "ro");
-            return Ok(Response::RemovableMounted { read_only });
+            return Ok(Response::RemovableMounted { read_only: read_only(&options) });
         }
         // A drive on a USB device or controller a VM is given is the VM's:
         // mounted, it would keep the VM from starting with it.
@@ -519,7 +526,7 @@ impl Removable {
             // Mounted at its place again, as it was: the file system lives
             // on all the same, and the drive stays usable here.
             if let Some(options) = &before {
-                let read_only = drive.read_only || options.split(',').any(|option| option == "ro");
+                let read_only = drive.read_only || read_only(options);
                 if let Err(error) = self.mount_drive(&drive, id, &place_text, read_only).await {
                     tracing::warn!(%error, %id, "the drive held elsewhere is not mounted at its place again");
                 }
@@ -758,13 +765,18 @@ mod tests {
         assert!(options(RemovableFilesystem::Exfat, 7, false).ends_with("gid=7,fmask=0117,dmask=0007"));
     }
 
+    /// What is mounted where, read-only or not as its file system is: the
+    /// agent's sandbox shows a drive mounted before it started as a
+    /// read-only copy, which says nothing about the drive.
     #[test]
     fn mountinfo_tells_what_is_mounted_where() {
         let mountinfo = "22 1 0:21 / / rw,relatime - ext4 /dev/vda2 rw\n\
-             90 22 8:81 / /run/zendiloos-removable/1A2B-3C4D rw,nosuid,nodev,noexec - vfat /dev/sdf1 rw\n\
-             91 22 8:97 / /run/zendiloos-removable/9F ro,nosuid - ntfs3 /dev/sdg1 ro\n";
-        assert_eq!(mounted(mountinfo, PLACE).as_deref(), Some("rw,nosuid,nodev,noexec"));
-        assert_eq!(mounted(mountinfo, "/run/zendiloos-removable/9F").as_deref(), Some("ro,nosuid"));
+             90 22 8:81 / /run/zendiloos-removable/1A2B-3C4D ro,nosuid,nodev,noexec master:61 - vfat /dev/sdf1 rw,fmask=0117\n\
+             91 22 8:97 / /run/zendiloos-removable/9F ro,nosuid - ntfs3 /dev/sdg1 ro,windows_names\n";
+        assert_eq!(mounted(mountinfo, PLACE).as_deref(), Some("rw,fmask=0117"));
+        assert!(!read_only(&mounted(mountinfo, PLACE).unwrap()), "writable where it was mounted");
+        assert_eq!(mounted(mountinfo, "/run/zendiloos-removable/9F").as_deref(), Some("ro,windows_names"));
+        assert!(read_only(&mounted(mountinfo, "/run/zendiloos-removable/9F").unwrap()));
         assert_eq!(mounted(mountinfo, "/run/zendiloos-removable/1A2B"), None);
         assert_eq!(
             mounts_below(mountinfo, "/run/zendiloos-removable"),
