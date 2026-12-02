@@ -8,9 +8,10 @@
 #      carry (SSH stays on port 22: the test reaches the VMs through it)
 #   2. a backup downloaded with a passphrase: age's format; a passphrase too
 #      short refused
-#   3. a scheduled backup into a share's folder, run now, the newest two
-#      kept of three, written as the file manager writes for the
-#      administrator
+#   3. a scheduled backup into a share's folder, run now, the last two
+#      written kept of three, written as the file manager writes for the
+#      administrator; names put there by someone else (one stamped years
+#      ahead, another machine's) neither count nor go
 #   4. restores refused: the wrong passphrase, something not a backup
 #   On a fresh third VM (the target, installed but never set up):
 #   5. the backup restored instead of the first setup, with the setup code;
@@ -20,6 +21,13 @@
 #      zone and SSH's rules too; the network stays the target's own
 #   7. back on the second VM, a database newer than its release is refused:
 #      a backup of the target's after a migration row from the future
+#   8. on the second VM, a backup taken while a share was being deleted,
+#      restored after a share of that name was made anew: today's share
+#      keeps its data, the one being deleted is offered again (on today's
+#      dataset of its name) and can be deleted, and the sessions of the
+#      backup are not taken back; restored once more after that deletion,
+#      the share is offered again with no dataset of its name and is
+#      deleted all the same
 #
 # Needs both VMs running with the package installed: the second set up
 # (account and password as for vm-storage-test.sh) with a pool and a share
@@ -29,7 +37,9 @@
 #   just vm-config-backup-test
 #   ZENDILOOS_VM=3 just vm destroy
 # The second VM is put back as it was (its account, SSH, time zone, plan);
-# the third keeps the restored configuration.
+# step 8 restores a backup of its own onto it, after which its firewall is
+# at the defaults (the backup's rules are forgotten, not confirmed). The
+# third keeps the restored configuration.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -85,9 +95,28 @@ restore() {
     curl "${args[@]}" "$(base "$vm")/api/v1$path"
 }
 
-ssh_before= zone_before= plan_before=
+ssh_before= zone_before= plan_before= restored_source= cfgdel_made=
+# The share step 8 makes, its dataset and its mount gone: through the API
+# where it is offered, by hand otherwise (also its row).
+cleanup_cfgdel() {
+    local id job
+    id=$(call "$source_vm" GET /shares | jq -r '.[]? | select(.name == "cfgdel") | .id' 2>/dev/null)
+    if [[ -n $id ]] && job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id 2>/dev/null)
+    then
+        for _ in $(seq 1 60); do
+            [[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state 2>/dev/null) != running ]] && break
+            sleep 1
+        done
+    fi
+    on "$source_vm" "sudo systemctl disable --now volume$share_volume-cfgdel.mount; \
+        sudo rm -f /etc/systemd/system/volume$share_volume-cfgdel.mount; sudo systemctl daemon-reload; \
+        sudo zfs destroy -r $pool/cfgdel; \
+        sudo -u zendiloos sqlite3 /var/lib/zendiloos/zendiloos.db \
+            \"PRAGMA foreign_keys = ON; DELETE FROM shares WHERE name = 'cfgdel'\"" >/dev/null 2>&1
+}
 cleanup() {
     set +e
+    [[ $cfgdel_made == yes ]] && cleanup_cfgdel
     if [[ -s $work/$source_vm.csrf ]]; then
         say "Putting the second VM back"
         id=$(call "$source_vm" GET /accounts | jq -r '.[] | select(.name == "cfgtest") | .id')
@@ -95,6 +124,10 @@ cleanup() {
         [[ -n $ssh_before ]] && call "$source_vm" PUT /system/ssh "$ssh_before" >/dev/null
         [[ -n $zone_before ]] && call "$source_vm" PUT /system/time "$zone_before" >/dev/null
         [[ -n $plan_before ]] && call "$source_vm" PUT /configuration/backup "$plan_before" >/dev/null
+        if [[ $restored_source == yes ]]; then
+            call "$source_vm" DELETE /network/restored >/dev/null
+            call "$source_vm" DELETE /security/firewall/restored >/dev/null
+        fi
     fi
     rm -rf "$work"
 }
@@ -106,7 +139,8 @@ on "$target_vm" 'dpkg -s zendiloos >/dev/null 2>&1' \
     || fail "zendiloos is not installed on VM $target_vm: ZENDILOOS_VM=$target_vm just vm install"
 curl -sk "$(base "$target_vm")/api/v1/setup" | jq -e .required >/dev/null \
     || fail "VM $target_vm is set up already: make it afresh (ZENDILOOS_VM=$target_vm just vm destroy, create, start, install)"
-on "$source_vm" "command -v smbclient >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq smbclient >/dev/null"
+on "$source_vm" "command -v smbclient >/dev/null && command -v sqlite3 >/dev/null \
+    || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq smbclient sqlite3 >/dev/null"
 on "$target_vm" "command -v smbclient >/dev/null && command -v sqlite3 >/dev/null \
     || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq smbclient sqlite3 >/dev/null"
 
@@ -149,21 +183,34 @@ plan=$(jq -n --argjson share "$share" --arg p "$passphrase" \
 call "$source_vm" PUT /configuration/backup "$plan" | jq -e '.passphrase_set and .enabled' >/dev/null \
     || fail "no plan: $(call "$source_vm" PUT /configuration/backup "$plan")"
 folder=/volume$share_volume/$share_name/zendiloOS-test/config
+# The machine's part of the backups' names, as zendiloosd makes it.
+host_part=$(printf %s "$source_name" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9-]/-/g' | cut -c1-63)
+ahead=zendiloos-config-$host_part-29991231T235959Z.tar.zst.age
+other=zendiloos-config-another-nas-20260101T000000Z.tar.zst.age
 for run in 1 2 3; do
     job=$(call "$source_vm" POST /configuration/backup/run | jq -er .id) || fail "no run"
     wait_for "run $run" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 300
     [[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] \
         || fail "run $run: $(call "$source_vm" GET "/jobs/$job" | jq -c '{error_code, error_detail}')"
+    # As someone else who may write the share would: a name stamped years
+    # ahead, which sorts after every real one, and another machine's backup.
+    if [[ $run == 1 ]]; then
+        on "$source_vm" "sudo touch $folder/$ahead $folder/$other"
+    fi
     sleep 1
 done
 count=$(on "$source_vm" "sudo ls $folder | grep -c '^zendiloos-config-.*\\.tar\\.zst\\.age$'")
-[[ $count == 2 ]] || fail "$count backups in $folder"
+[[ $count == 4 ]] || fail "$count backups in $folder: $(on "$source_vm" "sudo ls $folder")"
+on "$source_vm" "sudo test -e $folder/$ahead && sudo test -e $folder/$other" \
+    || fail "files the plan did not write were removed: $(on "$source_vm" "sudo ls $folder")"
+last=$(call "$source_vm" GET /configuration/backup | jq -r .last_run.file)
+on "$source_vm" "sudo test -s $folder/$last" || fail "the backup just written, $last, is gone"
 # As the file manager writes: the folder's owner and the group
 # zendiloos-files (architecture 4.4), with the administrator's access.
-owner=$(on "$source_vm" "sudo stat -c %U:%G $folder/\$(sudo ls $folder | tail -1)")
+owner=$(on "$source_vm" "sudo stat -c %U:%G $folder/$last")
 [[ $owner == "$(on "$source_vm" "sudo stat -c %U $folder"):zendiloos-files" ]] || fail "written as $owner"
 call "$source_vm" GET /configuration/backup | jq -e '.last_run.succeeded' >/dev/null || fail "the last run is not noted"
-check "two kept in $folder, written as $owner"
+check "two written kept in $folder beside two put there by hand, written as $owner"
 on "$source_vm" "sudo rm -rf /volume$share_volume/$share_name/zendiloOS-test"
 
 say "4. Restores refused"
@@ -184,6 +231,9 @@ wait_for "zendiloosd on VM $target_vm" "curl -skf $(base "$target_vm")/api/v1/he
 curl -sk "$(base "$target_vm")/api/v1/setup" | jq -e '.required == false' >/dev/null || fail "the setup is still open"
 
 say "6. The source's configuration on VM $target_vm"
+# The backup holds the session it was downloaded in: not taken back.
+status=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/$source_vm.jar" "$(base "$target_vm")/api/v1/auth/session")
+[[ $status == 401 ]] || fail "a session of the backup is good on VM $target_vm ($status)"
 sign_in "$target_vm" || fail "the source's administrator cannot sign in"
 call "$target_vm" GET /accounts | jq -e '.[] | select(.name == "cfgtest")' >/dev/null || fail "no cfgtest"
 [[ $(on "$target_vm" 'getent passwd cfgtest' | cut -d: -f3) == "$uid" ]] || fail "cfgtest has another UID"
@@ -197,7 +247,7 @@ call "$target_vm" GET /system/ssh | jq -e '.root_login == "no" and .port == 22' 
 call "$target_vm" GET /logs/audit | jq -e '[.. | strings | select(test("configuration.restore"))] | length > 0' >/dev/null \
     || fail "the restore is not in the audit log"
 on "$target_vm" 'sudo ls /var/lib/zendiloos/backup/ | grep -q before-restore' || fail "the database before is not kept"
-check "cfgtest (UID $uid, SMB), $source_name, Europe/Vienna, SSH's rules, audited, the database before kept"
+check "cfgtest (UID $uid, SMB), $source_name, Europe/Vienna, SSH's rules, audited, the database before kept, no session of the backup"
 
 say "7. A database newer than the release refused"
 sign_in "$target_vm"
@@ -212,4 +262,69 @@ on "$target_vm" "sudo -u zendiloos sqlite3 /var/lib/zendiloos/zendiloos.db 'DELE
     && jq -e '.code == "backup_too_new"' "$work/restored.json" >/dev/null || fail "taken: $(cat "$work/restored.json")"
 check "refused: $(jq -r .detail "$work/restored.json")"
 
-say "Passed: download, schedule with retention, refusals, a restore onto a fresh machine with its accounts, SMB passwords and settings"
+say "8. A backup taken while a share was being deleted, restored onto a share of its name made since"
+pool=$(call "$source_vm" GET /shares | jq -r --arg name "$share_name" '.[] | select(.name == $name) | .pool')
+sql() { on "$source_vm" "sudo -u zendiloos sqlite3 /var/lib/zendiloos/zendiloos.db \"$1\""; }
+make_share() {
+    call "$source_vm" POST /shares "$(jq -n --arg pool "$pool" '{name: "cfgdel", pool: $pool, access: [], nfs: []}')" \
+        | jq -er .id
+}
+id=$(make_share) || fail "no share cfgdel"
+cfgdel_made=yes
+# As a deletion that could not finish leaves it: hidden, its data still there.
+sql "UPDATE shares SET deleting = 1 WHERE id = $id"
+curl -skf -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" -H "X-CSRF-Token: $(cat "$work/$source_vm.csrf")" \
+    -H 'Content-Type: application/json' -d "$(jq -n --arg p "$passphrase" '{passphrase: $p}')" \
+    -o "$work/deleting.tar.zst.age" "$(base "$source_vm")/api/v1/configuration/backup/download" || fail "no backup"
+sql "UPDATE shares SET deleting = 0 WHERE id = $id"
+job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id) || fail "cfgdel not deleted"
+wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 120
+[[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] || fail "cfgdel's deletion failed"
+make_share >/dev/null || fail "cfgdel not made anew"
+on "$source_vm" "echo today | sudo tee /volume$share_volume/cfgdel/today.txt >/dev/null"
+status=$(restore "$source_vm" /configuration/restore "$work/deleting.tar.zst.age" "$passphrase")
+[[ $status == 200 ]] || fail "not restored ($status): $(cat "$work/restored.json")"
+restored_source=yes
+sleep 5
+wait_for "zendiloosd on VM $source_vm" "curl -skf $(base "$source_vm")/api/v1/health" 180
+status=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/$source_vm.jar" "$(base "$source_vm")/api/v1/auth/session")
+[[ $status == 401 ]] || fail "the session the backup holds is good again ($status)"
+sign_in "$source_vm" || fail "cannot sign in on VM $source_vm after the restore"
+# What the start does with shares runs in the background: give it time.
+sleep 20
+on "$source_vm" "sudo zfs list -H -o name $pool/cfgdel >/dev/null && sudo grep -q today /volume$share_volume/cfgdel/today.txt" \
+    || fail "today's cfgdel was destroyed by the restore"
+shares=$(call "$source_vm" GET /shares)
+[[ $(jq -r '.[] | select(.name == "cfgdel") | .id' <<<"$shares") == "$id" ]] \
+    || fail "the share being deleted is not offered again: $shares"
+noted=$(sql "SELECT dataset_guid FROM shares WHERE id = $id")
+today=$(on "$source_vm" "sudo zfs get -H -p -o value guid $pool/cfgdel")
+[[ -n $today && $noted == "$today" ]] \
+    || fail "the share offered again is noted with $noted, not today's dataset of its name ($today)"
+job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id) || fail "cfgdel not deleted again"
+wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 120
+[[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] || fail "cfgdel's deletion failed again"
+on "$source_vm" "! sudo zfs list -H -o name $pool/cfgdel >/dev/null 2>&1" || fail "cfgdel's dataset stayed"
+check "today's cfgdel kept its data, the one being deleted offered again and deleted, the backup's session not good again"
+# Restored once more, now that no dataset of its name is left (as when the
+# deletion the backup caught finished after it): offered again, and its
+# deletion removes what there is, not failing on what is not.
+status=$(restore "$source_vm" /configuration/restore "$work/deleting.tar.zst.age" "$passphrase")
+[[ $status == 200 ]] || fail "not restored again ($status): $(cat "$work/restored.json")"
+sleep 5
+wait_for "zendiloosd on VM $source_vm" "curl -skf $(base "$source_vm")/api/v1/health" 180
+sign_in "$source_vm" || fail "cannot sign in on VM $source_vm after the second restore"
+sleep 20
+[[ $(call "$source_vm" GET /shares | jq -r '.[] | select(.name == "cfgdel") | .id') == "$id" ]] \
+    || fail "the share being deleted is not offered again without its dataset: $(call "$source_vm" GET /shares)"
+job=$(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}' | jq -er .id) \
+    || fail "cfgdel without a dataset not deleted: $(call "$source_vm" POST "/shares/$id/delete" '{"confirm":"cfgdel"}')"
+wait_for "the deletion" "[[ \$(call $source_vm GET /jobs/$job | jq -r .state) != running ]]" 120
+[[ $(call "$source_vm" GET "/jobs/$job" | jq -r .state) == succeeded ]] \
+    || fail "cfgdel without a dataset: $(call "$source_vm" GET "/jobs/$job" | jq -c '{error_code, error_detail}')"
+call "$source_vm" GET /shares | jq -e 'all(.[]; .name != "cfgdel")' >/dev/null || fail "cfgdel is still offered"
+[[ -z $(sql "SELECT id FROM shares WHERE name = 'cfgdel'") ]] || fail "cfgdel's record stayed"
+cfgdel_made=
+check "restored again with no dataset of its name, cfgdel offered again and deleted"
+
+say "Passed: download, schedule with retention, refusals, a restore onto a fresh machine with its accounts, SMB passwords and settings, a restore that finishes nothing the backup had under way"

@@ -344,11 +344,12 @@ async fn backups_are_written_into_a_share_and_listed_and_removed() {
 
     let folder = root.path().join("volume1/backups/zendiloOS/config");
     assert_eq!(fs::read(folder.join("zendiloos-config-nas-20261113T030000Z.tar.zst.age")).unwrap(), b"two");
-    let mut names = folders.names(&target, "alice", &context).await.unwrap();
-    names.sort();
-    assert_eq!(names.len(), 2, "{names:?}");
-    folders.remove(&target, "alice", &names[0], &context).await.unwrap();
-    assert_eq!(folders.names(&target, "alice", &context).await.unwrap().len(), 1);
+    let mut files = folders.files(&target, "alice", &context).await.unwrap();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert_eq!(files[1].bytes, 3, "with its size");
+    folders.remove(&target, "alice", &files[0].name, &context).await.unwrap();
+    assert_eq!(folders.files(&target, "alice", &context).await.unwrap().len(), 1);
     let gone = Target::Share { share_id: 7, folder: String::new() };
     assert!(folders.write(&gone, "alice", "x", vec![], &context).await.is_err());
 }
@@ -365,4 +366,61 @@ async fn a_restart_comes_once_asked_for() {
     restart.restart();
     tokio::time::timeout(Duration::from_secs(10), waiting).await.unwrap().unwrap();
     assert!(restart.was_requested());
+}
+
+#[tokio::test]
+async fn a_restored_database_forgets_what_the_backed_up_machine_was_in_the_middle_of() {
+    let (_dir, db) = temporary_database().await;
+    let account = crate::sqlite::tests::insert_account(db.pool(), "alice", "admin").await.unwrap();
+    for sql in [
+        // `media` was being deleted when the backup was taken; `photos` is a share.
+        "INSERT INTO shares (name, pool, volume, recycle_bin, created_at, updated_at, deleting, dataset_guid)
+         VALUES ('media', 'tank', 1, 0, 0, 0, 1, '111'), ('photos', 'tank', 1, 0, 0, 0, 0, '222')",
+        "INSERT INTO docker_owed_starts (container, volume, since) VALUES ('web', 'web-data', 0)",
+        "INSERT INTO vms (id, name, os, cpus, memory_mib, firmware, autostart, boot, created_at, ready)
+         VALUES ('0a1b2c3d4e5f', 'making', 'linux', 1, 512, 'uefi', 0, 'disk:0', 0, 0),
+                ('0a1b2c3d4e60', 'made', 'linux', 1, 512, 'uefi', 0, 'disk:0', 0, 1)",
+        "INSERT INTO vm_images (id, name, bytes, origin, share, path, volume, added_at, ready)
+         VALUES ('aaaaaaaaaaaa', 'copying.iso', NULL, 'upload', NULL, 'copying.iso', 1, 0, 0),
+                ('bbbbbbbbbbbb', 'debian.iso', 1, 'upload', NULL, 'debian.iso', 1, 0, 1)",
+        "INSERT INTO notification_channels (name, kind, settings, min_level, language, created_at, updated_at)
+         VALUES ('mail', 'email', '{}', 'info', 'en', 0, 0)",
+        "INSERT INTO notification_deliveries (channel_id, notification_id, raised_at, level, code, params, state, attempts, at)
+         VALUES (1, 1, 0, 'error', 'disk_failing', '{}', 'waiting', 0, 0),
+                (1, 2, 0, 'error', 'disk_failing', '{}', 'failed', 3, 0)",
+        "INSERT INTO configuration_backup_files (target_kind, share_id, folder, name, bytes)
+         VALUES ('share', 2, 'zendiloOS', 'zendiloos-config-nas-20261112T030000Z.tar.zst.age', 1)",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, account_id, csrf_token, created_at, last_seen_at, expires_at)
+         VALUES (zeroblob(32), ?, 'csrf', 0, 0, 4000000000)",
+    )
+    .bind(account)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let forgotten = forget_unfinished_work(&db).await.unwrap();
+
+    assert_eq!(
+        forgotten,
+        Forgotten { shares: 1, container_starts: 1, vms: 1, images: 1, sessions: 1, deliveries: 1 }
+    );
+    async fn number(db: &Database, sql: &'static str) -> i64 {
+        sqlx::query_scalar::<_, i64>(sql).fetch_one(db.pool()).await.unwrap()
+    }
+    let count = |sql| number(&db, sql);
+    assert_eq!(count("SELECT count(*) FROM shares WHERE dataset_guid IS NULL").await, 2, "noted anew");
+    assert_eq!(
+        count("SELECT count(*) FROM shares WHERE deleting = 0").await,
+        2,
+        "media is offered again, its data left alone, to be deleted again"
+    );
+    assert_eq!(count("SELECT count(*) FROM vms WHERE name = 'made'").await, 1);
+    assert_eq!(count("SELECT count(*) FROM vm_images").await, 1);
+    assert_eq!(count("SELECT count(*) FROM notification_deliveries").await, 1, "the failed one stays");
+    assert_eq!(count("SELECT count(*) FROM configuration_backup_files").await, 0);
+    assert_eq!(forget_unfinished_work(&db).await.unwrap(), Forgotten::default(), "done twice, nothing more");
 }

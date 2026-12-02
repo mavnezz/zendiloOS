@@ -161,6 +161,26 @@ async fn schedules_take_what_is_due_and_let_go_of_what_they_no_longer_keep() {
 }
 
 #[tokio::test]
+async fn snapshots_due_wait_while_work_is_held_back() {
+    struct Restoring;
+    #[async_trait::async_trait]
+    impl zendiloos_kernel::WorkHold for Restoring {
+        async fn holding(&self) -> Option<String> {
+            Some("configuration.restore".into())
+        }
+    }
+    let test = TestVms::new(FakeVmHost::ready());
+    let id = made(&test, settings("office")).await;
+    let hourly = SnapshotSchedule { frequency: Frequency::Hourly, keep: 1 };
+    test.vms.set_snapshot_schedules(&id, vec![hourly], &alice(), &context()).await.unwrap();
+    test.jobs.hold_while(std::sync::Arc::new(Restoring));
+
+    test.vms.take_due_snapshots().await;
+
+    assert!(test.vms.snapshots(&id, &context()).await.unwrap().snapshots.is_empty(), "due, and waiting");
+}
+
+#[tokio::test]
 async fn a_backup_runs_as_a_job_is_recorded_and_restores_as_a_new_vm_or_over_the_old() {
     let test = TestVms::new(FakeVmHost::ready());
     let id = made(&test, VmSettings { tpm: true, ..settings("office") }).await;

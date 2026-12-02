@@ -435,7 +435,7 @@ const de: Messages = {
     plan: {
       title: 'Nach Zeitplan sichern',
       intro:
-        'Schreibt eine Sicherung in einen Ordner einer Freigabe oder eines USB-Laufwerks, mit den Rechten des Administrators, der dies einrichtet, und behält die neuesten. Das Sicherungs-Plugin ist nicht nötig.',
+        'Schreibt eine Sicherung in einen Ordner einer Freigabe oder eines USB-Laufwerks, mit den Rechten des Administrators, der dies einrichtet, und behält die zuletzt geschriebenen. Das Sicherungs-Plugin ist nicht nötig.',
       enabled: 'An',
       when: 'Wann',
       daily: 'Täglich',
@@ -450,7 +450,7 @@ const de: Messages = {
         'In der Freigabe oder auf dem Laufwerk, wird bei Bedarf angelegt; leer: ganz oben.',
       keep: 'Behalten',
       keepHint:
-        'Die neuesten {count} Sicherungen bleiben im Ordner; ältere von zendiloOS werden entfernt.',
+        'Die letzten {count} Sicherungen, die dieser Plan geschrieben hat, bleiben im Ordner; ältere davon werden entfernt. Andere Dateien bleiben, wie auch immer sie heißen.',
       save: 'Speichern',
       runNow: 'Jetzt in den Ordner sichern',
       started: 'Die Sicherung läuft; die Aufgabenliste zeigt sie.',
@@ -476,7 +476,7 @@ const de: Messages = {
       submit: 'Wiederherstellen …',
       confirmTitle: 'Diese Sicherung wiederherstellen?',
       confirm:
-        'Alles, was hier seitdem eingestellt wurde, wird durch die Sicherung ersetzt; die Datenbank von vorher wird daneben aufbewahrt. zendiloOS startet neu, und alle melden sich neu an.',
+        'Alles, was hier seitdem eingestellt wurde, wird durch die Sicherung ersetzt; die Datenbank von vorher wird daneben aufbewahrt. Was beim Sichern gerade lief (eine Freigabe, die gelöscht wurde, eine VM, die angelegt wurde), wird nicht zu Ende geführt. zendiloOS startet neu, und alle melden sich neu an.',
       confirmLabel: 'Wiederherstellen',
       done: 'Die Sicherung von {name} vom {time}, erstellt mit zendiloOS {version}, ist wiederhergestellt.',
       port: 'Die Weboberfläche antwortet nach dem Neustart auf Port {port}.',
@@ -2932,6 +2932,12 @@ const de: Messages = {
       invalid_operation: 'Nicht möglich.',
       agent_failed: 'Das System konnte es nicht ausführen.',
       refused: 'Das System hat aus Sicherheitsgründen abgelehnt.',
+      not_the_shares_dataset:
+        'Nichts wurde gelöscht: Das Dataset mit dem Namen der Freigabe ist nicht das, das sie hatte. Ist sein Pool der der Konfiguration (Speicher → Pools), löschen Sie die Freigabe erneut, um es zu löschen.',
+      no_answer:
+        'Das System hat nicht geantwortet; was von der Freigabe gelöscht wurde, lässt sich nicht sagen. Sie bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
+      not_mounted_again:
+        'Die Daten der Freigabe ließen sich nicht löschen, und ihr Ordner ließ sich nicht wieder einhängen. Die Freigabe bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
       change_pending: 'Eine andere Änderung wartet auf Bestätigung.',
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
       partly_moved:
@@ -4698,7 +4704,7 @@ const de: Messages = {
     nothing_to_update: 'Es gibt nichts zu aktualisieren.',
     update_busy: 'Es läuft bereits ein Update oder eine Suche nach Updates.',
     update_running:
-      'Das System wird gerade aktualisiert. Aufgaben im Hintergrund starten, sobald das Update fertig ist; geplante laufen dann von selbst.',
+      'Das System wird gerade aktualisiert oder seine Konfiguration wiederhergestellt. Aufgaben im Hintergrund starten, sobald das fertig ist; geplante laufen dann von selbst.',
     password_locked:
       'Das Passwort dieses Kontos lässt sich hier nicht ändern; wenden Sie sich an einen Administrator.',
     not_testing: 'Die Platte testet sich gerade nicht.',
@@ -4761,6 +4767,12 @@ const de: Messages = {
     share_used_by_apps: 'Apps nutzen diese Freigabe; entfernen Sie sie zuerst',
     share_used_by_projects:
       'Docker-Projekte liegen in dieser Freigabe oder binden Ordner daraus ein; entfernen Sie sie oder ändern Sie zuerst ihre Compose-Dateien',
+    pool_not_the_configurations:
+      'Unter dem Poolnamen der Freigabe ist ein anderer Pool als der der Konfiguration importiert, daher wurde nichts gelöscht: Sein Ordner dieses Namens ist nicht der dieser Freigabe. Importieren Sie zuerst unter Speicher → Pools den Pool der Konfiguration oder übernehmen Sie diesen als ihn',
+    pool_not_imported:
+      'Der Pool der Freigabe ist nicht importiert, daher wurde nichts gelöscht: Was von der Freigabe auf ihm liegt, lässt sich nicht feststellen. Importieren Sie ihn zuerst unter Speicher → Pools',
+    not_the_shares_dataset:
+      'Nichts wurde gelöscht: Das Dataset mit dem Namen der Freigabe ist nicht das, das sie hatte. Ist sein Pool der der Konfiguration (Speicher → Pools), löschen Sie die Freigabe erneut, um es zu löschen.',
     volume_not_found: 'Das Volume gibt es nicht oder es ist nicht eingehängt.',
     unknown_subject: 'Ein Konto oder eine Gruppe in den Rechten gibt es nicht.',
     duplicate_rule: 'Ein Konto, eine Gruppe oder ein Netz ist doppelt aufgeführt.',

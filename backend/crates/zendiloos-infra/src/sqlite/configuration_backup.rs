@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use zendiloos_kernel::{PortError, Secret, Timestamp};
 use zendiloos_recovery::application::{Operators, PlanRepository};
-use zendiloos_recovery::domain::{Frequency, LastRun, Plan, Schedule, Target};
+use zendiloos_recovery::domain::{FolderFile, Frequency, LastRun, Plan, Schedule, Target, WrittenBackup};
 
 use super::Database;
 
@@ -24,6 +24,14 @@ fn db_error(error: sqlx::Error) -> PortError {
 
 fn stored(what: &'static str) -> PortError {
     PortError::new("stored configuration backup", what)
+}
+
+/// A target as its columns: kind, share, drive, folder.
+fn columns(target: &Target) -> (&'static str, Option<i64>, Option<&str>, &str) {
+    match target {
+        Target::Share { share_id, folder } => ("share", Some(*share_id), None, folder.as_str()),
+        Target::Drive { drive, folder } => ("drive", None, Some(drive.as_str()), folder.as_str()),
+    }
 }
 
 #[async_trait]
@@ -135,6 +143,54 @@ impl PlanRepository for SqliteConfigurationPlans {
         .map_err(db_error)?;
         Ok(())
     }
+
+    async fn written(&self, target: &Target) -> Result<Vec<WrittenBackup>, PortError> {
+        let (kind, share_id, drive, folder) = columns(target);
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", name, bytes FROM configuration_backup_files
+               WHERE target_kind = ? AND share_id IS ? AND drive IS ? AND folder = ? ORDER BY id"#,
+            kind,
+            share_id,
+            drive,
+            folder,
+        )
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        rows.into_iter()
+            .map(|row| {
+                let bytes = u64::try_from(row.bytes).map_err(|_| stored("size"))?;
+                Ok(WrittenBackup { id: row.id, name: row.name, bytes })
+            })
+            .collect()
+    }
+
+    async fn add_written(&self, target: &Target, file: &FolderFile) -> Result<(), PortError> {
+        let (kind, share_id, drive, folder) = columns(target);
+        let bytes = i64::try_from(file.bytes).map_err(|_| stored("size"))?;
+        sqlx::query!(
+            "INSERT INTO configuration_backup_files (target_kind, share_id, drive, folder, name, bytes)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            kind,
+            share_id,
+            drive,
+            folder,
+            file.name,
+            bytes,
+        )
+        .execute(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn forget_written(&self, id: i64) -> Result<(), PortError> {
+        sqlx::query!("DELETE FROM configuration_backup_files WHERE id = ?", id)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
 }
 
 /// [`Operators`] on `accounts`: an administrator is an account with the
@@ -220,5 +276,41 @@ mod tests {
         assert_eq!(operators.administrator(1).await.unwrap(), None);
         assert_eq!(operators.name(1).await.unwrap().as_deref(), Some("alice"));
         assert_eq!(operators.name(7).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn the_backups_written_are_kept_by_folder_in_the_order_written() {
+        let (_dir, db) = temporary_database().await;
+        let plans = SqliteConfigurationPlans::new(db.clone());
+        sqlx::query(
+            "INSERT INTO shares (name, pool, volume, recycle_bin, created_at, updated_at) VALUES ('backup', 'tank', 1, 0, 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let share = Target::Share { share_id: 1, folder: "zendiloOS".into() };
+        let drive = Target::Drive { drive: "1A2B-3C4D".into(), folder: "zendiloOS".into() };
+        let file = |name: &str, bytes| FolderFile { name: name.into(), bytes };
+        plans.add_written(&share, &file("b", 2)).await.unwrap();
+        plans.add_written(&drive, &file("x", 9)).await.unwrap();
+        plans.add_written(&share, &file("a", 1)).await.unwrap();
+        plans
+            .add_written(&Target::Share { share_id: 1, folder: "other".into() }, &file("c", 3))
+            .await
+            .unwrap();
+
+        let written = plans.written(&share).await.unwrap();
+        assert_eq!(
+            written.iter().map(|w| (w.name.as_str(), w.bytes)).collect::<Vec<_>>(),
+            [("b", 2), ("a", 1)]
+        );
+        assert_eq!(plans.written(&drive).await.unwrap().len(), 1);
+        plans.forget_written(written[0].id).await.unwrap();
+        assert_eq!(plans.written(&share).await.unwrap()[0].name, "a");
+
+        // A share that goes takes its records with it.
+        sqlx::query("DELETE FROM shares").execute(db.pool()).await.unwrap();
+        assert!(plans.written(&share).await.unwrap().is_empty());
+        assert_eq!(plans.written(&drive).await.unwrap().len(), 1);
     }
 }

@@ -26,8 +26,10 @@ impl RunningWork for NoWork {
 }
 
 /// What keeps new background work from starting: an update of the system
-/// while it installs. Jobs ask it before they start, and are refused with
-/// [`WorkHeld`] meanwhile; the update starts only while no job runs.
+/// while it installs, a restore of the configuration until zendiloosd
+/// starts again with it. Jobs ask it before they start, and are refused
+/// with [`WorkHeld`] meanwhile; the update or restore starts only while no
+/// job runs.
 #[async_trait]
 pub trait WorkHold: Send + Sync {
     /// What holds new work back now, named for a person to read (e.g.
@@ -52,5 +54,44 @@ impl RunningWork for AllWork {
             all.extend(work.running().await);
         }
         all
+    }
+}
+
+/// Several holds, as one: the first that holds new work back names it.
+#[derive(Clone, Default)]
+pub struct AnyHold(pub Vec<Arc<dyn WorkHold>>);
+
+#[async_trait]
+impl WorkHold for AnyHold {
+    async fn holding(&self) -> Option<String> {
+        for hold in &self.0 {
+            if let Some(why) = hold.holding().await {
+                return Some(why);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Holds(Option<&'static str>);
+
+    #[async_trait]
+    impl WorkHold for Holds {
+        async fn holding(&self) -> Option<String> {
+            self.0.map(str::to_owned)
+        }
+    }
+
+    #[tokio::test]
+    async fn any_hold_names_the_first_that_holds() {
+        assert_eq!(AnyHold::default().holding().await, None);
+        let holds = AnyHold(vec![Arc::new(Holds(None)), Arc::new(Holds(Some("configuration.restore")))]);
+        assert_eq!(holds.holding().await.as_deref(), Some("configuration.restore"));
+        let both = AnyHold(vec![Arc::new(Holds(Some("system.update"))), Arc::new(Holds(Some("other")))]);
+        assert_eq!(both.holding().await.as_deref(), Some("system.update"));
     }
 }

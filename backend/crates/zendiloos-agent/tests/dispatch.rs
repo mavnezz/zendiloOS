@@ -244,6 +244,8 @@ fn requests() -> Vec<Value> {
         json!({ "op": "show_on_console" }),
         json!({ "op": "create_share", "pool": tank, "volume": 1, "name": "media" }),
         json!({ "op": "destroy_share", "pool": tank, "volume": 1, "name": "media" }),
+        json!({ "op": "destroy_share", "pool": tank, "volume": 1, "name": "media", "guid": 18446744073709551615u64 }),
+        json!({ "op": "share_guids" }),
         json!({ "op": "prepare_homes", "pool": tank, "volume": 1 }),
         json!({ "op": "set_home_quota", "pool": tank, "volume": 1, "user": "anna", "quota_bytes": null }),
         json!({ "op": "create_user", "name": "anna" }),

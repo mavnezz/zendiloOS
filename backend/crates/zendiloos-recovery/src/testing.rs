@@ -9,9 +9,12 @@ use async_trait::async_trait;
 use zendiloos_kernel::{AuditEntry, PortError, RequestContext, Timestamp};
 
 use crate::application::{
-    Archive, BackupFolders, Operators, PlanRepository, Restart, RestoreError, Restored, Restorer, Snapshots,
+    Archive, BackupFolders, Operators, PlanRepository, Restart, RestoreError, Restored, Restorer, Restoring,
+    Snapshots,
 };
-use crate::domain::{FORMAT, LastRun, Manifest, Passphrase, Plan, Target, archive_name};
+use crate::domain::{
+    FORMAT, FolderFile, LastRun, Manifest, Passphrase, Plan, Target, WrittenBackup, archive_name,
+};
 
 /// The schema the fakes call this release's.
 pub const SUPPORTED_SCHEMA: i64 = 55;
@@ -27,11 +30,13 @@ fn manifest(host: &str, at: i64) -> Manifest {
 }
 
 /// Makes `backup:<passphrase>` as the archive, named after `nas` and a
-/// time that goes up by an hour each time.
+/// time that goes up by an hour each time, from `first` (seconds since
+/// 1970) if set.
 #[derive(Default)]
 pub struct FakeSnapshots {
     made: AtomicUsize,
     pub fail: Mutex<Option<String>>,
+    pub first: Mutex<Option<i64>>,
 }
 
 #[async_trait]
@@ -40,7 +45,8 @@ impl Snapshots for FakeSnapshots {
         if let Some(reason) = self.fail.lock().unwrap().clone() {
             return Err(PortError::new("database", reason));
         }
-        let at = 1_800_000_000 + 3600 * self.made.fetch_add(1, Ordering::SeqCst) as i64;
+        let first = self.first.lock().unwrap().unwrap_or(1_800_000_000);
+        let at = first + 3600 * self.made.fetch_add(1, Ordering::SeqCst) as i64;
         Ok(Archive {
             name: archive_name("nas", Timestamp::from_unix_seconds(at)),
             manifest: manifest("nas", at),
@@ -56,6 +62,15 @@ impl Snapshots for FakeSnapshots {
 pub struct FakeRestorer {
     pub restored: Mutex<Vec<Vec<u8>>>,
     pub audit: Mutex<Vec<AuditEntry>>,
+    /// If set, a restore is told it began and then waits until `go`.
+    pub pause: Mutex<Option<std::sync::Arc<Pause>>>,
+}
+
+/// Where a restore waits, as it would while it puts the host's part back.
+#[derive(Default)]
+pub struct Pause {
+    pub began: tokio::sync::Notify,
+    pub go: tokio::sync::Notify,
 }
 
 #[async_trait]
@@ -67,6 +82,11 @@ impl Restorer for FakeRestorer {
         audit: AuditEntry,
         _: &RequestContext,
     ) -> Result<Restored, RestoreError> {
+        let pause = self.pause.lock().unwrap().clone();
+        if let Some(pause) = pause {
+            pause.began.notify_one();
+            pause.go.notified().await;
+        }
         let text = String::from_utf8_lossy(&archive).into_owned();
         let (kind, with) = text.split_once(':').ok_or_else(|| RestoreError::NotABackup("not age".into()))?;
         if with != passphrase.expose() {
@@ -95,8 +115,10 @@ impl Restorer for FakeRestorer {
     }
 }
 
+/// The plan, and the backups it wrote by target (`share3:folder`), in the
+/// order written.
 #[derive(Default)]
-pub struct MemoryPlans(pub Mutex<Plan>);
+pub struct MemoryPlans(pub Mutex<Plan>, pub Mutex<Vec<(String, WrittenBackup)>>);
 
 #[async_trait]
 impl PlanRepository for MemoryPlans {
@@ -113,6 +135,23 @@ impl PlanRepository for MemoryPlans {
 
     async fn record(&self, run: &LastRun) -> Result<(), PortError> {
         self.0.lock().unwrap().last = Some(run.clone());
+        Ok(())
+    }
+
+    async fn written(&self, target: &Target) -> Result<Vec<WrittenBackup>, PortError> {
+        let written = self.1.lock().unwrap();
+        Ok(written.iter().filter(|(at, _)| *at == key(target)).map(|(_, backup)| backup.clone()).collect())
+    }
+
+    async fn add_written(&self, target: &Target, file: &FolderFile) -> Result<(), PortError> {
+        let mut written = self.1.lock().unwrap();
+        let id = written.iter().map(|(_, backup)| backup.id).max().unwrap_or(0) + 1;
+        written.push((key(target), WrittenBackup { id, name: file.name.clone(), bytes: file.bytes }));
+        Ok(())
+    }
+
+    async fn forget_written(&self, id: i64) -> Result<(), PortError> {
+        self.1.lock().unwrap().retain(|(_, backup)| backup.id != id);
         Ok(())
     }
 }
@@ -150,10 +189,21 @@ impl BackupFolders for MemoryFolders {
         Ok(())
     }
 
-    async fn names(&self, target: &Target, _: &str, _: &RequestContext) -> Result<Vec<String>, PortError> {
+    async fn files(
+        &self,
+        target: &Target,
+        _: &str,
+        _: &RequestContext,
+    ) -> Result<Vec<FolderFile>, PortError> {
         let prefix = format!("{}/", key(target));
         let files = self.files.lock().unwrap();
-        Ok(files.keys().filter_map(|path| path.strip_prefix(&prefix).map(str::to_owned)).collect())
+        Ok(files
+            .iter()
+            .filter_map(|(path, bytes)| {
+                let name = path.strip_prefix(&prefix)?.to_owned();
+                Some(FolderFile { name, bytes: bytes.len() as u64 })
+            })
+            .collect())
     }
 
     async fn remove(
@@ -239,6 +289,8 @@ pub struct Fakes {
     pub operators: std::sync::Arc<FixedOperators>,
     pub restart: std::sync::Arc<RecordingRestart>,
     pub work: std::sync::Arc<SomeWork>,
+    /// Given to the jobs as their hold, as zendiloosd does.
+    pub restoring: Restoring,
     pub jobs: std::sync::Arc<zendiloos_jobs::testing::MemoryJobs>,
     pub notifications: std::sync::Arc<zendiloos_notify::testing::MemoryNotifications>,
     pub audit: std::sync::Arc<MemoryAudit>,
@@ -265,6 +317,7 @@ pub fn recovery() -> (crate::application::Recovery, Fakes) {
         operators,
         restart: Arc::default(),
         work: Arc::default(),
+        restoring: Restoring::default(),
         jobs: jobs.clone(),
         notifications: notifications.clone(),
         audit: Arc::default(),
@@ -278,7 +331,12 @@ pub fn recovery() -> (crate::application::Recovery, Fakes) {
         operators: fakes.operators.clone(),
         restart: fakes.restart.clone(),
         work: fakes.work.clone(),
-        jobs: zendiloos_jobs::Jobs::new(jobs, clock.clone()),
+        restoring: fakes.restoring.clone(),
+        jobs: {
+            let jobs = zendiloos_jobs::Jobs::new(jobs, clock.clone());
+            jobs.hold_while(Arc::new(fakes.restoring.clone()));
+            jobs
+        },
         notifier: zendiloos_notify::Notifier::new(notifications, clock.clone()),
         audit: fakes.audit.clone(),
         clock,

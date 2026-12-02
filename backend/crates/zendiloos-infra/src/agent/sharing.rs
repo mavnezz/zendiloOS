@@ -4,17 +4,19 @@ use async_trait::async_trait;
 use zendiloos_agent_proto::{
     self as proto, AgentTransport, ErrorCode, GroupName, NfsClient, NfsExport, Request, Response,
     ShareAccess, ShareComment, ShareCompression, ShareRecordSize, SmbShare, SnapshotFrequency, SnapshotLabel,
-    SnapshotNote, UserName,
+    SnapshotNote, TransportError, UserName,
 };
 use zendiloos_kernel::{PortError, RequestContext, Timestamp};
-use zendiloos_sharing::application::ports::{HostError, ShareHost, Volume, Volumes};
+use zendiloos_sharing::application::ports::{
+    DatasetGuids, HostDatasets, HostError, ShareHost, Volume, Volumes,
+};
 use zendiloos_sharing::domain::{
     Compression, Frequency, Permission, Principal, RecordSize, ShareName, ShareSettings, ShareUsage,
     SharingConfig, SmbEncryption, SmbProtocol, SmbSigning, Snapshot, is_label,
 };
 use zendiloos_storage::application::ports::ZfsSource;
 
-use super::{WHAT, agent_error, call_raw, call_raw_reporting, refusal, unexpected};
+use super::{WHAT, agent_error, call_raw, call_raw_reporting, call_transport, refusal, unexpected};
 use crate::agent::AgentStorage;
 
 /// [`ShareHost`] through the agents: datasets and server configuration
@@ -35,7 +37,12 @@ async fn change(
     request: Request,
     context: &RequestContext,
 ) -> Result<(), HostError> {
-    match call_raw(transport, request, context).await? {
+    answered(call_raw(transport, request, context).await?)
+}
+
+/// What the agent answered a change.
+fn answered(response: Response) -> Result<(), HostError> {
+    match response {
         Response::Done => Ok(()),
         Response::Error { code: ErrorCode::Forbidden, message } => Err(HostError::Refused(refusal(&message))),
         Response::Error { code: ErrorCode::Conflict, .. } => Err(HostError::Conflict),
@@ -130,6 +137,17 @@ pub fn parse_snapshots(text: &str) -> Vec<Snapshot> {
         });
     }
     snapshots
+}
+
+/// `zfs list -H -p -t filesystem -d 1 -o name,guid` or `zpool list -H -p
+/// -o name,guid`: each name with its GUID.
+pub fn parse_guids(text: &str) -> Vec<(String, u64)> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, guid) = line.split_once('\t')?;
+            Some((name.to_owned(), guid.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 /// `zfs list -H -p -t filesystem -d 1 -o name,used,available`: the
@@ -279,11 +297,44 @@ impl ShareHost for AgentSharing {
         pool_name: &str,
         number: u16,
         name: &ShareName,
+        guids: DatasetGuids,
         context: &RequestContext,
     ) -> Result<(), HostError> {
-        let request =
-            Request::DestroyShare { pool: pool(pool_name)?, volume: volume(number)?, name: share(name)? };
-        change(self.system.as_ref(), request, context).await
+        let request = Request::DestroyShare {
+            pool: pool(pool_name)?,
+            volume: volume(number)?,
+            name: share(name)?,
+            guid: guids.dataset,
+            pool_guid: guids.pool,
+        };
+        let response = match call_transport(self.system.as_ref(), request, context).await {
+            Ok(response) => response,
+            // Not reached: nothing was done.
+            Err(error @ TransportError::Connect { .. }) => return Err(PortError::new(WHAT, error).into()),
+            // Sent, but no answer came: the agent may have stopped the
+            // mount, destroyed the dataset, or neither.
+            Err(error) => return Err(HostError::NoAnswer(PortError::new(WHAT, error))),
+        };
+        match response {
+            // Not the share's dataset (any more): nothing was done.
+            Response::Error { code: ErrorCode::NotFound, message } if guids.dataset.is_some() => {
+                Err(HostError::Gone(message.strip_prefix("not there: ").unwrap_or(&message).to_owned()))
+            }
+            Response::ShareUnmounted { reason } => Err(HostError::Unmounted(reason)),
+            response => answered(response),
+        }
+    }
+
+    async fn dataset_guids(&self, context: &RequestContext) -> Result<HostDatasets, HostError> {
+        match call_raw(self.system.as_ref(), Request::ShareGuids {}, context).await? {
+            // A pool's own dataset (`tank`) is not one below it.
+            Response::ShareGuids { zfs_list, zpool_list } => Ok(HostDatasets {
+                pools: parse_guids(&zpool_list),
+                datasets: parse_guids(&zfs_list).into_iter().filter(|(name, _)| name.contains('/')).collect(),
+            }),
+            Response::Error { code, message } => Err(agent_error(code, &message).into()),
+            other => Err(unexpected(other).into()),
+        }
     }
 
     async fn apply(
@@ -482,15 +533,86 @@ mod tests {
         let error = host(&taken, &taken).create_dataset("tank", 1, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Conflict)), "{error:?}");
         let failed = Arc::new(Scripted::refusing(ErrorCode::Failed, "zfs failed"));
-        let error = host(&failed, &failed).destroy_dataset("tank", 1, &photos(), &context).await;
+        let error = host(&failed, &failed)
+            .destroy_dataset("tank", 1, &photos(), DatasetGuids::default(), &context)
+            .await;
         assert!(matches!(error, Err(HostError::Port(_))), "{error:?}");
+        let another = Arc::new(Scripted::refusing(
+            ErrorCode::Forbidden,
+            "refused: the pool tank imported is not the configuration's",
+        ));
+        let guids = DatasetGuids { dataset: Some(42), pool: Some(9) };
+        let error = host(&another, &another).destroy_dataset("tank", 1, &photos(), guids, &context).await;
+        assert!(
+            matches!(error, Err(HostError::Refused(ref why)) if why.contains("not the configuration's")),
+            "{error:?}"
+        );
+        let gone = Arc::new(Scripted::refusing(
+            ErrorCode::NotFound,
+            "not there: tank/photos is not the share's dataset",
+        ));
+        let guids = DatasetGuids { dataset: Some(42), pool: None };
+        let error = host(&gone, &gone).destroy_dataset("tank", 1, &photos(), guids, &context).await;
+        assert!(
+            matches!(error, Err(HostError::Gone(ref why)) if why == "tank/photos is not the share's dataset"),
+            "{error:?}"
+        );
+        let gone = Arc::new(Scripted::refusing(ErrorCode::NotFound, "no such dataset"));
+        let error =
+            host(&gone, &gone).destroy_dataset("tank", 1, &photos(), DatasetGuids::default(), &context).await;
+        assert!(matches!(error, Err(HostError::Port(_))), "without a GUID, a failure: {error:?}");
         let odd = Arc::new(Scripted::answering([Response::ShareUsage { zfs_list: String::new() }]));
-        let error = host(&odd, &odd).destroy_dataset("tank", 1, &photos(), &context).await;
+        let error =
+            host(&odd, &odd).destroy_dataset("tank", 1, &photos(), DatasetGuids::default(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "{error:?}");
         let error = host(&odd, &odd).create_dataset("not a pool!", 1, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "an odd name is not sent: {error:?}");
         let error = host(&odd, &odd).create_dataset("tank", 0, &photos(), &context).await;
         assert!(matches!(error, Err(HostError::Port(_))), "nor volume 0: {error:?}");
+    }
+
+    /// A transport that fails as `UnixTransport` does: before the request
+    /// went (`connect`), or after (the agent stopped, the time ran out).
+    struct Breaking {
+        connect: bool,
+        timeout: bool,
+    }
+
+    #[async_trait]
+    impl AgentTransport for Breaking {
+        async fn call(&self, _: Request, _: Option<proto::RequestId>) -> Result<Response, TransportError> {
+            let lost = || std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+            Err(match (self.connect, self.timeout) {
+                (true, _) => {
+                    TransportError::Connect { path: "/run/zendiloos/agent.sock".into(), source: lost() }
+                }
+                (false, true) => TransportError::Timeout(std::time::Duration::from_secs(1)),
+                (false, false) => TransportError::Io(lost()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deletion_without_an_answer_or_left_unmounted_is_told_apart() {
+        let context = RequestContext::default();
+        let guids = DatasetGuids { dataset: Some(42), pool: Some(9) };
+        for timeout in [false, true] {
+            let silent = Arc::new(Breaking { connect: false, timeout });
+            let error = AgentSharing::new(silent.clone(), silent)
+                .destroy_dataset("tank", 1, &photos(), guids, &context)
+                .await;
+            assert!(matches!(error, Err(HostError::NoAnswer(_))), "what was done is not known: {error:?}");
+        }
+        let closed = Arc::new(Breaking { connect: true, timeout: false });
+        let error = AgentSharing::new(closed.clone(), closed)
+            .destroy_dataset("tank", 1, &photos(), guids, &context)
+            .await;
+        assert!(matches!(error, Err(HostError::Port(_))), "not reached, nothing done: {error:?}");
+
+        let unmounted =
+            Arc::new(Scripted::answering([Response::ShareUnmounted { reason: "dataset is busy".into() }]));
+        let error = host(&unmounted, &unmounted).destroy_dataset("tank", 1, &photos(), guids, &context).await;
+        assert!(matches!(error, Err(HostError::Unmounted(ref why)) if why == "dataset is busy"), "{error:?}");
     }
 
     #[tokio::test]
@@ -508,7 +630,8 @@ mod tests {
             sharing.set_properties("tank", 1, &photos(), &settings, &context).await.unwrap();
         }
         sharing.create_dataset("tank", 1, &photos(), &context).await.unwrap();
-        sharing.destroy_dataset("tank", 1, &photos(), &context).await.unwrap();
+        let guids = DatasetGuids { dataset: Some(42), pool: Some(9) };
+        sharing.destroy_dataset("tank", 1, &photos(), guids, &context).await.unwrap();
         let schedules = [Frequency::Hourly, Frequency::Daily, Frequency::Weekly, Frequency::Monthly];
         sharing
             .create_snapshot("tank", 1, &photos(), &label, &schedules, Some("before"), &context)
@@ -526,7 +649,7 @@ mod tests {
                 if *q == 1 << 30
         ));
         assert!(matches!(&asked[3], Request::CreateShare { name, .. } if name.as_str() == "photos"));
-        assert!(matches!(&asked[4], Request::DestroyShare { .. }));
+        assert!(matches!(&asked[4], Request::DestroyShare { guid: Some(42), pool_guid: Some(9), .. }));
         assert!(
             matches!(&asked[5], Request::CreateSnapshot { schedules, note: Some(_), .. } if schedules.len() == 4)
         );
@@ -554,6 +677,27 @@ mod tests {
         assert_eq!(sharing.snapshots(&context).await.unwrap()[0].share.as_str(), "photos");
         assert!(sharing.usage(&context).await.is_err());
         assert!(sharing.snapshots(&context).await.is_err(), "another answer");
+    }
+
+    #[tokio::test]
+    async fn the_datasets_guids_are_read_from_the_agents_answer() {
+        let context = RequestContext::default();
+        let system = Arc::new(Scripted::answering([
+            Response::ShareGuids {
+                zfs_list: "tank\t11\ntank/photos\t18446744073709551615\nodd\tx\n".into(),
+                zpool_list: "tank\t9001\nbad\t-\n".into(),
+            },
+            Response::Error { code: ErrorCode::Failed, message: "zfs".into() },
+        ]));
+        let sharing = host(&system, &system);
+        assert_eq!(
+            sharing.dataset_guids(&context).await.unwrap(),
+            HostDatasets {
+                pools: vec![("tank".to_owned(), 9001)],
+                datasets: vec![("tank/photos".to_owned(), u64::MAX)],
+            }
+        );
+        assert!(sharing.dataset_guids(&context).await.is_err());
     }
 
     #[tokio::test]

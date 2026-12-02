@@ -551,6 +551,62 @@ pub fn restore_to_follow_up(state: &Path) -> bool {
     state.join(RESTORE).join(FOLLOW_UP).exists()
 }
 
+/// What a restored database held of the backed-up machine's unfinished
+/// work, forgotten by [`forget_unfinished_work`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    /// Shares being deleted: offered again, their data not destroyed; the
+    /// user may delete them again.
+    pub shares: u64,
+    /// Containers a volume's backup or restore had stopped: not started.
+    pub container_starts: u64,
+    /// VMs and images being made, copied or restored: what of them is on
+    /// the host is not removed.
+    pub vms: u64,
+    pub images: u64,
+    /// Sessions: everyone signs in again.
+    pub sessions: u64,
+    /// Notifications waiting to go out by email or webhook.
+    pub deliveries: u64,
+}
+
+/// At the first start after a restore, before anything acts on the
+/// restored database: what the backed-up machine was in the middle of is
+/// forgotten, never finished here (docs/architecture.md, 4.15). It would
+/// act on what is here today by names and IDs the backup took: destroy
+/// the dataset of a share since made anew under the name of one being
+/// deleted then, start containers stopped on purpose since, remove a VM or
+/// an image whose making ended after the backup. A share being deleted is
+/// offered again rather than forgotten: forgotten, its dataset would stay
+/// mounted with its name taken and no share to delete it by. Sessions go
+/// too, also those ended since; the shares' datasets are noted anew from
+/// the configuration's pools (`shares.dataset_guid`), and the
+/// configuration backups written from it (`configuration_backup_files`) at
+/// the plan's next run.
+pub async fn forget_unfinished_work(database: &Database) -> Result<Forgotten, PortError> {
+    async fn run(connection: &mut sqlx::SqliteConnection, sql: &'static str) -> Result<u64, PortError> {
+        Ok(sqlx::query(sql).execute(connection).await.map_err(port)?.rows_affected())
+    }
+    let mut tx = database.pool().begin().await.map_err(port)?;
+    let forgotten = Forgotten {
+        shares: run(&mut tx, "UPDATE shares SET deleting = 0 WHERE deleting = 1").await?,
+        container_starts: run(&mut tx, "DELETE FROM docker_owed_starts").await?,
+        vms: run(&mut tx, "DELETE FROM vms WHERE ready = 0").await?,
+        images: run(
+            &mut tx,
+            "DELETE FROM vm_images WHERE ready = 0
+             AND id NOT IN (SELECT image FROM vm_drives WHERE image IS NOT NULL)",
+        )
+        .await?,
+        sessions: run(&mut tx, "DELETE FROM sessions").await?,
+        deliveries: run(&mut tx, "DELETE FROM notification_deliveries WHERE state = 'waiting'").await?,
+    };
+    run(&mut tx, "UPDATE shares SET dataset_guid = NULL").await?;
+    run(&mut tx, "DELETE FROM configuration_backup_files").await?;
+    tx.commit().await.map_err(port)?;
+    Ok(forgotten)
+}
+
 /// The follow-up of a restore is done.
 pub fn restore_followed_up(state: &Path) -> io::Result<()> {
     match fs::remove_file(state.join(RESTORE).join(FOLLOW_UP)) {

@@ -423,7 +423,7 @@ const en = {
     plan: {
       title: 'Back up on a schedule',
       intro:
-        'Writes a backup into a folder of a share or of a USB drive, as the administrator who sets this up, and keeps the newest. The Backup plugin is not needed.',
+        'Writes a backup into a folder of a share or of a USB drive, as the administrator who sets this up, and keeps the last ones it wrote. The Backup plugin is not needed.',
       enabled: 'On',
       when: 'When',
       daily: 'Daily',
@@ -436,7 +436,8 @@ const en = {
       folder: 'Folder',
       folderHint: 'Within the share or drive, made if missing; empty: its top.',
       keep: 'Keep',
-      keepHint: 'The newest {count} backups stay in the folder; older ones of zendiloOS go.',
+      keepHint:
+        'The last {count} backups this plan wrote stay in the folder; older ones it wrote go. Other files are never removed, whatever their names.',
       save: 'Save',
       runNow: 'Back up now into the folder',
       started: 'The backup runs; the job list shows it.',
@@ -462,7 +463,7 @@ const en = {
       submit: 'Restore…',
       confirmTitle: 'Restore this backup?',
       confirm:
-        'Everything set here since is replaced by the backup’s; the database before is kept beside it. zendiloOS starts again and everyone signs in anew.',
+        'Everything set here since is replaced by the backup’s; the database before is kept beside it. What was under way when the backup was made (a share being deleted, a VM being made) is not finished. zendiloOS starts again and everyone signs in anew.',
       confirmLabel: 'Restore',
       done: 'The backup of {name} made {time} by zendiloOS {version} is restored.',
       port: 'The web interface answers on port {port} once zendiloOS started again.',
@@ -2876,6 +2877,12 @@ const en = {
       invalid_operation: 'Not possible.',
       agent_failed: 'The system could not do it.',
       refused: 'The system refused for safety reasons.',
+      not_the_shares_dataset:
+        'Nothing was deleted: the dataset of the share’s name is not the one the share had. If its pool is the configuration’s (Storage → Pools), delete the share again to delete it.',
+      no_answer:
+        'The system did not answer, so what of the share was deleted cannot be told. It stays hidden; its deletion is finished the next time zendiloOS starts.',
+      not_mounted_again:
+        'The share’s data could not be deleted, and its folder could not be mounted again. The share stays hidden; its deletion is finished the next time zendiloOS starts.',
       change_pending: 'Another change waits for confirmation.',
       not_carried_over: 'ifupdown sets up something zendiloOS does not carry over.',
       partly_moved:
@@ -4611,7 +4618,7 @@ const en = {
     nothing_to_update: 'There is nothing to update.',
     update_busy: 'An update or a look for updates is going on already.',
     update_running:
-      'The system is being updated. Background tasks start once the update is done; scheduled ones run then by themselves.',
+      'The system is being updated, or its configuration restored. Background tasks start once that is done; scheduled ones run then by themselves.',
     password_locked: 'The password of this account cannot be changed here; ask an administrator.',
     delivery_failed: 'The message did not go out',
     change_pending: 'Another change waits for confirmation.',
@@ -4665,6 +4672,12 @@ const en = {
     share_used_by_apps: 'Apps use this share; remove them first',
     share_used_by_projects:
       'Docker projects live in this share or mount folders of it; remove them or change their Compose files first',
+    pool_not_the_configurations:
+      'Another pool than the configuration’s is imported under the share’s pool name, so nothing was deleted: its folder of that name is not this share’s. First import the configuration’s pool, or take this one as it, under Storage → Pools',
+    pool_not_imported:
+      'The share’s pool is not imported, so nothing was deleted: what of the share is on it cannot be told. First import it under Storage → Pools',
+    not_the_shares_dataset:
+      'Nothing was deleted: the dataset of the share’s name is not the one the share had. If its pool is the configuration’s (Storage → Pools), delete the share again to delete it.',
     volume_not_found: 'The volume does not exist or is not mounted.',
     unknown_subject: 'An account or group in the permissions does not exist.',
     duplicate_rule: 'An account, group or network is listed twice.',

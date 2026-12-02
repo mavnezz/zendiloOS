@@ -1,11 +1,11 @@
 use std::sync::atomic::Ordering;
 
 use zendiloos_jobs::{Job, JobState};
-use zendiloos_kernel::{Actor, Outcome, RequestContext};
+use zendiloos_kernel::{Actor, Outcome, RequestContext, RunningWork, WorkHold};
 
 use super::*;
-use crate::domain::{Frequency, Schedule, Target};
-use crate::testing::{Fakes, NOW, recovery};
+use crate::domain::{Frequency, Schedule, Target, archive_name};
+use crate::testing::{Fakes, NOW, Pause, recovery};
 
 fn alice() -> Actor {
     Actor { account_id: 1, name: "alice".into() }
@@ -197,4 +197,168 @@ async fn no_restore_while_jobs_run() {
 
     assert!(matches!(refused, Err(RecoveryError::JobsRunning(named)) if named == ["storage.create_pool"]));
     assert!(fakes.restorer.restored.lock().unwrap().is_empty());
+}
+
+fn folder_names(fakes: &Fakes) -> Vec<String> {
+    let files = fakes.folders.files.lock().unwrap();
+    files.keys().filter_map(|path| path.strip_prefix("share3:zendiloOS/").map(str::to_owned)).collect()
+}
+
+fn plant(fakes: &Fakes, name: &str) {
+    fakes.folders.files.lock().unwrap().insert(format!("share3:zendiloOS/{name}"), b"planted".to_vec());
+}
+
+fn stamped(host: &str, unix: i64) -> String {
+    archive_name(host, zendiloos_kernel::Timestamp::from_unix_seconds(unix))
+}
+
+#[tokio::test]
+async fn names_stamped_ahead_in_the_folder_never_make_a_backup_go() {
+    let (recovery, fakes) = recovery();
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    // Someone who may write the share puts names there years ahead, and
+    // another machine's backups lie there.
+    let planted: Vec<String> = ["nas", "a", "b"].iter().map(|host| stamped(host, 32_503_680_000)).collect();
+    for name in &planted {
+        plant(&fakes, name);
+    }
+    plant(&fakes, &stamped("old-nas", NOW - 86_400));
+
+    for _ in 0..3 {
+        let job = recovery.run_now(&alice(), &context()).await.unwrap();
+        assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    }
+
+    let names = folder_names(&fakes);
+    let last = recovery.plan().await.unwrap().last.unwrap().file.unwrap();
+    assert!(names.contains(&last), "the backup just written is there: {names:?}");
+    let ours: Vec<&String> =
+        names.iter().filter(|name| name.starts_with("zendiloos-config-nas-2027")).collect();
+    assert_eq!(ours.len(), 2, "two kept: {names:?}");
+    for name in planted.iter().chain([&stamped("old-nas", NOW - 86_400)]) {
+        assert!(names.contains(name), "{name} is not this plan's to remove");
+    }
+}
+
+#[tokio::test]
+async fn a_backup_written_while_the_clock_is_behind_stays() {
+    let (recovery, fakes) = recovery();
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    for _ in 0..2 {
+        let job = recovery.run_now(&alice(), &context()).await.unwrap();
+        assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    }
+    // The clock lost a year: the next is stamped before the others.
+    *fakes.snapshots.first.lock().unwrap() = Some(NOW - 365 * 86_400 - 7200);
+
+    let job = recovery.run_now(&alice(), &context()).await.unwrap();
+
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    // The third is made two hours after `first`, a year before the others.
+    assert_eq!(folder_names(&fakes), [stamped("nas", NOW - 365 * 86_400), stamped("nas", NOW + 3600)]);
+}
+
+#[tokio::test]
+async fn this_machines_backups_from_before_are_taken_on_once() {
+    let (recovery, fakes) = recovery();
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    for days in [3, 2, 1] {
+        plant(&fakes, &stamped("nas", NOW - days * 86_400));
+    }
+    plant(&fakes, &stamped("other", NOW - 4 * 86_400));
+
+    let job = recovery.run_now(&alice(), &context()).await.unwrap();
+
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    assert_eq!(
+        folder_names(&fakes),
+        [stamped("nas", NOW - 86_400), stamped("nas", NOW), stamped("other", NOW - 4 * 86_400)],
+        "the newest older one and the new one kept; another machine's left"
+    );
+    assert_eq!(fakes.plans.1.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_plan_noted_while_the_clock_was_ahead_runs_at_its_next_time_not_again_at_once() {
+    let (recovery, fakes) = recovery();
+    // Set at NOW (2027-01-15 08:00 UTC), daily at 03:00.
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    let day = 86_400;
+    // The next morning the clock starts an hour ahead (a hardware clock in
+    // local time): the backup missed at 03:00 runs.
+    fakes.clock.0.store(NOW + day - 3 * 3_600 + 3_600, Ordering::SeqCst);
+    let job = recovery.run_due().await.expect("missed: due");
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    assert_eq!(fakes.plans.1.lock().unwrap().len(), 1);
+
+    // NTP puts it right: it ran, so it does not run again now.
+    let right = NOW + day - 3 * 3_600 + 60;
+    fakes.clock.0.store(right, Ordering::SeqCst);
+    assert!(recovery.run_due().await.is_none(), "not a second time");
+    assert_eq!(fakes.plans.0.lock().unwrap().since.unix_seconds(), right, "noted at the time that holds");
+    assert!(recovery.run_due().await.is_none());
+    assert_eq!(fakes.plans.1.lock().unwrap().len(), 1, "no backup more, none less kept");
+
+    // At its next time it runs, also after a clock that was a year ahead.
+    fakes.clock.0.store(NOW + 2 * day - 5 * 3_600, Ordering::SeqCst);
+    let job = recovery.run_due().await.expect("due at its next time");
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    fakes.plans.0.lock().unwrap().since = zendiloos_kernel::Timestamp::from_unix_seconds(NOW + 365 * day);
+    assert!(recovery.run_due().await.is_none());
+    fakes.clock.0.store(NOW + 3 * day - 5 * 3_600, Ordering::SeqCst);
+    assert!(recovery.run_due().await.is_some(), "not a year later");
+}
+
+#[tokio::test]
+async fn a_restore_holds_other_work_back_until_the_restart() {
+    let (recovery, fakes) = recovery();
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    let pause = std::sync::Arc::new(Pause::default());
+    *fakes.restorer.pause.lock().unwrap() = Some(pause.clone());
+    let restoring = {
+        let recovery = recovery.clone();
+        tokio::spawn(async move {
+            recovery
+                .restore(b"backup:correct horse battery".to_vec(), "correct horse battery", None, &context())
+                .await
+        })
+    };
+    pause.began.notified().await;
+
+    // While it puts the host's part back: no job starts, nothing that waits
+    // for running work goes ahead, another restore is refused.
+    assert!(recovery.run_now(&alice(), &context()).await.is_err(), "a job is refused");
+    assert_eq!(fakes.restoring.running().await, ["configuration.restore"]);
+    assert_eq!(fakes.restoring.holding().await.as_deref(), Some("configuration.restore"));
+    let second = recovery
+        .restore(b"backup:correct horse battery".to_vec(), "correct horse battery", None, &context())
+        .await;
+    assert!(matches!(second, Err(RecoveryError::JobsRunning(named)) if named == ["configuration.restore"]));
+    fakes.clock.0.store(NOW + 86_400, Ordering::SeqCst);
+    assert!(recovery.run_due().await.is_none(), "the schedule waits");
+    let since = fakes.plans.0.lock().unwrap().since;
+    assert_eq!(since.unix_seconds(), NOW, "and stays due");
+
+    pause.go.notify_one();
+    restoring.await.unwrap().unwrap();
+
+    assert_eq!(fakes.restart.0.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.restoring.running().await, ["configuration.restore"], "held until zendiloosd stops");
+    assert!(fakes.jobs.all().is_empty(), "no job ran: {:?}", fakes.jobs.all());
+}
+
+#[tokio::test]
+async fn a_restore_that_does_not_go_ahead_lets_go() {
+    let (recovery, fakes) = recovery();
+    let wrong =
+        recovery.restore(b"backup:other phrase!".to_vec(), "correct horse battery", None, &context()).await;
+    assert!(matches!(wrong, Err(RecoveryError::WrongPassphrase)));
+    assert!(fakes.restoring.running().await.is_empty());
+
+    fakes.work.0.lock().unwrap().push("storage.create_pool".into());
+    let refused = recovery
+        .restore(b"backup:correct horse battery".to_vec(), "correct horse battery", None, &context())
+        .await;
+    assert!(matches!(refused, Err(RecoveryError::JobsRunning(_))));
+    assert!(fakes.restoring.holding().await.is_none(), "let go of when refused");
 }

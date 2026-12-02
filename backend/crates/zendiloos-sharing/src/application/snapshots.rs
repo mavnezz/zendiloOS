@@ -237,7 +237,7 @@ impl SharingUseCases {
                 }
             }
         }
-        for old in domain::prunable(schedules, &taken) {
+        for old in domain::prunable(schedules, &taken, now) {
             if let Err(error) = self
                 .ports
                 .host

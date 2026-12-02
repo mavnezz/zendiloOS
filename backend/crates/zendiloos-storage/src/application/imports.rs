@@ -172,6 +172,7 @@ impl PoolImports {
                     steps.step("importing_pool", None);
                     admin.import_pool(&import, steps.as_ref(), &request).await?;
                     remember(known.as_ref(), name.as_str(), import.id).await;
+                    observer.pool_imported(name.as_str(), &request).await;
                     steps.step("mounting", None);
                     let mounted = admin.mount_volume(&name, volume, &shares, &request).await?;
                     if !mounted.missing.is_empty() {
@@ -305,6 +306,7 @@ impl PoolImports {
         let guid = other.guid.parse().map_err(|_| StorageError::Refused(format!("{name} has no GUID")))?;
         let claimed = async {
             self.known.remember_guid(name, guid).await?;
+            self.observer.pool_imported(name, request).await;
             let pool_name = PoolName::parse(name).map_err(domain::PlanError::from)?;
             self.context
                 .admin
@@ -435,6 +437,7 @@ mod tests {
         assert_eq!(done.state, JobState::Succeeded, "{:?}", done.error);
         assert_eq!(s.fake.calls(), ["import tank 77 1 adopt=false force=false", "mount tank 1 photos,media"]);
         assert_eq!(*s.fake.volumes_back.lock().unwrap(), [1], "Samba and NFS follow");
+        assert_eq!(*s.fake.pools_imported.lock().unwrap(), ["tank"], "the shares' datasets noted anew");
         assert_eq!(*s.fake.guids.lock().unwrap(), [("tank".to_owned(), Some(77))], "its GUID kept");
         let entry = s.audit.entries().pop().unwrap();
         assert_eq!((entry.action, entry.target.as_deref()), ("storage.import_pool", Some("tank")));
@@ -562,11 +565,13 @@ mod tests {
         let unknown = s.storage.imports.claim("cold", "cold", &alice(), &request).await;
         assert!(matches!(unknown, Err(StorageError::PoolNotFound)), "{unknown:?}");
         assert!(s.fake.calls().is_empty());
+        assert!(s.fake.pools_imported.lock().unwrap().is_empty());
 
         s.storage.imports.claim("tank", "tank", &alice(), &request).await.unwrap();
         assert_eq!(*s.fake.guids.lock().unwrap(), [("tank".to_owned(), Some(9_846_106_214_133_009_000))]);
         assert_eq!(s.fake.calls(), ["mount tank 1 photos"]);
         assert_eq!(*s.fake.volumes_back.lock().unwrap(), [1], "Samba and NFS follow");
+        assert_eq!(*s.fake.pools_imported.lock().unwrap(), ["tank"], "the shares' datasets noted anew");
         let entry = s.audit.entries().pop().unwrap();
         assert_eq!((entry.action, entry.target.as_deref()), ("storage.claim_pool", Some("tank")));
         assert!(s.storage.imports.absent(&request).await.unwrap().not_the_configurations.is_empty());

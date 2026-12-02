@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM configuration_backup_files WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "27c33a352a67b6f3bd4d1a505f8f34f3bd7acab0be20a518c7ff68cb366cc61f"
+}

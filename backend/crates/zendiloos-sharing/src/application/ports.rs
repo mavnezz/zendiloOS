@@ -36,6 +36,23 @@ pub trait ShareRepository: Send + Sync {
     /// Shares hidden for deletion whose data has not gone yet.
     async fn deleting(&self) -> Result<Vec<Share>, PortError>;
 
+    /// The GUID of each share's dataset that is noted, also of those
+    /// being deleted: their deletion destroys only that dataset.
+    async fn dataset_guids(&self) -> Result<HashMap<ShareId, u64>, PortError>;
+
+    /// Notes the GUID of the share's dataset, or forgets it (`None`), to be
+    /// noted anew.
+    async fn set_dataset_guid(&self, id: ShareId, guid: Option<u64>) -> Result<(), PortError>;
+
+    /// Forgets the GUIDs noted of the datasets of the shares on `pool` that
+    /// are not being deleted, to be noted anew from the pool of that name.
+    async fn forget_dataset_guids(&self, pool: &str) -> Result<(), PortError>;
+
+    /// The GUID of each pool as the configuration records it (Storage keeps
+    /// them, for the pools made or imported), by the pool's name: the pool
+    /// a share's dataset is the configuration's on.
+    async fn pool_guids(&self) -> Result<HashMap<String, u64>, PortError>;
+
     /// Remembers an upload under way, its hidden file at `at` written as
     /// `user`, so that what one left when zendiloosd stopped in the middle
     /// is removed when it starts again. Returns the record's id.
@@ -167,6 +184,28 @@ pub trait ShareProjects: Send + Sync {
     async fn using(&self, share: ShareId, path: &str) -> Result<Vec<String>, PortError>;
 }
 
+/// The pools imported and the datasets directly below them, as ZFS lists
+/// them now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostDatasets {
+    /// Each pool (`tank`) with the pool's own GUID, as the configuration
+    /// records it ([`ShareRepository::pool_guids`]).
+    pub pools: Vec<(String, u64)>,
+    /// Each dataset directly below a pool (`tank/photos`) with its GUID.
+    pub datasets: Vec<(String, u64)>,
+}
+
+/// What a share's dataset to destroy is known by; what is `None` is not
+/// checked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DatasetGuids {
+    /// The GUID of the dataset, as noted with the share.
+    pub dataset: Option<u64>,
+    /// The GUID of its pool, as the configuration records it
+    /// ([`ShareRepository::pool_guids`]).
+    pub pool: Option<u64>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
     /// A safety check on the host refused.
@@ -174,6 +213,17 @@ pub enum HostError {
     Refused(String),
     #[error("it exists already")]
     Conflict,
+    /// What was asked for is not there (any more); nothing was done.
+    #[error("not there: {0}")]
+    Gone(String),
+    /// What was asked for reached the host, but no answer came (the agent
+    /// stopped, or the time ran out): what of it was done cannot be told.
+    #[error("no answer; what was asked may have been done in part")]
+    NoAnswer(#[source] PortError),
+    /// A share's dataset that could not be destroyed stays, but its mount
+    /// did not start again: its folder is the one beneath it.
+    #[error("not mounted again after {0}")]
+    Unmounted(String),
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -190,13 +240,27 @@ pub trait ShareHost: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), HostError>;
 
+    /// Unmounts the share and destroys its dataset, looked at as it is
+    /// then: with `guids.dataset`, only the dataset that carries it (one of
+    /// the name that does not is not touched: [`HostError::Gone`]); with
+    /// `guids.pool`, only on the pool that carries it (another pool
+    /// imported under the name is not touched: [`HostError::Refused`]).
+    /// With no dataset of the name, only the mount goes. A dataset that
+    /// cannot go is mounted again; if that fails too,
+    /// [`HostError::Unmounted`]. Fails while the pool is not imported;
+    /// [`HostError::NoAnswer`] when what was done cannot be told.
     async fn destroy_dataset(
         &self,
         pool: &str,
         volume: u16,
         name: &ShareName,
+        guids: DatasetGuids,
         context: &RequestContext,
     ) -> Result<(), HostError>;
+
+    /// The pools imported and the datasets directly below them, each with
+    /// its GUID.
+    async fn dataset_guids(&self, context: &RequestContext) -> Result<HostDatasets, HostError>;
 
     /// Replaces what the SMB and NFS servers offer; then the open SMB
     /// connections of `close` end, so that clients connect again under the

@@ -166,14 +166,16 @@ const EARLY: Duration = Duration::from_secs(120);
 
 /// The schedules of one VM due at `now`, given its snapshots (newest
 /// first or not). One that never took one is due at once; one that missed
-/// its time is due on the next look.
+/// its time is due on the next look. A snapshot taken later than `now`
+/// (while the clock was ahead) counts for nothing here, so that a clock
+/// put right does not stop the schedule until it catches up.
 pub fn due(schedules: &[SnapshotSchedule], snapshots: &[VmSnapshot], now: Timestamp) -> Vec<Frequency> {
     schedules
         .iter()
         .filter(|schedule| {
             let last = snapshots
                 .iter()
-                .filter(|s| s.schedules.contains(&schedule.frequency))
+                .filter(|s| s.schedules.contains(&schedule.frequency) && s.taken_at <= now)
                 .map(|s| s.taken_at)
                 .max();
             last.is_none_or(|last| now.duration_since(last) + EARLY >= schedule.frequency.period())
@@ -182,15 +184,21 @@ pub fn due(schedules: &[SnapshotSchedule], snapshots: &[VmSnapshot], now: Timest
         .collect()
 }
 
-/// The snapshots of one VM its schedules no longer keep: each keeps its
-/// newest `keep`; one taken for several goes only once all let it go; one
-/// taken by hand, or for a schedule that went, never goes here.
-pub fn prunable<'a>(schedules: &[SnapshotSchedule], snapshots: &'a [VmSnapshot]) -> Vec<&'a VmSnapshot> {
+/// The snapshots of one VM its schedules no longer keep at `now`: each
+/// keeps its newest `keep`; one taken for several goes only once all let it
+/// go; one taken by hand, or for a schedule that went, never goes here. One
+/// taken later than `now` (while the clock was ahead) counts as older than
+/// every other, so that it does not crowd out those taken since.
+pub fn prunable<'a>(
+    schedules: &[SnapshotSchedule],
+    snapshots: &'a [VmSnapshot],
+    now: Timestamp,
+) -> Vec<&'a VmSnapshot> {
     let kept = |snapshot: &VmSnapshot, frequency: Frequency| -> bool {
         let Some(schedule) = schedules.iter().find(|s| s.frequency == frequency) else { return true };
         let mut own: Vec<&VmSnapshot> =
             snapshots.iter().filter(|s| s.schedules.contains(&frequency)).collect();
-        own.sort_by_key(|s| std::cmp::Reverse(s.taken_at));
+        own.sort_by_key(|s| std::cmp::Reverse((s.taken_at <= now, s.taken_at)));
         own.iter().take(schedule.keep as usize).any(|s| s.label == snapshot.label)
     };
     snapshots
@@ -266,7 +274,25 @@ mod tests {
             snapshot(3 * HOUR, &[]),
             snapshot(4 * HOUR, &[Weekly]),
         ];
-        let gone: Vec<&str> = prunable(&plans, &snapshots).iter().map(|s| s.label.as_str()).collect();
+        let gone: Vec<&str> =
+            prunable(&plans, &snapshots, at(48 * HOUR)).iter().map(|s| s.label.as_str()).collect();
         assert_eq!(gone, [label_at(at(HOUR)).as_str()]);
+    }
+
+    #[test]
+    fn snapshots_taken_while_the_clock_was_ahead_neither_stop_nor_crowd_out_the_schedule() {
+        use Frequency::Hourly;
+        let plans = [SnapshotSchedule { frequency: Hourly, keep: 1 }];
+        // Two taken while the clock was a year ahead; then it was put right.
+        let ahead = [snapshot(365 * 24 * HOUR, &[Hourly]), snapshot(365 * 24 * HOUR + HOUR, &[Hourly])];
+        let now = at(5 * HOUR);
+
+        assert_eq!(due(&plans, &ahead, now), [Hourly], "due at once, not in a year");
+
+        let mut taken = ahead.to_vec();
+        taken.push(snapshot(5 * HOUR, &[Hourly]));
+        assert_eq!(due(&plans, &taken, at(5 * HOUR + 30 * 60)), []);
+        let gone: Vec<&str> = prunable(&plans, &taken, now).iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(gone, [ahead[0].label.as_str(), ahead[1].label.as_str()], "the one just taken stays");
     }
 }

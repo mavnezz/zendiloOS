@@ -77,6 +77,11 @@ pub struct Shares(
     /// When each share's files were given share-level access; a share
     /// missing here owes its walk.
     pub Mutex<std::collections::HashMap<ShareId, Timestamp>>,
+    /// The GUIDs of the shares' datasets noted.
+    pub Mutex<std::collections::HashMap<ShareId, u64>>,
+    /// The pools' GUIDs the configuration records, by name: none at first,
+    /// as for a configuration from before they were kept.
+    pub Mutex<std::collections::HashMap<String, u64>>,
 );
 
 impl Shares {
@@ -111,6 +116,36 @@ impl ShareRepository for Shares {
     async fn deleting(&self) -> Result<Vec<Share>, PortError> {
         let hidden = self.6.lock().unwrap();
         Ok(self.0.lock().unwrap().iter().filter(|s| hidden.contains(&s.id)).cloned().collect())
+    }
+
+    async fn dataset_guids(&self) -> Result<std::collections::HashMap<ShareId, u64>, PortError> {
+        Ok(self.9.lock().unwrap().clone())
+    }
+
+    async fn set_dataset_guid(&self, id: ShareId, guid: Option<u64>) -> Result<(), PortError> {
+        match guid {
+            Some(guid) => self.9.lock().unwrap().insert(id, guid),
+            None => self.9.lock().unwrap().remove(&id),
+        };
+        Ok(())
+    }
+
+    async fn forget_dataset_guids(&self, pool: &str) -> Result<(), PortError> {
+        let hidden = self.6.lock().unwrap();
+        let on_pool: Vec<ShareId> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|share| share.pool == pool && !hidden.contains(&share.id))
+            .map(|share| share.id)
+            .collect();
+        self.9.lock().unwrap().retain(|id, _| !on_pool.contains(id));
+        Ok(())
+    }
+
+    async fn pool_guids(&self) -> Result<std::collections::HashMap<String, u64>, PortError> {
+        Ok(self.10.lock().unwrap().clone())
     }
 
     async fn add_upload(&self, user: &str, at: &FileLocation, started: Timestamp) -> Result<i64, PortError> {
@@ -168,6 +203,7 @@ impl ShareRepository for Shares {
         self.1.lock().unwrap().remove(&id);
         self.6.lock().unwrap().remove(&id);
         self.8.lock().unwrap().remove(&id);
+        self.9.lock().unwrap().remove(&id);
         Ok(())
     }
 
@@ -289,11 +325,30 @@ pub struct Host {
     pub refuse_all_off: std::sync::atomic::AtomicBool,
     /// Every apply is refused, as when smbd does not restart.
     pub refuse_apply: std::sync::atomic::AtomicBool,
-    /// Destroying a dataset fails, as when it is busy.
+    /// Destroying a dataset fails, as when it is busy; the agent mounts it
+    /// again.
     pub refuse_destroy: std::sync::atomic::AtomicBool,
     /// The agent refuses to destroy a dataset before doing anything, as
     /// when a project mounts something of it.
     pub deny_destroy: std::sync::atomic::AtomicBool,
+    /// Destroying a dataset fails, and its mount does not start again.
+    pub strand_destroy: std::sync::atomic::AtomicBool,
+    /// The agent destroys a dataset but stops before it answers.
+    pub silent_destroy: std::sync::atomic::AtomicBool,
+    /// The datasets below the pools (`tank/photos`) with their GUIDs: each
+    /// made gets the next, from 1001. Listed with the pool `tank` (GUID 1),
+    /// unless `tank_gone`.
+    pub datasets: Mutex<std::collections::BTreeMap<String, u64>>,
+    /// The pool imported as `tank` is another than the one of GUID 1: its
+    /// GUID is 2.
+    pub other_tank: std::sync::atomic::AtomicBool,
+    /// The pool `tank` is not imported: neither it nor its datasets are
+    /// listed, and destroying a dataset on it fails.
+    pub tank_gone: std::sync::atomic::AtomicBool,
+    /// What each dataset to destroy was known by, in the order asked.
+    pub destroyed_with: Mutex<Vec<ports::DatasetGuids>>,
+    /// The pools cannot be asked for their datasets.
+    pub refuse_guids: std::sync::atomic::AtomicBool,
     /// Walks to share-level access wait in the agent until `let_walks_on`
     /// lets one on, as a long walk would.
     pub hold_walks: std::sync::atomic::AtomicBool,
@@ -309,6 +364,11 @@ impl Host {
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
+
+    /// The GUID of the pool imported as `tank`.
+    fn tank_guid(&self) -> u64 {
+        if self.other_tank.load(std::sync::atomic::Ordering::Relaxed) { 2 } else { 1 }
+    }
 }
 
 #[async_trait]
@@ -321,24 +381,81 @@ impl ShareHost for Host {
         _: &RequestContext,
     ) -> Result<(), HostError> {
         self.calls.lock().unwrap().push(format!("create {pool} {volume} {name}"));
+        let mut datasets = self.datasets.lock().unwrap();
+        let guid = 1001 + datasets.len() as u64;
+        datasets.insert(format!("{pool}/{name}"), guid);
         Ok(())
     }
 
+    /// As the agent: fails while the pool is not imported (its `zfs get`
+    /// fails), refuses on another pool than the one of `guids.pool`, leaves
+    /// a dataset of another GUID than `guids.dataset`, and with none of the
+    /// name removes only the mount.
     async fn destroy_dataset(
         &self,
         pool: &str,
         volume: u16,
         name: &ShareName,
+        guids: ports::DatasetGuids,
         _: &RequestContext,
     ) -> Result<(), HostError> {
-        self.calls.lock().unwrap().push(format!("destroy {pool} {volume} {name}"));
+        let dataset = format!("{pool}/{name}");
+        self.destroyed_with.lock().unwrap().push(guids);
+        let mut calls = self.calls.lock().unwrap();
+        if self.tank_gone.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("failed {dataset}"));
+            return Err(HostError::Port(PortError::new(
+                "agent",
+                format!("cannot open '{pool}': no such pool"),
+            )));
+        }
+        if guids.pool.is_some_and(|expected| expected != self.tank_guid()) {
+            calls.push(format!("refused {dataset}"));
+            return Err(HostError::Refused(format!("the pool {pool} imported is not the configuration's")));
+        }
+        let found = self.datasets.lock().unwrap().get(&dataset).copied();
+        if let (Some(wanted), Some(found)) = (guids.dataset, found)
+            && wanted != found
+        {
+            calls.push(format!("left {dataset}"));
+            return Err(HostError::Gone(format!("{dataset} is not the share's dataset")));
+        }
         if self.deny_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("refused {dataset}"));
             return Err(HostError::Refused("a project mounts something of it".into()));
         }
+        if found.is_none() {
+            calls.push(format!("unmount {pool} {volume} {name}"));
+            return Ok(());
+        }
         if self.refuse_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("failed {dataset}"));
             return Err(HostError::Port(PortError::new("agent", "dataset is busy")));
         }
+        if self.strand_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            calls.push(format!("unmounted {dataset}"));
+            return Err(HostError::Unmounted("dataset is busy".into()));
+        }
+        calls.push(format!("destroy {pool} {volume} {name}"));
+        self.datasets.lock().unwrap().remove(&dataset);
+        if self.silent_destroy.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(HostError::NoAnswer(PortError::new("agent", "connection reset")));
+        }
         Ok(())
+    }
+
+    async fn dataset_guids(&self, _: &RequestContext) -> Result<ports::HostDatasets, HostError> {
+        if self.refuse_guids.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(HostError::Port(PortError::new("agent", "zfs does not answer")));
+        }
+        if self.tank_gone.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(ports::HostDatasets::default());
+        }
+        let datasets = self.datasets.lock().unwrap();
+        Ok(ports::HostDatasets {
+            pools: vec![("tank".to_owned(), self.tank_guid())],
+            datasets: datasets.iter().map(|(name, guid)| (name.clone(), *guid)).collect(),
+        })
     }
 
     async fn apply(

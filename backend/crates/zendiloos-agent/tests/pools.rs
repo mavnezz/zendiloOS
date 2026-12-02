@@ -125,6 +125,8 @@ fn host(erasable: Erasable) -> Host {
             &format!(
                 "case \"$1 $2 $3\" in\n\
                  'list -H -o') echo tank ;;\n\
+                 'list -H -p') printf 'tank\\t9001\\n' ;;\n\
+                 'get -H -p') echo 9001 ;;\n\
                  'list -H -P') printf 'tank\\t8G\\n\\t{}/ata-MEMBER-part1\\t8G\\n' ;;\n\
                  esac",
                 by_id.display()
@@ -135,6 +137,9 @@ fn host(erasable: Erasable) -> Host {
             "case \"$*\" in\n\
              *'-s local -d 0'*) echo 1 ;;\n\
              *'-o name -d 1 tank') printf 'tank\\ntank/photos\\n' ;;\n\
+             *'destroy -r tank/busy'|*'destroy -r tank/stuck') echo \"cannot destroy '${3}': dataset is busy\" >&2; exit 1 ;;\n\
+             *'-o name,guid -d 1 tank') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\ntank/stuck\\t45\\ntank/kept\\t46\\ntank/stubborn\\t47\\n' ;;\n\
+             *'-d 1 -o name,guid') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\ntank/stuck\\t45\\ntank/kept\\t46\\ntank/stubborn\\t47\\n' ;;\n\
              *' tank') echo 1 ;;\n\
              *) echo - ;;\n\
              esac",
@@ -143,10 +148,17 @@ fn host(erasable: Erasable) -> Host {
         wipefs: script("wipefs", ""),
         udevadm: script("udevadm", ""),
         // `busy` makes the volume's mount busy, as an open file would.
+        // The share `stuck` does not mount again, `stubborn` does not
+        // unmount, the unit of `kept` cannot be disabled.
         systemctl: script(
             "systemctl",
             &format!(
-                "[ -f {} ] && [ \"$1 $2\" = 'stop volume1.mount' ] && {{ echo 'target is busy' >&2; exit 1; }}\nexit 0",
+                "[ -f {} ] && [ \"$1 $2\" = 'stop volume1.mount' ] && {{ echo 'target is busy' >&2; exit 1; }}\n\
+                 case \"$*\" in\n\
+                 'start volume1-stuck.mount') echo 'mount failed' >&2; exit 1 ;;\n\
+                 'stop volume1-stubborn.mount') echo 'target is busy' >&2; exit 1 ;;\n\
+                 *' volume1-kept.mount') [ \"$1\" = disable ] && {{ echo 'Failed to disable' >&2; exit 1; }} ;;\n\
+                 esac\nexit 0",
                 root.join("busy").display()
             ),
         ),
@@ -521,18 +533,150 @@ async fn shares_are_datasets_with_their_own_mount_unit() {
         pool: PoolName::parse("tank").unwrap(),
         volume: VolumeNumber::new(1).unwrap(),
         name: share("my-photos"),
+        guid: None,
+        pool_guid: Some(9001),
     };
     assert_eq!(host.run(destroy).await, Response::Done);
     let calls = host.calls();
-    assert_eq!(calls.last().unwrap(), "zfs destroy -r tank/my-photos");
-    let flushed = calls
-        .iter()
-        .position(|c| c == "systemctl start zendiloos-nfs-flush.service")
-        .expect("the NFS server lets go first");
-    let unmounted =
-        calls.iter().position(|c| c.starts_with("systemctl disable --no-reload --now volume1-my")).unwrap();
-    assert!(flushed < unmounted, "{calls:#?}");
+    assert!(calls.contains(&"zpool get -H -p -o value guid tank".to_owned()), "{calls:#?}");
+    let at =
+        |call: &str| calls.iter().position(|c| c == call).unwrap_or_else(|| panic!("no {call}: {calls:#?}"));
+    let flushed = at("systemctl start zendiloos-nfs-flush.service");
+    let unmounted = at("systemctl stop volume1-my\\x2dphotos.mount");
+    let destroyed = at("zfs destroy -r tank/my-photos");
+    let removed = at("systemctl disable --no-reload --now volume1-my\\x2dphotos.mount");
+    assert!(flushed < unmounted, "the NFS server lets go first: {calls:#?}");
+    assert!(unmounted < destroyed && destroyed < removed, "{calls:#?}");
     assert!(!host.path("units/volume1-my\\x2dphotos.mount").exists());
+}
+
+#[tokio::test]
+async fn a_share_is_destroyed_only_on_the_configurations_pool_and_only_as_far_as_it_is_there() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let destroy = |name: &str, pool_guid| Request::DestroyShare {
+        pool: PoolName::parse("tank").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+        name: share(name),
+        guid: None,
+        pool_guid,
+    };
+    for name in ["photos", "busy", "gone"] {
+        fs::write(host.path(&format!("units/volume1-{name}.mount")), "[Mount]\n").unwrap();
+    }
+
+    // Another pool than the configuration's (GUID 9001) imported as tank:
+    // nothing touched.
+    assert_refused(
+        host.run(destroy("photos", Some(7))).await,
+        ErrorCode::Forbidden,
+        "not the configuration's",
+    );
+    let calls = host.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("systemctl") || call.starts_with("zfs destroy")),
+        "{calls:#?}"
+    );
+    assert!(host.path("units/volume1-photos.mount").exists());
+
+    // No dataset of the name: only its mount goes, and that is done.
+    let before = host.calls().len();
+    assert_eq!(host.run(destroy("gone", Some(9001))).await, Response::Done);
+    let calls = host.calls()[before..].to_vec();
+    assert!(!calls.iter().any(|call| call.starts_with("zfs destroy")), "{calls:#?}");
+    assert!(!host.path("units/volume1-gone.mount").exists());
+
+    // A dataset that cannot go is mounted again, its unit kept.
+    let before = host.calls().len();
+    assert_refused(host.run(destroy("busy", None)).await, ErrorCode::Failed, "dataset is busy");
+    let calls = host.calls()[before..].to_vec();
+    let at =
+        |call: &str| calls.iter().position(|c| c == call).unwrap_or_else(|| panic!("no {call}: {calls:#?}"));
+    assert!(at("systemctl stop volume1-busy.mount") < at("zfs destroy -r tank/busy"));
+    assert!(at("zfs destroy -r tank/busy") < at("systemctl start volume1-busy.mount"), "{calls:#?}");
+    assert!(!calls.iter().any(|call| call.contains("disable")), "{calls:#?}");
+    assert!(host.path("units/volume1-busy.mount").exists());
+
+    assert_eq!(host.run(destroy("photos", Some(9001))).await, Response::Done);
+    assert_eq!(host.calls().iter().filter(|call| *call == "zfs destroy -r tank/photos").count(), 1);
+}
+
+#[tokio::test]
+async fn a_share_whose_dataset_stays_unmounted_or_whose_unit_stays_is_answered_as_such() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let destroy = |name: &str| Request::DestroyShare {
+        pool: PoolName::parse("tank").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+        name: share(name),
+        guid: None,
+        pool_guid: Some(9001),
+    };
+    for name in ["stuck", "kept", "stubborn"] {
+        fs::write(host.path(&format!("units/volume1-{name}.mount")), "[Mount]\n").unwrap();
+    }
+
+    // A mount that does not stop is started again all the same, in case
+    // it stopped in part.
+    assert_refused(host.run(destroy("stubborn")).await, ErrorCode::Failed, "target is busy");
+    let calls = host.calls();
+    assert!(calls.contains(&"systemctl start volume1-stubborn.mount".to_owned()), "{calls:#?}");
+    assert!(!calls.iter().any(|call| call.starts_with("zfs destroy")), "{calls:#?}");
+
+    // The dataset stays, and its mount does not start again: said apart
+    // from a failure after which the share is served from it again.
+    let answer = host.run(destroy("stuck")).await;
+    assert!(
+        matches!(&answer, Response::ShareUnmounted { reason } if reason.contains("dataset is busy")),
+        "{answer:?}"
+    );
+    let calls = host.calls();
+    assert!(calls.contains(&"systemctl start volume1-stuck.mount".to_owned()), "tried: {calls:#?}");
+    assert!(host.path("units/volume1-stuck.mount").exists(), "its unit kept, to mount it at the next boot");
+
+    // The dataset has gone: done, though its unit could not be removed.
+    assert_eq!(host.run(destroy("kept")).await, Response::Done);
+    let calls = host.calls();
+    assert!(calls.contains(&"zfs destroy -r tank/kept".to_owned()), "{calls:#?}");
+    assert!(calls.contains(&"systemctl disable --no-reload --now volume1-kept.mount".to_owned()));
+}
+
+#[tokio::test]
+async fn a_share_is_destroyed_only_as_the_dataset_it_was_made_with() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let destroy = |name: &str, guid| Request::DestroyShare {
+        pool: PoolName::parse("tank").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+        name: share(name),
+        guid: Some(guid),
+        pool_guid: None,
+    };
+    fs::write(host.path("units/volume1-photos.mount"), "[Mount]\n").unwrap();
+
+    // tank/photos is another dataset now (GUID 42): not touched, its mount stays.
+    assert_refused(host.run(destroy("photos", 7)).await, ErrorCode::NotFound, "not the share's dataset");
+    assert!(!host.calls().iter().any(|call| call.starts_with("zfs destroy") || call.contains("disable")));
+    assert!(host.path("units/volume1-photos.mount").exists());
+
+    assert_eq!(host.run(destroy("photos", 42)).await, Response::Done);
+    assert!(host.calls().contains(&"zfs destroy -r tank/photos".to_owned()));
+    assert!(!host.path("units/volume1-photos.mount").exists());
+
+    // No dataset of the name: only its mount goes.
+    fs::write(host.path("units/volume1-media.mount"), "[Mount]\n").unwrap();
+    let before = host.calls().len();
+    assert_eq!(host.run(destroy("media", 5)).await, Response::Done);
+    assert!(
+        !host.calls()[before..].iter().any(|call| call.starts_with("zfs destroy")),
+        "{:#?}",
+        host.calls()
+    );
+    assert!(!host.path("units/volume1-media.mount").exists());
+
+    let Response::ShareGuids { zfs_list, zpool_list } = host.run(Request::ShareGuids {}).await else {
+        panic!("no GUIDs")
+    };
+    assert!(zfs_list.contains("tank/photos\t42"), "{zfs_list}");
+    assert_eq!(zpool_list, "tank\t9001\n", "the pools' own GUIDs");
+    assert!(host.calls().contains(&"zpool list -H -p -o name,guid".to_owned()));
 }
 
 #[tokio::test]

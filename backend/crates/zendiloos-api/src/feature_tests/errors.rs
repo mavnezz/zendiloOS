@@ -143,6 +143,12 @@ async fn sharing_and_file_errors() {
     assert_maps(SharingError::Duplicate, unprocessable, "duplicate_rule").await;
     assert_maps(SharingError::ConfirmationMismatch, unprocessable, "confirmation_mismatch").await;
     assert_maps(SharingError::Refused("x".into()), StatusCode::CONFLICT, "refused").await;
+    let other = SharingError::NotTheConfigurationsPool("tank".into());
+    assert_maps(other, StatusCode::CONFLICT, "pool_not_the_configurations").await;
+    assert_maps(SharingError::PoolNotImported("tank".into()), StatusCode::CONFLICT, "pool_not_imported")
+        .await;
+    let another = SharingError::NotTheSharesDataset("tank/photos is not the share's dataset".into());
+    assert_maps(another, StatusCode::CONFLICT, "not_the_shares_dataset").await;
     assert_maps(SharingError::UsedByApps("immich".into()), StatusCode::CONFLICT, "share_used_by_apps").await;
     assert_maps(SharingError::UsedByProjects("tesla".into()), StatusCode::CONFLICT, "share_used_by_projects")
         .await;

@@ -1015,6 +1015,12 @@ pub enum Request {
     },
     /// What the share datasets hold and may take (`zfs list -d 1`).
     ShareUsage {},
+    /// The GUIDs of the datasets directly below the pools, the share
+    /// datasets among them (`zfs list -d 1`): what a share's deletion
+    /// destroys only if it still carries it ([`Request::DestroyShare`]);
+    /// and of the pools themselves (`zpool list`), as the configuration
+    /// records them, to tell whether a pool is the configuration's.
+    ShareGuids {},
     /// What the console login prompt shows: where the web interface is and,
     /// while the initial setup is pending, the setup code, or that the setup
     /// is open (no code: a machine installed from the ISO). The agent writes
@@ -1033,11 +1039,32 @@ pub enum Request {
         volume: VolumeNumber,
         name: ShareName,
     },
-    /// Unmounts and destroys a share's dataset with all its files.
+    /// Unmounts and destroys a share's dataset with all its files. With
+    /// `guid`, only the dataset that carries it: a dataset of the name with
+    /// another GUID (another share made under the name since) is not
+    /// touched and the request answered [`ErrorCode::NotFound`]. With no
+    /// dataset of the name at all, only the share's mount goes, and the
+    /// request is done. If the dataset cannot be destroyed, its mount is
+    /// started again; if that fails too, the answer is
+    /// [`Response::ShareUnmounted`]. Once the dataset has gone, the request
+    /// is done, even if the mount's unit cannot be removed.
     DestroyShare {
         pool: PoolName,
         volume: VolumeNumber,
         name: ShareName,
+        /// Sent only when known, so an older agent still understands it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guid: Option<u64>,
+        /// The GUID of the pool as the configuration records it: when the
+        /// pool imported under `pool` has another (another pool of the
+        /// name, imported by hand), nothing is touched and the request is
+        /// refused ([`ErrorCode::Forbidden`]). Absent where the
+        /// configuration records none: one from before pool GUIDs were
+        /// kept, until Storage records the GUID of the pool of the name at
+        /// the next start; and when the dataset of a share whose making
+        /// failed is removed again, moments after it was made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pool_guid: Option<u64>,
     },
     /// Writes the Samba shares and NFS exports zendiloos manages, checks
     /// them and makes the servers load them; starts and enables the
@@ -1382,6 +1409,7 @@ impl Request {
             Request::ShowOnConsole { .. } => "show_on_console",
             Request::SetShareProperties { .. } => "set_share_properties",
             Request::ShareUsage {} => "share_usage",
+            Request::ShareGuids {} => "share_guids",
             Request::CreateShare { .. } => "create_share",
             Request::DestroyShare { .. } => "destroy_share",
             Request::ApplySharing { .. } => "apply_sharing",
@@ -1861,6 +1889,18 @@ pub enum Response {
         /// `zfs list -H -p -t filesystem -d 1 -o name,used,available`.
         zfs_list: String,
     },
+    ShareGuids {
+        /// `zfs list -H -p -t filesystem -d 1 -o name,guid`.
+        zfs_list: String,
+        /// `zpool list -H -p -o name,guid`.
+        zpool_list: String,
+    },
+    /// A share's dataset could not be destroyed ([`Request::DestroyShare`],
+    /// for `reason`), and its mount, stopped before, did not start again:
+    /// the dataset stays, and the share's folder is the one beneath it.
+    ShareUnmounted {
+        reason: String,
+    },
     /// A removable drive is mounted; `read_only` if it could not be
     /// written (write-protected, or NTFS that Windows left hibernated).
     RemovableMounted {
@@ -2234,6 +2274,7 @@ impl Request {
                 | Request::HostNameState { .. }
                 | Request::ListSnapshots { .. }
                 | Request::ShareUsage { .. }
+                | Request::ShareGuids { .. }
                 | Request::ListDirectory { .. }
                 | Request::SearchFiles { .. }
                 | Request::EntryFacts { .. }

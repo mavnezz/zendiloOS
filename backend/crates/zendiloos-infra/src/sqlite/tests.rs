@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 63,
-            applied: (1..=63).collect(),
+            schema_after: 65,
+            applied: (1..=65).collect(),
             backup: None
         }
     );
@@ -108,6 +108,7 @@ async fn creates_a_private_database_and_applies_all_migrations() {
             "blocked_addresses",
             "certificates",
             "configuration_backup",
+            "configuration_backup_files",
             "disk_inventory",
             "disk_shared_serials",
             "docker_backup_plans",
@@ -185,8 +186,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(63),
-            schema_after: 63,
+            schema_before: Some(65),
+            schema_after: 65,
             applied: vec![],
             backup: None
         }
@@ -475,7 +476,7 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // settings, the configuration backup's, and the VMs' TPM, Secure Boot,
     // host devices, snapshot schedules and backups, the settings a
     // restored backup brought after it, the UPS's, and the pools' GUIDs.
-    assert_eq!(report.applied, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63]);
+    assert_eq!(report.applied, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
     let locations = super::SqliteVmLocations::new(db.clone()).list().await.unwrap();

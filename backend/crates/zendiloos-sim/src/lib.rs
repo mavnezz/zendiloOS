@@ -374,6 +374,8 @@ fn changed(result: Result<(), host::Refusal>) -> Response {
         Ok(()) => Response::Done,
         Err(host::Refusal::Refused(reason)) => error(ErrorCode::Forbidden, &reason),
         Err(host::Refusal::Conflict) => error(ErrorCode::Conflict, "the name or volume is taken"),
+        Err(host::Refusal::Gone(reason)) => error(ErrorCode::NotFound, &format!("not there: {reason}")),
+        Err(host::Refusal::Failed(reason)) => error(ErrorCode::Failed, &reason),
     }
 }
 
@@ -1372,6 +1374,10 @@ impl AgentTransport for SimulatedAgent {
                 changed(self.host().share_present(volume.get(), share.as_str()))
             }
             Request::ShareUsage {} => Response::ShareUsage { zfs_list: self.host().share_usage() },
+            Request::ShareGuids {} => {
+                let host = self.host();
+                Response::ShareGuids { zfs_list: host.share_guids(), zpool_list: host.pool_guids() }
+            }
             Request::CreateShare { pool, volume, name } => {
                 let created = self.host().create_share(pool.as_str(), volume.get(), name.as_str());
                 if let (Ok(()), Some(directory)) =
@@ -1382,8 +1388,9 @@ impl AgentTransport for SimulatedAgent {
                 }
                 changed(created)
             }
-            Request::DestroyShare { pool, volume, name } => {
-                let destroyed = self.host().destroy_share(pool.as_str(), volume.get(), name.as_str());
+            Request::DestroyShare { pool, volume, name, guid, pool_guid } => {
+                let destroyed =
+                    self.host().destroy_share(pool.as_str(), volume.get(), name.as_str(), *guid, *pool_guid);
                 if let (Ok(()), Some(directory)) =
                     (&destroyed, self.share_directory(volume.get(), name.as_str()))
                 {
@@ -1895,13 +1902,40 @@ mod tests {
             &agent.call(access(ShareName::parse("nothing").unwrap()), None).await.unwrap(),
             ErrorCode::Forbidden,
         );
-        done(
-            agent
-                .call(Request::DestroyShare { pool: tank(), volume: one(), name: photos() }, None)
-                .await
-                .unwrap(),
-        );
+        let Response::ShareGuids { zfs_list, zpool_list } =
+            agent.call(Request::ShareGuids {}, None).await.unwrap()
+        else {
+            panic!("no GUIDs")
+        };
+        assert!(zpool_list.starts_with("tank\t"), "the pool's own GUID: {zpool_list}");
+        let guid: u64 = zfs_list
+            .lines()
+            .find_map(|line| line.strip_prefix("tank/photos\t"))
+            .and_then(|guid| guid.parse().ok())
+            .expect("photos has a GUID");
+        let pool_guid: u64 =
+            zpool_list.lines().find_map(|line| line.strip_prefix("tank\t")).unwrap().parse().unwrap();
+        let destroy = |guid, pool_guid| Request::DestroyShare {
+            pool: tank(),
+            volume: one(),
+            name: photos(),
+            guid: Some(guid),
+            pool_guid: Some(pool_guid),
+        };
+        refused(&agent.call(destroy(guid, pool_guid ^ 1), None).await.unwrap(), ErrorCode::Forbidden);
+        refused(&agent.call(destroy(guid ^ 1, pool_guid), None).await.unwrap(), ErrorCode::NotFound);
+        done(agent.call(destroy(guid, pool_guid), None).await.unwrap());
         refused(&agent.call(access(photos()), None).await.unwrap(), ErrorCode::Forbidden);
+        // None of the name left: only its mount goes.
+        done(agent.call(destroy(guid, pool_guid), None).await.unwrap());
+        let elsewhere = Request::DestroyShare {
+            pool: PoolName::parse("cold").unwrap(),
+            volume: one(),
+            name: photos(),
+            guid: None,
+            pool_guid: None,
+        };
+        refused(&agent.call(elsewhere, None).await.unwrap(), ErrorCode::Failed);
     }
 
     #[tokio::test]
