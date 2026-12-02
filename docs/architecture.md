@@ -848,7 +848,11 @@ TLS is rustls with ring and the system's certificate authorities
   reboot, a power-off, an update or a configuration restore is not refused
   for it (they are for every other job), and the files agent stops the walk
   where it got to once zendiloosd hangs up or the agent is to stop, rather
-  than holding the shutdown or the upgrade until it ended.
+  than holding the shutdown or the upgrade until it ended. zendiloosd waits
+  for a walk as long as it takes, through a connection of its own without a
+  limit (tens of millions of entries on hard disks take more than a day,
+  and a walk cut off starts from the top again): only its own stop or
+  restart cuts a walk off.
   Meanwhile its rules hold and may change, as Samba and the file manager
   do not depend on the files; NFS clients and apps reach what the walk got
   to. A rollback or the deletion of the share waits for its walk ("try
@@ -1479,7 +1483,8 @@ TLS is rustls with ring and the system's certificate authorities
   asked to stop; what has started is seen through (`KillMode=mixed`: the
   programs it runs are not stopped with it, `TimeoutStopSec=2h`). zendiloosd waits two minutes for a quick system request
   and two hours for a long one, ten minutes and a day for files requests
-  (copies, moves, the walk of a share), so once begun, a change is
+  (copies, moves), a share's walk until it ends (it says no `wait_ms`, so
+  the agent waits for its turn as long as it takes), so once begun, a change is
   seen through and its outcome reported. Docker's work (fetching images,
   making containers, a deploy) has one budget of 30 minutes per request,
   a deploy's pull and its containers together (`DOCKER_WORK`), and 20

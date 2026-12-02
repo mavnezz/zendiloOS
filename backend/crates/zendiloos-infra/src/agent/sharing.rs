@@ -24,11 +24,22 @@ use crate::agent::AgentStorage;
 pub struct AgentSharing {
     system: Arc<dyn AgentTransport>,
     files: Arc<dyn AgentTransport>,
+    /// The walk through a share's permissions.
+    walks: Arc<dyn AgentTransport>,
 }
 
 impl AgentSharing {
     pub fn new(system: Arc<dyn AgentTransport>, files: Arc<dyn AgentTransport>) -> Self {
-        Self { system, files }
+        Self { system, walks: files.clone(), files }
+    }
+
+    /// The walk through a whole share's permissions goes through `walks`,
+    /// which waits for it as long as it takes: tens of millions of entries
+    /// on hard disks take more than a day, and a walk cut off starts from
+    /// the top again. Everything else of the files agent's goes through
+    /// the transport given to [`AgentSharing::new`].
+    pub fn with_walks(self, walks: Arc<dyn AgentTransport>) -> Self {
+        Self { walks, ..self }
     }
 }
 
@@ -477,7 +488,7 @@ impl ShareHost for AgentSharing {
     ) -> Result<(), HostError> {
         let request = Request::MigrateShare { volume: volume(number)?, name: share(name)? };
         let report = Lines(lines);
-        match call_raw_reporting(self.files.as_ref(), request, &report, context).await? {
+        match call_raw_reporting(self.walks.as_ref(), request, &report, context).await? {
             Response::Done => Ok(()),
             Response::Error { code: ErrorCode::Forbidden, message } => {
                 Err(HostError::Refused(refusal(&message)))
@@ -803,6 +814,21 @@ mod tests {
         assert!(matches!(&asked[1], Request::PrepareShare { name, .. } if name.as_str() == "photos"));
         assert!(matches!(&asked[2], Request::MigrateShare { name, .. } if name.as_str() == "photos"));
         assert!(sharing.set_home("tank", 1, "not a name", None, &context).await.is_err());
+    }
+
+    /// A walk takes as long as it takes: it goes through the transport for
+    /// walks, and nothing else does.
+    #[tokio::test]
+    async fn a_walk_goes_through_the_transport_for_walks() {
+        let (system, files) = agents();
+        let walks = Arc::new(Scripted::default());
+        let sharing = host(&system, &files).with_walks(walks.clone());
+        let context = RequestContext::default();
+        sharing.prepare_share(1, &photos(), &context).await.unwrap();
+        sharing.migrate_share(1, &photos(), &|_: &str| {}, &context).await.unwrap();
+        assert!(matches!(&walks.only(), Request::MigrateShare { name, .. } if name.as_str() == "photos"));
+        assert!(matches!(&files.only(), Request::PrepareShare { name, .. } if name.as_str() == "photos"));
+        assert!(system.asked().is_empty());
     }
 
     #[tokio::test]
