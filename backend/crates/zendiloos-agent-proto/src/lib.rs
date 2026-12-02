@@ -1618,6 +1618,12 @@ pub enum Response {
         #[serde(default)]
         files: Vec<NetworkdFile>,
     },
+    /// The change that waited is kept ([`Request::ConfirmNetwork`]):
+    /// zendiloOS's systemd-networkd files as it left them, by name, read
+    /// before another change could begin.
+    NetworkConfirmed {
+        files: Vec<NetworkdFile>,
+    },
     /// What `docker` printed, for zendiloosd to read.
     DockerOutput {
         text: String,

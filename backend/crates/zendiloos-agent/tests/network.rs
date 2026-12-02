@@ -379,6 +379,13 @@ fn bond(mode: BondMode) -> Request {
     change(edit, 120)
 }
 
+/// Confirms the change that waits; the files the agent kept, by name.
+async fn confirm(agent: &Operations) -> Vec<String> {
+    let answer = agent.execute(&Request::ConfirmNetwork {}).await;
+    let Response::NetworkConfirmed { files } = answer else { panic!("not confirmed: {answer:?}") };
+    files.into_iter().map(|file| file.name).collect()
+}
+
 async fn state(agent: &Operations) -> (bool, Option<NetworkChange>, Option<Ifupdown>) {
     let Response::NetworkState { managed, pending, ifupdown, .. } =
         agent.execute(&Request::NetworkState {}).await
@@ -432,7 +439,7 @@ async fn a_change_waits_for_confirmation_and_goes_back_if_none_comes() {
     };
     assert_eq!(code, ErrorCode::Conflict, "one change at a time");
 
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    confirm(&agent).await;
     assert!(!exists(&record), "confirmed: nothing to go back to");
     assert!(matches!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Error { .. }));
 
@@ -562,7 +569,7 @@ async fn the_network_is_taken_over_and_kept_once_confirmed() {
     let busy = agent.execute(&apply("192.168.1.10", 30)).await;
     assert!(matches!(busy, Response::Error { code: ErrorCode::Conflict, .. }), "{busy:?}");
 
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    confirm(&agent).await;
     assert!(!exists(&record), "confirmed: nothing to go back to");
     assert_eq!(
         host.read("etc-network/interfaces.zendiloos-previous").as_deref(),
@@ -759,7 +766,7 @@ async fn a_bridge_is_made_over_the_card_and_kept_once_confirmed() {
     let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["05-zendiloos-br0.netdev", "05-zendiloos-br0.network", "05-zendiloos-enp1s0.network"]);
 
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    assert_eq!(confirm(&agent).await, names, "what is kept");
     drop(agent);
     let _restarted = host.agent().await;
     assert!(host.file("05-zendiloos-br0.netdev").is_some() && host.links().contains(&"br0".to_owned()));
@@ -846,7 +853,7 @@ async fn a_bridge_removed_comes_back_unless_confirmed() {
     let host = Host::new();
     let agent = host.agent().await;
     assert_eq!(agent.execute(&make_bridge()).await, Response::Done);
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    confirm(&agent).await;
     let netdev = host.file("05-zendiloos-br0.netdev").unwrap();
     host.forget_calls();
 
@@ -874,7 +881,7 @@ async fn a_bond_is_made_anew_when_its_mode_changes() {
     let agent = host.agent().await;
     assert_eq!(agent.execute(&bond(BondMode::ActiveBackup)).await, Response::Done);
     assert!(host.file("05-zendiloos-enp2s0.network").unwrap().contains("Bond=bond0"));
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    confirm(&agent).await;
     host.forget_calls();
 
     let mut lacp = bond(BondMode::Lacp);
@@ -885,7 +892,7 @@ async fn a_bond_is_made_anew_when_its_mode_changes() {
     assert!(host.file("05-zendiloos-bond0.netdev").unwrap().contains("Mode=802.3ad"));
     assert_eq!(host.deleted(), ["bond0"]);
     assert!(host.links().contains(&"bond0".to_owned()), "made anew");
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    confirm(&agent).await;
 
     host.forget_calls();
     let mut fewer = bond(BondMode::Lacp);
@@ -999,7 +1006,7 @@ async fn a_change_that_fails_goes_back_at_once() {
     let agent = host.agent().await;
     // Deleting a link fails: the bond made anew cannot be.
     assert_eq!(agent.execute(&bond(BondMode::ActiveBackup)).await, Response::Done);
-    assert_eq!(agent.execute(&Request::ConfirmNetwork {}).await, Response::Done);
+    confirm(&agent).await;
     let before = host.file("05-zendiloos-bond0.netdev").unwrap();
     let systemd_run = host.tools.systemd_run.clone();
     fs::write(&systemd_run, "#!/bin/sh\necho 'Cannot find device' >&2\nexit 1\n").unwrap();

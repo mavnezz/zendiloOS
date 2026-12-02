@@ -264,7 +264,9 @@ pub trait NetworkConfigurator: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), ConfigureError>;
 
-    async fn confirm(&self, context: &RequestContext) -> Result<(), ConfigureError>;
+    /// Keeps the change that waits; zendiloOS's files as the host kept
+    /// them, read before another change could begin.
+    async fn confirm(&self, context: &RequestContext) -> Result<Vec<NetworkdFile>, ConfigureError>;
 }
 
 /// What uses a device and would lose its network were it removed or taken
@@ -414,12 +416,6 @@ impl ConfigureNetwork {
             Some(_) => Err(ConfigureError::Drifted),
             None => Ok(()),
         }
-    }
-
-    /// Keeps the files as they are as zendiloOS's settings.
-    async fn keep_files(&self, request: &RequestContext) -> Result<(), PortError> {
-        let host = self.ports.configurator.state(request).await?;
-        self.ports.store.keep(&host.files, self.ports.clock.now()).await
     }
 
     /// At the start, before anything changes the network: compares the
@@ -751,10 +747,11 @@ impl ConfigureNetwork {
         Ok(job)
     }
 
-    /// Keeps the change that waits; its files become zendiloOS's settings.
-    /// Changes are refused while the files differ from the settings, so
-    /// what is kept is the settings with this change: a restore's are the
-    /// settings themselves.
+    /// Keeps the change that waits; its files become zendiloOS's settings,
+    /// as the host confirmed them: another change armed right after is not
+    /// among them. Changes are refused while the files differ from the
+    /// settings, so what is kept is the settings with this change: a
+    /// restore's are the settings themselves.
     pub async fn confirm(&self, actor: &Actor, request: &RequestContext) -> Result<(), ConfigureError> {
         let pending = self.ports.configurator.state(request).await?.pending;
         let confirmed = self.ports.configurator.confirm(request).await;
@@ -765,10 +762,10 @@ impl ConfigureNetwork {
             Some(Change::Restore) | None => String::new(),
         };
         self.audit("network.confirm", outcome, &target, actor, request).await;
-        confirmed?;
+        let files = confirmed?;
         // The network is as confirmed; the settings follow, and if they
         // cannot be kept now, the next start tells the difference.
-        if let Err(error) = self.keep_files(request).await {
+        if let Err(error) = self.ports.store.keep(&files, self.ports.clock.now()).await {
             tracing::error!(%error, "network: confirmed, but the settings cannot be kept");
         }
         Ok(())

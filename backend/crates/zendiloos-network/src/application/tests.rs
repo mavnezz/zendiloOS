@@ -468,6 +468,35 @@ async fn a_confirmed_change_becomes_the_settings_and_one_that_waits_is_no_differ
     assert!(s.network.configure.setup(&request).await.unwrap().drift.is_none());
 }
 
+/// Another administrator's change armed the moment after a confirmation is
+/// not kept with it: it waits for its own confirmation, and goes back
+/// without one.
+#[tokio::test]
+async fn a_confirmation_keeps_what_it_confirmed_and_not_the_change_after_it() {
+    let s = setup(FakeConfigurator::default());
+    *s.host.files.lock().unwrap() = confirmed_files();
+    let request = RequestContext::default();
+    s.network.configure.look_at_files(&request).await.unwrap();
+    let settings = |address: &str| InterfaceSettings {
+        interface: "enp1s0".into(),
+        ipv4: Ipv4Setting::Static { address: address.parse().unwrap(), prefix: 24, gateway: None },
+        ipv6: Ipv6Setting::Off,
+        dns: vec![],
+    };
+    s.network.configure.apply(settings("192.168.1.10"), &alice(), &request).await.unwrap();
+    let confirmed = s.host.files.lock().unwrap().clone();
+    let mut next = confirmed.clone();
+    next[0].text = next[0].text.replace("192.168.1.10", "192.168.1.66");
+    *s.host.next_change.lock().unwrap() = Some(next.clone());
+
+    s.network.configure.confirm(&alice(), &request).await.unwrap();
+
+    assert_eq!(*s.host.files.lock().unwrap(), next, "the next change waits");
+    let kept = s.store.0.lock().unwrap().clone().unwrap();
+    assert_eq!(kept.files, confirmed);
+    assert!(!kept.files.iter().any(|file| file.text.contains("192.168.1.66")));
+}
+
 #[tokio::test]
 async fn nothing_is_kept_or_compared_where_zendiloos_does_not_manage_the_network() {
     let s = setup(FakeConfigurator::with_ifupdown(INSTALLER));
