@@ -207,6 +207,7 @@ fn host(erasable: Erasable) -> Host {
             sys_block: root.join("sys"),
             dmi: root.join("dmi"),
             mountinfo: root.join("mountinfo"),
+            processes: root.join("proc"),
             swaps: root.join("swaps"),
             units: root.join("units"),
             volumes: root.clone(),
@@ -364,8 +365,8 @@ async fn takes_neither_a_used_name_nor_a_used_volume() {
     assert_refused(host.run(create("tank", &["ata-FREE-1", "ata-FREE-2"], 2)).await, ErrorCode::Conflict, "");
     assert_refused(
         host.run(create("media", &["ata-FREE-1", "ata-FREE-2"], 1)).await,
-        ErrorCode::Conflict,
-        "",
+        ErrorCode::VolumeTaken,
+        "volume 1",
     );
     assert!(
         host.calls().iter().all(|c| !c.starts_with("sgdisk") && !c.starts_with("wipefs")),
@@ -1483,10 +1484,10 @@ async fn imports_neither_a_name_nor_a_volume_taken_nor_a_pool_not_listed() {
     importing(&host, 0, "");
     media_says(&host, "2");
     assert_refused(host.run(import("tank", 42, 2, false, false)).await, ErrorCode::Conflict, "");
-    assert_refused(host.run(import("media", 42, 1, false, false)).await, ErrorCode::Conflict, "");
+    assert_refused(host.run(import("media", 42, 1, false, false)).await, ErrorCode::VolumeTaken, "volume 1");
     // A unit of volume 3 mounts another pool.
     fs::write(host.path("units/volume3.mount"), "[Mount]\nWhat=cold\n").unwrap();
-    assert_refused(host.run(import("media", 42, 3, false, false)).await, ErrorCode::Conflict, "");
+    assert_refused(host.run(import("media", 42, 3, false, false)).await, ErrorCode::VolumeTaken, "volume 3");
     assert_refused(
         host.run(import("media", 44, 2, false, false)).await,
         ErrorCode::Forbidden,

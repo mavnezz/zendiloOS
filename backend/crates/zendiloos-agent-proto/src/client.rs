@@ -87,7 +87,18 @@ pub struct UnixTransport {
     socket: PathBuf,
     timeout: Duration,
     /// For requests that may take long ([`Request::is_long`]).
-    long: Option<Duration>,
+    long: Long,
+}
+
+/// How long a request that may take long ([`Request::is_long`]) is waited
+/// for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Long {
+    /// As long as any other.
+    AsOthers,
+    For(Duration),
+    /// Until it is answered, or the connection ends.
+    Unlimited,
 }
 
 impl UnixTransport {
@@ -95,12 +106,28 @@ impl UnixTransport {
     /// when that runs out is dropped by the agent, never carried out later;
     /// one that started is finished.
     pub fn new(socket: impl Into<PathBuf>, timeout: Duration) -> Self {
-        Self { socket: socket.into(), timeout, long: None }
+        Self { socket: socket.into(), timeout, long: Long::AsOthers }
     }
 
     /// Waits `long` for requests that may take long.
     pub fn with_long(self, long: Duration) -> Self {
-        Self { long: Some(long), ..self }
+        Self { long: Long::For(long), ..self }
+    }
+
+    /// Waits for requests that may take long until they are answered: the
+    /// agent is told no time, and waits for their turn as long as it takes.
+    /// Only the connection's end (zendiloosd stops) gives them up.
+    pub fn without_long_limit(self) -> Self {
+        Self { long: Long::Unlimited, ..self }
+    }
+
+    /// How long `request` is waited for; none: until it is answered.
+    pub fn limit(&self, request: &Request) -> Option<Duration> {
+        match self.long {
+            Long::For(long) if request.is_long() => Some(long),
+            Long::Unlimited if request.is_long() => None,
+            _ => Some(self.timeout),
+        }
     }
 
     /// Sends `envelope` and reads the answer; progress reports before it go
@@ -133,7 +160,9 @@ impl UnixTransport {
         request_id: Option<RequestId>,
         report: &dyn Report,
     ) -> Result<(Response, Option<OwnedFd>), TransportError> {
-        let limit = if request.is_long() { self.long.unwrap_or(self.timeout) } else { self.timeout };
+        let Some(limit) = self.limit(&request) else {
+            return self.exchange(&Envelope::new(request, request_id), report).await;
+        };
         let envelope = Envelope::new(request, request_id).waiting(limit);
         tokio::time::timeout(limit, self.exchange(&envelope, report))
             .await
@@ -168,5 +197,73 @@ impl AgentTransport for UnixTransport {
     ) -> Result<Response, TransportError> {
         // A descriptor nobody asked for is closed here.
         Ok(self.timed(request, request_id, report).await?.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::BufReader;
+    use tokio::net::UnixListener;
+
+    use super::*;
+    use crate::framing::{read_message, write_message};
+    use crate::{ShareName, VolumeNumber};
+
+    fn walk() -> Request {
+        Request::MigrateShare {
+            volume: VolumeNumber::new(1).unwrap(),
+            name: ShareName::parse("photos").unwrap(),
+        }
+    }
+
+    #[test]
+    fn long_requests_are_waited_for_as_the_transport_says() {
+        let (quick, long) = (Request::Hello {}, walk());
+        let plain = UnixTransport::new("/run/agent.sock", Duration::from_secs(10));
+        assert_eq!(plain.limit(&long), Some(Duration::from_secs(10)));
+        let patient = plain.clone().with_long(Duration::from_secs(3600));
+        assert_eq!(patient.limit(&long), Some(Duration::from_secs(3600)));
+        assert_eq!(patient.limit(&quick), Some(Duration::from_secs(10)));
+        let unlimited = plain.without_long_limit();
+        assert_eq!(unlimited.limit(&long), None);
+        assert_eq!(unlimited.limit(&quick), Some(Duration::from_secs(10)));
+    }
+
+    /// What an agent was told of its clients' patience, one by one.
+    type Told = std::sync::Arc<std::sync::Mutex<Vec<Option<u64>>>>;
+
+    /// An agent that answers `Done` after `after`.
+    fn slow_agent(socket: &std::path::Path, after: Duration) -> Told {
+        let listener = UnixListener::bind(socket).unwrap();
+        let told = Told::default();
+        let heard = told.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (reader, mut writer) = stream.into_split();
+                let envelope: Envelope = read_message(&mut BufReader::new(reader), 1 << 16).await.unwrap();
+                heard.lock().unwrap().push(envelope.wait_ms);
+                tokio::time::sleep(after).await;
+                let _ = write_message(&mut writer, &Response::Done).await;
+            }
+        });
+        told
+    }
+
+    /// A walk through a large share takes as long as it takes: without a
+    /// limit for long requests, the client waits for it and tells the agent
+    /// no time.
+    #[tokio::test]
+    async fn without_a_long_limit_a_long_request_is_waited_for_until_it_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("agent.sock");
+        let told = slow_agent(&socket, Duration::from_millis(400));
+        let short = Duration::from_millis(100);
+
+        let limited = UnixTransport::new(&socket, short).with_long(short);
+        assert!(matches!(limited.call(walk(), None).await, Err(TransportError::Timeout(_))));
+
+        let unlimited = UnixTransport::new(&socket, short).without_long_limit();
+        assert_eq!(unlimited.call(walk(), None).await.unwrap(), Response::Done);
+        assert_eq!(*told.lock().unwrap(), [Some(100), None]);
     }
 }

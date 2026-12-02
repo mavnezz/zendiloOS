@@ -63,6 +63,7 @@ export function wording(notification: ServerNotification): { title: string; body
 export const useServerNotices = defineStore('server-notices', () => {
   let unsubscribe: (() => void) | null = null
   let offReconnect: (() => void) | null = null
+  let offResync: (() => void) | null = null
   const shown = new Set<number>()
   let newest = 0
 
@@ -101,8 +102,10 @@ export const useServerNotices = defineStore('server-notices', () => {
     unsubscribe = live.subscribe('notifications', (notification) =>
       show(notification, { toast: true, read: false }),
     )
-    // What came while the connection was down was not delivered live.
+    // What came while the connection was down, or faster than it could
+    // take, was not delivered live.
     offReconnect = live.onReconnect(() => void load())
+    offResync = live.onResync('notifications', () => void load())
     await load()
   }
 
@@ -131,6 +134,8 @@ export const useServerNotices = defineStore('server-notices', () => {
     unsubscribe = null
     offReconnect?.()
     offReconnect = null
+    offResync?.()
+    offResync = null
     shown.clear()
     newest = 0
   }

@@ -76,7 +76,11 @@ impl PoolImports {
         let known = self.known.known().await?;
         let imported = self.context.zfs.pools(request).await?;
         let found = self.context.admin.importable(request).await?;
-        Ok(domain::absent_pools(&known, &imported, &found))
+        let mut absent = domain::absent_pools(&known, &imported, &found);
+        // Not one a pool being made or adopted holds.
+        let used = domain::used_volumes(&known, &imported).into_iter().chain(self.context.reserved());
+        absent.free_volume = VolumeNumber::first_free(used);
+        Ok(absent)
     }
 
     /// Imports a pool, as a job: a pool the configuration names as its
@@ -151,6 +155,10 @@ impl PoolImports {
             }
             None => None,
         };
+        // Adopted, it takes a number no other pool being made or adopted
+        // holds until its job ended.
+        let reserved =
+            if adopt { Some(self.context.reserve(volume).ok_or(StorageError::VolumeTaken)?) } else { None };
         let import = PoolImport {
             name: name.clone(),
             id: found.id,
@@ -169,6 +177,7 @@ impl PoolImports {
                 actor,
                 request,
                 move |admin, steps, request| async move {
+                    let _reserved = reserved;
                     steps.step("importing_pool", None);
                     admin.import_pool(&import, steps.as_ref(), &request).await?;
                     remember(known.as_ref(), name.as_str(), import.id).await;

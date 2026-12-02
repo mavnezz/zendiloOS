@@ -223,6 +223,8 @@ export function problemMessage(error: unknown): string {
     'pool_not_the_configurations',
     'pool_not_imported',
     'pool_in_use',
+    // The backups and restores that work on the drive.
+    'drive_in_use',
     'jobs_running',
     'in_use',
     'port_in_use',

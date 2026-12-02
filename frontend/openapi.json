@@ -13593,7 +13593,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Ejects a drive: unmounts it, refused while files on it are open, and\npowers its disk off. Needs `storage.manage`.",
+        "summary": "Ejects a drive: unmounts it, refused while a backup or restore works on\nit or files on it are open, and powers its disk off. Needs\n`storage.manage`.",
         "operationId": "eject_removable",
         "parameters": [
           {
@@ -13630,7 +13630,7 @@
             }
           },
           "409": {
-            "description": "`drive_in_use`: files on it are open; `refused`",
+            "description": "`drive_in_use`: a backup or restore works on it, files on it are open, or a unit or a container has it mounted (the detail names what); `refused`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23673,6 +23673,25 @@
                 "type": "string",
                 "enum": [
                   "vm_stats"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Changes of the topic were missed (the connection could not keep up\nwith them): what the browser shows of it is to be loaded again.",
+            "required": [
+              "topic",
+              "type"
+            ],
+            "properties": {
+              "topic": {
+                "$ref": "#/components/schemas/LiveTopic"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "resync"
                 ]
               }
             }

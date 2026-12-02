@@ -7,8 +7,14 @@
 //!
 //! Only waits before anything was changed go through here; a step in the
 //! middle of an operation waits as long as it takes.
+//!
+//! Requests are numbered as they come, so that work ended on something (a
+//! VM's backup canceled) also ends what was asked for it before and still
+//! waits for its turn: see [`Ends`].
 
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -23,6 +29,16 @@ pub(crate) struct Turn {
     /// Set once the agent is asked to stop.
     stopping: watch::Receiver<bool>,
     until: Option<Instant>,
+    /// Its number: those that came before it have lower ones.
+    number: u64,
+}
+
+/// The number the last request got.
+static NUMBERED: AtomicU64 = AtomicU64::new(0);
+
+/// The next number of a request, higher than all before.
+fn next_number() -> u64 {
+    NUMBERED.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 tokio::task_local! {
@@ -35,7 +51,7 @@ impl Turn {
         stopping: watch::Receiver<bool>,
         until: Option<Instant>,
     ) -> Self {
-        Self { gone, stopping, until }
+        Self { gone, stopping, until, number: next_number() }
     }
 
     /// Runs `work` with its waits bound by this turn.
@@ -47,7 +63,7 @@ impl Turn {
 /// Waits for `ready` as long as the request may. Outside a request (tests,
 /// the agent's own tasks) as long as it takes.
 pub(crate) async fn wait<F: Future>(ready: F) -> Result<F::Output, OperationError> {
-    let Ok(Turn { mut gone, mut stopping, until }) = TURN.try_with(Clone::clone) else {
+    let Ok(Turn { mut gone, mut stopping, until, .. }) = TURN.try_with(Clone::clone) else {
         return Ok(ready.await);
     };
     let late = async move {
@@ -105,6 +121,59 @@ pub(crate) async fn given_up() {
 /// never outside a request.
 pub(crate) fn is_given_up() -> bool {
     TURN.try_with(|turn| *turn.gone.borrow() || *turn.stopping.borrow()).unwrap_or(false)
+}
+
+/// The request's number; none outside a request.
+fn number() -> Option<u64> {
+    TURN.try_with(|turn| turn.number).ok()
+}
+
+/// What ended the work on each of some things (VMs, volumes): the number of
+/// the last request that did. Work asked for on one of them before that
+/// request came is not to be done: it was canceled while it waited for its
+/// turn, and its client may still wait for the answer.
+#[derive(Debug)]
+pub(crate) struct Ends<K>(watch::Sender<BTreeMap<K, u64>>);
+
+impl<K> Default for Ends<K> {
+    fn default() -> Self {
+        Self(watch::Sender::new(BTreeMap::new()))
+    }
+}
+
+impl<K: Ord + Clone> Ends<K> {
+    /// The work on `key` that requests before this one asked for ends.
+    pub(crate) fn end(&self, key: &K) {
+        let number = number().unwrap_or_else(next_number);
+        self.0.send_modify(|ends| {
+            let last = ends.entry(key.clone()).or_default();
+            *last = (*last).max(number);
+        });
+    }
+
+    /// Whether the work on `key` this request asks for was ended since it
+    /// came; never outside a request.
+    pub(crate) fn ended(&self, key: &K) -> bool {
+        number().is_some_and(|mine| self.0.borrow().get(key).is_some_and(|last| *last > mine))
+    }
+
+    /// Refused, as not carried out, once [`Ends::ended`].
+    pub(crate) fn not_ended(&self, key: &K, what: &str) -> Result<(), OperationError> {
+        if self.ended(key) {
+            return Err(OperationError::NotNow(format!("{what} was canceled before it began")));
+        }
+        Ok(())
+    }
+
+    /// Resolves once the work on `key` this request asks for is ended, for
+    /// work that stops itself then; never outside a request.
+    pub(crate) async fn until_ended(&self, key: &K) {
+        let Some(mine) = number() else { return std::future::pending().await };
+        let mut ends = self.0.subscribe();
+        if ends.wait_for(|ends| ends.get(key).is_some_and(|last| *last > mine)).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// Watches as long as it lives.
@@ -240,6 +309,30 @@ mod tests {
             }
             assert!(turn.scope(async { is_given_up() }).await);
         }
+    }
+
+    /// Work ended on a thing ends what was asked for it before, not what
+    /// comes after, nor what is asked for another thing.
+    #[tokio::test]
+    async fn an_end_ends_the_work_asked_for_before_it() {
+        let ends = std::sync::Arc::new(Ends::<&str>::default());
+        let (before, _gone, _stopping) = turn(None);
+        let (end, _gone2, _stopping2) = turn(None);
+        let (after, _gone3, _stopping3) = turn(None);
+        let watched = std::sync::Arc::clone(&ends);
+        let stops = tokio::spawn(before.clone().scope(async move { watched.until_ended(&"a").await }));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!stops.is_finished(), "nothing ended yet");
+        assert!(before.clone().scope(async { ends.not_ended(&"a", "the backup") }).await.is_ok());
+
+        end.scope(async { ends.end(&"a") }).await;
+
+        let refused = before.clone().scope(async { ends.not_ended(&"a", "the backup") }).await.unwrap_err();
+        assert!(refused.to_string().contains("the backup was canceled before it began"), "{refused}");
+        tokio::time::timeout(Duration::from_secs(5), stops).await.unwrap().unwrap();
+        assert!(!before.scope(async { ends.ended(&"b") }).await, "another thing");
+        assert!(!after.scope(async { ends.ended(&"a") }).await, "asked for later");
+        assert!(!ends.ended(&"a"), "never outside a request");
     }
 
     #[tokio::test]

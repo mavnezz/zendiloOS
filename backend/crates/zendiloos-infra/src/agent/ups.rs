@@ -6,7 +6,7 @@ use zendiloos_agent_proto::{
     self as proto, AgentTransport, ErrorCode, PackageRunState, PackageTask, Request, Response,
 };
 use zendiloos_kernel::{PortError, RequestContext};
-use zendiloos_ups::application::{HostError, HostFacts, Stored, UpsHost};
+use zendiloos_ups::application::{HostError, HostFacts, IfNotTaken, Stored, UpsHost};
 use zendiloos_ups::domain::{Found, Settings, ShutdownWhen, SnmpVersion, Source};
 
 use super::{WHAT, call, call_raw, refusal, unexpected};
@@ -145,9 +145,15 @@ impl UpsHost for AgentUps {
         }
     }
 
-    async fn apply(&self, stored: &Stored, context: &RequestContext) -> Result<(), HostError> {
+    async fn apply(
+        &self,
+        stored: &Stored,
+        if_not_taken: IfNotTaken,
+        context: &RequestContext,
+    ) -> Result<(), HostError> {
         let config = config(&stored.settings, &stored.local_password)?;
-        match answer(call_raw(self.transport.as_ref(), Request::SetUps { config }, context).await?)? {
+        let request = Request::SetUps { config, put_back: if_not_taken == IfNotTaken::PutBack };
+        match answer(call_raw(self.transport.as_ref(), request, context).await?)? {
             Response::Done => Ok(()),
             other => Err(unexpected(other).into()),
         }
@@ -263,22 +269,40 @@ mod tests {
         assert_eq!(host.facts(&context()).await.unwrap(), HostFacts { installed: true, snmp: false });
         let found = host.scan(&context()).await.unwrap();
         assert_eq!((found.len(), found[0].product.as_deref()), (1, Some("Ellipse ECO")));
-        host.apply(&Stored { settings: usb(), local_password: "local".into() }, &context()).await.unwrap();
-        host.apply(&Stored { settings: Settings::default(), local_password: "local".into() }, &context())
-            .await
-            .unwrap();
+        host.apply(
+            &Stored { settings: usb(), local_password: "local".into() },
+            IfNotTaken::PutBack,
+            &context(),
+        )
+        .await
+        .unwrap();
+        host.apply(
+            &Stored { settings: Settings::default(), local_password: "local".into() },
+            IfNotTaken::Keep,
+            &context(),
+        )
+        .await
+        .unwrap();
         let asked = scripted.asked();
         assert!(matches!(asked[0], Request::UpsFacts {}));
         assert!(matches!(asked[1], Request::ScanUps {}));
+        assert!(matches!(
+            &asked[2],
+            Request::SetUps { config: Some(config), put_back: true } if config.local_password.as_str() == "local"
+        ));
         assert!(
-            matches!(&asked[2], Request::SetUps { config: Some(config) } if config.local_password.as_str() == "local")
+            matches!(&asked[3], Request::SetUps { config: None, put_back: false }),
+            "no UPS: NUT is switched off, its files kept as written should it not take them"
         );
-        assert!(matches!(&asked[3], Request::SetUps { config: None }), "no UPS: NUT is switched off");
 
         // What the agent refuses comes back with its reason, without its word for it.
         let refusing = Arc::new(Scripted::refusing(ErrorCode::Forbidden, "refused: the driver is missing"));
         let refused = AgentUps::new(refusing)
-            .apply(&Stored { settings: usb(), local_password: "local".into() }, &context())
+            .apply(
+                &Stored { settings: usb(), local_password: "local".into() },
+                IfNotTaken::PutBack,
+                &context(),
+            )
             .await;
         assert!(
             matches!(&refused, Err(HostError::Refused(why)) if why == "the driver is missing"),
@@ -287,7 +311,11 @@ mod tests {
         // Settings the agent would not read are not sent at all.
         let untouched = Arc::new(Scripted::answering([]));
         let unsent = AgentUps::new(untouched.clone())
-            .apply(&Stored { settings: usb(), local_password: "not a word".into() }, &context())
+            .apply(
+                &Stored { settings: usb(), local_password: "not a word".into() },
+                IfNotTaken::Keep,
+                &context(),
+            )
             .await;
         assert!(matches!(unsent, Err(HostError::Port(_))));
         assert!(untouched.asked().is_empty());

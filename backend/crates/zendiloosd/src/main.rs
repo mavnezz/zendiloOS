@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 use zendiloos_agent_proto::{
-    AgentTransport, ConsoleSetupCode, DOCKER_PATIENCE, Request, Response, UnixTransport,
+    AgentTransport, ConsoleSetupCode, DOCKER_PATIENCE, Request, Response, UnixTransport, VM_BACKUP_PATIENCE,
 };
 use zendiloos_api::{ApiState, UseCases};
 use zendiloos_apps::application::{Catalogs, Docker, InstallPorts, Installs, TemplatePorts, Templates};
@@ -47,6 +47,7 @@ use zendiloos_infra::notify::NetworkChannels;
 use zendiloos_infra::recovery::{
     AgentBackupFolders, ConfigurationRestorer, ConfigurationSnapshots, ProcessRestart,
 };
+use zendiloos_infra::removable::DriveUsersElsewhere;
 use zendiloos_infra::sharing::{DrivesForFiles, SharingFollowsVolumes};
 use zendiloos_infra::sqlite::{
     Database, Occupants, SqliteAccountAddresses, SqliteAccounts, SqliteAppSources, SqliteAuditLog,
@@ -77,7 +78,7 @@ use zendiloos_updates::application::{Updates, UpdatesPorts};
 use zendiloos_ups::application::{Ups, UpsPorts};
 use zendiloos_vms::application::{Vms, VmsPorts};
 
-use crate::config::{AgentTransportKind, Config, Source};
+use crate::config::{AgentConfig, AgentTransportKind, Config, Source};
 
 #[derive(Parser)]
 #[command(version, about = "The Zendiloos API server")]
@@ -124,7 +125,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let database = open_database(&config).await?;
     follow_up_restore(&config, &database).await?;
     let audit: Arc<dyn AuditLog> = Arc::new(SqliteAuditLog::new(database.clone()));
-    let (agent, files_agent, patient_agent, moving_agent, backup_agent) = agent_transports(&config).await;
+    let AgentTransports {
+        system: agent,
+        files: files_agent,
+        walks: walk_agent,
+        patient: patient_agent,
+        moving: moving_agent,
+        backups: backup_agent,
+        vm_backups: vm_backup_agent,
+    } = agent_transports(&config).await;
     let (metrics, sampler) = MetricsHub::spawn(Duration::from_secs(2), Arc::new(SystemClock));
     let journal = JournalctlReader::new(config.journal.journalctl.as_deref());
     match journal.path() {
@@ -218,6 +227,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Samba and NFS follow a volume whose mounts came back; Sharing is made
     // below.
     let volumes_followed = SharingFollowsVolumes::new();
+    // A drive a backup or restore works on is not ejected; the backup
+    // plugin and the VMs are made below.
+    let drive_users = DriveUsersElsewhere::new();
     let storage = StorageUseCases::new(StoragePorts {
         devices: agent_storage.clone(),
         smart: agent_storage.clone(),
@@ -233,6 +245,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         enclosure: Arc::new(SqliteEnclosure::new(database.clone())),
         inventory: Arc::new(SqliteDiskInventory::new(database.clone())),
         ejected: Arc::new(SqliteEjectedDrives::new(database.clone())),
+        drive_users: Arc::new(drive_users.clone()),
         admin: agent_storage,
         jobs: jobs.clone(),
         audit: audit.clone(),
@@ -252,7 +265,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         directory: sharing_store,
         volumes: agent_storage_for_sharing,
         projects: Arc::new(SqliteShareProjects::new(database.clone())),
-        host: Arc::new(AgentSharing::new(agent_for_sharing, files_agent.clone())),
+        host: Arc::new(AgentSharing::new(agent_for_sharing, files_agent.clone()).with_walks(walk_agent)),
         files: Arc::new(AgentFiles::new(files_agent.clone())),
         removable: Arc::new(DrivesForFiles::new(Arc::clone(&storage.removable))),
         jobs: jobs.clone(),
@@ -423,7 +436,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let firewall_upkeep = spawn_firewall_upkeep(firewall.clone(), jobs.clone());
 
     // Virtual machines: the agent's patience for the long requests (an
-    // ISO copied, a VM's disks destroyed) is the system transport's own.
+    // ISO copied, a VM's disks destroyed) is the system transport's own;
+    // backups and restores, which may take many hours, have their own.
     let vms = Vms::new(VmsPorts {
         repository: Arc::new(SqliteVms::new(database.clone())),
         images: Arc::new(SqliteVmImages::new(database.clone())),
@@ -433,13 +447,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         shares: Arc::new(zendiloos_infra::vms::SharesForVmBackups::new(sharing.clone())),
         // The bridges, internal networks and cards VMs may go on, as
         // zendiloosd reads the host's network and zendiloOS's files.
-        host: Arc::new(AgentVms::new(agent.clone(), network.clone())),
+        host: Arc::new(AgentVms::new(agent.clone(), network.clone()).with_backups(vm_backup_agent)),
         isos: Arc::new(zendiloos_infra::vms::SharesForVms::new(files.clone())),
         ids: Arc::new(RandomVmIds),
         jobs: jobs.clone(),
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
+    drive_users.follow_vms(vms.clone());
     // Images being copied or uploaded when zendiloosd stopped were cut off,
     // and so were VMs being made or restored as new ones: what of them is
     // on the host goes, with their records.
@@ -481,6 +496,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         0 => {}
         interrupted => tracing::warn!(interrupted, "backup: runs were cut off when zendiloosd stopped"),
     }
+    drive_users.follow_backups(backup.clone());
     let backup_schedule = spawn_backup_schedule(backup.clone());
 
     // The machine follows the UPS's settings kept, as after a restored
@@ -645,58 +661,109 @@ fn spawn_configuration_backups(recovery: Recovery) -> JoinHandle<()> {
     })
 }
 
+/// The ways to the privileged agent: the system and the files agent, and
+/// each once more with the patience some of its work needs.
+struct AgentTransports {
+    system: Transport,
+    files: Transport,
+    /// The walks through whole shares' permissions.
+    walks: Transport,
+    /// Docker's work: fetching images, making containers, deploying.
+    patient: Transport,
+    /// Copying Docker's data to another pool.
+    moving: Transport,
+    /// The backup plugin's runs and restores.
+    backups: Transport,
+    /// A VM's backups and restores.
+    vm_backups: Transport,
+}
+
+/// The agent's sockets, each waited on as its work needs.
+struct UnixTransports {
+    system: UnixTransport,
+    files: UnixTransport,
+    walks: UnixTransport,
+    patient: UnixTransport,
+    moving: UnixTransport,
+    backups: UnixTransport,
+    vm_backups: UnixTransport,
+}
+
+fn unix_transports(config: &AgentConfig) -> UnixTransports {
+    UnixTransports {
+        // Long enough for whatever the agent runs once it started (each
+        // program it calls has a limit of two minutes at most, a pool's
+        // operations several); a request still waiting for its turn when
+        // the time is up is dropped by the agent.
+        system: UnixTransport::new(&config.socket, Duration::from_secs(120))
+            .with_long(Duration::from_secs(2 * 3600)),
+        // Copies and moves of a whole share may take many hours;
+        // everything else little.
+        files: UnixTransport::new(&config.files_socket, Duration::from_secs(600))
+            .with_long(Duration::from_secs(24 * 3600)),
+        // A share's walk to share-level permissions: tens of millions of
+        // entries on hard disks take more than a day, and a walk cut off
+        // starts from the top again. Waited for until it ends; only
+        // zendiloosd's stop cuts it off.
+        walks: UnixTransport::new(&config.files_socket, Duration::from_secs(600)).without_long_limit(),
+        // Docker's work: fetching images, making containers, a project's
+        // deploy with its pull. The agent waits for a turn half of this at
+        // most and works within the other half.
+        patient: UnixTransport::new(&config.socket, DOCKER_PATIENCE),
+        // Copying Docker's data to another pool; the agent gives up after
+        // six hours.
+        moving: UnixTransport::new(&config.socket, Duration::from_secs(6 * 3600 + 600)),
+        // Backup tasks: a listing of a server's folder within minutes; a
+        // run or restore within a day, the agent's unit ten minutes sooner.
+        backups: UnixTransport::new(&config.socket, Duration::from_secs(600))
+            .with_long(Duration::from_secs(24 * 3600 + 1200)),
+        // A VM's backup or restore: its unit works up to half a day, and
+        // the agent waits for its turn half of this at most.
+        vm_backups: UnixTransport::new(&config.socket, Duration::from_secs(120))
+            .with_long(VM_BACKUP_PATIENCE),
+    }
+}
+
 /// The way to the privileged agent. An unreachable agent is not fatal:
 /// systemd starts it on the first connection, and only privileged
-/// operations need it.
-/// The system and the files agent, and the system agent once more with
-/// the patience apps need. The simulation serves all.
-async fn agent_transports(config: &Config) -> (Transport, Transport, Transport, Transport, Transport) {
-    let (system, files, patient, moving, backups): (Transport, Transport, Transport, Transport, Transport) =
-        match config.agent.transport {
-            AgentTransportKind::Unix => (
-                // Long enough for whatever the agent runs once it started
-                // (each program it calls has a limit of two minutes at most,
-                // a pool's operations several); a request still waiting for
-                // its turn when the time is up is dropped by the agent.
-                Arc::new(
-                    UnixTransport::new(&config.agent.socket, Duration::from_secs(120))
-                        .with_long(Duration::from_secs(2 * 3600)),
-                ),
-                // Copies, moves and permissions of a whole share may take
-                // many hours; everything else little.
-                Arc::new(
-                    UnixTransport::new(&config.agent.files_socket, Duration::from_secs(600))
-                        .with_long(Duration::from_secs(24 * 3600)),
-                ),
-                // Docker's work: fetching images, making containers, a
-                // project's deploy with its pull. The agent waits for a turn
-                // half of this at most and works within the other half.
-                Arc::new(UnixTransport::new(&config.agent.socket, DOCKER_PATIENCE)),
-                // Copying Docker's data to another pool; the agent gives up after six hours.
-                Arc::new(UnixTransport::new(&config.agent.socket, Duration::from_secs(6 * 3600 + 600))),
-                // Backup tasks: a listing of a server's folder within minutes;
-                // a run or restore within a day, the agent's unit ten minutes
-                // sooner.
-                Arc::new(
-                    UnixTransport::new(&config.agent.socket, Duration::from_secs(600))
-                        .with_long(Duration::from_secs(24 * 3600 + 1200)),
-                ),
-            ),
-            AgentTransportKind::Simulated => {
-                tracing::warn!("using the simulated agent: privileged operations are not carried out");
-                // Share contents are real files, kept with the state.
-                let simulated =
-                    Arc::new(SimulatedAgent::new().with_files(config.state_dir.join("simulated-volumes")));
-                (simulated.clone(), simulated.clone(), simulated.clone(), simulated.clone(), simulated)
+/// operations need it. The simulation serves all.
+async fn agent_transports(config: &Config) -> AgentTransports {
+    let transports = match config.agent.transport {
+        AgentTransportKind::Unix => {
+            let unix = unix_transports(&config.agent);
+            AgentTransports {
+                system: Arc::new(unix.system),
+                files: Arc::new(unix.files),
+                walks: Arc::new(unix.walks),
+                patient: Arc::new(unix.patient),
+                moving: Arc::new(unix.moving),
+                backups: Arc::new(unix.backups),
+                vm_backups: Arc::new(unix.vm_backups),
             }
-        };
-    for (role, transport) in [("system", &system), ("files", &files)] {
+        }
+        AgentTransportKind::Simulated => {
+            tracing::warn!("using the simulated agent: privileged operations are not carried out");
+            // Share contents are real files, kept with the state.
+            let simulated: Transport =
+                Arc::new(SimulatedAgent::new().with_files(config.state_dir.join("simulated-volumes")));
+            AgentTransports {
+                system: simulated.clone(),
+                files: simulated.clone(),
+                walks: simulated.clone(),
+                patient: simulated.clone(),
+                moving: simulated.clone(),
+                backups: simulated.clone(),
+                vm_backups: simulated,
+            }
+        }
+    };
+    for (role, transport) in [("system", &transports.system), ("files", &transports.files)] {
         match agent_version(transport.as_ref()).await {
             Ok(version) => tracing::info!(role, version, "agent reachable"),
             Err(error) => tracing::warn!(role, error = %error_chain(&error), "agent not reachable"),
         }
     }
-    (system, files, patient, moving, backups)
+    transports
 }
 
 type Transport = Arc<dyn AgentTransport>;
@@ -1196,4 +1263,40 @@ async fn shutdown_requested() {
         () = terminate => {}
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use zendiloos_agent_proto::{
+        BackupRoot, BackupStem, RemovableId, ShareName, SharePath, SnapshotLabel, VmBackupSettings, VmId,
+        VolumeNumber,
+    };
+
+    use super::*;
+
+    /// Each transport waits for its long work as long as the agent may
+    /// take: a share's walk until it ends, a VM's backup as long as its
+    /// unit works and its turn may be waited for.
+    #[test]
+    fn long_work_is_waited_for_as_long_as_the_agent_may_take() {
+        let transports = unix_transports(&AgentConfig::default());
+        let walk = Request::MigrateShare {
+            volume: VolumeNumber::new(1).unwrap(),
+            name: ShareName::parse("photos").unwrap(),
+        };
+        assert_eq!(transports.walks.limit(&walk), None);
+        assert_eq!(transports.walks.limit(&Request::Hello {}), Some(Duration::from_secs(600)));
+
+        let backup = Request::BackUpVm {
+            id: VmId::parse("0a1b2c3d4e5f").unwrap(),
+            root: BackupRoot::Drive { drive: RemovableId::parse("1A2B-3C4D").unwrap() },
+            folder: SharePath::parse("vms").unwrap(),
+            stem: BackupStem::parse("20261201-020000").unwrap(),
+            label: SnapshotLabel::parse("zdl-2026-12-01_02.00.00").unwrap(),
+            settings: VmBackupSettings::parse("{}").unwrap(),
+            disks: Vec::new(),
+        };
+        assert_eq!(transports.vm_backups.limit(&backup), Some(VM_BACKUP_PATIENCE));
+        assert_eq!(transports.system.limit(&backup), Some(Duration::from_secs(2 * 3600)));
+    }
 }

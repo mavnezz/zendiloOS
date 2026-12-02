@@ -65,9 +65,16 @@ pub enum AdminError {
     /// use.
     #[error("refused: {0}")]
     Refused(String),
-    /// The pool name or volume number is taken on the host.
-    #[error("the name or volume number is taken")]
+    /// The pool name is taken on the host.
+    #[error("the name is taken")]
     Conflict,
+    /// A removable drive is in use, in the agent's words: files on it are
+    /// open, or a unit or a container has it mounted, named.
+    #[error("in use: {0}")]
+    Busy(String),
+    /// The volume number is another pool's on the host.
+    #[error("the volume number is taken")]
+    VolumeTaken,
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -204,7 +211,7 @@ pub trait PoolAdmin: Send + Sync {
 
 /// Mounting and ejecting removable drives; needs the privileged agent,
 /// which checks every drive again before it mounts it or powers its disk
-/// off. [`AdminError::Conflict`] means the drive is in use.
+/// off. [`AdminError::Busy`] means the drive is in use.
 #[async_trait]
 pub trait RemovableHost: Send + Sync {
     /// Mounts `drive` at its place; whether it is read-only there (it may
@@ -222,6 +229,16 @@ pub trait RemovableHost: Send + Sync {
     /// Lets go of drives pulled out without being ejected and of empty
     /// places; the ids let go of.
     async fn clean(&self, context: &RequestContext) -> Result<Vec<String>, AdminError>;
+}
+
+/// What other contexts do on removable drives now: a backup task's run or
+/// restore, a VM's backup or restore. A drive in use is not ejected; the
+/// agent checks too, but cannot name what uses it.
+#[async_trait]
+pub trait DriveUsers: Send + Sync {
+    /// What works on the drive `id` (its file system's UUID) now, each named
+    /// for a person to read; none: nothing does.
+    async fn users(&self, id: &str) -> Result<Vec<String>, PortError>;
 }
 
 /// Unguessable tokens for confirming plans.

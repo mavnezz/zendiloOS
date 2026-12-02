@@ -1051,7 +1051,7 @@ impl AgentTransport for SimulatedAgent {
                 let mut network = self.network.lock().unwrap_or_else(PoisonError::into_inner);
                 network.taken_over = None;
                 match network.pending.take() {
-                    Some(_) => Response::Done,
+                    Some(_) => Response::NetworkConfirmed { files: Vec::new() },
                     None => error(ErrorCode::Forbidden, "no change waits for confirmation"),
                 }
             }
@@ -1190,7 +1190,7 @@ impl AgentTransport for SimulatedAgent {
                     }],
                 }
             }
-            Request::SetUps { config } => {
+            Request::SetUps { config, .. } => {
                 let mut ups = self.ups.lock().unwrap_or_else(PoisonError::into_inner);
                 match config {
                     None => ups.config = None,

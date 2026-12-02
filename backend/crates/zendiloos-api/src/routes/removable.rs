@@ -180,8 +180,9 @@ fn yes() -> bool {
     true
 }
 
-/// Ejects a drive: unmounts it, refused while files on it are open, and
-/// powers its disk off. Needs `storage.manage`.
+/// Ejects a drive: unmounts it, refused while a backup or restore works on
+/// it or files on it are open, and powers its disk off. Needs
+/// `storage.manage`.
 #[utoipa::path(
     post,
     path = "/storage/removable/{id}/eject",
@@ -192,7 +193,7 @@ fn yes() -> bool {
     responses(
         (status = NO_CONTENT, description = "Ejected."),
         (status = NOT_FOUND, body = Problem, description = "`not_found`: no such drive is plugged in"),
-        (status = CONFLICT, body = Problem, description = "`drive_in_use`: files on it are open; `refused`"),
+        (status = CONFLICT, body = Problem, description = "`drive_in_use`: a backup or restore works on it, files on it are open, or a unit or a container has it mounted (the detail names what); `refused`"),
     )
 )]
 async fn eject_removable(

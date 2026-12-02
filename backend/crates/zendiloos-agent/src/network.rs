@@ -658,7 +658,8 @@ impl Network {
             change.timer.abort();
             tracing::info!(change = ?change.change, "network: confirmed");
         }
-        Ok(Response::Done)
+        // Read while the lock holds: no other change is in them yet.
+        Ok(Response::NetworkConfirmed { files: self.files() })
     }
 
     /// Undoes the change its record names, from wherever it got to: every

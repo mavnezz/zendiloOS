@@ -31,6 +31,9 @@ impl Host {
         fs::write(&mountinfo, "22 1 0:21 / / rw,relatime - ext4 /dev/vda2 rw\n").unwrap();
         fs::write(root.join("group"), "root:x:0:\nzendiloos-users:x:990:\n").unwrap();
         fs::create_dir_all(root.join("sys-block/sdf1")).unwrap();
+        fs::write(root.join("sys-block/sdf1/dev"), "8:81\n").unwrap();
+        // The host's processes, with the mounts of their namespaces.
+        fs::create_dir_all(root.join("proc/1")).unwrap();
         let script = |name: &str, body: &str| -> PathBuf {
             let path = root.join(name);
             fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> {}\n{body}\n", log.display()))
@@ -68,8 +71,9 @@ impl Host {
                     "for a; do device=$place; place=$a; done\n\
                      case \"$*\" in *,rw,*) [ -f {ro} ] && {{ echo 'write-protected' >&2; exit 1; }} ;; esac\n\
                      options=$(printf '%s\\n' \"$@\" | sed -n 's/^--options=//p')\n\
+                     case \",$options,\" in *,ro,*) fs=ro ;; *) fs=rw ;; esac\n\
                      mkdir -p \"$place\"\n\
-                     echo \"90 22 8:81 / $place $options - vfat $device rw\" >> {table}",
+                     echo \"90 22 8:81 / $place $options - vfat $device $fs\" >> {table}",
                     ro = root.join("read-only").display()
                 ),
             ),
@@ -78,14 +82,22 @@ impl Host {
                 "systemd-run",
                 "case \"$1\" in --wait) while [ \"${1#--}\" != \"$1\" ]; do shift; done; exec \"$@\" ;; esac",
             ),
-            // Busy while `busy` exists, unless lazy.
+            // Busy while `busy` exists, unless lazy. The kernel takes the
+            // copies at the place in other namespaces with it; a unit whose
+            // mounts are in `appears` gets them meanwhile.
             umount: script(
                 "umount",
                 &format!(
                     "for a; do place=$a; done\n\
                      [ \"$1\" != --lazy ] && [ -f {busy} ] && {{ echo \"umount: $place: target is busy.\" >&2; exit 32; }}\n\
-                     grep -v \" $place \" {table} > {table}.new; mv {table}.new {table}",
-                    busy = root.join("busy").display()
+                     grep -v \" $place \" {table} > {table}.new; mv {table}.new {table}\n\
+                     for info in {proc}/*/mountinfo; do [ -f \"$info\" ] || continue; \
+                     grep -v \" $place \" \"$info\" > \"$info.new\"; mv \"$info.new\" \"$info\"; done\n\
+                     [ -f {appears} ] && mkdir -p {proc}/4343 && cp {appears} {proc}/4343/mountinfo\n\
+                     exit 0",
+                    busy = root.join("busy").display(),
+                    proc = root.join("proc").display(),
+                    appears = root.join("appears").display(),
                 ),
             ),
             rmdir: script("rmdir", "rmdir \"$@\""),
@@ -117,6 +129,7 @@ impl Host {
         };
         let host = HostPaths {
             mountinfo,
+            processes: root.join("proc"),
             removable: root.join("removable"),
             sys_block: root.join("sys-block"),
             agent: script("agent", ""),
@@ -217,7 +230,8 @@ async fn a_drive_on_a_usb_device_a_vm_is_given_is_not_mounted() {
     }
     fs::create_dir_all(host.root.join("usb")).unwrap();
     std::os::unix::fs::symlink(&device, host.root.join("usb/1-2")).unwrap();
-    fs::remove_dir(host.root.join("sys-block/sdf1")).unwrap();
+    fs::remove_dir_all(host.root.join("sys-block/sdf1")).unwrap();
+    fs::write(partition.join("dev"), "8:81\n").unwrap();
     std::os::unix::fs::symlink(&partition, host.root.join("sys-block/sdf1")).unwrap();
     // A VM given another device: mounted as ever.
     fs::create_dir_all(host.root.join("vms")).unwrap();
@@ -330,6 +344,154 @@ async fn a_drive_in_use_is_not_ejected() {
     assert!(message.contains("still open"), "{message}");
     assert!(host.mountinfo().contains(&host.place()), "still mounted");
     assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+}
+
+/// The backup plugin's units have mounts of their own (`MountFlags=private`)
+/// with the folder they write bound in: the host's `umount` succeeds while
+/// they write, and the file system lives on in their namespace. Such a
+/// drive is neither unmounted nor powered off.
+#[tokio::test]
+async fn a_drive_a_unit_has_mounted_on_its_own_is_neither_unmounted_nor_powered_off() {
+    let host = Host::new();
+    host.stick(false);
+    host.agent.execute(&Request::MountRemovable { id: id() }).await;
+    host.stick(true);
+    let unit = host.root.join("proc/4242");
+    fs::create_dir_all(&unit).unwrap();
+    let place = host.place();
+    fs::write(
+        unit.join("mountinfo"),
+        format!("520 500 8:81 /nas {place}/nas rw,nosuid,nodev,noexec - vfat /dev/sdf1 rw\n"),
+    )
+    .unwrap();
+    fs::write(unit.join("cgroup"), "0::/system.slice/zendiloos-backup-7-run.service\n").unwrap();
+
+    for power_off in [true, false] {
+        let answer = host.agent.execute(&Request::EjectRemovable { id: id(), power_off }).await;
+        let Response::Error { code, message } = answer else { panic!("ejected") };
+        assert_eq!(code, ErrorCode::Conflict);
+        assert!(message.contains("zendiloos-backup-7-run.service"), "{message}");
+    }
+    assert!(host.mountinfo().contains(&place), "still mounted");
+    assert!(!host.calls().iter().any(|call| call.starts_with("umount")), "{:?}", host.calls());
+    assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+
+    // The unit ended: ejected as ever.
+    fs::remove_dir_all(&unit).unwrap();
+    assert_eq!(
+        host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await,
+        Response::Done
+    );
+}
+
+/// A process of a unit, with the mounts of its namespace.
+fn unit(host: &Host, pid: &str, name: &str, mountinfo: &str) -> PathBuf {
+    let process = host.root.join("proc").join(pid);
+    fs::create_dir_all(&process).unwrap();
+    fs::write(process.join("mountinfo"), mountinfo).unwrap();
+    fs::write(process.join("cgroup"), format!("0::/system.slice/{name}\n")).unwrap();
+    process
+}
+
+/// A VM's backup writes to a folder of the drive bound in for its unit
+/// (`ReadWritePaths=`): the bind mount and the copy of the drive's mount
+/// below it follow the host's, yet the host's `umount` reaches neither and
+/// succeeds. Such a drive is not unmounted at all; a mere copy at its place
+/// (a sandboxed service's) goes with the host's.
+#[tokio::test]
+async fn a_drive_with_a_folder_bound_in_for_a_unit_is_not_unmounted() {
+    let host = Host::new();
+    host.stick(false);
+    host.agent.execute(&Request::MountRemovable { id: id() }).await;
+    host.stick(true);
+    let place = host.place();
+    let root = "380 1 0:21 / / ro shared:70 master:1 - ext4 /dev/vda2 rw\n";
+    let copy = format!("411 380 8:81 / {place} rw,nosuid shared:71 master:61 - vfat /dev/sdf1 rw\n");
+    let bound = format!("412 411 8:81 /vms {place}/vms rw,nosuid shared:72 master:61 - vfat /dev/sdf1 rw\n");
+    let elsewhere = "413 380 8:81 /vms /srv/vms rw,nosuid shared:73 master:61 - vfat /dev/sdf1 rw\n";
+    let service = unit(&host, "300", "smbd.service", &format!("{root}{copy}"));
+
+    for (name, mounts) in [
+        ("zendiloos-vm-backup-0a1b2c3d4e5f.service", format!("{root}{copy}{bound}")),
+        ("bound-elsewhere.service", format!("{root}{copy}{elsewhere}")),
+    ] {
+        let holder = unit(&host, "4242", name, &mounts);
+        let answer = host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await;
+        let Response::Error { code, message } = answer else { panic!("ejected") };
+        assert_eq!(code, ErrorCode::Conflict);
+        assert!(message.contains(name) && !message.contains("smbd"), "{message}");
+        assert!(host.mountinfo().contains(&place), "still mounted");
+        assert!(!host.calls().iter().any(|call| call.starts_with("umount")), "{:?}", host.calls());
+        assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+        fs::remove_dir_all(&holder).unwrap();
+    }
+
+    // The units ended: the sandboxed service's copy goes with the host's.
+    assert_eq!(
+        host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await,
+        Response::Done
+    );
+    assert!(!fs::read_to_string(service.join("mountinfo")).unwrap().contains(&place));
+}
+
+/// A unit that mounts the drive for itself while it is unmounted keeps the
+/// file system alive: the drive is mounted at its place again, as it was,
+/// and refused as busy.
+#[tokio::test]
+async fn a_drive_mounted_elsewhere_meanwhile_is_mounted_at_its_place_again() {
+    let host = Host::new();
+    host.stick(false);
+    host.agent.execute(&Request::MountRemovable { id: id() }).await;
+    host.stick(true);
+    let place = host.place();
+    fs::write(host.root.join("appears"), format!("520 500 8:81 /nas {place}/nas rw - vfat /dev/sdf1 rw\n"))
+        .unwrap();
+
+    let answer = host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await;
+
+    let Response::Error { code, message } = answer else { panic!("ejected") };
+    assert_eq!(code, ErrorCode::Conflict);
+    assert!(message.contains("still mounted"), "{message}");
+    let mounts = host.calls().iter().filter(|call| call.starts_with("systemd-mount ")).count();
+    assert_eq!(mounts, 2, "mounted again: {:?}", host.calls());
+    assert!(host.mountinfo().contains(&format!(" {place} ")), "mounted at its place again");
+    assert!(host.mountinfo().contains(",rw,"), "writable as before: {}", host.mountinfo());
+    assert!(!host.calls().iter().any(|call| call.contains("power-off-drive")), "never powered off");
+}
+
+/// A drive mounted before the agent started shows in the agent's own
+/// sandbox (`ProtectSystem=strict`) as a read-only copy, while its file
+/// system is writable: it is said to be writable, and once an eject was
+/// refused after unmounting it, it is mounted at its place again writable,
+/// as it was.
+#[tokio::test]
+async fn a_drive_the_agents_sandbox_shows_read_only_is_writable_all_the_same() {
+    let host = Host::new();
+    host.stick(true);
+    let place = host.place();
+    fs::create_dir_all(&place).unwrap();
+    fs::write(
+        host.root.join("mountinfo"),
+        format!(
+            "22 1 0:21 / / ro,relatime master:1 - ext4 /dev/vda2 rw\n\
+             90 22 8:81 / {place} ro,nosuid,nodev,noexec,noatime master:61 - vfat /dev/sdf1 rw,fmask=0117\n"
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        host.agent.execute(&Request::MountRemovable { id: id() }).await,
+        Response::RemovableMounted { read_only: false }
+    );
+    fs::write(host.root.join("appears"), format!("520 500 8:81 /nas {place}/nas rw - vfat /dev/sdf1 rw\n"))
+        .unwrap();
+    let answer = host.agent.execute(&Request::EjectRemovable { id: id(), power_off: true }).await;
+    let Response::Error { code, .. } = answer else { panic!("ejected") };
+    assert_eq!(code, ErrorCode::Conflict);
+    let again: Vec<String> =
+        host.calls().into_iter().filter(|call| call.starts_with("systemd-mount ")).collect();
+    assert_eq!(again.len(), 1, "mounted again: {:?}", host.calls());
+    assert!(again[0].contains(",rw,") && !again[0].contains(",ro,"), "writable as before: {}", again[0]);
 }
 
 #[tokio::test]

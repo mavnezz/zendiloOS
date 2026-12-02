@@ -107,6 +107,7 @@ impl Host {
             sys_block: at("sys-block"),
             dmi: at("dmi"),
             mountinfo: at("mountinfo"),
+            processes: at("proc"),
             swaps: at("swaps"),
             units: at("units"),
             volumes: at("volumes"),

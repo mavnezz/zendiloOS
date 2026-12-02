@@ -278,8 +278,13 @@ impl NetworkConfigurator for AgentNetwork {
         self.send(request, context).await
     }
 
-    async fn confirm(&self, context: &RequestContext) -> Result<(), ConfigureError> {
-        self.send(Request::ConfirmNetwork {}, context).await
+    async fn confirm(&self, context: &RequestContext) -> Result<Vec<NetworkdFile>, ConfigureError> {
+        match call_raw(self.transport.as_ref(), Request::ConfirmNetwork {}, context).await? {
+            Response::NetworkConfirmed { files } => {
+                Ok(files.into_iter().map(|file| NetworkdFile { name: file.name, text: file.text }).collect())
+            }
+            other => Err(refused(other)),
+        }
     }
 }
 

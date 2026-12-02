@@ -41,13 +41,20 @@ impl Host {
         fs::create_dir(&nut).unwrap();
         let missing = root.join("missing");
         let tools = Tools {
-            // The driver's unit does not start: no UPS is plugged in.
+            // The driver's unit does not start: no UPS is plugged in. The
+            // monitor fails to restart once while `fail-monitor` exists, and
+            // once while `slow-monitor` exists, only after `go-on` is there.
             systemctl: script(
                 "systemctl",
                 &format!(
                     "case \"$*\" in\n  'show --property=NeedDaemonReload'*) echo no;;\n  *' --no-block nut-driver@ups.service') exit 1;;\n  \
-                     is-active*) [ ! -e {} ] || exit 3;;\nesac",
-                    root.join("stopped").display()
+                     is-active*) [ ! -e {} ] || exit 3;;\n  \
+                     'restart nut-monitor.service') [ ! -e {fail} ] || {{ rm {fail}; echo 'upsmon failed' >&2; exit 1; }}\n    \
+                     [ ! -e {slow} ] || {{ rm {slow}; while [ ! -e {go} ]; do sleep 0.05; done; echo 'upsmon failed late' >&2; exit 1; }};;\nesac",
+                    root.join("stopped").display(),
+                    fail = root.join("fail-monitor").display(),
+                    slow = root.join("slow-monitor").display(),
+                    go = root.join("go-on").display()
                 ),
             ),
             systemd_run: script("systemd-run", &format!("printf '%s' '{LISTING}'")),
@@ -86,8 +93,15 @@ impl Host {
         fs::metadata(self.root.join("nut").join(name)).unwrap().permissions().mode() & 0o777
     }
 
+    /// A change on the page: put back should NUT not take it.
     async fn set(&self, config: Option<UpsConfig>) -> Response {
-        self.agent.execute(&Request::SetUps { config }).await
+        self.agent.execute(&Request::SetUps { config, put_back: true }).await
+    }
+
+    /// Settings zendiloosd keeps already, at its start or after NUT's
+    /// installation: they stay written should NUT not take them.
+    async fn set_kept(&self, config: Option<UpsConfig>) -> Response {
+        self.agent.execute(&Request::SetUps { config, put_back: false }).await
     }
 }
 
@@ -322,6 +336,113 @@ async fn a_nut_set_up_by_hand_is_left_alone_until_a_ups_is_set_and_then_kept_bes
     // Now it is zendiloOS's to switch off.
     assert!(matches!(host.set(None).await, Response::Done));
     assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=none"));
+}
+
+/// A change NUT does not take (its monitor does not restart with the new
+/// files) puts the files from before back, and NUT follows them again: what
+/// runs is what the page still shows. The change fails as NUT did.
+#[tokio::test]
+async fn a_change_nut_does_not_take_puts_the_files_from_before_back() {
+    let host = Host::new(true, false);
+    assert!(matches!(host.set(Some(config(usb()))).await, Response::Done));
+    let names = [
+        "ups.conf",
+        "nut.conf",
+        "upsd.conf",
+        "upsd.users",
+        "upsmon.conf",
+        "upssched.conf",
+        "zendiloos-timer",
+    ];
+    let files = names.map(|name| host.file(name));
+    let mode = host.mode("upsd.users");
+    fs::write(host.root.join("fail-monitor"), "").unwrap();
+    let before = host.calls().len();
+
+    let answer = host.set(Some(config(server()))).await;
+
+    let Response::Error { code, message } = answer else { panic!("taken: {answer:?}") };
+    assert_eq!(code, ErrorCode::Failed);
+    assert!(message.contains("upsmon failed"), "{message}");
+    assert_eq!(names.map(|name| host.file(name)), files, "the files from before");
+    assert_eq!(host.mode("upsd.users"), mode);
+    let calls = host.calls()[before..].to_vec();
+    assert_eq!(
+        calls,
+        [
+            // The other device's UPS, which the monitor does not take.
+            "systemctl restart --no-block nut-driver-enumerator.service",
+            "systemctl disable --no-reload --now nut-server.service",
+            "systemctl enable --no-reload nut-monitor.service",
+            "systemctl show --property=NeedDaemonReload --value nut-monitor.service",
+            "systemctl restart nut-monitor.service",
+            // The UPS on USB again, as before.
+            "systemctl restart --no-block nut-driver-enumerator.service",
+            "systemctl enable --no-reload nut-server.service nut-monitor.service",
+            "systemctl show --property=NeedDaemonReload --value nut-server.service",
+            "systemctl restart --no-block nut-driver@ups.service",
+            "systemctl restart nut-server.service",
+            "systemctl restart nut-monitor.service",
+        ]
+    );
+    // Asked again, it is taken.
+    assert!(matches!(host.set(Some(config(server()))).await, Response::Done));
+    assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=netclient"));
+}
+
+/// Two changes at once: one that NUT does not take puts back the files
+/// from before it, never those of a change that came meanwhile, which
+/// waits and is then in force.
+#[tokio::test]
+async fn a_change_that_comes_while_another_one_fails_waits_and_holds() {
+    let host = Host::new(true, false);
+    assert!(matches!(host.set(Some(config(usb()))).await, Response::Done));
+    fs::write(host.root.join("slow-monitor"), "").unwrap();
+    let other = UpsConfig { local_password: word("other-pw"), ..config(usb()) };
+
+    let first = host.set(Some(config(server())));
+    let second = async {
+        while host.root.join("slow-monitor").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        host.set(Some(other)).await
+    };
+    let go_on = async {
+        while host.root.join("slow-monitor").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        fs::write(host.root.join("go-on"), "").unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first, second, go_on);
+
+    let Response::Error { message, .. } = first else { panic!("taken: {first:?}") };
+    assert!(message.contains("upsmon failed late"), "{message}");
+    assert!(matches!(second, Response::Done), "{second:?}");
+    assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=standalone"));
+    assert!(host.file("upsd.users").unwrap().contains("other-pw"), "the change that came after holds");
+}
+
+/// Settings zendiloosd keeps already (after a configuration was restored,
+/// the database says another UPS than NUT's files): should NUT not take
+/// them, the files stay as the database describes them, and NUT is not
+/// sent back to the files from before.
+#[tokio::test]
+async fn settings_kept_already_stay_written_when_nut_does_not_take_them() {
+    let host = Host::new(true, false);
+    assert!(matches!(host.set(Some(config(usb()))).await, Response::Done));
+    fs::write(host.root.join("fail-monitor"), "").unwrap();
+    let before = host.calls().len();
+
+    let answer = host.set_kept(Some(config(server()))).await;
+
+    let Response::Error { code, message } = answer else { panic!("taken: {answer:?}") };
+    assert_eq!(code, ErrorCode::Failed);
+    assert!(message.contains("upsmon failed"), "{message}");
+    assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=netclient"), "as written");
+    let calls = host.calls()[before..].to_vec();
+    assert_eq!(calls.last().map(String::as_str), Some("systemctl restart nut-monitor.service"));
+    assert!(!calls.iter().any(|call| call.contains("nut-server.service nut-monitor.service")), "{calls:?}");
 }
 
 #[tokio::test]

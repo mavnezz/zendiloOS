@@ -42,6 +42,7 @@ export class LiveClient {
   private socket: SocketLike | null = null
   private readonly listeners = new Map<LiveTopic, Set<Listener<LiveTopic>>>()
   private readonly reconnectListeners = new Set<() => void>()
+  private readonly resyncListeners = new Map<LiveTopic, Set<() => void>>()
   private wanted = false
   /** Whether a socket of this connection was open before: the next one is a reconnect. */
   private wasOpen = false
@@ -99,6 +100,22 @@ export class LiveClient {
     return () => this.reconnectListeners.delete(listener)
   }
 
+  /**
+   * Calls `listener` whenever the server says changes of `topic` were
+   * missed (the connection could not keep up with them): what the page
+   * shows of it is to be loaded again. Until the returned function is
+   * called.
+   */
+  onResync(topic: LiveTopic, listener: () => void): () => void {
+    let set = this.resyncListeners.get(topic)
+    if (!set) {
+      set = new Set()
+      this.resyncListeners.set(topic, set)
+    }
+    set.add(listener)
+    return () => set.delete(listener)
+  }
+
   private dial(): void {
     const socket = this.open(this.url())
     this.socket = socket
@@ -142,6 +159,8 @@ export class LiveClient {
       for (const listener of this.listeners.get('notifications') ?? []) listener(message.data)
     } else if (message.type === 'vm_stats') {
       for (const listener of this.listeners.get('vm_stats') ?? []) listener(message.data)
+    } else if (message.type === 'resync') {
+      for (const listener of this.resyncListeners.get(message.topic) ?? []) listener()
     }
   }
 }

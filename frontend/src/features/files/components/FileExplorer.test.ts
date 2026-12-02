@@ -1075,6 +1075,12 @@ describe('removable drives', () => {
     on('POST', '/api/v1/storage/removable/1A2B-3C4D/eject', () => problem(409, 'drive_in_use'))
     await menu(node('STICK'), 'Eject')
     expect(notified('still open')).toBe(true)
+    // A backup that writes to it is named.
+    on('POST', '/api/v1/storage/removable/1A2B-3C4D/eject', () =>
+      problem(409, 'drive_in_use', 'the backup task photos'),
+    )
+    await menu(node('STICK'), 'Eject')
+    expect(notified('(the backup task photos)')).toBe(true)
     on('POST', '/api/v1/storage/removable/1A2B-3C4D/eject', () => null)
     await goTo('STICK')
     expect(names()).toContain('song.mp3')

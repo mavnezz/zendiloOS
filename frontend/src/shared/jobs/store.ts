@@ -14,6 +14,9 @@ export function jobTitle(job: Job): string {
   return job.target ? `${name}: ${job.target}` : name
 }
 
+/** How many of the most recent jobs a reload asks for. */
+const RECENT = 50
+
 /** Moves that left part of their sources: neither a success nor a plain failure. */
 const PARTIAL = ['partly_moved', 'copied_not_moved']
 
@@ -24,6 +27,15 @@ const PARTIAL = ['partly_moved', 'copied_not_moved']
 export function leftBehind(detail?: string | null): { count: number; example: string } {
   const match = /^(\d+) (.*)$/s.exec(detail ?? '')
   return match ? { count: Number(match[1]), example: match[2] ?? '' } : { count: 0, example: '' }
+}
+
+/**
+ * Whether `job` is older news than `known`: changed before it, or running
+ * while `known` ended. Answers cross on the way (a list or a job asked for
+ * before its end came live); a job that ended never runs again.
+ */
+function older(job: Job, known: Job): boolean {
+  return job.updated_at < known.updated_at || (known.state !== 'running' && job.state === 'running')
 }
 
 /** Why `job` failed, in words where the reason is known. */
@@ -53,12 +65,14 @@ export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref(new Map<number, Job>())
   let unsubscribe: (() => void) | null = null
   let offReconnect: (() => void) | null = null
+  let offResync: (() => void) | null = null
 
   const list = computed(() => [...jobs.value.values()].sort((a, b) => b.id - a.id))
   const running = computed(() => list.value.filter((job) => job.state === 'running'))
 
   function update(job: Job): void {
     const previous = jobs.value.get(job.id)
+    if (previous && older(job, previous)) return
     jobs.value.set(job.id, job)
     if (previous && previous.state === 'running' && job.state !== 'running') announce(job)
   }
@@ -80,20 +94,34 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   /**
-   * The recent jobs as the server has them. After a reconnect, a job known
-   * as running that ended meanwhile is announced as if its end had come
-   * live.
+   * The recent jobs as the server has them. After a reconnect, or changes
+   * the connection missed, a job known as running that ended meanwhile is
+   * announced as if its end had come live. One no longer among the recent
+   * (more of them started while the connection lagged) is asked for by
+   * itself.
    */
   async function reload(): Promise<void> {
+    let recent: Job[]
     try {
-      const recent = await unwrap(api.GET('/api/v1/jobs', { params: { query: { limit: 50 } } }))
-      for (const job of recent) {
-        if (jobs.value.has(job.id)) update(job)
-        else jobs.value.set(job.id, job)
-      }
+      recent = await unwrap(api.GET('/api/v1/jobs', { params: { query: { limit: RECENT } } }))
     } catch {
       // Without the list, live updates still arrive.
+      return
     }
+    const listed = new Set(recent.map((job) => job.id))
+    for (const job of recent) update(job)
+    const missing = [...jobs.value.values()].filter(
+      (job) => job.state === 'running' && !listed.has(job.id),
+    )
+    await Promise.all(
+      missing.map(async ({ id }) => {
+        try {
+          update(await unwrap(api.GET('/api/v1/jobs/{id}', { params: { path: { id } } })))
+        } catch {
+          // Asked again at the next reconnect or resync.
+        }
+      }),
+    )
   }
 
   /** Loads recent jobs and follows changes, also across reconnects; idempotent. */
@@ -101,6 +129,7 @@ export const useJobsStore = defineStore('jobs', () => {
     if (unsubscribe) return
     unsubscribe = live.subscribe('jobs', update)
     offReconnect = live.onReconnect(() => void reload())
+    offResync = live.onResync('jobs', () => void reload())
     await reload()
   }
 
@@ -109,6 +138,8 @@ export const useJobsStore = defineStore('jobs', () => {
     unsubscribe = null
     offReconnect?.()
     offReconnect = null
+    offResync?.()
+    offResync = null
     jobs.value.clear()
   }
 

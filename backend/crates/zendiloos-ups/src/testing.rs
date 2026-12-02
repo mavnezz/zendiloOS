@@ -13,7 +13,7 @@ use zendiloos_notify::Notifier;
 use zendiloos_notify::testing::MemoryNotifications;
 
 use crate::application::{
-    HostError, HostFacts, SettingsStore, Stored, Target, Ups, UpsHost, UpsLink, UpsPorts,
+    HostError, HostFacts, IfNotTaken, SettingsStore, Stored, Target, Ups, UpsHost, UpsLink, UpsPorts,
 };
 use crate::domain::{Found, Settings};
 
@@ -45,13 +45,17 @@ impl SettingsStore for MemoryStore {
     }
 }
 
-/// The NAS as NUT's host: what is installed, what was applied, what the
-/// scanner finds; it refuses to apply while `refuses` holds a reason.
+/// The NAS as NUT's host: what is installed, what was applied and what
+/// was to become of the files NUT did not take, what the scanner finds; it
+/// refuses to apply while `refuses` holds a reason. The next apply answers
+/// only once `hold` is notified, if one is there.
 pub struct FakeHost {
     pub facts: Mutex<HostFacts>,
     pub applied: Mutex<Vec<Stored>>,
+    pub if_not_taken: Mutex<Vec<IfNotTaken>>,
     pub found: Mutex<Vec<Found>>,
     pub refuses: Mutex<Option<String>>,
+    pub hold: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
 
 impl Default for FakeHost {
@@ -59,8 +63,10 @@ impl Default for FakeHost {
         Self {
             facts: Mutex::new(HostFacts { installed: true, snmp: true }),
             applied: Mutex::default(),
+            if_not_taken: Mutex::default(),
             found: Mutex::default(),
             refuses: Mutex::default(),
+            hold: Mutex::default(),
         }
     }
 }
@@ -76,11 +82,21 @@ impl UpsHost for FakeHost {
         Ok(())
     }
 
-    async fn apply(&self, stored: &Stored, _: &RequestContext) -> Result<(), HostError> {
+    async fn apply(
+        &self,
+        stored: &Stored,
+        if_not_taken: IfNotTaken,
+        _: &RequestContext,
+    ) -> Result<(), HostError> {
+        self.if_not_taken.lock().unwrap().push(if_not_taken);
         if let Some(reason) = self.refuses.lock().unwrap().clone() {
             return Err(HostError::Refused(reason));
         }
         self.applied.lock().unwrap().push(stored.clone());
+        let hold = self.hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
         Ok(())
     }
 

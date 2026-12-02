@@ -599,8 +599,18 @@ impl Drop for Busy {
     }
 }
 
-/// The backups and restores under way, by VM: what cancels each.
-type Work = Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>>;
+/// The backups and restores under way, by VM.
+type Work = Arc<Mutex<BTreeMap<String, Working>>>;
+
+/// A VM's backup or restore under way: what cancels it, and where it
+/// writes or reads.
+struct Working {
+    cancel: Arc<tokio::sync::Notify>,
+    /// The VM's name, and whether it is backed up or restored.
+    name: String,
+    what: &'static str,
+    place: BackupPlace,
+}
 
 #[derive(Clone)]
 pub struct Vms {

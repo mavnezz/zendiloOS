@@ -268,6 +268,64 @@ async fn at_the_start_the_host_is_given_the_settings_kept() {
     assert!(matches!(ups.apply_kept(&context()).await, Err(UpsError::Refused(_))));
 }
 
+/// A change on the page is kept only once NUT took it: should it not, the
+/// host puts NUT's files from before back. The settings kept already, at
+/// the start (after a configuration was restored, they may say another UPS
+/// than NUT's files) and after NUT's installation, are what the database
+/// describes: NUT's files stay as written for them, never go back to what
+/// was there.
+#[tokio::test]
+async fn only_a_change_puts_nuts_files_back_when_nut_does_not_take_it() {
+    let fakes = Fakes::default();
+    let ups = ups(&fakes);
+    ups.set(input(Some(usb())), &alice(), &context()).await.unwrap();
+    ups.apply_kept(&context()).await.unwrap();
+    *fakes.host.facts.lock().unwrap() = HostFacts { installed: false, snmp: false };
+    let job = ups.install(&alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+
+    assert_eq!(
+        *fakes.host.if_not_taken.lock().unwrap(),
+        [IfNotTaken::PutBack, IfNotTaken::Keep, IfNotTaken::Keep]
+    );
+}
+
+/// A change made while another one is put in force waits for it: the
+/// settings kept are those NUT was given last.
+#[tokio::test]
+async fn changes_at_once_are_made_one_after_the_other() {
+    let fakes = Fakes::default();
+    let ups = ups(&fakes);
+    let hold = std::sync::Arc::new(tokio::sync::Notify::new());
+    *fakes.host.hold.lock().unwrap() = Some(hold.clone());
+    let applied = |fakes: &Fakes| fakes.host.applied.lock().unwrap().len();
+    let (alice, context) = (alice(), context());
+
+    let first = ups.set(input(Some(usb())), &alice, &context);
+    let second = async {
+        while applied(&fakes) < 1 {
+            tokio::task::yield_now().await;
+        }
+        ups.set(input(None), &alice, &context).await
+    };
+    let release = async {
+        while applied(&fakes) < 1 {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        hold.notify_one();
+    };
+    let (first, second, ()) = tokio::join!(first, second, release);
+    first.unwrap();
+    second.unwrap();
+
+    let last = fakes.host.applied.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.settings.source, None, "the second change was put in force last");
+    assert_eq!(fakes.store.load().await.unwrap().settings.source, None, "and kept last");
+}
+
 #[tokio::test]
 async fn the_watch_tells_a_power_cut_its_end_and_a_ups_gone_silent() {
     let fakes = Fakes::default();

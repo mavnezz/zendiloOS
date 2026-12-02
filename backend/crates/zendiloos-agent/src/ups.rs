@@ -138,6 +138,41 @@ struct Written {
     driver: bool,
 }
 
+/// The files of NUT's folder zendiloOS writes.
+const NUT_FILES: [&str; 8] =
+    ["ups.conf", "nut.conf", "upsd.conf", "upsd.users", "upsmon.conf", "upssched.conf", TIMER, SIMULATED];
+
+/// NUT's files as they were, by name, with their mode; none for one that
+/// was not there.
+type Kept = Vec<(&'static str, Option<(Vec<u8>, u32)>)>;
+
+/// What of NUT runs, as `nut.conf`'s `MODE` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The driver, the server and the monitor (`standalone`, `netserver`).
+    Local,
+    /// The monitor of another device's UPS (`netclient`).
+    Client,
+    /// Nothing (`none`, or no `nut.conf`).
+    Off,
+}
+
+impl Mode {
+    fn of(nut_conf: Option<&str>) -> Self {
+        let mode = nut_conf.and_then(|text| {
+            text.lines()
+                .rev()
+                .find_map(|line| line.trim().strip_prefix("MODE="))
+                .map(|mode| mode.trim().trim_matches('"'))
+        });
+        match mode {
+            Some("standalone" | "netserver") => Self::Local,
+            Some("netclient") => Self::Client,
+            _ => Self::Off,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Ups {
     systemctl: Program,
@@ -146,6 +181,10 @@ pub(crate) struct Ups {
     upsmon: Program,
     scanner: Program,
     paths: UpsPaths,
+    /// One change of NUT's files at a time, from reading those it may put
+    /// back to NUT following them: two changes at once would each keep the
+    /// other's files as the ones from before.
+    serial: tokio::sync::Mutex<()>,
 }
 
 /// NUT's mode for `nut.conf`.
@@ -352,6 +391,7 @@ impl Ups {
             upsmon: Program::new(&tools.upsmon)?,
             scanner: Program::new(&tools.nut_scanner)?,
             paths,
+            serial: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -392,9 +432,18 @@ impl Ups {
         Ok(Response::UpsFound { devices: found(&listing) })
     }
 
-    pub(crate) async fn set(&self, config: Option<&UpsConfig>) -> Result<Response, OperationError> {
+    /// NUT's files for `config`, and NUT following them. With `put_back`,
+    /// a failure to write them, or of a step after it, puts the files from
+    /// before back, and NUT follows those again; without, they stay as
+    /// written, the settings zendiloosd keeps, and the failure is told.
+    pub(crate) async fn set(
+        &self,
+        config: Option<&UpsConfig>,
+        put_back: bool,
+    ) -> Result<Response, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
         let Some(config) = config else {
-            return self.off().await;
+            return self.off(put_back).await;
         };
         let config = &config.clone().checked().map_err(|error| OperationError::Refused(error.to_string()))?;
         if !self.installed() {
@@ -404,11 +453,50 @@ impl Ups {
             return Err(OperationError::Setup("NUT's SNMP driver is not installed (nut-snmp)".into()));
         }
         let local = config.source.is_local();
-        let written = self.write_all(Some(config))?;
+        let before = put_back.then(|| self.files_now());
+        let written = self.write_all(Some(config)).inspect_err(|_| self.put_back(before.as_ref()))?;
         // In force already, as when zendiloosd asks again at its start:
         // NUT is not interrupted for it.
         if !written.any && self.all_active(if local { &[SERVER, MONITOR] } else { &[MONITOR] }).await {
             return Ok(Response::Done);
+        }
+        let mode = if local { Mode::Local } else { Mode::Client };
+        if let Err(error) = self.follow(mode, written.driver).await {
+            self.go_back(before.as_ref()).await;
+            return Err(error);
+        }
+        Ok(Response::Done)
+    }
+
+    /// No UPS: nothing of NUT runs, and its files say so. A NUT that is
+    /// not installed, or was set up by hand and never through zendiloOS, is
+    /// not zendiloOS's to switch off.
+    async fn off(&self, put_back: bool) -> Result<Response, OperationError> {
+        if !self.installed() || !self.ours() {
+            return Ok(Response::Done);
+        }
+        let before = put_back.then(|| self.files_now());
+        let written = self.write_all(None).inspect_err(|_| self.put_back(before.as_ref()))?;
+        if !written.any && !self.any_active(&[MONITOR, SERVER]).await {
+            return Ok(Response::Done);
+        }
+        if let Err(error) = self.follow(Mode::Off, written.driver).await {
+            self.go_back(before.as_ref()).await;
+            return Err(error);
+        }
+        Ok(Response::Done)
+    }
+
+    /// Has NUT follow its files, written for `mode`; a driver whose section
+    /// changed (`driver_changed`) is started anew.
+    async fn follow(&self, mode: Mode, driver_changed: bool) -> Result<(), OperationError> {
+        if mode == Mode::Off {
+            link_units(&self.systemctl, &["disable", "--no-reload", "--now", MONITOR, SERVER]).await?;
+            reload_if_behind(&self.systemctl, SERVER).await?;
+            // Without a section in `ups.conf` the driver's unit goes.
+            let _ = self.run(&["restart", "--no-block", ENUMERATOR]).await;
+            let _ = self.run(&["stop", "--no-block", DRIVER]).await;
+            return Ok(());
         }
         // The driver's unit follows `ups.conf`: Debian's enumerator makes
         // it for a UPS on this machine and removes it for another
@@ -419,7 +507,7 @@ impl Ups {
         // on trying. The settings hold all the same, and the server takes
         // the driver once it is there.
         self.run(&["restart", "--no-block", ENUMERATOR]).await?;
-        if local {
+        if mode == Mode::Local {
             link_units(&self.systemctl, &["enable", "--no-reload", SERVER, MONITOR]).await?;
             reload_if_behind(&self.systemctl, SERVER).await?;
             // A driver whose section changed is started anew here: the
@@ -428,7 +516,7 @@ impl Ups {
             // was, so that a charge to shut down at would not be in force.
             // One whose section stayed is only started, should someone
             // have stopped it.
-            let how = if written.driver { "restart" } else { "start" };
+            let how = if driver_changed { "restart" } else { "start" };
             let _ = self.run(&[how, "--no-block", DRIVER]).await;
             self.run(&["restart", SERVER]).await?;
         } else {
@@ -436,27 +524,69 @@ impl Ups {
             link_units(&self.systemctl, &["enable", "--no-reload", MONITOR]).await?;
             reload_if_behind(&self.systemctl, MONITOR).await?;
         }
-        self.run(&["restart", MONITOR]).await?;
-        Ok(Response::Done)
+        self.run(&["restart", MONITOR]).await
     }
 
-    /// No UPS: nothing of NUT runs, and its files say so. A NUT that is
-    /// not installed, or was set up by hand and never through zendiloOS, is
-    /// not zendiloOS's to switch off.
-    async fn off(&self) -> Result<Response, OperationError> {
-        if !self.installed() || !self.ours() {
-            return Ok(Response::Done);
+    /// NUT's files as they are, to be put back should NUT not take new ones.
+    fn files_now(&self) -> Kept {
+        NUT_FILES
+            .iter()
+            .map(|name| {
+                let path = self.paths.dir.join(name);
+                let kept = fs::read(&path).ok().map(|content| {
+                    let mode = fs::metadata(&path).map_or(0o640, |meta| meta.mode() & 0o7777);
+                    (content, mode)
+                });
+                (*name, kept)
+            })
+            .collect()
+    }
+
+    /// Writes NUT's files back as `kept` has them; a failure is logged.
+    /// The files `kept` back as they were; with none kept, nothing.
+    fn put_back(&self, kept: Option<&Kept>) {
+        let Some(kept) = kept else { return };
+        let group = fs::metadata(&self.paths.dir).map(|meta| meta.gid()).ok();
+        for (name, file) in kept {
+            let path = self.paths.dir.join(name);
+            let put = match file {
+                Some((content, mode)) if fs::read(&path).ok().as_ref() != Some(content) => {
+                    crate::durable::replace_mode(&path, content, *mode).and_then(|()| {
+                        std::os::unix::fs::chown(&path, None, group)
+                            .map_err(|e| OperationError::Write(path.clone(), e))
+                    })
+                }
+                Some(_) => Ok(()),
+                None => match fs::remove_file(&path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        Err(OperationError::Write(path.clone(), error))
+                    }
+                    _ => Ok(()),
+                },
+            };
+            if let Err(error) = put {
+                tracing::error!(%error, file = name, "ups: NUT's file from before cannot be put back");
+            }
         }
-        let written = self.write_all(None)?;
-        if !written.any && !self.any_active(&[MONITOR, SERVER]).await {
-            return Ok(Response::Done);
+    }
+
+    /// NUT did not take new files: those from before go back, if kept,
+    /// and NUT follows them again as their `MODE` says. Whatever fails on
+    /// the way is logged; the caller hears what failed first. Without files
+    /// kept the new ones stay, for zendiloosd to ask for again.
+    async fn go_back(&self, before: Option<&Kept>) {
+        let Some(before) = before else {
+            tracing::warn!("ups: NUT did not take the settings; its files stay as written");
+            return;
+        };
+        tracing::warn!("ups: NUT did not take the new settings; the files from before are put back");
+        self.put_back(Some(before));
+        let nut_conf =
+            before.iter().find(|(name, _)| *name == "nut.conf").and_then(|(_, file)| file.as_ref());
+        let mode = Mode::of(nut_conf.map(|(content, _)| String::from_utf8_lossy(content)).as_deref());
+        if let Err(error) = self.follow(mode, true).await {
+            tracing::error!(%error, "ups: NUT does not take the files from before either");
         }
-        link_units(&self.systemctl, &["disable", "--no-reload", "--now", MONITOR, SERVER]).await?;
-        reload_if_behind(&self.systemctl, SERVER).await?;
-        // Without a section in `ups.conf` the driver's unit goes.
-        let _ = self.run(&["restart", "--no-block", ENUMERATOR]).await;
-        let _ = self.run(&["stop", "--no-block", DRIVER]).await;
-        Ok(Response::Done)
     }
 
     /// Whether zendiloOS wrote NUT's configuration: `nut.conf` says so.
@@ -581,6 +711,17 @@ mod tests {
 
     fn dir() -> &'static std::path::Path {
         std::path::Path::new(DIR)
+    }
+
+    #[test]
+    fn what_runs_is_read_from_nut_conf() {
+        assert_eq!(Mode::of(Some("# by hand\nMODE=standalone\n")), Mode::Local);
+        assert_eq!(Mode::of(Some(&nut_conf(Some(&config(UpsSource::Simulated))))), Mode::Local);
+        assert_eq!(Mode::of(Some("MODE=\"netserver\"\n")), Mode::Local);
+        assert_eq!(Mode::of(Some("MODE=netclient")), Mode::Client);
+        assert_eq!(Mode::of(Some(&nut_conf(None))), Mode::Off);
+        assert_eq!(Mode::of(Some("# nothing set\n")), Mode::Off);
+        assert_eq!(Mode::of(None), Mode::Off);
     }
 
     #[test]

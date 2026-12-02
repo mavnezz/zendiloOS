@@ -122,7 +122,7 @@ impl SharingUseCases {
         let started = self
             .ports
             .jobs
-            .start("sharing.migrate_permissions", Some(share.name.to_string()), actor, move |progress| async move {
+            .start_resumable("sharing.migrate_permissions", Some(share.name.to_string()), actor, move |progress| async move {
                 let _pending = Pending { migrations: &this.migrations, share: id };
                 progress.step("waiting", None).await;
                 let walked = {

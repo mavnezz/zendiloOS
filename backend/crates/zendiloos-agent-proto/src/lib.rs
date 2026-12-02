@@ -109,12 +109,12 @@ pub use ups::{
 pub use vms::{
     HostIommu, HostNeeds, HostPciDevice, HostUsbDevice, InvalidPciAddress, InvalidVmBackupSettings,
     InvalidVmCpus, InvalidVmDiskSize, InvalidVmId, InvalidVmImageId, InvalidVmMemory, InvalidVmSlot,
-    InvalidVmSpec, PciAddress, VM_BACKUP_MANIFEST, VM_CONSOLES, VM_DISKS_MAX, VM_DOMAIN_PREFIX,
-    VM_DRIVES_MAX, VM_IMAGE_UPLOAD_MAX, VM_IMAGES_DIRECTORY, VM_NICS_MAX, VM_PCI_MAX, VM_USB_MAX,
-    VMS_DATASET, VMS_DIRECTORY, VmAction, VmBackupFile, VmBackupPart, VmBackupSettings, VmBoot,
-    VmConsistency, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize, VmDiskSlot, VmDrive, VmDriveSlot,
-    VmFirmware, VmId, VmImageFile, VmImageId, VmIsoSource, VmMemory, VmNetwork, VmNic, VmNicModel, VmNicSlot,
-    VmOs, VmSpec, VmStorage, VmUsbDevice,
+    InvalidVmSpec, PciAddress, VM_BACKUP_AROUND, VM_BACKUP_MANIFEST, VM_BACKUP_PATIENCE, VM_BACKUP_WORK,
+    VM_CONSOLES, VM_DISKS_MAX, VM_DOMAIN_PREFIX, VM_DRIVES_MAX, VM_IMAGE_UPLOAD_MAX, VM_IMAGES_DIRECTORY,
+    VM_NICS_MAX, VM_PCI_MAX, VM_USB_MAX, VMS_DATASET, VMS_DIRECTORY, VmAction, VmBackupFile, VmBackupPart,
+    VmBackupSettings, VmBoot, VmConsistency, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize, VmDiskSlot,
+    VmDrive, VmDriveSlot, VmFirmware, VmId, VmImageFile, VmImageId, VmIsoSource, VmMemory, VmNetwork, VmNic,
+    VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUsbDevice,
 };
 pub use web::TlsMinimum;
 
@@ -630,9 +630,15 @@ pub enum Request {
     /// Writes NUT's configuration for `config` and starts what it needs:
     /// the driver and the server for a UPS on this machine, the monitor in
     /// every case. Without one, NUT is switched off (`MODE=none`) and its
-    /// units stopped.
+    /// units stopped. With `put_back`, should writing or a step after it
+    /// fail, NUT's files are put back as they were and NUT follows them
+    /// again: for a change zendiloosd keeps only once NUT took it. Without,
+    /// they stay as written: settings zendiloosd keeps already and asks
+    /// for again.
     SetUps {
         config: Option<UpsConfig>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        put_back: bool,
     },
     /// The web interface's TLS settings zendiloOS wrote. Answers
     /// [`Response::WebTlsState`].
@@ -1618,6 +1624,12 @@ pub enum Response {
         #[serde(default)]
         files: Vec<NetworkdFile>,
     },
+    /// The change that waited is kept ([`Request::ConfirmNetwork`]):
+    /// zendiloOS's systemd-networkd files as it left them, by name, read
+    /// before another change could begin.
+    NetworkConfirmed {
+        files: Vec<NetworkdFile>,
+    },
     /// What `docker` printed, for zendiloosd to read.
     DockerOutput {
         text: String,
@@ -1927,6 +1939,8 @@ pub enum ErrorCode {
     Forbidden,
     /// The name is already taken.
     Conflict,
+    /// The volume number asked for is another pool's.
+    VolumeTaken,
     /// The file or directory does not exist.
     NotFound,
     /// The file system refused the user the request names.
@@ -2198,19 +2212,29 @@ impl Request {
         matches!(self, Request::ReadBurst { .. })
     }
 
-    /// A backup or restore of a volume or a VM, or what ends one: up to
-    /// hours in units of their own, in places of their own, so that the
-    /// long places stay free for deploys, pulls, drives and pools.
+    /// A backup or restore of a volume or a VM, or a listing of volume
+    /// backups: up to hours in units of their own, in places of their own,
+    /// so that the long places stay free for deploys, pulls, drives and
+    /// pools.
     pub fn is_volume_work(&self) -> bool {
         matches!(
             self,
             Request::BackUpVolume { .. }
                 | Request::RestoreVolume { .. }
-                | Request::RemoveVolumeBackup { .. }
-                | Request::EndVolumeWork { .. }
                 | Request::ScanVolumeBackups { .. }
                 | Request::BackUpVm { .. }
                 | Request::RestoreVm { .. }
+        )
+    }
+
+    /// What ends a volume's or a VM's backup or restore, or removes a
+    /// backup: minutes at most, in places apart from the work's, so that
+    /// canceling one never waits behind hours of others.
+    pub fn is_volume_end(&self) -> bool {
+        matches!(
+            self,
+            Request::EndVolumeWork { .. }
+                | Request::RemoveVolumeBackup { .. }
                 | Request::EndVmWork { .. }
                 | Request::RemoveVmBackup { .. }
         )
@@ -3195,8 +3219,18 @@ mod tests {
         // Places of their own, never the long ones of deploys and pulls.
         let end = Request::EndVolumeWork { volume: VolumeName::parse("x1").unwrap() };
         assert_eq!((end.name(), end.is_long()), ("end_volume_work", true));
-        for work in [&backup, &restore, &remove, &end] {
-            assert!(work.is_volume_work() && !work.is_count(), "{work:?}");
+        for work in [&backup, &restore] {
+            assert!(work.is_volume_work() && !work.is_volume_end() && !work.is_count(), "{work:?}");
+        }
+        // Ending and removing never wait behind hours of backups.
+        let end_vm = Request::EndVmWork { id: VmId::parse("0a1b2c3d4e5f").unwrap() };
+        let remove_vm = Request::RemoveVmBackup {
+            root: BackupRoot::Drive { drive: RemovableId::parse("1A2B-3C4D").unwrap() },
+            folder: SharePath::parse("vms/0a1b2c3d4e5f/20261201-020000").unwrap(),
+            files: vec![VmBackupPart::Nvram],
+        };
+        for ending in [&remove, &end, &end_vm, &remove_vm] {
+            assert!(ending.is_volume_end() && !ending.is_volume_work() && !ending.is_count(), "{ending:?}");
         }
         assert!(Request::DockerVolumeSizes {}.is_count() && !Request::DockerVolumeSizes {}.is_volume_work());
         let scan: Request = serde_json::from_value(json!({

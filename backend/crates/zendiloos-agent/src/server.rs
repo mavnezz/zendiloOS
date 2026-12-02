@@ -29,11 +29,13 @@ const MAX_CONCURRENT_WALKS: usize = 2;
 /// Disks read from at once to make them blink, beside everything else;
 /// more wait for their turn.
 const MAX_CONCURRENT_BURSTS: usize = 2;
-/// Backups and restores of volumes running at once, beside the long
-/// operations: each takes up to hours in a unit of its own. zendiloosd runs
-/// one at a time; the second place is for ending one or removing an old
-/// archive meanwhile.
+/// Backups and restores of volumes and VMs running at once, beside the
+/// long operations: each takes up to hours in a unit of its own.
 const MAX_CONCURRENT_VOLUME_WORK: usize = 2;
+/// Ends of those backups and restores, and removals of old backups, at
+/// once, beside their work: minutes at most, so that canceling a VM's
+/// backup never waits for another's to end, nor removing a backup.
+const MAX_CONCURRENT_VOLUME_ENDS: usize = 4;
 /// Backup tasks' runs, restores and retention at once, beside everything
 /// else: each up to a day in a unit of its own, one per task.
 const MAX_CONCURRENT_BACKUP_WORK: usize = 4;
@@ -48,6 +50,7 @@ pub struct Server {
     walk_permits: Arc<Semaphore>,
     burst_permits: Arc<Semaphore>,
     volume_permits: Arc<Semaphore>,
+    end_permits: Arc<Semaphore>,
     backup_permits: Arc<Semaphore>,
     /// Counting the volumes' data, one at a time.
     count_permit: Arc<Semaphore>,
@@ -68,6 +71,7 @@ impl Server {
             walk_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_WALKS)),
             burst_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_BURSTS)),
             volume_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_VOLUME_WORK)),
+            end_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_VOLUME_ENDS)),
             backup_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_BACKUP_WORK)),
             count_permit: Arc::new(Semaphore::new(1)),
             users: Arc::default(),
@@ -144,6 +148,8 @@ impl Server {
             &self.burst_permits
         } else if envelope.request.is_volume_work() {
             &self.volume_permits
+        } else if envelope.request.is_volume_end() {
+            &self.end_permits
         } else if envelope.request.is_backup_work() {
             &self.backup_permits
         } else if envelope.request.is_count() {

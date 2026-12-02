@@ -5,6 +5,7 @@
 //! ← {"type":"metrics","data":{…}}            the latest sample at once, then every new one
 //! → {"type":"subscribe","topic":"vm_stats"}  (`vms.manage` only)
 //! ← {"type":"vm_stats","data":{…}}           every few seconds, while anyone watches
+//! ← {"type":"resync","topic":"jobs"}         changes were missed: load the list again
 //! ```
 //!
 //! Not part of the OpenAPI paths (it is no REST operation), but its message
@@ -86,6 +87,11 @@ pub enum LiveMessage {
     },
     VmStats {
         data: VmStats,
+    },
+    /// Changes of the topic were missed (the connection could not keep up
+    /// with them): what the browser shows of it is to be loaded again.
+    Resync {
+        topic: LiveTopic,
     },
     /// The last request could not be understood.
     Error {
@@ -397,8 +403,11 @@ async fn serve(mut socket: WebSocket, state: ApiState, credentials: Credentials,
                 send(&mut socket, &LiveMessage::Job { data: job.into() }).await
             }
             Event::Job(Ok(_)) => true,
-            // Missed changes: the client reloads the list when it sees a gap.
-            Event::Job(Err(broadcast::error::RecvError::Lagged(_))) => true,
+            // Changes were missed, a job's end among them maybe: the client
+            // loads the list again.
+            Event::Job(Err(broadcast::error::RecvError::Lagged(_))) => {
+                send(&mut socket, &LiveMessage::Resync { topic: LiveTopic::Jobs }).await
+            }
             Event::Job(Err(broadcast::error::RecvError::Closed)) => {
                 jobs = None;
                 true
@@ -406,7 +415,9 @@ async fn serve(mut socket: WebSocket, state: ApiState, credentials: Credentials,
             Event::Notification(Ok(notification)) => {
                 send(&mut socket, &LiveMessage::Notification { data: notification.into() }).await
             }
-            Event::Notification(Err(broadcast::error::RecvError::Lagged(_))) => true,
+            Event::Notification(Err(broadcast::error::RecvError::Lagged(_))) => {
+                send(&mut socket, &LiveMessage::Resync { topic: LiveTopic::Notifications }).await
+            }
             Event::Notification(Err(broadcast::error::RecvError::Closed)) => {
                 notifications = None;
                 true

@@ -15,7 +15,8 @@
 #      not; retention (keep 2) removes the oldest after the third run
 #   4. a USB-like drive (ext4, scripts/vm.sh removable-attach) is a target:
 #      a task "when plugged in" runs once the drive is pulled out and
-#      plugged in again, and its version lies on the drive
+#      plugged in again, and its version lies on the drive; while a slow
+#      run writes to it, the drive is not ejected (the refusal names it)
 #   5. a test-only rsync daemon on 127.0.0.1:8873 and a test user of the
 #      VM's sshd: a push to the daemon with a password and a bandwidth
 #      limit, during which the password never shows in ps or in the unit's
@@ -386,6 +387,27 @@ on_stick=$(names "/run/zendiloos-removable/$uuid/ztest drive" | grep -E 'Z$')
 [[ $(sums "/run/zendiloos-removable/$uuid/ztest drive/$on_stick") == "$(sums "$src/albums")" ]] \
     || fail "the drive's version differs from the source"
 ok "plugged in again, it backed up: $on_stick on the drive"
+# A run writing to the drive keeps it from being ejected: its unit has the
+# drive mounted in a namespace of its own, where the host's umount would
+# not reach. zendiloosd refuses and names the task.
+vm "sudo sh -c 'mkdir -p \"$src/slow\" && head -c 24M /dev/urandom > \"$src/slow/slow.raw\"'"
+slow=$(make_task "$(jq -n --argjson s "$src_id" --arg drive "$uuid" '{
+    name: "ztest slow drive", source: {kind: "share", share_id: $s, path: "slow"},
+    target: {kind: "drive", drive: $drive, path: ""},
+    mode: {kind: "versioned", keep_last: 5, keep_days: null}, excludes: [], hidden: true, bwlimit_kib: 256}')")
+[[ $(status POST "/backup/tasks/$slow/run") == 202 ]] || fail "back up task $slow: $(cat "$work/last")"
+slow_job=$(jq -r .id "$work/last")
+wait_for "the slow run's unit" "vm 'systemctl is-active --quiet zendiloos-backup-run-$slow.service'" 120
+[[ $(status POST "/storage/removable/$uuid/eject" '{"power_off": true}') == 409 ]] \
+    || fail "the drive was ejected while a backup wrote to it: $(cat "$work/last")"
+[[ $(jq -r .code "$work/last") == drive_in_use && $(jq -r .detail "$work/last") == *"ztest slow drive"* ]] \
+    || fail "the refusal: $(cat "$work/last")"
+[[ $(drive_of) == "$uuid" ]] || fail "the drive is not mounted any more"
+vm "systemctl is-active --quiet zendiloos-backup-run-$slow.service" || fail "the run did not go on"
+ok "a drive a backup writes to is not ejected, and the refusal names the task"
+call POST "/backup/tasks/$slow/stop" >/dev/null
+job_end "$slow_job" >/dev/null
+vm "sudo rm -rf \"$src/slow\""
 
 say "5. A test-only rsync daemon and SSH user on the VM itself"
 cat >"$work/rsyncd.conf" <<EOF

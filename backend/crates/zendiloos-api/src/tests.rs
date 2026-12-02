@@ -1641,6 +1641,46 @@ async fn the_live_socket_streams_job_changes() {
     assert_eq!(states, ["running", "succeeded"]);
 }
 
+/// More changes than the socket keeps while it cannot send (a slow or
+/// stalled connection): the browser is told to load the jobs again rather
+/// than miss a job's end.
+#[tokio::test]
+async fn a_socket_that_missed_job_changes_is_told_to_load_them_again() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let h = Harness::new();
+    let session = h.sign_in("alice", Role::Admin).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
+    let url = format!("ws://{address}/api/v1/ws");
+    let request = socket_request(&url, &session, &format!("http://{address}"), "zendiloos");
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket.send(Message::Text(r#"{"type":"subscribe","topic":"jobs"}"#.into())).await.unwrap();
+    socket.send(Message::Text(r#"{"type":"subscribe","topic":"metrics"}"#.into())).await.unwrap();
+    let mut next = async || {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
+        serde_json::from_str::<Value>(message.unwrap().unwrap().unwrap().to_text().unwrap()).unwrap()
+    };
+    assert_eq!(next().await["type"], "metrics");
+
+    // Started without the socket's task getting a turn in between.
+    for n in 0..100 {
+        h.jobs
+            .start("storage.scrub", Some(format!("pool{n}")), None, |_| std::future::pending())
+            .await
+            .unwrap();
+    }
+    loop {
+        let message = next().await;
+        if message["type"] == "resync" {
+            assert_eq!(message["topic"], "jobs");
+            break;
+        }
+    }
+}
+
 // Initial setup
 
 #[tokio::test]
@@ -2783,11 +2823,19 @@ async fn a_stick_plugged_in_is_mounted_when_listed_and_ejected_by_admins_only() 
     // Mounted now: what it holds is known from the next look on.
     assert_eq!(list().await.body[0]["available_bytes"], 24_600_000_000_u64);
 
-    // In use: refused, still mounted.
+    // In use: refused, naming what holds it, still mounted.
     *h.storage.stick_busy.lock().unwrap() = true;
-    assert_problem(&eject("1A2B-3C4D", json!({})).await, StatusCode::CONFLICT, "drive_in_use");
+    let held = eject("1A2B-3C4D", json!({})).await;
+    assert_problem(&held, StatusCode::CONFLICT, "drive_in_use");
+    assert_eq!(held.body["detail"], "the drive is mounted for zendiloos-vm-backup-0a1b2c3d4e5f.service");
     assert_eq!(list().await.body[0]["state"], "mounted");
     *h.storage.stick_busy.lock().unwrap() = false;
+    // A backup writes to it: refused, naming what.
+    h.storage.drive_users.lock().unwrap().push(("1A2B-3C4D".into(), "the backup task photos".into()));
+    let used = eject("1A2B-3C4D", json!({})).await;
+    assert_problem(&used, StatusCode::CONFLICT, "drive_in_use");
+    assert_eq!(used.body["detail"], "the backup task photos");
+    h.storage.drive_users.lock().unwrap().clear();
 
     // Ejected without powering it off: it stays, not mounted, until asked.
     assert_eq!(eject("1A2B-3C4D", json!({ "power_off": false })).await.status, StatusCode::NO_CONTENT);
@@ -2821,6 +2869,7 @@ async fn a_stick_plugged_in_is_mounted_when_listed_and_ejected_by_admins_only() 
     assert_eq!(
         actions,
         [
+            ("storage.eject_removable", Outcome::Failure),
             ("storage.eject_removable", Outcome::Failure),
             ("storage.eject_removable", Outcome::Success),
             ("storage.mount_removable", Outcome::Success),

@@ -214,6 +214,9 @@ pub struct FakeConfigurator {
     /// How often systemd-resolved was installed.
     pub installs: Mutex<u32>,
     pub taken_over: Mutex<Vec<Vec<InterfaceSettings>>>,
+    /// Another change armed right after the next confirmation: the files
+    /// it writes, waiting for confirmation in turn.
+    pub next_change: Mutex<Option<Vec<NetworkdFile>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -315,10 +318,17 @@ impl NetworkConfigurator for FakeConfigurator {
         Ok(())
     }
 
-    async fn confirm(&self, _: &RequestContext) -> Result<(), ConfigureError> {
-        match locked(&self.pending).take() {
-            Some(_) => Ok(()),
-            None => Err(ConfigureError::Refused("no change waits for confirmation".into())),
+    async fn confirm(&self, _: &RequestContext) -> Result<Vec<NetworkdFile>, ConfigureError> {
+        let mut pending = locked(&self.pending);
+        let Some(confirmed) = pending.take() else {
+            return Err(ConfigureError::Refused("no change waits for confirmation".into()));
+        };
+        let mut files = locked(&self.files);
+        let kept = files.clone();
+        if let Some(next) = locked(&self.next_change).take() {
+            *files = next;
+            *pending = Some(confirmed);
         }
+        Ok(kept)
     }
 }

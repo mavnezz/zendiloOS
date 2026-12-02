@@ -205,6 +205,8 @@ struct Unit<'a> {
     until: Instant,
     /// A line for its standard input.
     input: Option<String>,
+    /// The volume whose work it does: ending that work stops it.
+    of: Option<&'a VolumeName>,
 }
 
 #[derive(Debug, Clone)]
@@ -216,11 +218,21 @@ pub(crate) struct Volumes {
     /// Held while the agent cleans up after a start: backups and restores
     /// wait for it.
     starting: std::sync::Arc<tokio::sync::RwLock<()>>,
+    /// Work on volumes ended: backups and restores asked for before, still
+    /// waiting for their turn, do not start.
+    ends: std::sync::Arc<crate::waiting::Ends<VolumeName>>,
 }
 
 impl Volumes {
     pub(crate) fn new(docker: Program, systemd_run: Program, systemctl: Program, paths: HostPaths) -> Self {
-        Self { docker, systemd_run, systemctl, paths, starting: std::sync::Arc::default() }
+        Self {
+            docker,
+            systemd_run,
+            systemctl,
+            paths,
+            starting: std::sync::Arc::default(),
+            ends: std::sync::Arc::default(),
+        }
     }
 
     /// As the agent starts: the volumes' units still running belong to a
@@ -267,6 +279,7 @@ impl Volumes {
             description: "remove what restores of volumes left".to_owned(),
             until: Instant::now() + SWEEP_FOR,
             input: None,
+            of: None,
         };
         let swept: Swept = self.unit(unit, &SweepJob { volumes: volumes.clone(), busy: Vec::new() }).await?;
         if swept.removed > 0 {
@@ -520,8 +533,10 @@ impl Volumes {
     }
 
     /// Stops whatever still works on `volume`'s data and answers once
-    /// nothing does.
+    /// nothing does. A backup or restore of it asked for before and still
+    /// waiting for its turn does not start any more.
     pub(crate) async fn end_work(&self, volume: &VolumeName) -> Result<Response, OperationError> {
+        self.ends.end(volume);
         let _ready = crate::waiting::wait(self.starting.read()).await?;
         let names = units_of(volume);
         let running = self.running(&names).await?;
@@ -561,6 +576,19 @@ impl Volumes {
         let Some(runs_for) = left.checked_sub(STOP_MARGIN).filter(|time| *time >= Duration::from_secs(60))
         else {
             return Err(OperationError::Failed("no time is left for the work".into()));
+        };
+        // Ended or given up on meanwhile: the unit never starts.
+        if let Some(volume) = unit.of {
+            self.ends.not_ended(volume, "the work on the volume")?;
+        }
+        if crate::waiting::is_given_up() {
+            return Err(OperationError::NotNow(format!("{}: zendiloosd gave up waiting", unit.description)));
+        }
+        let ended = async {
+            match unit.of {
+                Some(volume) => self.ends.until_ended(volume).await,
+                None => std::future::pending().await,
+            }
         };
         let agent = self.paths.agent.to_string_lossy().into_owned();
         let name = format!("--unit={}", unit.name);
@@ -605,6 +633,7 @@ impl Volumes {
             tokio::select! {
                 ran = running => Some(ran),
                 () = crate::waiting::given_up() => None,
+                () = ended => None,
             }
         };
         let output = match ran {
@@ -617,7 +646,7 @@ impl Volumes {
             None => {
                 self.stop_unit(&unit.name).await;
                 return Err(OperationError::Failed(format!(
-                    "{} was stopped: zendiloosd gave up waiting, or the agent stops",
+                    "{} was stopped: zendiloosd gave up waiting or ended the work, or the agent stops",
                     unit.name
                 )));
             }
@@ -649,6 +678,8 @@ impl Volumes {
         name: &BackupStem,
     ) -> Result<Response, OperationError> {
         let _ready = crate::waiting::wait(self.starting.read()).await?;
+        // Ended while it waited for its place: nothing is written.
+        self.ends.not_ended(volume, "the backup")?;
         let local = self.inspect(volume).await?;
         self.not_busy(volume).await?;
         let share_root = self.share_root(share)?;
@@ -671,6 +702,7 @@ impl Volumes {
             description: format!("back up the volume {}", volume.as_str()),
             until: Instant::now() + WORK_FOR,
             input: Some(serde_json::to_string(&key).map_err(|e| OperationError::Failed(e.to_string()))?),
+            of: Some(volume),
         };
         let done: BackupDone = self.unit(unit, &job).await?;
         Ok(Response::VolumeBackedUp {
@@ -693,6 +725,8 @@ impl Volumes {
     ) -> Result<Response, OperationError> {
         let until = Instant::now() + WORK_FOR;
         let _ready = crate::waiting::wait(self.starting.read()).await?;
+        // Ended while it waited for its place: nothing is extracted.
+        self.ends.not_ended(volume, "the restore")?;
         let local = self.inspect(volume).await?;
         self.not_busy(volume).await?;
         self.none_running(volume).await?;
@@ -714,6 +748,7 @@ impl Volumes {
             description,
             until,
             input: None,
+            of: Some(volume),
         };
         let extract = unit(
             VolumeJob::Restore,
@@ -728,9 +763,10 @@ impl Volumes {
                 "what earlier restores left is removed"
             );
         }
-        if crate::waiting::is_given_up() {
+        if crate::waiting::is_given_up() || self.ends.ended(volume) {
             return Err(OperationError::Failed(
-                "not swapped in: zendiloosd gave up waiting, or the agent stops; the old contents stay"
+                "not swapped in: zendiloosd gave up waiting or ended the work, or the agent stops; the old \
+                 contents stay"
                     .into(),
             ));
         }
@@ -779,6 +815,7 @@ impl Volumes {
             description: format!("look for backups in {}", share.share.as_str()),
             until: Instant::now() + WORK_FOR,
             input: None,
+            of: None,
         };
         let mut scanned: Scanned = self.unit(unit, &job).await?;
         // Which of them this NAS made: signed by one of its keys.
@@ -808,6 +845,7 @@ impl Volumes {
             description: format!("remove a backup in {}", share.share.as_str()),
             until: Instant::now() + REMOVE_FOR,
             input: None,
+            of: None,
         };
         let removed: bool = self.unit(unit, &job).await?;
         Ok(Response::BackupRemoved { removed })

@@ -12,7 +12,7 @@ use zendiloos_jobs::Jobs;
 use zendiloos_kernel::{AuditLog, Clock, PortError, RequestContext};
 
 use crate::application::ports::{
-    AdminError, ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, EjectedDrives,
+    AdminError, ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, DriveUsers, EjectedDrives,
     EnclosureCatalog, EnclosureStore, KnownPools, MachineSource, Mounted, NewPool, PlanTokens, PoolAdmin,
     PoolImport, RemovableHost, SeenDisk, SelfTestPlanStore, SmartSource, Steps, VolumeObserver,
     VolumeOccupants, ZfsSource,
@@ -41,8 +41,10 @@ pub struct FakeStorage {
     /// A USB stick (`sdf`, FAT, id [`STICK_ID`]) while plugged in, and
     /// whether it is mounted.
     pub stick: Mutex<Option<bool>>,
-    /// Ejecting the stick fails as for open files while set.
+    /// Ejecting the stick fails while set, as when a unit has it mounted.
     pub stick_busy: Mutex<bool>,
+    /// What other contexts do on drives now, by drive id.
+    pub drive_users: Mutex<Vec<(String, String)>>,
     /// How often the stick was plugged in: each time udev sets its disk up
     /// anew.
     pub stick_plugged: Mutex<u64>,
@@ -74,6 +76,9 @@ pub struct FakeStorage {
     /// While set, each SMART read waits for a permit of it (and gives it
     /// back), as a slow disk would.
     pub smart_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// While set, making a pool waits for a permit of it, as partitioning
+    /// takes a while.
+    pub pool_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// The pools the configuration names.
     pub known: Mutex<Vec<KnownPool>>,
     /// What `zpool import` finds on the disks.
@@ -246,6 +251,7 @@ impl FakeStorage {
             locator: fake.clone(),
             inventory: fake.clone(),
             ejected: fake.clone(),
+            drive_users: fake.clone(),
         };
         (ports, fake)
     }
@@ -312,6 +318,10 @@ impl PoolAdmin for FakeStorage {
         _: &RequestContext,
     ) -> Result<(), AdminError> {
         steps.step("creating_pool", None);
+        let gate = self.pool_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            let _permit = gate.acquire().await.expect("the gate stays open");
+        }
         self.record(format!(
             "create {} {:?} {} {}",
             pool.name,
@@ -495,7 +505,9 @@ impl RemovableHost for FakeStorage {
     ) -> Result<(), AdminError> {
         self.record(format!("eject {} {power_off}", drive.id));
         if *self.stick_busy.lock().unwrap() {
-            return Err(AdminError::Conflict);
+            return Err(AdminError::Busy(
+                "the drive is mounted for zendiloos-vm-backup-0a1b2c3d4e5f.service".into(),
+            ));
         }
         let mut stick = self.stick.lock().unwrap();
         *stick = if power_off { None } else { Some(false) };
@@ -805,6 +817,14 @@ impl EnclosureStore for FakeStorage {
     async fn save(&self, choice: Option<&EnclosureChoice>) -> Result<(), PortError> {
         *self.chosen.lock().unwrap() = choice.cloned();
         Ok(())
+    }
+}
+
+#[async_trait]
+impl DriveUsers for FakeStorage {
+    async fn users(&self, id: &str) -> Result<Vec<String>, PortError> {
+        let users = self.drive_users.lock().unwrap();
+        Ok(users.iter().filter(|(drive, _)| drive == id).map(|(_, what)| what.clone()).collect())
     }
 }
 

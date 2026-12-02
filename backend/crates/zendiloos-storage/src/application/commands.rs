@@ -3,7 +3,7 @@
 //! single-use token. Right before it runs, the plan is made again from the
 //! disks as they are now; if anything differs, nothing happens.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use crate::application::ports::{
     VolumeOccupants, ZfsSource,
 };
 use crate::application::queries::inventory;
-use crate::domain::{self, PoolLayout, PoolName, PoolPlan, ReplacePlan};
+use crate::domain::{self, PoolLayout, PoolName, PoolPlan, ReplacePlan, VolumeNumber};
 
 /// How long a plan can be confirmed.
 pub const PLAN_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -50,6 +50,22 @@ pub(crate) struct Context {
     plans: Mutex<HashMap<String, Stored>>,
     /// Storage jobs run one at a time; later ones wait.
     changes: Arc<tokio::sync::Mutex<()>>,
+    /// The volume numbers of pools being made or adopted, from their
+    /// confirmation until their job ended ([`Context::reserve`]).
+    planned: Arc<Mutex<BTreeSet<VolumeNumber>>>,
+}
+
+/// A volume number held for a pool being made or adopted; free again once
+/// dropped (its job ended, or did not start).
+pub(crate) struct Reserved {
+    planned: Arc<Mutex<BTreeSet<VolumeNumber>>>,
+    volume: VolumeNumber,
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        self.planned.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.volume);
+    }
 }
 
 impl Context {
@@ -79,7 +95,22 @@ impl Context {
             known,
             plans: Mutex::new(HashMap::new()),
             changes: Arc::new(tokio::sync::Mutex::new(())),
+            planned: Arc::default(),
         }
+    }
+
+    /// Holds `volume` for a pool until the guard is dropped: until then no
+    /// plan takes it, nor does a pool adopted; `None` if another holds it.
+    /// The pool's job waits for others before it makes the pool, so the
+    /// number would otherwise look free to a plan made meanwhile.
+    pub(crate) fn reserve(&self, volume: VolumeNumber) -> Option<Reserved> {
+        let mut planned = self.planned.lock().unwrap_or_else(PoisonError::into_inner);
+        planned.insert(volume).then(|| Reserved { planned: Arc::clone(&self.planned), volume })
+    }
+
+    /// The volume numbers held for pools being made or adopted.
+    pub(crate) fn reserved(&self) -> Vec<VolumeNumber> {
+        self.planned.lock().unwrap_or_else(PoisonError::into_inner).iter().copied().collect()
     }
 
     fn store(&self, planned: Planned, actor: &Actor) -> (String, Timestamp) {
@@ -123,7 +154,8 @@ impl Context {
         if known.iter().any(|pool| pool.name == name) {
             return Err(StorageError::Plan(domain::PlanError::NameTaken));
         }
-        let reserved: Vec<_> = known.into_iter().map(|pool| pool.volume).collect();
+        let mut reserved: Vec<_> = known.into_iter().map(|pool| pool.volume).collect();
+        reserved.extend(self.reserved());
         Ok(domain::plan_pool(name, layout, disks, &disks_now, &pools, &reserved)?)
     }
 
@@ -197,6 +229,8 @@ fn job_error(error: AdminError) -> JobError {
     match error {
         AdminError::Refused(reason) => JobError::new("refused", Some(reason)),
         AdminError::Conflict => JobError::new("name_taken", None),
+        AdminError::Busy(reason) => JobError::new("refused", Some(reason)),
+        AdminError::VolumeTaken => JobError::new("volume_taken", None),
         AdminError::Port(error) => {
             let mut detail = error.to_string();
             let mut source = std::error::Error::source(&error);
@@ -284,6 +318,9 @@ impl CreatePool {
         if !unchanged {
             return Err(StorageError::PlanChanged);
         }
+        // Planned alongside another pool that was confirmed first: its
+        // number is that one's now, and the plan is made anew.
+        let reserved = c.reserve(plan.volume).ok_or(StorageError::PlanChanged)?;
 
         let new = NewPool {
             name: plan.name.clone(),
@@ -293,6 +330,7 @@ impl CreatePool {
         };
         let (zfs, known) = (Arc::clone(&c.zfs), Arc::clone(&c.known));
         c.job("storage.create_pool", plan.name.to_string(), actor, request, move |admin, steps, request| async move {
+            let _reserved = reserved;
             admin.create_pool(&new, steps.as_ref(), &request).await?;
             // Its GUID, for the configuration backup.
             match zfs.pools(&request).await {
@@ -640,6 +678,54 @@ mod tests {
 
         let again = s.storage.create_pool.execute(&planned.token, "media", &alice(), &request).await;
         assert!(matches!(again, Err(StorageError::PlanExpired)), "{again:?}");
+    }
+
+    /// A pool's job waits for the storage jobs before it, and makes the
+    /// pool only then: a pool planned meanwhile takes another volume number,
+    /// and one planned alongside before the first was confirmed is made
+    /// anew rather than failing as a name taken.
+    #[tokio::test]
+    async fn pools_planned_while_one_is_made_take_other_volume_numbers() {
+        let s = setup();
+        let request = RequestContext::default();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *s.fake.pool_gate.lock().unwrap() = Some(gate.clone());
+        let plan = |name: &'static str, disk: &'static str| {
+            let s = &s;
+            let request = request.clone();
+            async move {
+                s.storage
+                    .plan_pool
+                    .execute(name, PoolLayout::Single, disks(&[disk]), &alice(), &request)
+                    .await
+            }
+        };
+        let media = plan("media", "sdd").await.unwrap();
+        let alongside = plan("backup", "sde").await.unwrap();
+        assert_eq!((media.plan.volume.get(), alongside.plan.volume.get()), (2, 2));
+        let job = s.storage.create_pool.execute(&media.token, "media", &alice(), &request).await.unwrap();
+
+        let void = s.storage.create_pool.execute(&alongside.token, "backup", &alice(), &request).await;
+        assert!(matches!(void, Err(StorageError::PlanChanged)), "{void:?}");
+        let meanwhile = plan("backup", "sde").await.unwrap();
+        assert_eq!(meanwhile.plan.volume.get(), 3, "2 is media's");
+        let second =
+            s.storage.create_pool.execute(&meanwhile.token, "backup", &alice(), &request).await.unwrap();
+        assert_eq!(
+            s.storage.imports.absent(&request).await.unwrap().free_volume.map(VolumeNumber::get),
+            Some(4)
+        );
+
+        gate.add_permits(2);
+        assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+        assert_eq!(finished(&s.jobs, second).await.state, JobState::Succeeded);
+        assert_eq!(
+            s.fake.calls(),
+            ["create media Single ata-TEST_HDD_T4 2", "create backup Single ata-TEST_HDD_T5 3"]
+        );
+        // Their jobs ended: the numbers are held no more (the fake keeps no
+        // pool it made).
+        assert_eq!(plan("other", "sdd").await.unwrap().plan.volume.get(), 2);
     }
 
     #[tokio::test]
