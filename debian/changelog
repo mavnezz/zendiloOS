@@ -1,3 +1,50 @@
+zendiloos (0.5.3) unstable; urgency=high
+
+  * After this update everyone signs in once, and browser tabs left open
+    during the update must be reloaded.
+  * Sign-in: the session cookie alone no longer opens a session. Browsers
+    send a site's cookie to every port of its name, so the web interface
+    of an app on another port of the NAS's name could receive it. Each
+    session now also has secrets that only the NAS's own pages can read,
+    sent with every request and connection.
+  * Sign-in throttling over IPv6: a device on the NAS's own network is
+    counted and blocked by its address, no longer together with every
+    device of the LAN. Blocks made automatically refuse sign-ins only, so
+    administrators already signed in keep working; blocks set by hand
+    refuse everything as before.
+  * The web interface can tell browsers to use HTTPS only (HSTS) while it
+    uses an issued certificate; off by default. A new HTTPS port can be
+    confirmed within five minutes, time to sign in again at the new
+    address.
+  * The UPS's SNMP community is no longer shown to accounts that may only
+    look at the system. A configuration restore is no longer held on the
+    system disk by the web server before zendiloOS checks who sends it.
+  * Configuration backups: retention removes only backups this NAS wrote,
+    oldest written first, never the newest, and leaves other files in the
+    folder alone. A clock set ahead and put right no longer stops
+    configuration backups or share and VM snapshot schedules.
+  * Configuration restore: the restored configuration forgets what the
+    old installation was in the middle of (shares being deleted,
+    containers waiting to start, sessions), so a restore never deletes a
+    share made since. A share's data is deleted only from the dataset it
+    was made with, on the pool of its configuration. While a restore runs,
+    jobs, schedules, restarts, updates and another restore wait.
+  * Virtual machines: backups and restores may take up to twelve hours,
+    no longer two. Canceling a restore that waits for its turn ends it.
+  * Removable drives: a drive that a backup task, a restore or a VM backup
+    uses can no longer be ejected; the message names what uses it.
+  * The permission updates of shares no longer hold back restarts,
+    updates and restores; one cut off runs again later.
+  * UPS: a change that Network UPS Tools does not take puts the settings
+    from before back. Network: confirming a change keeps exactly what was
+    confirmed. Storage: two pools made at once no longer get the same
+    volume number. The interface no longer shows finished jobs as running
+    after a slow connection.
+  * The system agent writes only the folders of /etc it works in.
+  * Libraries: cookie 0.18.3 and url 2.5.9, with their security fixes.
+
+ -- zendiloOS <github.com@stuch.me>  Wed, 02 Dec 2026 06:25:39 +0000
+
 zendiloos (0.5.2) unstable; urgency=high
 
   * Security: notification mails are sent with lettre 0.11.24, which fixes
