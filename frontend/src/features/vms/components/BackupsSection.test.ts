@@ -226,11 +226,14 @@ describe('backups and snapshots of VMs', () => {
         (candidate) => candidate.textContent?.trim() === t('vms.start'),
       )!
     expect(start().disabled).toBe(false)
-    for (const kind of ['vms.backup', 'vms.restore']) {
-      useJobsStore().update(job({ kind }))
+    for (const [id, kind] of [
+      [21, 'vms.backup'],
+      [22, 'vms.restore'],
+    ] as const) {
+      useJobsStore().update(job({ id, kind }))
       await settle()
       expect(start().disabled).toBe(true)
-      useJobsStore().update(job({ kind, state: 'succeeded' }))
+      useJobsStore().update(job({ id, kind, state: 'succeeded' }))
       await settle()
       expect(start().disabled).toBe(false)
     }

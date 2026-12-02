@@ -29,6 +29,15 @@ export function leftBehind(detail?: string | null): { count: number; example: st
   return match ? { count: Number(match[1]), example: match[2] ?? '' } : { count: 0, example: '' }
 }
 
+/**
+ * Whether `job` is older news than `known`: changed before it, or running
+ * while `known` ended. Answers cross on the way (a list or a job asked for
+ * before its end came live); a job that ended never runs again.
+ */
+function older(job: Job, known: Job): boolean {
+  return job.updated_at < known.updated_at || (known.state !== 'running' && job.state === 'running')
+}
+
 /** Why `job` failed, in words where the reason is known. */
 function reason(job: Job): string {
   const { t } = i18n.global
@@ -63,6 +72,7 @@ export const useJobsStore = defineStore('jobs', () => {
 
   function update(job: Job): void {
     const previous = jobs.value.get(job.id)
+    if (previous && older(job, previous)) return
     jobs.value.set(job.id, job)
     if (previous && previous.state === 'running' && job.state !== 'running') announce(job)
   }
@@ -99,10 +109,7 @@ export const useJobsStore = defineStore('jobs', () => {
       return
     }
     const listed = new Set(recent.map((job) => job.id))
-    for (const job of recent) {
-      if (jobs.value.has(job.id)) update(job)
-      else jobs.value.set(job.id, job)
-    }
+    for (const job of recent) update(job)
     const missing = [...jobs.value.values()].filter(
       (job) => job.state === 'running' && !listed.has(job.id),
     )

@@ -402,7 +402,9 @@ frontend/src/
   notifications again, as after a reconnect, so a job whose end was among
   those lost is not shown as running; a job the page knows as running that
   is no longer among the 50 most recent (more started meanwhile) is asked
-  for by itself. `vm_stats`, for `vms.manage` only, is sampled
+  for by itself. Answers may cross on the way: what is older than the job
+  the page knows (an earlier `updated_at`, or running while it knows the
+  job ended) is passed over, so an ended job never shows as running again. `vm_stats`, for `vms.manage` only, is sampled
   every 3 s by one task that runs only while someone is subscribed (4.13). A terminal in a container uses a WebSocket of
   its own (`/api/v1/docker/containers/{id}/terminal`).
 - In production `zendiloosd` listens on `/run/zendiloos/api.sock`, during

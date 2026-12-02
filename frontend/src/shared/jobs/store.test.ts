@@ -126,4 +126,29 @@ describe('jobs', () => {
     expect(calls.asked).toEqual([])
     jobs.stop()
   })
+
+  it('keeps a job ended when an answer from before its end still says it runs', async () => {
+    calls.list = [job(1, 'running')]
+    const jobs = useJobsStore()
+    await jobs.start()
+    let answer: (value: Job) => void = () => {}
+    calls.one.set(1, new Promise<Job>((resolve) => (answer = resolve)))
+    calls.list = Array.from({ length: 50 }, (_, n) => job(100 - n, 'running'))
+    calls.resynced.get('jobs')?.()
+    await vi.waitFor(() => expect(calls.asked).toEqual([1]))
+
+    // Its end comes live while the answer is on its way.
+    calls.live?.({ ...job(1, 'succeeded'), updated_at: 5 })
+    answer({ ...job(1, 'running'), updated_at: 3 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(jobs.jobs.get(1)?.state).toBe('succeeded')
+
+    // A list from before its end neither.
+    calls.list = [job(1, 'running')]
+    calls.reconnected?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(jobs.jobs.get(1)?.state).toBe('succeeded')
+    expect(useNotifications().items.map((item) => item.kind)).toEqual(['success'])
+    jobs.stop()
+  })
 })
