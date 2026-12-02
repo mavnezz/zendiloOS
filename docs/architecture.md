@@ -4494,7 +4494,12 @@ plugged in, or does not answer on the network, takes that long to give
 up, which had a change run into nginx's timeout. A driver that does not
 start does not make the settings fail; systemd goes on trying it, the
 server takes it once it is there, and the page says meanwhile that the
-UPS does not answer.
+UPS does not answer. Should a step after writing fail (the server or the
+monitor does not restart with the new files, a unit cannot be enabled),
+the agent writes back the files as they were before the change and has
+NUT follow them again as their `MODE` says, then answers with what failed:
+the change fails, and NUT runs on the settings the database and the page
+still hold.
 
 Settings that are in force already change nothing and interrupt nothing:
 no file is written and no unit restarted when the files say what they

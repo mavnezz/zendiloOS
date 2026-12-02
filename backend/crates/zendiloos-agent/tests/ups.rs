@@ -41,13 +41,16 @@ impl Host {
         fs::create_dir(&nut).unwrap();
         let missing = root.join("missing");
         let tools = Tools {
-            // The driver's unit does not start: no UPS is plugged in.
+            // The driver's unit does not start: no UPS is plugged in. The
+            // monitor fails to restart once while `fail-monitor` exists.
             systemctl: script(
                 "systemctl",
                 &format!(
                     "case \"$*\" in\n  'show --property=NeedDaemonReload'*) echo no;;\n  *' --no-block nut-driver@ups.service') exit 1;;\n  \
-                     is-active*) [ ! -e {} ] || exit 3;;\nesac",
-                    root.join("stopped").display()
+                     is-active*) [ ! -e {} ] || exit 3;;\n  \
+                     'restart nut-monitor.service') [ ! -e {fail} ] || {{ rm {fail}; echo 'upsmon failed' >&2; exit 1; }};;\nesac",
+                    root.join("stopped").display(),
+                    fail = root.join("fail-monitor").display()
                 ),
             ),
             systemd_run: script("systemd-run", &format!("printf '%s' '{LISTING}'")),
@@ -322,6 +325,58 @@ async fn a_nut_set_up_by_hand_is_left_alone_until_a_ups_is_set_and_then_kept_bes
     // Now it is zendiloOS's to switch off.
     assert!(matches!(host.set(None).await, Response::Done));
     assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=none"));
+}
+
+/// A change NUT does not take (its monitor does not restart with the new
+/// files) puts the files from before back, and NUT follows them again: what
+/// runs is what the page still shows. The change fails as NUT did.
+#[tokio::test]
+async fn a_change_nut_does_not_take_puts_the_files_from_before_back() {
+    let host = Host::new(true, false);
+    assert!(matches!(host.set(Some(config(usb()))).await, Response::Done));
+    let names = [
+        "ups.conf",
+        "nut.conf",
+        "upsd.conf",
+        "upsd.users",
+        "upsmon.conf",
+        "upssched.conf",
+        "zendiloos-timer",
+    ];
+    let files = names.map(|name| host.file(name));
+    let mode = host.mode("upsd.users");
+    fs::write(host.root.join("fail-monitor"), "").unwrap();
+    let before = host.calls().len();
+
+    let answer = host.set(Some(config(server()))).await;
+
+    let Response::Error { code, message } = answer else { panic!("taken: {answer:?}") };
+    assert_eq!(code, ErrorCode::Failed);
+    assert!(message.contains("upsmon failed"), "{message}");
+    assert_eq!(names.map(|name| host.file(name)), files, "the files from before");
+    assert_eq!(host.mode("upsd.users"), mode);
+    let calls = host.calls()[before..].to_vec();
+    assert_eq!(
+        calls,
+        [
+            // The other device's UPS, which the monitor does not take.
+            "systemctl restart --no-block nut-driver-enumerator.service",
+            "systemctl disable --no-reload --now nut-server.service",
+            "systemctl enable --no-reload nut-monitor.service",
+            "systemctl show --property=NeedDaemonReload --value nut-monitor.service",
+            "systemctl restart nut-monitor.service",
+            // The UPS on USB again, as before.
+            "systemctl restart --no-block nut-driver-enumerator.service",
+            "systemctl enable --no-reload nut-server.service nut-monitor.service",
+            "systemctl show --property=NeedDaemonReload --value nut-server.service",
+            "systemctl restart --no-block nut-driver@ups.service",
+            "systemctl restart nut-server.service",
+            "systemctl restart nut-monitor.service",
+        ]
+    );
+    // Asked again, it is taken.
+    assert!(matches!(host.set(Some(config(server()))).await, Response::Done));
+    assert_eq!(host.file("nut.conf").unwrap().lines().last(), Some("MODE=netclient"));
 }
 
 #[tokio::test]
