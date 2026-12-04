@@ -570,7 +570,8 @@ impl Pools {
         }
     }
 
-    /// Takes a snapshot of a share on a pool zendiloos created.
+    /// Takes a snapshot of a share on a pool zendiloos created. Labels name
+    /// the second, so one taken that second already is a conflict.
     pub(crate) async fn create_snapshot(
         &self,
         pool: &PoolName,
@@ -583,6 +584,11 @@ impl Pools {
         let _serial = crate::waiting::lock(&self.serial).await?;
         self.require_managed(pool, Some(volume)).await?;
         let dataset = self.share_dataset(pool, share).await?;
+        let snapshot = format!("{dataset}@{}", label.as_str());
+        let existing = ["list", "-H", "-o", "name", "-t", "snapshot", snapshot.as_str()];
+        if zendiloos_exec::run(&self.zfs, existing, LIMITS).await?.status.success() {
+            return Err(OperationError::Conflict);
+        }
         let mut args = vec!["snapshot".to_owned()];
         if !schedules.is_empty() {
             let names: Vec<&str> = schedules.iter().map(|frequency| frequency.as_str()).collect();
@@ -591,7 +597,7 @@ impl Pools {
         if let Some(note) = note {
             args.extend(["-o".to_owned(), format!("{NOTE_PROPERTY}={}", note.as_str())]);
         }
-        args.push(format!("{dataset}@{}", label.as_str()));
+        args.push(snapshot);
         run(&self.zfs, &args).await?;
         Ok(Response::Done)
     }
