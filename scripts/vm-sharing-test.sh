@@ -448,7 +448,9 @@ call_as anna GET "$files/folder?path=album&snapshot=$snapshot" | jq -e '.entries
 job_succeeded "$(call_as anna POST "$files/snapshots/$snapshot/restore" '{"paths":["album/from-web.txt"]}' | jq -r .id)"
 [[ $(vm "sudo cat $path/album/from-web.txt") == 'written in the browser' ]] || fail "the file is not back"
 owned_as_parent "$path/album/from-web.txt"
-# Rolling back: what changed since is gone, so are later snapshots.
+# Rolling back: what changed since is gone, so are later snapshots. Labels name
+# the second, and one taken within it already is refused (snapshot_taken).
+sleep 1
 later=$(call POST "/shares/$share_id/snapshots" '{"note":"later"}' | jq -er .label) || fail "no later snapshot"
 vm "sudo touch $path/after-the-snapshot.txt"
 [[ $(status_as admin POST "/shares/$share_id/snapshots/$snapshot/rollback" -H 'Content-Type: application/json' -d '{"confirm":"photo"}') == 422 ]] \

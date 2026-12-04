@@ -141,6 +141,8 @@ fn host(erasable: Erasable) -> Host {
              *'-o name,guid -d 1 tank') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\ntank/stuck\\t45\\ntank/kept\\t46\\ntank/stubborn\\t47\\n' ;;\n\
              *'-d 1 -o name,guid') printf 'tank\\t11\\ntank/photos\\t42\\ntank/my-photos\\t43\\ntank/busy\\t44\\ntank/stuck\\t45\\ntank/kept\\t46\\ntank/stubborn\\t47\\n' ;;\n\
              *' tank') echo 1 ;;\n\
+             'list -H -o name -t snapshot '*) grep -qxF \"$7\" \"$(dirname \"$0\")/snapshots\" ;;\n\
+             'snapshot '*) for last; do :; done; echo \"$last\" >> \"$(dirname \"$0\")/snapshots\" ;;\n\
              *) echo - ;;\n\
              esac",
         ),
@@ -816,6 +818,9 @@ async fn snapshots_are_of_one_share_and_destroy_nothing_else() {
         host.calls().last().unwrap(),
         "zfs snapshot -o zendiloos:schedule=hourly,daily -o zendiloos:note=before the move tank/photos@zdl-2026-11-05_19.40.01"
     );
+    // Labels name the second: a second snapshot within it is a conflict.
+    assert_refused(host.run(take("photos", "tank")).await, ErrorCode::Conflict, "");
+    assert!(host.calls().last().unwrap().starts_with("zfs list -H -o name -t snapshot "));
     assert_refused(host.run(take("nothing", "tank")).await, ErrorCode::Forbidden, "no share");
     assert_refused(host.run(take("photos", "foreign")).await, ErrorCode::Forbidden, "not managed");
 
