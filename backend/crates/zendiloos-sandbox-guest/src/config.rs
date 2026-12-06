@@ -1,0 +1,369 @@
+//! The guest's configuration ([`zendiloos_sandbox_proto::config`]): read
+//! from fw_cfg as the guest starts and applied: the host name, the time
+//! zone, the variables in `/etc/environment`, and for Codex the gateway as
+//! its model provider.
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use zendiloos_exec::{Limits, Program};
+use zendiloos_sandbox_proto::config::{AgentKind, GuestConfig, MAX_DOCUMENT, gateway_url};
+
+use crate::files;
+
+/// Where QEMU's fw_cfg shows the configuration, once `qemu_fw_cfg` is
+/// loaded; only root reads it.
+pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/org.zendiloos/config/raw";
+
+/// Reads the configuration, loading `qemu_fw_cfg` first with `modprobe` if
+/// one is given (built in or loaded already is as good).
+pub async fn read(modprobe: Option<&Program>, path: &Path) -> anyhow::Result<GuestConfig> {
+    if let Some(modprobe) = modprobe {
+        let loaded = zendiloos_exec::run(modprobe, ["qemu_fw_cfg"], Limits::default()).await;
+        if let Err(error) = loaded.and_then(|output| output.success(modprobe)) {
+            tracing::debug!(%error, "qemu_fw_cfg not loaded");
+        }
+    }
+    let mut raw = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_DOCUMENT as u64 + 1).read_to_end(&mut raw))
+        .with_context(|| format!("cannot read the configuration at {}", path.display()))?;
+    Ok(GuestConfig::parse(&raw)?)
+}
+
+/// The tree the configuration is applied to: `/` in the guest, a folder in
+/// the tests.
+#[derive(Debug, Clone)]
+pub struct Root(PathBuf);
+
+impl Root {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self(path.into())
+    }
+
+    /// An absolute path of the guest, in this tree.
+    fn at(&self, path: &str) -> PathBuf {
+        self.0.join(path.trim_start_matches('/'))
+    }
+}
+
+/// Applies `config` below `root`; `set_hostname` sets the running system's
+/// name.
+pub fn apply(
+    config: &GuestConfig,
+    root: &Root,
+    set_hostname: &dyn Fn(&str) -> io::Result<()>,
+) -> anyhow::Result<()> {
+    files::replace(&root.at("/etc/hostname"), format!("{}\n", config.name).as_bytes(), 0o644)?;
+    set_hostname(&config.name).context("cannot set the host name")?;
+    let hosts = root.at("/etc/hosts");
+    files::replace(&hosts, hosts_with(files::read(&hosts)?.as_deref(), &config.name).as_bytes(), 0o644)?;
+
+    let zone = format!("/usr/share/zoneinfo/{}", config.time_zone);
+    if root.at(&zone).is_file() {
+        link(&root.at("/etc/localtime"), Path::new(&zone))?;
+        files::replace(&root.at("/etc/timezone"), format!("{}\n", config.time_zone).as_bytes(), 0o644)?;
+    } else {
+        tracing::warn!(zone = config.time_zone, "a time zone the guest does not know; the last one stays");
+    }
+
+    let environment = root.at("/etc/environment");
+    let merged = environment_with(files::read(&environment)?.as_deref(), &config.environment);
+    files::replace(&environment, merged.as_bytes(), 0o644)?;
+
+    if config.agent == AgentKind::Codex {
+        codex(root, &config.account)?;
+    }
+    Ok(())
+}
+
+/// Makes `path` a symbolic link to `target`.
+fn link(path: &Path, target: &Path) -> io::Result<()> {
+    let new = path.with_extension("zendiloos-new");
+    let _ = std::fs::remove_file(&new);
+    std::os::unix::fs::symlink(target, &new)?;
+    std::fs::rename(&new, path)
+}
+
+/// `/etc/hosts` with the host name on 127.0.1.1, as Debian has it, so that
+/// it resolves (sudo asks).
+fn hosts_with(existing: Option<&str>, name: &str) -> String {
+    let existing = existing.unwrap_or("127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n");
+    let mut out: String = existing
+        .lines()
+        .filter(|line| line.split_whitespace().next() != Some("127.0.1.1"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    out.push_str(&format!("127.0.1.1\t{name}\n"));
+    out
+}
+
+const BEGIN: &str = "# zendiloOS: the sandbox's settings, written at every start";
+const END: &str = "# zendiloOS: end";
+
+/// `/etc/environment` with the sandbox's variables in a block of their
+/// own, replacing the block before and any line setting one of them.
+fn environment_with(
+    existing: Option<&str>,
+    variables: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in existing.unwrap_or("").lines() {
+        match line {
+            BEGIN => inside = true,
+            END if inside => inside = false,
+            _ if inside => {}
+            _ => {
+                let name = line.split('=').next().unwrap_or("").trim();
+                if !variables.contains_key(name) {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    if !variables.is_empty() {
+        out.push_str(BEGIN);
+        out.push('\n');
+        for (name, value) in variables {
+            out.push_str(&format!("{name}={value}\n"));
+        }
+        out.push_str(END);
+        out.push('\n');
+    }
+    out
+}
+
+/// Codex reads no base URL from the environment: its `~/.codex/config.toml`
+/// names the gateway as its model provider. Written if it does not say so
+/// yet; the agent's own settings there stay.
+fn codex(root: &Root, account: &str) -> anyhow::Result<()> {
+    let passwd = files::read(&root.at("/etc/passwd"))?.unwrap_or_default();
+    let Some((uid, gid, home)) = passwd_entry(&passwd, account) else {
+        tracing::warn!(account, "no such account: Codex is not pointed at the gateway");
+        return Ok(());
+    };
+    let home = root.at(&home);
+    if !home.is_dir() {
+        tracing::warn!(home = %home.display(), "no home folder: Codex is not pointed at the gateway");
+        return Ok(());
+    }
+    let folder = home.join(".codex");
+    let path = folder.join("config.toml");
+    let Some(config) = codex_config(files::read(&path)?.as_deref()) else { return Ok(()) };
+    if !folder.is_dir() {
+        std::fs::create_dir(&folder)?;
+        std::os::unix::fs::chown(&folder, Some(uid), Some(gid))?;
+    }
+    files::replace(&path, config.as_bytes(), 0o600)?;
+    std::os::unix::fs::chown(&path, Some(uid), Some(gid))?;
+    Ok(())
+}
+
+/// An account's UID, GID and home folder in `/etc/passwd`.
+fn passwd_entry(passwd: &str, account: &str) -> Option<(u32, u32, String)> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        match fields.as_slice() {
+            [name, _, uid, gid, _, home, ..] if *name == account => {
+                Some((uid.parse().ok()?, gid.parse().ok()?, (*home).to_owned()))
+            }
+            _ => None,
+        }
+    })
+}
+
+const PROVIDER: &str = "[model_providers.zendiloos]";
+
+/// Codex's settings with the gateway as provider, `None` if they name it
+/// already. The choice of provider is added only if the settings make none
+/// (a top-level key must come before every table, so it goes first).
+fn codex_config(existing: Option<&str>) -> Option<String> {
+    let existing = existing.unwrap_or("");
+    if existing.lines().any(|line| line.trim() == PROVIDER) {
+        return None;
+    }
+    let chosen = existing
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .any(|line| line.split('=').next().is_some_and(|key| key.trim() == "model_provider"));
+    let mut out = String::new();
+    if !chosen {
+        out.push_str("# The zendiloOS gateway: the sandbox's key is added on the NAS.\nmodel_provider = \"zendiloos\"\n\n");
+    }
+    out.push_str(existing);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "{PROVIDER}\nname = \"zendiloOS gateway\"\nbase_url = \"{}/v1\"\nenv_key = \"OPENAI_API_KEY\"\nwire_api = \"responses\"\n",
+        gateway_url("openai")
+    ));
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    fn config(agent: AgentKind) -> GuestConfig {
+        GuestConfig {
+            version: 1,
+            name: "website".to_owned(),
+            time_zone: "Europe/Berlin".to_owned(),
+            account: "agent".to_owned(),
+            agent,
+            environment: [("ANTHROPIC_BASE_URL", "http://127.0.0.1:3129/anthropic"), ("OPENAI_API_KEY", "x")]
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+        }
+    }
+
+    /// A guest's tree: passwd with `agent` as the test's own account, a
+    /// home folder and a time zone.
+    fn tree() -> (tempfile::TempDir, Root) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root::new(dir.path());
+        let (uid, gid) = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
+        std::fs::create_dir_all(root.at("/etc")).unwrap();
+        std::fs::create_dir_all(root.at("/home/agent")).unwrap();
+        std::fs::create_dir_all(root.at("/usr/share/zoneinfo/Europe")).unwrap();
+        std::fs::write(root.at("/usr/share/zoneinfo/Europe/Berlin"), "TZif").unwrap();
+        let passwd = format!("root:x:0:0:root:/root:/bin/bash\nagent:x:{uid}:{gid}::/home/agent:/bin/bash\n");
+        std::fs::write(root.at("/etc/passwd"), passwd).unwrap();
+        std::fs::write(root.at("/etc/environment"), "LANG=C.UTF-8\nOPENAI_API_KEY=old\n").unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn the_configuration_is_applied() {
+        let (_dir, root) = tree();
+        let named = RefCell::new(String::new());
+        let set = |name: &str| {
+            *named.borrow_mut() = name.to_owned();
+            Ok(())
+        };
+        apply(&config(AgentKind::Codex), &root, &set).unwrap();
+        assert_eq!(named.borrow().as_str(), "website");
+        assert_eq!(std::fs::read_to_string(root.at("/etc/hostname")).unwrap(), "website\n");
+        assert!(std::fs::read_to_string(root.at("/etc/hosts")).unwrap().ends_with("127.0.1.1\twebsite\n"));
+        assert_eq!(
+            std::fs::read_link(root.at("/etc/localtime")).unwrap(),
+            Path::new("/usr/share/zoneinfo/Europe/Berlin")
+        );
+        assert_eq!(std::fs::read_to_string(root.at("/etc/timezone")).unwrap(), "Europe/Berlin\n");
+        let environment = std::fs::read_to_string(root.at("/etc/environment")).unwrap();
+        assert_eq!(
+            environment,
+            format!(
+                "LANG=C.UTF-8\n{BEGIN}\nANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic\nOPENAI_API_KEY=x\n{END}\n"
+            )
+        );
+        let codex = std::fs::read_to_string(root.at("/home/agent/.codex/config.toml")).unwrap();
+        assert!(codex.contains("base_url = \"http://127.0.0.1:3129/openai/v1\""), "{codex}");
+        // Applied again at the next start: the same.
+        apply(&config(AgentKind::Codex), &root, &set).unwrap();
+        assert_eq!(std::fs::read_to_string(root.at("/etc/environment")).unwrap(), environment);
+        assert_eq!(std::fs::read_to_string(root.at("/home/agent/.codex/config.toml")).unwrap(), codex);
+    }
+
+    #[test]
+    fn an_unknown_time_zone_and_other_agents_change_less() {
+        let (_dir, root) = tree();
+        let mut config = config(AgentKind::ClaudeCode);
+        config.time_zone = "Mars/Olympus".to_owned();
+        apply(&config, &root, &|_| Ok(())).unwrap();
+        assert!(!root.at("/etc/localtime").exists());
+        assert!(!root.at("/home/agent/.codex").exists());
+        let failed = apply(&config, &root, &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(failed.is_err());
+    }
+
+    #[test]
+    fn codex_without_account_or_home_is_left_alone() {
+        let (_dir, root) = tree();
+        let mut other = config(AgentKind::Codex);
+        other.account = "nobody".to_owned();
+        apply(&other, &root, &|_| Ok(())).unwrap();
+        std::fs::remove_dir(root.at("/home/agent")).unwrap();
+        apply(&config(AgentKind::Codex), &root, &|_| Ok(())).unwrap();
+        assert!(!root.at("/home/agent").exists());
+    }
+
+    #[test]
+    fn hosts_name_the_sandbox_once() {
+        assert_eq!(
+            hosts_with(None, "a"),
+            "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\ta\n"
+        );
+        assert_eq!(
+            hosts_with(Some("127.0.0.1 localhost\n127.0.1.1 old\n"), "b"),
+            "127.0.0.1 localhost\n127.0.1.1\tb\n"
+        );
+    }
+
+    #[test]
+    fn the_environment_block_is_replaced() {
+        let variables: BTreeMap<String, String> = [("A".to_owned(), "1".to_owned())].into();
+        let first = environment_with(Some("PATH=/x\nA=0"), &variables);
+        assert_eq!(first, format!("PATH=/x\n{BEGIN}\nA=1\n{END}\n"));
+        let changed: BTreeMap<String, String> = [("B".to_owned(), "2".to_owned())].into();
+        assert_eq!(environment_with(Some(&first), &changed), format!("PATH=/x\n{BEGIN}\nB=2\n{END}\n"));
+        assert_eq!(environment_with(Some(&first), &BTreeMap::new()), "PATH=/x\n");
+        assert_eq!(environment_with(None, &BTreeMap::new()), "");
+    }
+
+    #[test]
+    fn codex_gets_the_gateway_as_provider() {
+        let fresh = codex_config(None).unwrap();
+        assert!(fresh.starts_with("# The zendiloOS gateway"), "{fresh}");
+        assert!(fresh.contains("model_provider = \"zendiloos\"\n\n[model_providers.zendiloos]\n"), "{fresh}");
+        assert!(fresh.contains("env_key = \"OPENAI_API_KEY\"\nwire_api = \"responses\"\n"));
+        assert_eq!(codex_config(Some(&fresh)), None, "written once");
+        // Settings of the agent's own: kept, the choice added before them.
+        let own = "model = \"gpt-5\"\n[projects.\"/workspace\"]\ntrust_level = \"trusted\"";
+        let merged = codex_config(Some(own)).unwrap();
+        assert!(
+            merged.contains("model_provider = \"zendiloos\"\n\nmodel = \"gpt-5\"\n[projects"),
+            "{merged}"
+        );
+        assert!(merged.contains("trust_level = \"trusted\"\n\n[model_providers.zendiloos]"), "{merged}");
+        // A provider chosen by the agent's owner stays chosen.
+        let chosen = codex_config(Some("model_provider = \"openai\"\n")).unwrap();
+        assert!(chosen.starts_with("model_provider = \"openai\"\n\n[model_providers.zendiloos]"), "{chosen}");
+        // A key named so inside a table is no choice.
+        let in_table = codex_config(Some("[profiles.x]\nmodel_provider = \"openai\"\n")).unwrap();
+        assert!(in_table.starts_with("# The zendiloOS gateway"), "{in_table}");
+    }
+
+    #[test]
+    fn passwd_entries() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nagent:x:1000:1000:,,,:/home/agent:/bin/bash\nbroken:x:a:1::/x:\n";
+        assert_eq!(passwd_entry(passwd, "agent"), Some((1000, 1000, "/home/agent".to_owned())));
+        assert_eq!(passwd_entry(passwd, "broken"), None);
+        assert_eq!(passwd_entry(passwd, "none"), None);
+        assert_eq!(passwd_entry("agent:x:1", "agent"), None);
+    }
+
+    #[tokio::test]
+    async fn the_document_is_read_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raw");
+        std::fs::write(&path, config(AgentKind::Shell).to_json().unwrap()).unwrap();
+        let modprobe = Program::new("/bin/false").unwrap();
+        assert_eq!(read(Some(&modprobe), &path).await.unwrap(), config(AgentKind::Shell));
+        let modprobe = Program::new("/bin/true").unwrap();
+        assert_eq!(read(Some(&modprobe), &path).await.unwrap().name, "website");
+        std::fs::write(&path, vec![b' '; MAX_DOCUMENT + 10]).unwrap();
+        assert!(read(None, &path).await.is_err());
+        assert!(read(None, &dir.path().join("none")).await.is_err());
+    }
+}

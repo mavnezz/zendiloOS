@@ -152,6 +152,16 @@ mask_gpt_auto() {
     fi
 }
 
+# The sandbox relay is not started by the package (debian/rules): once
+# the Sandboxes plugin runs it, an update restarts it with the new program,
+# after debhelper's part below had systemd read the units again; zendiloosd
+# names the running sandboxes to it again as it reconnects.
+restart_sandbox_relay() {
+    if [ -n "$1" ] && [ -d /run/systemd/system ]; then
+        deb-systemd-invoke try-restart zendiloos-sandbox-relay.service >/dev/null || true
+    fi
+}
+
 case "$1" in
     configure)
         announce_share_walks "$2"
@@ -177,5 +187,9 @@ case "$1" in
 esac
 
 #DEBHELPER#
+
+if [ "$1" = configure ]; then
+    restart_sandbox_relay "$2"
+fi
 
 exit 0

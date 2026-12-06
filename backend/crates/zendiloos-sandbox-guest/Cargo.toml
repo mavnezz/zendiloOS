@@ -1,0 +1,28 @@
+[package]
+name = "zendiloos-sandbox-guest"
+description = "The guest tools of a sandbox: its network over vsock, its terminal channel and its configuration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Runs as root inside every sandbox, for amd64 and arm64. Nothing in the
+# guest is a boundary (the guest is the agent's), so this is about not
+# breaking on bad input, not about defending (docs/architecture.md, 4.18).
+[dependencies]
+zendiloos-exec.workspace = true
+zendiloos-logging.workspace = true
+zendiloos-sandbox-proto.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "system", "termios"] }
+socket2.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

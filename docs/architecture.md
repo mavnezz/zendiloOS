@@ -75,6 +75,8 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 |---|---|
 | `/usr/sbin/zendiloosd` | management service, user `zendiloos` (created through `sysusers.d`) |
 | `/usr/libexec/zendiloos/zendiloos-agent` | privileged agent, root, started on demand |
+| `/usr/libexec/zendiloos/zendiloos-sandbox-relay` | the sandboxes' one way out (4.18), user `zendiloos-sandbox-relay`; its units are shipped and enabled only by the Sandboxes plugin's installation |
+| `/usr/lib/zendiloos/sandbox-guest/` | the sandboxes' guest tools for the package's architecture and their units, from which the agent makes the tools disk every sandbox gets (4.18) |
 | `/usr/share/zendiloos/webui/` | built web interface, served by nginx |
 | `/etc/zendiloos/zendiloosd.toml`, `agent.toml` | static configuration (conffiles, defaults commented out) |
 | `/etc/zendiloos/tls/` | self-signed certificate, created at installation or first boot by `/usr/libexec/zendiloos/make-certificate` (`zendiloos-certificate.service`) |
@@ -99,6 +101,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/run/zendiloos/api.sock` | `zendiloosd.socket`, `zendiloos:www-data 0660`: only nginx reaches the API |
 | `/run/zendiloos/agent.sock` | `zendiloos-agent.socket`, `root:zendiloos 0660`: only zendiloosd reaches the system agent |
 | `/run/zendiloos/files.sock` | `zendiloos-files.socket`, `root:zendiloos 0660`: the files agent, the same program with `--role files` |
+| `/run/zendiloos-sandbox-relay/control.sock` | `zendiloos-sandbox-relay.socket`, `zendiloos-sandbox-relay:zendiloos 0660`: only zendiloosd (and root) reach the sandbox relay |
 | `/etc/samba/smb.conf` | installed from `/usr/share/zendiloos/smb.conf` only if it is Debian's unchanged default (kept as `smb.conf.debian`); it includes `/etc/samba/zendiloos.conf`, which the agent writes |
 | `/var/lib/zendiloos/` | database, backups, downloaded releases (`updates/`), setup code or the marker of an open setup (`setup-open`) (`0700`); a configuration backup's database staged for the next start (`restore/zendiloos.db`, 4.15), the one it replaced kept in `backup/` as `zendiloos-<time>-before-restore.db` |
 | `/run/issue.d/zendiloos.issue` | the console text, written by the agent from its own template (0600): the login prompt shows the address and, until setup is done, the setup code, or for an open setup that the first administrator is created in the browser. zendiloosd only names the code; nothing it controls is read by agetty |
@@ -166,9 +169,9 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
 | `zendiloos-ups` | the uninterruptible power supply: where it is (USB, SNMP, another device's NUT server), when the NAS shuts down on battery, whether the UPS cuts its output afterwards and whether other devices may follow it through the NAS; Network UPS Tools installed from Debian; its state read and a power cut, its end, a low battery, a battery to replace and a UPS gone silent told (4.16) | kernel, jobs, notify |
-| `zendiloos-infra` | all secondary adapters, SQLite migrations | kernel, jobs, notify, contexts, agent-proto, exec; in tests also sim |
+| `zendiloos-infra` | all secondary adapters, SQLite migrations | kernel, jobs, notify, contexts, agent-proto, sandbox-proto, exec; in tests also sim |
 | `zendiloos-api` | primary adapter: axum routes, DTOs, OpenAPI, auth middleware, WebSocket | kernel, jobs, notify, contexts |
-| `zendiloosd` | composition root (binary) | everything except agent |
+| `zendiloosd` | composition root (binary) | everything except agent, sandbox-relay and sandbox-guest |
 | `zendiloos-agent-proto` | wire protocol to the agent, `AgentTransport` trait, Unix client | – |
 | `zendiloos-exec` | the only way to run programs | – |
 | `zendiloos-agent` | privileged root service (binary): the system agent, and with `--role files` the files agent | agent-proto, exec, fileops, logging |
@@ -177,6 +180,9 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-jobs` | long-running operations: recorded, published to subscribers, marked as interrupted after a restart; the running ones are the kernel's `RunningWork` | kernel |
 | `zendiloos-notify` | notifications for administrators: a code with parameters, stored (the 500 most recent) and published; how far each account has read and cleared them; the mail server and the channels that carry them by email and to webhooks, and where each kind goes (4.3) | kernel |
 | `zendiloos-logging` | logging setup shared by `zendiloosd` and the agent | – |
+| `zendiloos-sandbox-proto` | the sandboxes' wire formats (4.18): the relay's connect handshake, DNS framing, the terminal channel's frames, the guest's configuration, the relay's control socket, the addresses closed to every sandbox; pure, every decoder property-tested | – |
+| `zendiloos-sandbox-relay` | the sandboxes' one way out (binary, an account of its own): their TCP connections, DNS and the key gateway over vsock, to public addresses only; the control socket for zendiloosd (4.18) | sandbox-proto, logging |
+| `zendiloos-sandbox-guest` | the guest tools (binary, root in every sandbox, amd64 and arm64): the configuration from fw_cfg, the network over vsock, the terminal channel with a tmux client per window (4.18) | sandbox-proto, exec, logging |
 | `zendiloos-architecture` | tests only: checks this table and the rules below against the workspace (`cargo metadata`, and the sources parsed with `syn`) | – |
 
 Crates are created in the step that needs them; there are no empty
@@ -222,6 +228,9 @@ Rules:
   port. This is the anti-corruption layer between contexts.
 - **`zendiloos-api` calls use cases, never adapters.** It does not depend on
   `zendiloos-infra`.
+- **The sandboxes' crates know nothing of zendiloosd's:** no context, no
+  database, no web server; the protocol does no I/O and the guest tools
+  speak no HTTP (4.18).
 - **The agent side knows nothing about contexts, the database or HTTP.**
   A bug in a parser, a repository or a handler therefore never runs as
   root. Infra's agent gateways translate between context ports and the agent
@@ -4790,6 +4799,273 @@ audited) and `POST /api/v1/ups/scan`.
 
 **Not there.** Several UPSs; SNMP v3; NUT's protocol over TLS; the UPS's
 own commands (a battery test, the beeper). Telling devices that speak no NUT.
+
+### 4.18 The sandboxes' network and terminal
+
+A sandbox (4.17) has no network card and no console a person logs in on.
+Its one way out is a relay on the NAS, reached over vsock; its terminal is
+a virtio-serial channel. Both ends are zendiloOS's: the relay
+(`zendiloos-sandbox-relay`) on the host, the guest tools
+(`zendiloos-sandbox-guest`) in every sandbox, and the formats between
+them, and between the relay and zendiloosd, in `zendiloos-sandbox-proto`
+(pure; each decoder is fed 20 000 random and mutated inputs in its tests
+and refuses what is malformed or too long, never panicking). The phase 0
+prototype tried each piece in a nested sandbox first; what it found is
+kept here.
+
+```text
+ guest (no network card)                     NAS
+ agent, its containers                       zendiloos-sandbox-relay (account of its own)
+  TCP connect ─► nftables redirect ─► :15001 ─vsock 1080─► public addresses only ─► internet
+  DNS (UDP 53, TCP 127.0.0.1:53) ───────────── vsock 1053─► the host's resolver; AAAA empty
+  http://127.0.0.1:3129/anthropic ──────────── vsock 3129─► gateway: the key added, HTTPS ─► API
+ terminal: /dev/virtio-ports/org.zendiloos.terminal ◄── Unix socket ◄── zendiloosd (later)
+                                             control socket ◄─► zendiloosd: CIDs, keys, the log
+```
+
+**The relay** is a process of its own, not part of zendiloosd: what
+carries untrusted guests' traffic must not be what holds the database and
+the sessions. It runs as `zendiloos-sandbox-relay` (sysusers) with no
+capability, nothing writable (`ProtectSystem=strict`, no state, runtime
+or log directory), no devices, the address families
+`AF_VSOCK AF_INET AF_INET6 AF_UNIX AF_NETLINK` and `@system-service`
+without `@privileged` and `@resources`. It reads no file but
+`/etc/resolv.conf` and the system's certificate authorities; it keeps the
+keys in memory only. It listens on vsock only: port 1080 for TCP, 1053 for
+DNS, 3129 for the gateway. The package ships
+`zendiloos-sandbox-relay.service` and `.socket` but enables neither
+(`debian/rules` leaves them out of `dh_installsystemd`'s enabling): the
+Sandboxes plugin's installation enables them; once enabled they stay so
+through updates, and an update restarts a relay that runs.
+
+**Who may connect: running sandboxes, by CID.** A guest cannot forge its
+vsock address; QEMU sets it. The relay takes connections only from the
+CIDs zendiloosd named as running sandboxes. A process on the host arrives
+as CID 1 (also when it dials 2) and gets no answer at all, only an entry in
+the log (`unknown_peer`). Each sandbox may have 1024 TCP connections, 128
+DNS streams and 64 gateway connections open at once (`too_many` beyond),
+so one sandbox never takes every descriptor.
+
+**Where to: public addresses, never the NAS or its LAN** (the owner's
+choice for the first version; allowlists come later, in the same relay).
+The policy is pure and tested range by range. IPv4: everything in
+`zendiloos_sandbox_proto::address::CLOSED_V4` is closed (0/8, 10/8,
+100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.0.2/24,
+192.88.99/24, 192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 224/4,
+240/4). IPv6: only global unicast (`2000::/3`) is open at all, less
+`2001::/23`, `2001:db8::/32`, 6to4 (`2002::/16`) and `3fff::/20`; that
+closes loopback, IPv4-compatible and NAT64 forms, unique-local,
+link-local and multicast with it. An IPv4-mapped address is judged, and
+connected to, as its IPv4 address. Port 0 is refused. Closed besides: every
+address of the host **and every network it is on**, read over rtnetlink
+(`RTM_GETADDR`, as `ip address` does, without running it) at the start and
+every 30 seconds: so the NAS's own public address is closed, and a LAN of
+public addresses is as closed as a private one.
+
+**TCP.** For each connection the guest tools send one line with its
+original destination, `C <address> <port>\n`; the relay answers `OK\n` and
+carries the bytes both ways as they come, an end of file on one side passed
+on as a half-close, or `ERR <reason>\n` (`closed_address`, `host_address`,
+`bad_port`, `bad_request`, `unreachable`, `timeout`, `too_many`) and closes.
+The guest has 10 seconds to send the line, the destination 15 to accept;
+TCP keepalive finds a far end that vanished. TLS is never opened: for the
+log the relay looks at a copy of the first 16 KiB the guest sends for the
+server name of a TLS ClientHello (one in two segments too, as post-quantum
+key shares make it) or an HTTP `Host`.
+
+**DNS.** Each query preceded by its length in two bytes, as DNS over TCP
+frames it, several on one stream. AAAA is answered empty by the relay
+itself: the sandboxes have no IPv6 path, and an empty answer makes clients
+use IPv4 at once instead of trying in vain. Everything else is asked of the
+host's resolver (the first `nameserver` of `/etc/resolv.conf`, read again
+every 30 seconds): over UDP, twice for two seconds, an answer counted only
+with the query's id and question; a truncated answer is asked again over
+TCP. No answer is SERVFAIL; a message that is no standard query FORMERR or
+NOTIMP. Names that resolve only to closed addresses still resolve (the
+prototype's `10.0.2.2.nip.io`): the connection is what is refused, so a
+tool says "connection refused" rather than "unknown host".
+
+**The gateway** keeps the keys out of the guest (4.17, Keys). The guest
+speaks plain HTTP/1.1 to `127.0.0.1:3129`, which the guest tools pass to
+vsock 3129; the relay (hyper) has two routes, `/anthropic` to
+`https://api.anthropic.com` and `/openai` to `https://api.openai.com`, and
+answers anything else 404. Nothing the guest sends changes where a route
+goes (a path, an absolute URL or a `Host` of its own are the request's,
+not the destination's), so a key reaches its provider's host only. The
+credential the guest sent is replaced with the sandbox's key, as the
+prototype saw the agents send theirs:
+
+| Sandbox's key | Sent upstream as | What the agent sends |
+|---|---|---|
+| Anthropic API key | `x-api-key` | Claude Code with `ANTHROPIC_API_KEY`: `x-api-key: <placeholder>` |
+| Claude subscription token | `Authorization: Bearer`, with `anthropic-beta: oauth-2025-04-20` kept (added where missing) | Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`: `Authorization: Bearer <placeholder>` and that beta |
+| OpenAI API key | `Authorization: Bearer` | Codex through its `model_providers` entry: `authorization: Bearer <placeholder>` |
+
+A sandbox without a key for a provider passes the guest's own credential
+on unchanged: a login inside the sandbox works through the gateway too.
+`HEAD /api/hello` (Claude Code's first request) passes as any other.
+Headers of one connection (`Connection` and what it names, `Keep-Alive`,
+`Transfer-Encoding`, `Upgrade`, `TE`, `Trailer`, the proxy headers,
+`Expect`) stay behind; `Host` is the provider's. Bodies stream both ways,
+so server-sent events reach the agent as the provider sends them. A
+request head may have 32 KiB and 100 headers (more: 431) and take 30
+seconds. Each guest connection keeps one connection per provider (TLS by
+rustls with the system's authorities) for its next request and opens a new
+one when the provider closed it; a request a closed connection never took
+is sent once more. What the gateway answers itself (no route, a sandbox
+no longer running, a provider out of reach: 502) is in the provider's
+error shape, so the agent shows it. **A key is never in a log or an
+error:** a secret is visible ASCII only (no header can be broken by it),
+its `Debug` shows `Secret(…)`, its header value is marked sensitive, an
+error names the provider's host only, and the control socket's errors say
+the kind of mistake and where, never what was sent. The provider URLs are
+the library's to set, for tests; the program has no option for them.
+
+**The control socket**, `/run/zendiloos-sandbox-relay/control.sock`, made
+by `zendiloos-sandbox-relay.socket` as `zendiloos-sandbox-relay:zendiloos`
+0660: zendiloosd's group and root reach it; the relay checks the peer
+again (`SO_PEERCRED`: root, its own account or the socket's group). One
+JSON object per line, each with the protocol's version `"v"` and a
+`"type"`; a line at most 1 MiB:
+
+| Type | Way | What |
+|---|---|---|
+| `hello` | relay → | first, with the relay's version; it means the vsock ports listen |
+| `set_sandboxes` | → relay | the whole set of running sandboxes: CID (3 or more, each once), id (twelve hex digits), keys per provider (`api_key` or `token`, a token for Anthropic only) |
+| `ok`, `error` | relay → | a request carried out, or refused and why |
+| `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason |
+| `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
+
+Every client gets every entry (refused ones go to the journal too).
+`set_sandboxes` replaces the set: a sandbox not named is no running one
+any more; its new connections and its next gateway request are refused,
+while open connections end with its VM. A restarted relay knows no
+sandbox until zendiloosd names them again as it reconnects.
+
+**The guest tools** run as root in every sandbox, for amd64 and arm64. The
+package ships the program for its own architecture and its units in
+`/usr/lib/zendiloos/sandbox-guest/`; the agent makes the tools disk from
+that folder (4.17), mounted at `/opt/zendiloos-guest`, from where the base
+image starts the units, so an update of zendiloOS never needs a new base
+image. Nothing in the guest is a boundary: the guest is the agent's, root
+included, and the relay decides. The tools only must not break on bad
+input. One program, three units:
+
+- `zendiloos-sandbox-config.service` (`config`, once, before the others):
+  the configuration from fw_cfg (`modprobe qemu_fw_cfg`, then
+  `/sys/firmware/qemu_fw_cfg/by_name/opt/org.zendiloos/config/raw`, root's
+  only), applied: the host name (`/etc/hostname`, the running system's,
+  `127.0.1.1` in `/etc/hosts` so that sudo finds it), the time zone (the
+  link `/etc/localtime` and `/etc/timezone`, if the guest knows it), the
+  variables in a block of their own in `/etc/environment` (read by every
+  login, the terminal's too), and for Codex, which reads no base URL from
+  the environment, the gateway as `model_providers.zendiloos` in
+  `~/.codex/config.toml` if it is not there (its other settings kept, the
+  owner's choice of provider too).
+- `zendiloos-sandbox-network.service` (`network`, `Type=notify`, before
+  `network-online.target` and Docker): the network below, then readiness.
+- `zendiloos-sandbox-terminal.service` (`terminal`, `KillMode=process`, so
+  its restart ends windows, never the work in tmux): the terminal below.
+
+The configuration is one JSON document zendiloosd writes into the domain
+(`<sysinfo type='fwcfg'>`); it holds no secret. The tools disk and
+zendiloosd come from one package, so the guest reads exactly version 1 and
+refuses fields it does not know:
+
+| Field | What |
+|---|---|
+| `version` | 1 |
+| `name` | the sandbox's name, the guest's host name: 1 to 63 of `a-z`, `0-9`, `-` |
+| `time_zone` | as in `/usr/share/zoneinfo`, never a path out of it |
+| `account` | the agent's account, `agent` in the base image |
+| `agent` | `claude-code`, `codex`, `opencode` or `shell` |
+| `environment` | at most 64 variables: `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (or Claude Code calls api.anthropic.com and Datadog past the gateway), a placeholder key of the sandbox's kind (`zendiloos_sandbox_proto::config::gateway_environment`); values printable ASCII without space, quotes, backslash, `$` or backtick |
+
+**The network inside the guest.** A dummy interface `sbx0` with
+`198.18.0.1/32` carries the default route: a `connect()` needs a route
+before netfilter can redirect it. The ruleset (`inet zendiloos_sandbox`,
+loaded with `nft -f`, embedded in the program):
+
+- before nat, connections to the closed IPv4 ranges are rejected with a TCP
+  reset, the relay's own list mirrored (a test holds the two together), so
+  a client sees "connection refused" at once rather than a connection
+  accepted and then reset. A courtesy only: the relay decides. (A public
+  host that does not answer still looks like that; only a TCP stack of
+  their own in the guest tools could change it.)
+- what is routed to `sbx0` is redirected: TCP to the guest tools' port
+  15001, UDP 53 to their DNS stub; for the guest's own connections
+  (output) and its containers' (prerouting with `fib daddr oifname
+  "sbx0"`, so only what leaves the guest, not traffic between containers or
+  to a published port). Docker's default bridge gives its containers
+  8.8.8.8 as resolver: their queries reach the stub too.
+- whatever else would leave by `sbx0` is rejected (`admin-prohibited`): no
+  UDP but DNS (HTTP/3 falls back to TCP), no ICMP. Every chain of one hook
+  sees the interface a packet was first routed to, also after nat
+  redirected it to `lo`: `ct status dnat accept` comes first, or every
+  redirected connection would be rejected (the prototype's one fix).
+
+The forwarder reads each connection's original destination
+(`SO_ORIGINAL_DST`), opens vsock 1080 and sends the handshake; a refusal,
+or no relay, resets the connection. The DNS stub listens on UDP port 53 of
+every address (a redirected query arrives at the bridge's) and on
+`127.0.0.1:53` over TCP, which it passes to vsock 1053 as it is: DNS over
+TCP is the relay's framing. An answer longer than the UDP client takes (512
+bytes, or what its EDNS record says) is sent truncated, so it asks again
+over TCP; no answer is SERVFAIL. `127.0.0.1:3129` is passed to vsock 3129.
+`/etc/resolv.conf` names the stub. No proxy variables: apt, git (over SSH
+too), npm, pip and `docker pull` just work.
+
+**The terminal.** A virtio-serial port is no tty, so no getty runs on it;
+and QEMU's channel takes one client at a time, so one host connection
+carries every window. The port says nothing when the host connects: while
+nobody is, it reports `POLLHUP`, so the guest tools look every 100 ms.
+Each connection begins with the guest's `Ready`; frames are a kind (one
+byte), a session (four bytes) and a length (four bytes), then at most
+64 KiB:
+
+| Kind | Way | Payload |
+|---|---|---|
+| 1 `Ready` | guest → host, first | the protocol's version (1), the guest tools' (the package's) |
+| 2 `Open` | host → guest | columns, rows (1 to 4096 each), the tmux session's name (1 to 32 of letters, digits, `-`, `_`) |
+| 3 `Data` | both | what was typed, or what the program wrote |
+| 4 `Resize` | host → guest | columns, rows |
+| 5 `Close` | both | why, as text (the host's close needs none; the guest says when the program ended or could not start) |
+
+Each window gets a pseudo terminal of its own with `setsid --ctty runuser
+-l <account> -c 'tmux new-session -A -s <name>'` on it (through
+`zendiloos-exec`, as the Docker terminal's, 4.9): a login of the account,
+attached to the named tmux session, made if there is none. A new size is
+set on the terminal (the program gets `SIGWINCH`). Closing a window closes
+its terminal, which hangs up the tmux client: the session, and the agent
+working in it, go on, and the next window shows where it is. A program that
+ignores the hang-up is killed two seconds later. At most 16 windows per
+connection. Reading and typing go apart, so a program that reads nothing
+never keeps its output from coming. A frame that cannot be read closes
+every window and drops the rest until the host goes (where the next frame
+would start is unknown); when the host goes, its windows close, and a frame
+still waiting to be written is dropped rather than written into the next
+connection. `Ready` carries the tools' version, so zendiloosd can tell when
+a sandbox runs an older tools disk.
+
+**Tests.** The relay's services are generic over the stream: the tests
+hand them Unix sockets with the CID each is to count as, against a stand-in
+resolver and stand-in providers (plain HTTP and TLS with a test authority):
+refused ranges and the host's networks, a name pointing into the LAN, CIDs
+of no running sandbox, DNS and AAAA, the credential replaced for each kind
+of key and never in a log, an answer, an error or the control socket,
+server-sent events and request bodies streamed, an oversized head refused,
+a provider's closed connection opened again. Where the kernel has
+`vsock_loopback`, a real vsock peer arrives as CID 1. The guest tools run
+against a stand-in relay on Unix sockets, with fake `ip` and `nft`, and
+their windows on real pseudo terminals with `sh`. The units are read in
+the tests: the relay's hardening and that the package does not enable it,
+the guest units' commands. A real sandbox (vsock, the port, nftables in a
+guest) is the VM test group `sandboxes`, with the plugin.
+
+**Not yet.** Allowlists per sandbox, exceptions for hosts in the LAN and
+GitHub tokens through the gateway (phase 2); IPv6 for the sandboxes; the
+agents' installers; zendiloosd's side of the control socket and of the
+terminal (later parts of phase 1).
 
 ---
 

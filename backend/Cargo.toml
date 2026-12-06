@@ -19,6 +19,9 @@ zendiloos-api = { path = "crates/zendiloos-api" }
 zendiloos-apps = { path = "crates/zendiloos-apps" }
 zendiloos-backup = { path = "crates/zendiloos-backup" }
 zendiloos-recovery = { path = "crates/zendiloos-recovery" }
+zendiloos-sandbox-guest = { path = "crates/zendiloos-sandbox-guest" }
+zendiloos-sandbox-proto = { path = "crates/zendiloos-sandbox-proto" }
+zendiloos-sandbox-relay = { path = "crates/zendiloos-sandbox-relay" }
 zendiloos-containers = { path = "crates/zendiloos-containers" }
 zendiloos-updates = { path = "crates/zendiloos-updates" }
 zendiloos-ups = { path = "crates/zendiloos-ups" }
@@ -79,6 +82,10 @@ serde = { version = "1", features = ["derive"] }
 # YAML as the catalog reads it, for the simulation's stand-in for Compose.
 serde-saphyr = { version = "2.1", default-features = false, features = ["deserialize"] }
 serde_json = "1"
+# Sockets tokio does not offer: vsock for the sandboxes' relay and guest
+# tools, the original destination of a redirected connection. Already
+# there through tokio.
+socket2 = { version = "0.6", features = ["all"] }
 sha2 = "0.11"
 # Releases of zendiloOS are checked against their minisign signature.
 minisign-verify = "0.2"
