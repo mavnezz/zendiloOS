@@ -272,7 +272,11 @@ pub(crate) fn mmdebstrap_args(job: &BaseJob, files: &Path, root: &Path) -> Vec<S
         ),
         "chmod 0440 \"$1/etc/sudoers.d/zendiloos\"".to_owned(),
         // What the agent writes in the folder keeps the share's 0660/2770.
-        "sed -i 's/^UMASK.*/UMASK\\t\\t007/' \"$1/etc/login.defs\"".to_owned(),
+        // Debian 13's login.defs names no UMASK (pam_umask's default is
+        // 022): the line is added where it is not there.
+        "if grep -q '^UMASK' \"$1/etc/login.defs\"; then sed -i 's/^UMASK.*/UMASK\\t\\t007/' \"$1/etc/login.defs\"; \
+         else printf 'UMASK\\t\\t007\\n' >> \"$1/etc/login.defs\"; fi"
+            .to_owned(),
         // Docker starts when something asks for it, not at every boot.
         "chroot \"$1\" systemctl enable docker.socket zendiloos-guest.service".to_owned(),
         "chroot \"$1\" systemctl disable docker.service".to_owned(),
@@ -544,6 +548,11 @@ mod tests {
             && hook.ends_with("--groups sudo,docker agent")));
         assert!(hooks.iter().any(|hook| hook.contains("enable docker.socket zendiloos-guest.service")));
         assert!(hooks.iter().any(|hook| hook.ends_with("systemctl disable docker.service")));
+        let umask = hooks.iter().find(|hook| hook.contains("login.defs")).unwrap();
+        assert!(
+            umask.contains("else printf 'UMASK\\t\\t007\\n' >>"),
+            "added where Debian names none: {umask}"
+        );
         assert!(
             hooks
                 .iter()
