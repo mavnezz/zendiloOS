@@ -426,7 +426,7 @@ async fn a_restored_database_forgets_what_the_backed_up_machine_was_in_the_middl
 }
 
 #[tokio::test]
-async fn the_backup_key_acme_shs_files_and_the_projects_go_back_the_key_pair_together() {
+async fn the_backup_key_acme_shs_files_and_the_projects_go_back_in_requests_of_their_own() {
     let (_dir, db) = temporary_database().await;
     let state = tempfile::tempdir().unwrap();
     let source: Arc<dyn AgentTransport> = Arc::new(SimulatedAgent::new());
@@ -461,10 +461,16 @@ async fn the_backup_key_acme_shs_files_and_the_projects_go_back_the_key_pair_tog
         batches.iter().any(|batch| batch == &["/etc/zendiloos/projects/immich.json"]),
         "a project's file alone: {batches:?}"
     );
+    // acme.sh's files apart from the others: one the agent refuses keeps
+    // neither the web interface's certificates nor the IDs from coming back.
     let acme = "/var/lib/zendiloos-acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory/account.key";
+    let with_acme: Vec<&Vec<String>> =
+        batches.iter().filter(|batch| batch.iter().any(|path| path == acme)).collect();
+    assert_eq!(with_acme.len(), 1, "{batches:?}");
     assert!(
-        batches[0].iter().any(|path| path == acme)
-            && batches[0].iter().any(|path| path.ends_with("zendiloos.key")),
-        "acme.sh's files with the others: {batches:?}"
+        with_acme[0].iter().all(|path| path.starts_with("/var/lib/zendiloos-acme/")),
+        "acme.sh's files in a request of their own: {batches:?}"
     );
+    assert!(batches[0].iter().any(|path| path.ends_with("zendiloos.key")), "{batches:?}");
+    assert!(!batches[0].iter().any(|path| path.starts_with("/var/lib/zendiloos-acme/")), "{batches:?}");
 }

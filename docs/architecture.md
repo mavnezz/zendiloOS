@@ -4325,7 +4325,8 @@ needs of them goes back, checked, the rest left out (what a DNS
 provider's script kept, which is given again at every issue): of an
 account's `ca.conf` its URL on the CA's host, its key's hash and its
 address, of a certificate's settings its key's length (so a renewal keeps
-the key), of `account.conf` nothing; what
+the key), of `account.conf` nothing, all of acme.sh's files in requests
+of their own, so one refused keeps none of the others from coming back; what
 the CA answered a JSON object; a project's file what Compose makes, with
 services, its pins folders and files (never the root) of a volume or of a
 file system mounted directly in one, a share's or `@homes`, `@docker` or

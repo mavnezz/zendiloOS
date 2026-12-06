@@ -274,10 +274,13 @@ impl ConfigurationRestorer {
             }
             Err(_) => warnings.push(format!("the machine's name {name} is not taken here")),
         }
-        // In requests of their own, after the others: the Backup plugin's
-        // key with its public half, each project's file (its unit is
-        // enabled here, which can fail on its own), and Samba's passwords
-        // and the host id, last.
+        // In requests of their own, after the others: acme.sh's files (one
+        // refused leaves the web interface's certificates, the IDs handed
+        // out and the volume backups' keys to come back), the Backup
+        // plugin's key with its public half, each project's file (its unit
+        // is enabled here, which can fail on its own), and Samba's
+        // passwords and the host id, last.
+        let mut acme = Vec::new();
         let mut key_pair = Vec::new();
         let mut alone = Vec::new();
         let mut last = Vec::new();
@@ -289,30 +292,35 @@ impl ConfigurationRestorer {
             .filter_map(|(path, bytes)| ConfigurationFile::new(path.clone(), bytes.clone()).ok());
         for file in restorable {
             match file.path {
+                ConfigurationPath::AcmeAccount(..) | ConfigurationPath::AcmeCertificate { .. } => {
+                    acme.push(file)
+                }
                 ConfigurationPath::BackupKey | ConfigurationPath::BackupPublicKey => key_pair.push(file),
                 ConfigurationPath::Project(_) => alone.push(file),
                 ConfigurationPath::SambaPasswords | ConfigurationPath::HostId => last.push(file),
                 _ => files.push(file),
             }
         }
-        let mut batch: Vec<ConfigurationFile> = Vec::new();
-        let mut size = 0;
         let mut batches = Vec::new();
-        for file in files {
-            let length = file.content.as_bytes().len();
-            if length > BATCH {
-                warnings.push(format!("{} is too large to put back", file.path.as_path()));
-                continue;
+        for group in [files, acme] {
+            let mut batch: Vec<ConfigurationFile> = Vec::new();
+            let mut size = 0;
+            for file in group {
+                let length = file.content.as_bytes().len();
+                if length > BATCH {
+                    warnings.push(format!("{} is too large to put back", file.path.as_path()));
+                    continue;
+                }
+                if size + length > BATCH && !batch.is_empty() {
+                    batches.push(std::mem::take(&mut batch));
+                    size = 0;
+                }
+                size += length;
+                batch.push(file);
             }
-            if size + length > BATCH && !batch.is_empty() {
-                batches.push(std::mem::take(&mut batch));
-                size = 0;
+            if !batch.is_empty() {
+                batches.push(batch);
             }
-            size += length;
-            batch.push(file);
-        }
-        if !batch.is_empty() {
-            batches.push(batch);
         }
         if !key_pair.is_empty() {
             batches.push(key_pair);
