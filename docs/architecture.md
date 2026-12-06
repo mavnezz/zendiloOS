@@ -4314,7 +4314,16 @@ another's here), the files (`RestoreConfiguration`, only those a backup
 puts back, each checked as what it is before any is written: PEM, four
 bytes, `uid=`/`gid=` lines; OpenSSH's key and one `ssh-ed25519` line, the
 pair only together, in a request of its own; acme.sh's settings only
-comments and `NAME='value'` lines, since acme.sh reads them as shell; what
+comments and `NAME='value'` lines, since acme.sh reads them as shell and
+runs some of what they set: one that sets a variable of acme.sh's own
+(`_pre_hook`, a name beginning with `_`) or a hook, command or file to
+install to (`Le_PreHook`, `Le_ReloadCmd`, `Le_DeployHook`,
+`Le_RealKeyPath`, `NOTIFY_HOOK`, …) is refused, and only what zendiloOS
+needs of them goes back, checked, the rest left out (what a DNS
+provider's script kept, which is given again at every issue): of an
+account's `ca.conf` its URL on the CA's host, its key's hash and its
+address, of a certificate's settings its key's length (so a renewal keeps
+the key), of `account.conf` nothing; what
 the CA answered a JSON object; a project's file what Compose makes, with
 services, its pins folders and files (never the root) of a volume or of a
 file system mounted directly in one, a share's or `@homes`, `@docker` or
