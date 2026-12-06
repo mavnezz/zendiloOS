@@ -5,7 +5,9 @@
 #   On the second VM (the source):
 #   1. an account made for the test (its UID noted, an SMB password set),
 #      SSH without root's login and a time zone, so there is something to
-#      carry (SSH stays on port 22: the test reaches the VMs through it)
+#      carry (SSH stays on port 22: the test reaches the VMs through it);
+#      acme.sh's account and certificate, laid out as zendiloOS has acme.sh
+#      keep them, as acme.sh 3.1.1 leaves them after an issue
 #   2. a backup downloaded with a passphrase: age's format; a passphrase too
 #      short refused
 #   3. a scheduled backup into a share's folder, run now, the last two
@@ -22,7 +24,12 @@
 #      its UID and its SMB password (smbclient), the source's name, time
 #      zone and SSH's rules too; the network stays the target's own; the
 #      Backup plugin's key and the projects' files are the source's, where
-#      it has them
+#      it has them; acme.sh's keys and what the CA answered are the
+#      source's, of its settings only what zendiloOS needs, all of them its
+#      account's alone
+#   6b. a backup whose acme.sh settings set a hook acme.sh would run,
+#      restored on the target: acme.sh's files refused and said so, what
+#      the target had of them left as it was
 #   7. back on the second VM, a database newer than its release is refused:
 #      a backup of the target's after a migration row from the future
 #   8. on the second VM, a backup taken while a share was being deleted,
@@ -99,7 +106,20 @@ restore() {
     curl "${args[@]}" "$(base "$vm")/api/v1$path"
 }
 
-ssh_before= zone_before= plan_before= restored_source= cfgdel_made=
+ssh_before= zone_before= plan_before= restored_source= cfgdel_made= acme_made=
+# acme.sh's state the test puts on the source (architecture 4.11): an
+# account at Let's Encrypt and a certificate with an ECDSA key, numbered
+# 901, no number of the machine's own.
+acme=/var/lib/zendiloos-acme
+acme_ca=accounts/901/ca/acme-v02.api.letsencrypt.org/directory
+acme_cert=certificates/901/nas.example.org_ecc
+acme_ca_conf="CA_EMAIL='admin@example.org'
+ACCOUNT_URL='https://acme-v02.api.letsencrypt.org/acme/acct/2389473'
+CA_KEY_HASH='q4Xn0Rk+p/2vJw8YtEa1c3sQ9LhUe6bGmD7fZoI5WxA='"
+# acme_digests VM: the keys and what the CA answered, by their digests.
+acme_digests() {
+    on "$1" "sudo sh -c 'cd $acme && sha256sum $acme_ca/account.key $acme_ca/account.json $acme_cert/nas.example.org.key'"
+}
 # The share step 8 makes, its dataset and its mount gone: through the API
 # where it is offered, by hand otherwise (also its row).
 cleanup_cfgdel() {
@@ -142,6 +162,7 @@ cleanup() {
         [[ -n $ssh_before ]] && call "$source_vm" PUT /system/ssh "$ssh_before" >/dev/null
         [[ -n $zone_before ]] && call "$source_vm" PUT /system/time "$zone_before" >/dev/null
         [[ -n $plan_before ]] && call "$source_vm" PUT /configuration/backup "$plan_before" >/dev/null
+        [[ $acme_made == yes ]] && on "$source_vm" "sudo rm -rf $acme/accounts/901 $acme/certificates/901"
         if [[ $restored_source == yes ]]; then
             call "$source_vm" DELETE /network/restored >/dev/null
             call "$source_vm" DELETE /security/firewall/restored >/dev/null
@@ -186,6 +207,46 @@ project_digests() {
 }
 projects=$(project_digests "$source_vm")
 check "the Backup plugin's key: ${backup_key:-none}; projects' files: $(grep -c . <<<"$projects" || true)"
+# As acme.sh 3.1.1 leaves them after zendiloOS's issue through Cloudflare's
+# DNS: the credentials it was given taken out as its unit ended, USER_PATH
+# and CF_Zone_ID left, which zendiloOS does not need.
+acme_made=yes
+on "$source_vm" "sudo rm -rf $acme/accounts/901 $acme/certificates/901 \
+    && sudo -u zendiloos-acme sh -es -- $acme $acme_ca $acme_cert" <<STATE || fail "no acme.sh state on VM $source_vm"
+umask 077
+cd "\$1"
+mkdir -p "\$2" "\$3"
+openssl ecparam -name prime256v1 -genkey -noout -out "\$2/account.key"
+printf '%s\n' '{"key":{"kty":"EC","crv":"P-256"},"contact":["mailto:admin@example.org"],"status":"valid"}' >"\$2/account.json"
+printf '%s\n' "$acme_ca_conf" >"\$2/ca.conf"
+printf '%s\n' "USER_PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin'" >accounts/901/account.conf
+openssl ecparam -name prime256v1 -genkey -noout -out "\$3/nas.example.org.key"
+cat >"\$3/nas.example.org.conf" <<'CONF'
+Le_Domain='nas.example.org'
+Le_Alt='no'
+Le_Webroot='dns_cf'
+Le_PreHook=''
+Le_PostHook=''
+Le_RenewHook=''
+Le_API='https://acme-v02.api.letsencrypt.org/directory'
+Le_Keylength='ec-256'
+Le_OrderFinalize='https://acme-v02.api.letsencrypt.org/acme/finalize/2389473/4417'
+Le_LinkOrder='https://acme-v02.api.letsencrypt.org/acme/order/2389473/4417'
+Le_LinkCert='https://acme-v02.api.letsencrypt.org/acme/cert/04d1c2'
+Le_CertCreateTime='1764979200'
+Le_CertCreateTimeStr='2025-12-06T00:00:00Z'
+Le_NextRenewTimeStr='2026-02-03T00:00:00Z'
+Le_NextRenewTime='1770076800'
+Le_RealCertPath=''
+Le_RealCACertPath=''
+Le_RealKeyPath=''
+Le_ReloadCmd=''
+Le_RealFullChainPath=''
+CF_Zone_ID=''
+CONF
+STATE
+source_acme=$(acme_digests "$source_vm") || fail "acme.sh's state on VM $source_vm cannot be read"
+check "acme.sh's account and certificate 901, as its account keeps them"
 
 say "2. A backup downloaded"
 status=$(curl -sk -o /dev/null -w '%{http_code}' -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" \
@@ -293,6 +354,42 @@ if [[ -n $projects ]]; then
 else
     check "VM $source_vm has no projects' files: not looked at"
 fi
+[[ $(acme_digests "$target_vm") == "$source_acme" ]] \
+    || fail "acme.sh's keys are not the source's: $(acme_digests "$target_vm" 2>&1)"
+[[ $(on "$target_vm" "sudo cat $acme/$acme_ca/ca.conf") == "$acme_ca_conf" ]] \
+    || fail "the account's ca.conf: $(on "$target_vm" "sudo cat $acme/$acme_ca/ca.conf")"
+[[ $(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf") == "Le_Keylength='ec-256'" ]] \
+    || fail "the certificate's settings: $(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf")"
+on "$target_vm" "sudo test ! -e $acme/accounts/901/account.conf" \
+    || fail "account.conf came back, of which zendiloOS needs nothing"
+# Written by a unit as acme.sh's account: its files and folders, private.
+owners=$(on "$target_vm" "sudo find $acme/accounts/901 $acme/certificates/901 -printf '%u %m %y\n' | sort -u")
+[[ $owners == $'zendiloos-acme 600 f\nzendiloos-acme 700 d' ]] \
+    || fail "acme.sh's files are not its account's alone: $owners"
+check "acme.sh's keys and what the CA answered are the source's, of its settings what zendiloOS needs, its account's alone"
+
+say "6b. acme.sh's settings that set a hook it would run are refused"
+# The source's account settings with a pre-hook, which acme.sh, sourcing
+# them, would run at the next issue as its account, with the network.
+on "$source_vm" "sudo -u zendiloos-acme sh -es -- $acme" <<'HOOK' || fail "no hook on VM $source_vm"
+printf '%s\n' "_pre_hook='touch $1/hooked'" >>"$1/accounts/901/account.conf"
+HOOK
+curl -skf -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" -H "X-CSRF-Token: $(cat "$work/$source_vm.csrf")" \
+    -H 'Content-Type: application/json' -d "$(jq -n --arg p "$passphrase" '{passphrase: $p}')" \
+    -o "$work/hooked.tar.zst.age" "$(base "$source_vm")/api/v1/configuration/backup/download" || fail "no backup"
+on "$source_vm" "sudo -u zendiloos-acme sed -i '/^_pre_hook=/d' $acme/accounts/901/account.conf"
+status=$(restore "$target_vm" /configuration/restore "$work/hooked.tar.zst.age" "$passphrase")
+[[ $status == 200 ]] || fail "not restored ($status): $(cat "$work/restored.json")"
+jq -e '[.warnings[] | select(test("zendiloos-acme.*_pre_hook"))] | length == 1' "$work/restored.json" >/dev/null \
+    || fail "acme.sh's files with the hook were not refused: $(jq -c .warnings "$work/restored.json")"
+sleep 5
+wait_for "zendiloosd on VM $target_vm" "curl -skf $(base "$target_vm")/api/v1/health" 180
+on "$target_vm" "sudo test ! -e $acme/accounts/901/account.conf && sudo test ! -e $acme/hooked \
+    && ! sudo grep -rq _pre_hook $acme" || fail "the hook reached acme.sh's settings on VM $target_vm"
+[[ $(acme_digests "$target_vm") == "$source_acme" \
+    && $(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf") == "Le_Keylength='ec-256'" ]] \
+    || fail "acme.sh's files on VM $target_vm changed"
+check "refused and said so: $(jq -r '.warnings[] | select(test("_pre_hook"))' "$work/restored.json")"
 
 say "7. A database newer than the release refused"
 sign_in "$target_vm"
@@ -372,4 +469,4 @@ call "$source_vm" GET /shares | jq -e 'all(.[]; .name != "cfgdel")' >/dev/null |
 cfgdel_made=
 check "restored again with no dataset of its name, cfgdel offered again and deleted"
 
-say "Passed: download, schedule with retention, refusals, a restore onto a fresh machine with its accounts, SMB passwords and settings, a restore that finishes nothing the backup had under way"
+say "Passed: download, schedule with retention, refusals, a restore onto a fresh machine with its accounts, SMB passwords, settings and acme.sh's state (none of its hooks), a restore that finishes nothing the backup had under way"
