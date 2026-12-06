@@ -52,9 +52,9 @@ const MAX_SOURCES: u64 = 256 * 1024;
 /// What a build's unit may do besides what any root process may: give files
 /// their owners, modes and capabilities as dpkg does, run maintainer scripts
 /// as other users (apt fetches as `_apt`), mount `/proc`, `/sys` and the
-/// build's dataset, and `chroot`.
+/// build's dataset, and `chroot`; `useradd` tells the audit log.
 const BUILD_CAPABILITIES: &str = "CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID \
-     CAP_SETUID CAP_SETGID CAP_SETFCAP CAP_MKNOD CAP_KILL CAP_SYS_ADMIN CAP_SYS_CHROOT";
+     CAP_SETUID CAP_SETGID CAP_SETFCAP CAP_MKNOD CAP_KILL CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_AUDIT_WRITE";
 /// Debian's own mirrors, where the NAS's sources name none.
 const DEBIAN_MIRROR: &str = "http://deb.debian.org/debian";
 const DEBIAN_SECURITY: &str = "http://security.debian.org/debian-security";

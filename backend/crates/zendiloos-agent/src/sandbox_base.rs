@@ -275,7 +275,12 @@ pub(crate) fn mmdebstrap_args(job: &BaseJob, files: &Path, root: &Path) -> Vec<S
         "sed -i 's/^UMASK.*/UMASK\\t\\t007/' \"$1/etc/login.defs\"".to_owned(),
         // Docker starts when something asks for it, not at every boot.
         "chroot \"$1\" systemctl enable docker.socket zendiloos-guest.service".to_owned(),
-        "chroot \"$1\" systemctl disable docker.service containerd.service".to_owned(),
+        "chroot \"$1\" systemctl disable docker.service".to_owned(),
+        // containerd's unit comes with Docker's package in Debian 13; one
+        // without it has nothing to start.
+        "if [ -e \"$1/usr/lib/systemd/system/containerd.service\" ]; then \
+         chroot \"$1\" systemctl disable containerd.service; fi"
+            .to_owned(),
         "chroot \"$1\" passwd --lock root".to_owned(),
         // A small initramfs: the cloud kernel has virtio's PCI and ext4
         // built in; only the disk's driver is a module.
@@ -317,6 +322,15 @@ pub(crate) fn guest_files() -> Vec<(&'static str, String, u32)> {
             0o644,
         ),
         ("etc/hostname", "sandbox\n".to_owned(), 0o644),
+        // mmdebstrap copies the NAS's own in; the guest asks the guest
+        // tools, which write it again at every start.
+        (
+            "etc/resolv.conf",
+            format!(
+                "{WRITTEN}\n# The guest tools answer names (docs/architecture.md, 4.18).\nnameserver 127.0.0.1\n"
+            ),
+            0o644,
+        ),
         (
             "etc/hosts",
             "127.0.0.1\tlocalhost\n127.0.1.1\tsandbox\n::1\tlocalhost ip6-localhost ip6-loopback\n"
@@ -529,7 +543,12 @@ mod tests {
         assert!(hooks.iter().any(|hook| hook.contains("useradd --create-home --uid 1000")
             && hook.ends_with("--groups sudo,docker agent")));
         assert!(hooks.iter().any(|hook| hook.contains("enable docker.socket zendiloos-guest.service")));
-        assert!(hooks.iter().any(|hook| hook.contains("disable docker.service")));
+        assert!(hooks.iter().any(|hook| hook.ends_with("systemctl disable docker.service")));
+        assert!(
+            hooks
+                .iter()
+                .any(|hook| hook.contains("then chroot \"$1\" systemctl disable containerd.service; fi"))
+        );
         let minimal = hooks.iter().position(|hook| hook.contains("MODULES=list")).unwrap();
         let rebuilt = hooks.iter().position(|hook| hook.contains("update-initramfs")).unwrap();
         assert!(minimal < rebuilt);
@@ -564,6 +583,7 @@ mod tests {
         assert!(sudo.contains("agent ALL=(ALL) NOPASSWD:ALL\n") && sudo.contains("Defaults umask=0007\n"));
         assert!(file("etc/profile.d/zendiloos-umask.sh").1.contains("umask 0007\n"));
         assert!(file("etc/initramfs-tools/modules").1.ends_with("virtio_blk\n"));
+        assert!(file("etc/resolv.conf").1.ends_with("nameserver 127.0.0.1\n"), "never the NAS's resolver");
         assert!(
             file("etc/systemd/system/docker.service.d/zendiloos.conf")
                 .1

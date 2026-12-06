@@ -4895,7 +4895,9 @@ make the account `agent` (UID 1000, in `sudo` without a password and in
 so that what the agent writes in a share's folder keeps the share's
 0660/2770, Docker started on demand only (`docker.socket` enabled,
 `docker.service` and `containerd.service` not), root's password locked, an
-empty machine id (each sandbox makes its own at its first boot) and a small
+empty machine id (each sandbox makes its own at its first boot), a
+`resolv.conf` that names the guest tools instead of the NAS's resolver,
+which mmdebstrap copies in, and a small
 initramfs (`MODULES=list` with `virtio_blk`; the cloud kernel has virtio's
 PCI and ext4 built in). The guest's `fstab` mounts its disks by label: `/`
 (`zendiloos-root`, grown at boot to the sandbox's size with
