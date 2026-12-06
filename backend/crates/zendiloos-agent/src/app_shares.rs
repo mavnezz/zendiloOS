@@ -119,7 +119,22 @@ pub(crate) struct Pin {
 /// host would not see what it mounts; what it may do is narrowed
 /// otherwise. A project's unit may make missing folders in shares, as
 /// Docker would, so it may write where the shares' permissions say no.
-pub(crate) fn unit(agent: &Path, owner: Owner<'_>, shares: &[&str]) -> String {
+///
+/// It runs as root: a path that is not plainly one ([`is_unit_path`]) is
+/// refused rather than written into it, where a line break would start a
+/// section of its own and `%` or `\` mean something else to systemd.
+pub(crate) fn unit(agent: &Path, owner: Owner<'_>, shares: &[&str]) -> Result<String, OperationError> {
+    let agent_text = agent.to_str().filter(|text| is_unit_path(text));
+    let Some(agent_text) = agent_text else {
+        return Err(refused(format!("{} cannot go into a unit", agent.display())));
+    };
+    if let Some(odd) = shares.iter().find(|share| !is_unit_path(share)) {
+        return Err(refused(format!("{odd:?} cannot go into a unit")));
+    }
+    let plain_name = owner.name().bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+    if owner.name().is_empty() || !plain_name {
+        return Err(refused(format!("{:?} cannot go into a unit", owner.name())));
+    }
     let (pin, unpin) = owner.commands();
     let (what, capabilities) = match owner {
         Owner::App(_) => ("the folders of shares it was given", "CAP_SYS_ADMIN CAP_DAC_READ_SEARCH"),
@@ -128,7 +143,7 @@ pub(crate) fn unit(agent: &Path, owner: Owner<'_>, shares: &[&str]) -> String {
             "CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE",
         ),
     };
-    format!(
+    Ok(format!(
         "# Created by zendiloOS for the {kind} {name}; removed with the {kind}.\n\
          [Unit]\n\
          Description=zendiloOS {kind} {name}: {what}\n\
@@ -150,9 +165,45 @@ pub(crate) fn unit(agent: &Path, owner: Owner<'_>, shares: &[&str]) -> String {
          WantedBy=multi-user.target\n",
         kind = owner.kind(),
         name = owner.name(),
-        agent = agent.display(),
+        agent = agent_text,
         mounts = shares.join(" "),
-    )
+    ))
+}
+
+/// Whether `text` is an absolute path that goes into a unit file as it is:
+/// names of ASCII letters, digits and `_`, `-`, `.`, `@`, none of them `.`
+/// or `..`. Nothing systemd would read as another line or setting, a
+/// specifier, an escape or the next path of a list.
+pub(crate) fn is_unit_path(text: &str) -> bool {
+    text.len() <= 4096
+        && text.strip_prefix('/').is_some_and(|rest| {
+            rest.is_empty()
+                || rest.split('/').all(|name| {
+                    !name.is_empty()
+                        && name != "."
+                        && name != ".."
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.@".contains(&b))
+                })
+        })
+}
+
+/// Whether `share` is what a pin may be of, as a deploy finds it: a
+/// volume, `/volume<N>`, or a file system mounted directly in one, a
+/// share's (`/volume<N>/<share>`) or one of the datasets zendiloOS keeps
+/// there for itself (`@homes`, `@docker`, `@vms`).
+pub(crate) fn is_pin_root(share: &str) -> bool {
+    use zendiloos_agent_proto::{HOMES_DIRECTORY, ShareName, VMS_DIRECTORY, VolumeNumber};
+    let Some(rest) = share.strip_prefix("/volume") else { return false };
+    let (number, name) = match rest.split_once('/') {
+        Some((number, name)) => (number, Some(name)),
+        None => (rest, None),
+    };
+    let volume = !number.starts_with('0')
+        && number.len() <= 3
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && number.parse::<u16>().is_ok_and(|number| VolumeNumber::new(number).is_ok());
+    let kept = [HOMES_DIRECTORY, crate::pools::DOCKER_DIRECTORY, VMS_DIRECTORY];
+    volume && name.is_none_or(|name| ShareName::parse(name).is_ok() || kept.contains(&name))
 }
 
 /// How long one call of systemctl takes at most.
@@ -186,7 +237,7 @@ pub(crate) async fn place_unit(
     let mut shares: Vec<&str> = pins.iter().map(|pin| pin.share.as_str()).collect();
     shares.sort_unstable();
     shares.dedup();
-    let content = unit(&paths.agent, owner, &shares);
+    let content = unit(&paths.agent, owner, &shares)?;
     // systemd is reloaded only for a unit or link that changed, once: a
     // project deployed again with the same folders changes nothing.
     let changed = crate::durable::replace_if_changed(&path, content.as_bytes())?;
@@ -785,7 +836,7 @@ mod tests {
     #[test]
     fn the_unit_comes_after_the_shares_and_before_docker() {
         let agent = Path::new("/usr/libexec/zendiloos/zendiloos-agent");
-        let unit = unit(agent, Owner::App(&app()), &["/volume1/media"]);
+        let unit = unit(agent, Owner::App(&app()), &["/volume1/media"]).unwrap();
         assert!(unit.contains("RequiresMountsFor=/volume1/media\n"));
         assert!(unit.contains("Before=docker.service\n"));
         assert!(unit.contains("ExecStart=/usr/libexec/zendiloos/zendiloos-agent pin-shares jellyfin\n"));
@@ -794,10 +845,69 @@ mod tests {
         assert!(!unit.contains("CAP_DAC_OVERRIDE"), "an app's unit makes nothing");
         assert_eq!(Owner::App(&app()).unit_name(), "zendiloos-app-jellyfin-shares.service");
 
-        let unit = super::unit(agent, Owner::Project(&project()), &["/volume1/docker"]);
+        let unit = super::unit(agent, Owner::Project(&project()), &["/volume1/docker"]).unwrap();
         assert!(unit.contains("ExecStart=/usr/libexec/zendiloos/zendiloos-agent pin-project teslamate\n"));
         assert!(unit.contains("ExecStop=/usr/libexec/zendiloos/zendiloos-agent unpin-project teslamate\n"));
         assert_eq!(Owner::Project(&project()).unit_name(), "zendiloos-project-teslamate-shares.service");
+    }
+
+    #[test]
+    fn a_unit_takes_only_plain_paths_and_never_another_line() {
+        let agent = Path::new("/usr/libexec/zendiloos/zendiloos-agent");
+        let owner = Owner::Project(&project());
+        for odd in [
+            "/volume1/x\n[Service]\nExecStartPre=+/bin/sh -c 'id > /root/owned'",
+            "/volume1/x y",
+            "/volume1/%h",
+            "/volume1/a\\x20b",
+            "/volume1/..",
+            "/volume1/./media",
+            "/volume1//media",
+            "volume1/media",
+            "/volume1/media\t",
+        ] {
+            assert!(super::unit(agent, owner, &[odd]).is_err(), "{odd:?}");
+        }
+        assert!(super::unit(Path::new("/usr/lib/x y"), owner, &["/volume1/media"]).is_err());
+        let unit =
+            super::unit(agent, owner, &["/volume1", "/volume2/@homes", "/volume1/media-2.old"]).unwrap();
+        assert!(unit.contains("RequiresMountsFor=/volume1 /volume2/@homes /volume1/media-2.old\n"), "{unit}");
+        assert_eq!(unit.matches("[Service]").count(), 1);
+    }
+
+    #[test]
+    fn a_pin_is_of_a_volume_or_a_file_system_mounted_directly_in_one() {
+        for root in [
+            "/volume1",
+            "/volume999",
+            "/volume1/media",
+            "/volume2/@homes",
+            "/volume1/@docker",
+            "/volume3/@vms",
+        ] {
+            assert!(is_pin_root(root), "{root}");
+        }
+        for odd in [
+            "/",
+            "/volume",
+            "/volume0",
+            "/volume01",
+            "/volume1000",
+            "/volume1/",
+            "/volume1/..",
+            "/volume1/.",
+            "/volume1/Media",
+            "/volume1/media/Films",
+            "/volume1/global",
+            "/volume1/@apps",
+            "/volume1/x\n[Service]",
+            "/volume1/a b",
+            "/volume1/%h",
+            "/volume1/a\\b",
+            "/etc",
+        ] {
+            assert!(!is_pin_root(odd), "{odd:?}");
+        }
     }
 
     #[test]

@@ -117,7 +117,11 @@ impl Projects {
     /// The pins of a project's file from a configuration backup, if it is
     /// one: what Compose made of a project (an object with its services)
     /// whose pins are folders and files of shares, each mounted at a place
-    /// of this project's. A restore refuses it otherwise.
+    /// of this project's. A restore refuses it otherwise. Its pins go into
+    /// a unit that runs as root: each is of a volume or a file system
+    /// mounted directly in one, as a deploy finds them
+    /// ([`app_shares::is_pin_root`]), never of a path of other characters,
+    /// and of a folder or file in it, never its root, as a deploy pins.
     pub(crate) fn checked_pins(
         &self,
         project: &ProjectName,
@@ -134,7 +138,10 @@ impl Projects {
         for pin in &pins {
             let at = Path::new(&pin.at);
             let id = at.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-            if !app_shares::on_a_volume(&pin.share) || app_shares::pin_path(&self.paths, owner, id)? != at {
+            if !app_shares::is_pin_root(&pin.share)
+                || pin.folder.is_whole()
+                || app_shares::pin_path(&self.paths, owner, id)? != at
+            {
                 return Err(refused("it pins something other than its shares' folders"));
             }
         }

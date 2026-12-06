@@ -407,6 +407,48 @@ async fn a_key_without_its_half_acme_shs_shell_and_projects_pinning_elsewhere_ar
     assert!(host.calls().is_empty());
 }
 
+/// A project's pins go into a unit that runs as root: one that would add
+/// a line to it, or pin what lies above a volume or a share's root, is
+/// refused, and no unit is written.
+#[tokio::test]
+async fn a_projects_pins_that_would_reach_into_its_unit_or_out_of_its_shares_are_refused() {
+    let host = Host::new();
+    fs::remove_dir_all(host.at("projects")).unwrap();
+    let share =
+        |share: &str| PROJECT.replace("\"share\":\"/volume1/photos\"", &format!("\"share\":{share:?}"));
+    let immich = || ConfigurationPath::Project(ProjectName::parse("immich").unwrap());
+    for bad in [
+        share("/volume1/x\n[Service]\nExecStartPre=+/bin/sh -c 'id > /root/owned'"),
+        share("/volume1/.."),
+        share("/volume1/../etc"),
+        share("/volume1/Photos"),
+        share("/volume1/photos/library"),
+        share("/volume01/photos"),
+        share("/volume1/a b"),
+        share("/volume1/%h"),
+        PROJECT.replace("\"folder\":\"library\"", "\"folder\":\"\""),
+    ] {
+        let files = vec![file(immich(), bad.as_bytes())];
+        let response = host.agent.execute(&Request::RestoreConfiguration { files }).await;
+        assert!(
+            matches!(response, Response::Error { code: ErrorCode::Forbidden, .. }),
+            "{bad}: {response:?}"
+        );
+    }
+    assert!(!host.at("projects/immich.json").exists());
+    assert!(!host.at("units/zendiloos-project-immich-shares.service").exists());
+    assert!(host.calls().is_empty());
+
+    // A volume's root and a folder zendiloOS keeps there are what a deploy pins.
+    for root in ["/volume2", "/volume2/@homes"] {
+        let files = vec![file(immich(), share(root).as_bytes())];
+        assert_eq!(host.agent.execute(&Request::RestoreConfiguration { files }).await, Response::Done);
+        let unit = host.text("units/zendiloos-project-immich-shares.service");
+        assert!(unit.contains(&format!("RequiresMountsFor={root}\n")), "{unit}");
+        fs::remove_file(host.at("projects/immich.json")).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_restore_writes_the_certificates_nginx_takes_and_samba_passwords_while_samba_is_stopped() {
     let host = Host::new();

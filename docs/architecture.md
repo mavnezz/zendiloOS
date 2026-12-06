@@ -2416,7 +2416,10 @@ per app, `zendiloos-app-<app>-shares.service` (`RequiresMountsFor=` the
 shares, `Before=docker.service`, no namespace of its own, only
 `CAP_SYS_ADMIN` and `CAP_DAC_READ_SEARCH`), runs the agent's binary as
 `pin-shares <app>` at boot and before every start, and unmounts when
-stopped; it goes with the app. Before a start the agent also checks that
+stopped; it goes with the app. A path that is not plainly one (letters,
+digits and `_-.@` between slashes, no `.` or `..`) never goes into such a
+unit, which runs as root: a line break would start a section of its own,
+`%` and `\` mean something else to systemd. Before a start the agent also checks that
 the pin is the folder the walk reaches now (same device and inode). A
 folder swapped for a link keeps the running app on the folder it had and
 makes the next start fail with the folder named. Verified in the second
@@ -4313,8 +4316,9 @@ bytes, `uid=`/`gid=` lines; OpenSSH's key and one `ssh-ed25519` line, the
 pair only together, in a request of its own; acme.sh's settings only
 comments and `NAME='value'` lines, since acme.sh reads them as shell; what
 the CA answered a JSON object; a project's file what Compose makes, with
-services, its pins folders of shares on the volumes mounted at its own
-places, each in a request of its own, as Samba's passwords and the host
+services, its pins folders and files (never the root) of a volume or of a
+file system mounted directly in one, a share's or `@homes`, `@docker` or
+`@vms`, as a deploy finds them, mounted at its own places, each in a request of its own, as Samba's passwords and the host
 id are, so one refused leaves the other files to come back; the
 certificates under the web server's lock, `nginx -t` and a
 reload, the ones before back if nginx refuses; Samba stopped while its
