@@ -1145,6 +1145,57 @@ async fn a_vm_defined_again_is_given_only_the_devices_its_record_says() {
     }
 }
 
+/// A PCI device a VM is defined again with that no record says is not
+/// known either: a start is refused for it until it is given again, and
+/// then checked against what was at its address when it was given.
+#[tokio::test]
+async fn a_pci_device_a_vm_is_defined_again_with_is_known_once_given_again() {
+    let host = host();
+    // A sound card alone in IOMMU group 5, the IOMMU on.
+    let card = host.path("pci/0000:01:00.0");
+    fs::create_dir_all(&card).unwrap();
+    for (file, value) in [("vendor", "0x8086"), ("device", "0x293e"), ("class", "0x040300")] {
+        fs::write(card.join(file), format!("{value}\n")).unwrap();
+    }
+    fs::create_dir_all(host.path("iommu/5/devices")).unwrap();
+    std::os::unix::fs::symlink(host.path("iommu/5"), card.join("iommu_group")).unwrap();
+    let address = PciAddress::parse("0000:01:00.0").unwrap();
+    let with = spec_of(ID, VmFirmware::Uefi, VmDevices { pci: vec![address], ..devices() });
+    assert_eq!(host.run(Request::DefineVm { spec: with.clone() }).await, Response::Done);
+    let record_file = host.path(&format!("domains/zendiloos-{ID}.devices"));
+    let unknown_file = host.path(&format!("domains/zendiloos-{ID}.unknown-devices"));
+    assert!(fs::read_to_string(&record_file).unwrap().contains("\"0000:01:00.0\""), "the card is recorded");
+
+    installed_afresh(&host);
+    let again = host.run(Request::DefineVmAgain { spec: with.clone() }).await;
+    assert!(matches!(again, Response::VmDomainAgain { defined: true, .. }), "{again:?}");
+    let noted = fs::read_to_string(&unknown_file).unwrap();
+    assert!(noted.contains("\"0000:01:00.0\""), "the card is noted as not known: {noted}");
+    assert!(!record_file.exists(), "nothing recorded of what sits at its address");
+    let start = Request::ControlVm { id: vm(), action: VmAction::Start };
+    refused(
+        &host.run(start.clone()).await,
+        "defined again without a record of which PCI device at 0000:01:00.0",
+    );
+    // A change that keeps the card does not take it for the one.
+    let mut other_memory = with.clone();
+    other_memory.memory = VmMemory::new(768).unwrap();
+    assert_eq!(host.run(Request::UpdateVm { spec: other_memory, remove: vec![] }).await, Response::Done);
+    refused(&host.run(start.clone()).await, "without a record of which PCI device");
+    // Given again: taken away, then given.
+    let without = spec_of(ID, VmFirmware::Uefi, devices());
+    assert_eq!(host.run(Request::UpdateVm { spec: without, remove: vec![] }).await, Response::Done);
+    assert_eq!(host.run(Request::UpdateVm { spec: with, remove: vec![] }).await, Response::Done);
+    assert!(!unknown_file.exists(), "the card is known");
+    assert!(fs::read_to_string(&record_file).unwrap().contains("\"0000:01:00.0\""), "and recorded");
+    assert_eq!(host.run(start.clone()).await, Response::Done);
+    assert_eq!(host.run(Request::ControlVm { id: vm(), action: VmAction::ForceOff }).await, Response::Done);
+    host.set_state(ID, "shut off");
+    // Another card at its address since: not the one the VM was given.
+    fs::write(card.join("device"), "0x2668\n").unwrap();
+    refused(&host.run(start).await, "is not the one the virtual machine was given");
+}
+
 #[tokio::test]
 async fn a_running_vm_on_two_pools_is_paused_for_its_snapshot_without_a_guest_agent() {
     let host = host();
