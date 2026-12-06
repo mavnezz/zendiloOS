@@ -330,7 +330,9 @@ enum Record {
     /// They are given now: those new to the VM are recorded as they are.
     Given,
     /// Defined again from the records: nothing is recorded, as whatever sits
-    /// at a device's place now may not be what the VM was given.
+    /// at a device's place now may not be what the VM was given. Also a
+    /// restore over the VM until it holds: should it be undone, the domain
+    /// from before comes back with its records as they were.
     Kept,
 }
 

@@ -871,7 +871,10 @@ impl Vms {
     /// domain does not use destroyed (they are no disks of the VM's),
     /// autostart turned off, a snapshot of its disks to return to, what
     /// undoes the restore written down, its disks made or grown, the
-    /// backup's domain defined. Undone should any of it fail.
+    /// backup's domain defined. Undone should any of it fail. The records
+    /// of the host's devices it is given stay those of its domain from
+    /// before until the restore holds ([`Vms::finish_restore`]), so an undo
+    /// gives that domain back with them.
     async fn prepare_over(
         &self,
         spec: &VmSpec,
@@ -905,7 +908,7 @@ impl Vms {
                 }
             }
             // Before anything is written: what libvirt refuses writes nothing.
-            self.define_domain(spec, true, Autostart::Leave, Record::Given).await
+            self.define_domain(spec, true, Autostart::Leave, Record::Kept).await
         }
         .await;
         if let Err(error) = prepared {
@@ -1047,9 +1050,10 @@ impl Vms {
     }
 
     /// Once the unit wrote it all, the restore holds: it is not undone any
-    /// more, and what does not work out after (autostart, a disk that would
-    /// go, the snapshot from before) is only said. Should even the marker
-    /// not go, the restore is undone, as it would be at the next start.
+    /// more, and what does not work out after (autostart, the records of
+    /// the host's devices, a disk that would go, the snapshot from before)
+    /// is only said. Should even the marker not go, the restore is undone,
+    /// as it would be at the next start.
     async fn finish_restore(
         &self,
         spec: &VmSpec,
@@ -1058,6 +1062,10 @@ impl Vms {
         marker: &RestoreMarker,
     ) -> Result<(), OperationError> {
         let vm = spec.id.as_str();
+        // Over a VM, the records of its devices are still those of its
+        // domain from before the restore, which prepare_over left them.
+        let before =
+            if marker.over { std::fs::read_to_string(self.before_restore_file(&spec.id)).ok() } else { None };
         if files.iter().any(|file| file.part == VmBackupPart::Nvram)
             && let Err(error) = remove_if_there(&self.reset_marker(&spec.id))
         {
@@ -1066,6 +1074,13 @@ impl Vms {
         if let Err(error) = self.forget_restore(&spec.id) {
             self.give_up_restore(&spec.id, marker).await;
             return Err(error);
+        }
+        // Only now, as no undo gives the domain from before back any more:
+        // the records follow the backup's domain, as for a change of the VM.
+        if marker.over
+            && let Err(error) = self.record_identity(&spec.id, spec.usb(), spec.pci(), before.as_deref())
+        {
+            tracing::error!(%error, vm, "vms: what the restored VM's devices are is not recorded");
         }
         if spec.autostart
             && let Err(error) = self.mark_autostart(&spec.id, true).await

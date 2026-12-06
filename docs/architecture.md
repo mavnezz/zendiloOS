@@ -3746,7 +3746,9 @@ into place; folders missing are made as libvirt makes them, `<uuid>`
 root's and 0711, `tpm2` swtpm's and 0700. Should anything fail before the unit is done, a
 new VM goes again with its disks (the agent removes it itself), and an
 old one's disks return to the snapshot from before, with its definition
-and autostart from before. A restore cut off by a restart of the agent or
+and autostart from before and the records of the host's devices it is
+given as they were (which device each is, or that it is not known: those
+stay as they are until the restore holds). A restore cut off by a restart of the agent or
 of the machine is undone in the same way as the agent starts again
 (before zendiloosd is answered), but not while its unit still runs (one
 that did not stop), the VM runs, or ZFS cannot say whether its disks are
@@ -3757,8 +3759,9 @@ restore whose client went while it waited to finish (zendiloosd
 restarting) is undone too. Canceled, zendiloosd still waits for the
 restore's answer: a restore whose unit was done holds, and is recorded. Once the unit
 wrote everything the restore holds: its autostart is set as its settings
-say, a disk that would go and does not stays (as on a change), and the
-snapshot from before goes. A backup is
+say, the records of its devices follow the backup's domain (those it no
+longer has go, as on a change), a disk that would go and does not stays
+(as on a change), and the snapshot from before goes. A backup is
 deleted with its files (`remove-vm-backup`, its folder once empty).
 A backup's or restore's unit works twelve hours at most
 (`VM_BACKUP_WORK` in the protocol, `RuntimeMaxSec` ten minutes less);

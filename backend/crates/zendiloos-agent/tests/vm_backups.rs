@@ -1006,6 +1006,36 @@ async fn a_usb_device_the_host_needs_or_another_one_does_not_go_to_a_vm() {
     assert!(!host.calls().iter().any(|c| c.contains(&format!("attach-device zendiloos-{ID}"))));
 }
 
+/// A USB stick, a disk: what [`plug_stick`] plugs in.
+const STICK: VmUsbDevice = VmUsbDevice { vendor: 0x0781, product: 0x5583 };
+
+/// Plugs [`STICK`] in on port 1-2 with the serial number `serial`; its
+/// place below `usb/`.
+fn plug_stick(host: &Host, serial: &str) -> PathBuf {
+    let place = host.path("usb/1-2");
+    fs::create_dir_all(place.join("1-2:1.0")).unwrap();
+    for (file, value) in
+        [("idVendor", "0781"), ("idProduct", "5583"), ("bDeviceClass", "00"), ("serial", serial)]
+    {
+        fs::write(place.join(file), format!("{value}\n")).unwrap();
+    }
+    fs::write(place.join("1-2:1.0/bInterfaceClass"), "08\n").unwrap();
+    place
+}
+
+/// A system disk installed afresh: libvirt knows no domain of the VM, and
+/// nothing of it is kept but its disks.
+fn installed_afresh(host: &Host) {
+    for file in [format!("state/zendiloos-{ID}"), format!("state/zendiloos-{ID}.defined")] {
+        let _ = fs::remove_file(host.path(&file));
+    }
+    for entry in fs::read_dir(host.path("domains")).unwrap().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&format!("zendiloos-{ID}.")) {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+}
+
 /// A VM defined again from the records, on a system disk installed afresh:
 /// what its devices are comes back with the configuration backup, and a
 /// device no record says is not taken for whatever now sits at its place
@@ -1013,31 +1043,12 @@ async fn a_usb_device_the_host_needs_or_another_one_does_not_go_to_a_vm() {
 #[tokio::test]
 async fn a_vm_defined_again_is_given_only_the_devices_its_record_says() {
     let host = host();
-    let place = host.path("usb/1-2");
-    fs::create_dir_all(place.join("1-2:1.0")).unwrap();
-    for (file, value) in
-        [("idVendor", "0781"), ("idProduct", "5583"), ("bDeviceClass", "00"), ("serial", "A1")]
-    {
-        fs::write(place.join(file), format!("{value}\n")).unwrap();
-    }
-    fs::write(place.join("1-2:1.0/bInterfaceClass"), "08\n").unwrap();
-    let stick = VmUsbDevice { vendor: 0x0781, product: 0x5583 };
-    let with = spec_of(ID, VmFirmware::Uefi, VmDevices { usb: vec![stick], ..devices() });
+    let place = plug_stick(&host, "A1");
+    let with = spec_of(ID, VmFirmware::Uefi, VmDevices { usb: vec![STICK], ..devices() });
     assert_eq!(host.run(Request::DefineVm { spec: with.clone() }).await, Response::Done);
     let record_file = host.path(&format!("domains/zendiloos-{ID}.devices"));
     let record = fs::read(&record_file).unwrap();
-    // A system disk installed afresh: libvirt knows no domain, and nothing
-    // of the VM's is kept but its disks.
-    let installed_afresh = || {
-        for file in [format!("state/zendiloos-{ID}"), format!("state/zendiloos-{ID}.defined")] {
-            let _ = fs::remove_file(host.path(&file));
-        }
-        for entry in fs::read_dir(host.path("domains")).unwrap().flatten() {
-            if entry.file_name().to_string_lossy().starts_with(&format!("zendiloos-{ID}.")) {
-                fs::remove_file(entry.path()).unwrap();
-            }
-        }
-    };
+    let installed_afresh = || installed_afresh(&host);
     let start = Request::ControlVm { id: vm(), action: VmAction::Start };
     let off = || async {
         assert_eq!(
@@ -1775,4 +1786,61 @@ async fn a_delete_that_fails_keeps_what_undoes_a_restore_cut_off() {
     fs::remove_file(host.path("busy")).unwrap();
     assert_eq!(host.run(Request::DeleteVm { id: vm() }).await, Response::Done);
     assert!(!restore_marker(&host).exists());
+}
+
+/// A restore over a VM defined again with a device no record says, undone:
+/// the device is still not known, and a start still refused for it.
+#[tokio::test]
+async fn an_undone_restore_over_a_vm_defined_again_leaves_its_device_not_known() {
+    let host = host();
+    defined(&host).await;
+    installed_afresh(&host);
+    let with = spec_of(ID, VmFirmware::Uefi, VmDevices { usb: vec![STICK], ..devices() });
+    let defined_again = host.run(Request::DefineVmAgain { spec: with }).await;
+    assert!(matches!(defined_again, Response::VmDomainAgain { defined: true, .. }), "{defined_again:?}");
+    let unknown = host.path(&format!("domains/zendiloos-{ID}.unknown-devices"));
+    let noted = fs::read_to_string(&unknown).unwrap();
+    // The backup's settings without the host's devices, as zendiloosd
+    // restores them; cut off, and undone as the agent starts again.
+    cut_off_restore(&host, spec_of(ID, VmFirmware::Uefi, devices())).await;
+    let again = host.restarted();
+    again.recover().await;
+    assert!(!restore_marker(&host).exists(), "undone");
+    assert_eq!(fs::read_to_string(&unknown).ok(), Some(noted), "the stick is still not known");
+    // A stick of its make plugged in now is not taken for the VM's.
+    plug_stick(&host, "B2");
+    refused(
+        &again.execute(&Request::ControlVm { id: vm(), action: VmAction::Start }).await,
+        "defined again without a record of which USB device 0781:5583",
+    );
+    assert!(!host.path(&format!("domains/zendiloos-{ID}.devices")).exists(), "nothing recorded of it");
+}
+
+/// An undone restore over a VM leaves the record of its devices as it was;
+/// one that holds leaves none of a device the backup's domain has not.
+#[tokio::test]
+async fn an_undone_restore_over_a_vm_keeps_the_record_of_its_devices() {
+    let host = host();
+    let stick = plug_stick(&host, "A1");
+    defined_with(&host, VmDevices { usb: vec![STICK], ..devices() }, false).await;
+    let record_file = host.path(&format!("domains/zendiloos-{ID}.devices"));
+    let record = fs::read(&record_file).unwrap();
+    cut_off_restore(&host, spec_of(ID, VmFirmware::Uefi, devices())).await;
+    let again = host.restarted();
+    again.recover().await;
+    assert!(!restore_marker(&host).exists(), "undone");
+    assert_eq!(fs::read(&record_file).ok(), Some(record), "the stick's record is as it was");
+    // Another stick of the make is refused, as before the restore.
+    fs::write(stick.join("serial"), "B2\n").unwrap();
+    refused(
+        &again.execute(&Request::ControlVm { id: vm(), action: VmAction::Start }).await,
+        "serial number A1, this one B2",
+    );
+
+    let Response::VmBackedUp { folder, files, .. } = backed_up_as(&host, "20261112-040000").await else {
+        panic!("not backed up")
+    };
+    let restore = restore_request(spec_of(ID, VmFirmware::Uefi, devices()), &folder, &files, true, vec![]);
+    assert_eq!(again.execute(&restore).await, Response::Done);
+    assert!(!record_file.exists(), "no record of the stick the restored VM is not given");
 }
