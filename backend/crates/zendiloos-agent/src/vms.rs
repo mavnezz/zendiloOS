@@ -1999,8 +1999,13 @@ impl Vms {
         }
         .await;
         if let Err(error) = undefined {
-            // Its domain is as it was, and so is the VM.
-            let _ = remove_if_there(&deleting);
+            // The mark goes only once libvirt says the domain is still there,
+            // the VM with it; while it is, the mark changes nothing. libvirt
+            // may have undefined it all the same (virsh cut off by its time
+            // limit as libvirtd went on), or may not say.
+            if self.defined(id).await.unwrap_or(false) {
+                let _ = remove_if_there(&deleting);
+            }
             return Err(error);
         }
         for slot in (0..).map_while(|slot| VmDiskSlot::new(slot).ok()) {

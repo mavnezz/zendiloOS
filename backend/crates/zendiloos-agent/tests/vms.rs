@@ -1412,6 +1412,45 @@ async fn a_vm_whose_deletion_was_cut_off_is_not_defined_again() {
     assert_eq!(host.run(Request::DefineVm { spec: spec() }).await, Response::Done);
 }
 
+/// An undefinition that fails leaves the VM marked as being deleted unless
+/// libvirt says its domain is still there: virsh cut off by its time limit
+/// while libvirtd went on undefined it all the same.
+#[tokio::test]
+async fn a_deletion_whose_undefinition_failed_keeps_its_mark_unless_the_domain_stays() {
+    let host = host(true);
+    set_up(&host).await;
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(devices(), true) }).await, Response::Done);
+    let virsh = host.path("virsh");
+    let script = fs::read_to_string(&virsh).unwrap();
+    let undefine = |what: &str| {
+        fs::write(
+            &virsh,
+            script.replacen("case \"$1\" in\n", &format!("case \"$1\" in\nundefine) {what} ;;\n"), 1),
+        )
+        .unwrap();
+    };
+    let deleting = host.path(&format!("domains/zendiloos-{ID}.deleting"));
+    let domain = host.path(&format!("state/zendiloos-{ID}"));
+    // libvirt refuses: the domain stays, and the VM with it.
+    undefine("echo 'error: Requested operation is not valid' >&2; exit 1");
+    assert!(matches!(host.run(Request::DeleteVm { id: id() }).await, Response::Error { .. }));
+    assert!(domain.exists() && !deleting.exists(), "the VM is as it was");
+    // Undefined, though virsh fails.
+    undefine("eval last=\\${$#}; rm \"$state/$last\" \"$state/uuid.$last\"; exit 124");
+    assert!(matches!(host.run(Request::DeleteVm { id: id() }).await, Response::Error { .. }));
+    assert!(!domain.exists(), "its domain is gone");
+    assert!(deleting.exists(), "the deletion is still marked");
+    refused(
+        host.run(Request::DefineVmAgain { spec: spec_with(devices(), true) }).await,
+        ErrorCode::Forbidden,
+        "was being deleted",
+    );
+    assert!(!domain.exists(), "not defined again");
+    fs::write(&virsh, &script).unwrap();
+    assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
+    assert!(host.zvols().is_empty() && !deleting.exists());
+}
+
 /// A disk on a pool that is not imported is missing, as ZFS says of every
 /// dataset of it: the VM waits for its pool rather than failing.
 #[tokio::test]

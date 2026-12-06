@@ -3811,8 +3811,8 @@ starts with the machine as its settings say, through the agent. A VM
 whose deletion was cut off or failed once its domain was gone, its disks
 still there, is not defined again (and so not started with the machine):
 the agent marks a deletion before anything of the VM goes until all of it
-went (`zendiloos-<id>.deleting`; gone again should its domain stay), and
-the VM's card says to delete it again. Nothing is
+went (`zendiloos-<id>.deleting`; gone again should libvirt say its domain
+stayed), and the VM's card says to delete it again. Nothing is
 defined while a backup or restore of the VM runs, and a restore over it
 that was cut off is undone first (above), which gives it its domain from
 before; zendiloosd holds the VM meanwhile, so no change, deletion or start
