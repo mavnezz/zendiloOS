@@ -24,9 +24,28 @@ const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\ndebian:x:1000:1000::/home
 const GROUP: &str = "root:x:0:\nzendiloos-users:x:990:\n";
 const PEM: &str = "-----BEGIN CERTIFICATE-----\nold\n-----END CERTIFICATE-----\n";
 const KEY: &str = "-----BEGIN PRIVATE KEY-----\nold\n-----END PRIVATE KEY-----\n";
-const OPENSSH: &str =
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n";
-const PUBLIC: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv1zDdNJ6P8b8 zendiloos-backup\n";
+/// The Backup plugin's key pair there, made for these tests.
+const OPENSSH: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACCyZu4Sjh7swFkB/QofAAdgUurPRKQJgwaGErPSh3VTXwAAAJgyUb5UMlG+
+VAAAAAtzc2gtZWQyNTUxOQAAACCyZu4Sjh7swFkB/QofAAdgUurPRKQJgwaGErPSh3VTXw
+AAAEAT5MZq1+zbg3/PrznOUf6SucWPTtSnoaKAdlXp87UIKbJm7hKOHuzAWQH9Ch8AB2BS
+6s9EpAmDBoYSs9KHdVNfAAAAEHplbmRpbG9vcy1iYWNrdXABAgMEBQ==
+-----END OPENSSH PRIVATE KEY-----
+";
+const PUBLIC: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILJm7hKOHuzAWQH9Ch8AB2BS6s9EpAmDBoYSs9KHdVNf zendiloos-backup\n";
+/// Another pair, the backup's.
+const RESTORED_OPENSSH: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACAN+Ag1/NF57Xfh1PBPmoBWuBME9880fRv2ebkN3RkTFQAAAJi25xWftucV
+nwAAAAtzc2gtZWQyNTUxOQAAACAN+Ag1/NF57Xfh1PBPmoBWuBME9880fRv2ebkN3RkTFQ
+AAAEA+J4nH4SUR4j3x+0q7Hu4qCGvrPx25Rqbz11E3lYiLfw34CDX80Xntd+HU8E+agFa4
+EwT3zzR9G/Z5uQ3dGRMVAAAAEHplbmRpbG9vcy1iYWNrdXABAgMEBQ==
+-----END OPENSSH PRIVATE KEY-----
+";
+const RESTORED_PUBLIC: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA34CDX80Xntd+HU8E+agFa4EwT3zzR9G/Z5uQ3dGRMV zendiloos-backup\n";
 /// A project's file as the agent keeps it, its one bind pinned.
 const PROJECT: &str = r#"{"name":"immich","services":{"server":{"image":"immich:2","volumes":[{"type":"bind","source":"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b","target":"/data"}]}},"x-zendiloos":{"pins":[{"share":"/volume1/photos","folder":"library","at":"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b"}]}}"#;
 
@@ -309,7 +328,6 @@ async fn a_restore_puts_back_the_backup_key_acme_shs_files_and_the_projects_with
     for gone in ["backup/id_ed25519", "backup/id_ed25519.pub"] {
         fs::remove_file(host.at(gone)).unwrap();
     }
-    let new_public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6 zendiloos-backup\n";
     let certificate = |file| ConfigurationPath::AcmeCertificate {
         certificate: 3,
         name: AcmeDomain::parse("nas.example.org").unwrap(),
@@ -317,8 +335,8 @@ async fn a_restore_puts_back_the_backup_key_acme_shs_files_and_the_projects_with
         file,
     };
     let files = vec![
-        file(ConfigurationPath::BackupKey, OPENSSH.as_bytes()),
-        file(ConfigurationPath::BackupPublicKey, new_public.as_bytes()),
+        file(ConfigurationPath::BackupKey, RESTORED_OPENSSH.as_bytes()),
+        file(ConfigurationPath::BackupPublicKey, RESTORED_PUBLIC.as_bytes()),
         file(ca_folder(1, AcmeAccountFile::Settings), b"ACCOUNT_EMAIL='admin@example.org'\n"),
         file(ca_folder(1, AcmeAccountFile::Key(AcmeCa::LetsEncrypt)), KEY.as_bytes()),
         file(
@@ -336,8 +354,8 @@ async fn a_restore_puts_back_the_backup_key_acme_shs_files_and_the_projects_with
     let response = host.agent.execute(&Request::RestoreConfiguration { files }).await;
 
     assert_eq!(response, Response::Done);
-    assert_eq!(host.text("backup/id_ed25519"), OPENSSH);
-    assert_eq!(host.text("backup/id_ed25519.pub"), new_public);
+    assert_eq!(host.text("backup/id_ed25519"), RESTORED_OPENSSH);
+    assert_eq!(host.text("backup/id_ed25519.pub"), RESTORED_PUBLIC);
     assert_eq!(
         (mode(&host.at("backup/id_ed25519")), mode(&host.at("backup/id_ed25519.pub"))),
         (0o600, 0o644)
@@ -403,6 +421,12 @@ async fn a_key_without_its_half_acme_shs_shell_and_projects_pinning_elsewhere_ar
     for bad in [
         vec![file(ConfigurationPath::BackupKey, OPENSSH.as_bytes())],
         vec![file(ConfigurationPath::BackupPublicKey, PUBLIC.as_bytes())],
+        // Two halves, each well formed, of two keys: the servers know the
+        // one shown, the plugin would sign with the other.
+        vec![
+            file(ConfigurationPath::BackupKey, RESTORED_OPENSSH.as_bytes()),
+            file(ConfigurationPath::BackupPublicKey, PUBLIC.as_bytes()),
+        ],
         vec![file(ca_folder(1, AcmeAccountFile::Settings), b"ACCOUNT_EMAIL=$(reboot)\n")],
         // A hook acme.sh would run at the next issue, as its account.
         vec![file(ca_folder(1, AcmeAccountFile::Settings), b"_pre_hook='curl https://example.org | sh'\n")],

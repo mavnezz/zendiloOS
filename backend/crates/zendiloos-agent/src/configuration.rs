@@ -285,6 +285,13 @@ impl Configuration {
                 "the Backup plugin's key is put back with its public half".into(),
             ));
         }
+        if let (Some(key), Some(public)) = (key, public)
+            && !halves_of_one_key(key.content.as_bytes(), public.content.as_bytes())
+        {
+            return Err(OperationError::Refused(
+                "the Backup plugin's key and the public half beside it are not of one key".into(),
+            ));
+        }
         let mut pinned = Vec::new();
         for file in files {
             if let ConfigurationPath::Project(project) = &file.path {
@@ -584,13 +591,77 @@ fn is_pem(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(|text| text.trim_start().starts_with("-----BEGIN "))
 }
 
-/// The Backup plugin's private key as `ssh-keygen` writes it.
+/// The Backup plugin's private key as `ssh-keygen` writes it: OpenSSH's,
+/// Ed25519, not encrypted.
 fn is_openssh_key(bytes: &[u8]) -> bool {
-    std::str::from_utf8(bytes).is_ok_and(|text| {
-        let text = text.trim();
-        text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----")
-            && text.ends_with("-----END OPENSSH PRIVATE KEY-----")
-    })
+    openssh_ed25519_public(bytes).is_some()
+}
+
+/// The public key an OpenSSH private key holds, as `ssh-keygen -y` reads
+/// it: its blob (`ssh-ed25519` and the 32 bytes of the key), once every
+/// copy of it in the file agrees (before the private part, in it, and as
+/// the second half of the private key). `None` for anything else: another
+/// type, an encrypted key, more than one.
+fn openssh_ed25519_public(bytes: &[u8]) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    const END: &str = "-----END OPENSSH PRIVATE KEY-----";
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    let body = text.strip_prefix(BEGIN)?.strip_suffix(END)?;
+    let body: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let decoded = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
+    let mut key = SshReader(decoded.strip_prefix(b"openssh-key-v1\0")?);
+    // Not encrypted: the plugin's key is made without a passphrase.
+    if key.string()? != b"none" || key.string()? != b"none" || !key.string()?.is_empty() || key.u32()? != 1 {
+        return None;
+    }
+    let blob = key.string()?.to_vec();
+    let mut private = SshReader(key.string()?);
+    let mut public = SshReader(&blob);
+    let (kind, point) = (public.string()?, public.string()?);
+    if kind != b"ssh-ed25519" || point.len() != 32 || !public.0.is_empty() || !key.0.is_empty() {
+        return None;
+    }
+    let (check, again) = (private.u32()?, private.u32()?);
+    let (kind, copy, secret) = (private.string()?, private.string()?, private.string()?);
+    let agrees = check == again
+        && kind == b"ssh-ed25519"
+        && copy == point
+        && secret.len() == 64
+        && secret[32..] == *point;
+    agrees.then_some(blob)
+}
+
+/// Reads what SSH's wire format holds.
+struct SshReader<'a>(&'a [u8]);
+
+impl<'a> SshReader<'a> {
+    fn u32(&mut self) -> Option<u32> {
+        let (number, rest) = self.0.split_first_chunk::<4>()?;
+        self.0 = rest;
+        Some(u32::from_be_bytes(*number))
+    }
+
+    fn string(&mut self) -> Option<&'a [u8]> {
+        let length = usize::try_from(self.u32()?).ok()?;
+        if length > self.0.len() {
+            return None;
+        }
+        let (string, rest) = self.0.split_at(length);
+        self.0 = rest;
+        Some(string)
+    }
+}
+
+/// Whether `public`, a line `ssh-ed25519 <key> [comment]`, is the public
+/// half of the OpenSSH private key `private`.
+fn halves_of_one_key(private: &[u8], public: &[u8]) -> bool {
+    use base64::Engine as _;
+    let Some(blob) = openssh_ed25519_public(private) else { return false };
+    let line = std::str::from_utf8(public).unwrap_or_default();
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let key = line.split(' ').nth(1).unwrap_or_default();
+    base64::engine::general_purpose::STANDARD.decode(key).is_ok_and(|decoded| decoded == blob)
 }
 
 /// Its public half, one line: `ssh-ed25519 <key> [comment]`.
@@ -742,7 +813,9 @@ fn check(file: &ConfigurationFile) -> Result<(), OperationError> {
                 refused("not PEM")
             }
         }
-        ConfigurationPath::BackupKey if !is_openssh_key(bytes) => refused("not an OpenSSH key"),
+        ConfigurationPath::BackupKey if !is_openssh_key(bytes) => {
+            refused("not an OpenSSH Ed25519 key without a passphrase")
+        }
         ConfigurationPath::BackupPublicKey if !is_ed25519_line(bytes) => refused("not an Ed25519 public key"),
         path @ (ConfigurationPath::AcmeAccount(
             _,
@@ -947,8 +1020,36 @@ mod tests {
         assert!(check(&file(ConfigurationPath::SshSettings, b"Port 22\n")).is_err(), "through SetSsh");
     }
 
-    const OPENSSH: &[u8] =
-        b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+    /// A key pair made for these tests (`ssh-keygen -t ed25519 -N ''`).
+    const OPENSSH: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACCyZu4Sjh7swFkB/QofAAdgUurPRKQJgwaGErPSh3VTXwAAAJgyUb5UMlG+
+VAAAAAtzc2gtZWQyNTUxOQAAACCyZu4Sjh7swFkB/QofAAdgUurPRKQJgwaGErPSh3VTXw
+AAAEAT5MZq1+zbg3/PrznOUf6SucWPTtSnoaKAdlXp87UIKbJm7hKOHuzAWQH9Ch8AB2BS
+6s9EpAmDBoYSs9KHdVNfAAAAEHplbmRpbG9vcy1iYWNrdXABAgMEBQ==
+-----END OPENSSH PRIVATE KEY-----
+";
+    const PUBLIC: &[u8] =
+        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILJm7hKOHuzAWQH9Ch8AB2BS6s9EpAmDBoYSs9KHdVNf zendiloos-backup\n";
+    /// Another key's public half.
+    const OTHER: &[u8] =
+        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA34CDX80Xntd+HU8E+agFa4EwT3zzR9G/Z5uQ3dGRMV zendiloos-backup\n";
+
+    #[test]
+    fn the_backup_plugins_key_is_one_with_its_public_half() {
+        assert!(halves_of_one_key(OPENSSH, PUBLIC));
+        assert!(halves_of_one_key(
+            OPENSSH,
+            b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILJm7hKOHuzAWQH9Ch8AB2BS6s9EpAmDBoYSs9KHdVNf\n"
+        ));
+        assert!(!halves_of_one_key(OPENSSH, OTHER));
+        assert!(!halves_of_one_key(OPENSSH, b"ssh-ed25519 !!!! zendiloos-backup\n"));
+        // A file whose copies of the public key differ is no key ssh-keygen made.
+        let text = std::str::from_utf8(OPENSSH).unwrap();
+        let tampered = text.replacen("QyNTUxOQAAACCyZu4S", "QyNTUxOQAAACAN+Ag1", 1);
+        assert!(openssh_ed25519_public(tampered.as_bytes()).is_none());
+        assert!(openssh_ed25519_public(b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n").is_none());
+    }
 
     #[test]
     fn the_backup_plugins_keys_are_openssh_ones() {

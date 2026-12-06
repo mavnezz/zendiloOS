@@ -4312,8 +4312,10 @@ part goes back: the accounts' Linux users and groups with their IDs
 (`RestoreAccounts`: where missing, refused as a whole if a name or ID is
 another's here), the files (`RestoreConfiguration`, only those a backup
 puts back, each checked as what it is before any is written: PEM, four
-bytes, `uid=`/`gid=` lines; OpenSSH's key and one `ssh-ed25519` line, the
-pair only together, in a request of its own; acme.sh's settings only
+bytes, `uid=`/`gid=` lines; OpenSSH's Ed25519 key without a passphrase
+and one `ssh-ed25519` line, the pair only together and only of one key
+(the public key the private one holds, as `ssh-keygen -y` reads it, is
+the line's), in a request of its own; acme.sh's settings only
 comments and `NAME='value'` lines, since acme.sh reads them as shell and
 runs some of what they set: one that sets a variable of acme.sh's own
 (`_pre_hook`, a name beginning with `_`) or a hook, command or file to
