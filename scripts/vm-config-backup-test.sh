@@ -29,7 +29,8 @@
 #      account's alone
 #   6b. a backup whose acme.sh settings set a hook acme.sh would run,
 #      restored on the target: acme.sh's files refused and said so, what
-#      the target had of them left as it was
+#      the target had of them left as it was, a file changed there since
+#      too (so none of the refused files was written)
 #   7. back on the second VM, a database newer than its release is refused:
 #      a backup of the target's after a migration row from the future
 #   8. on the second VM, a backup taken while a share was being deleted,
@@ -378,6 +379,13 @@ curl -skf -b "$work/$source_vm.jar" -H "Origin: $(base "$source_vm")" -H "X-CSRF
     -H 'Content-Type: application/json' -d "$(jq -n --arg p "$passphrase" '{passphrase: $p}')" \
     -o "$work/hooked.tar.zst.age" "$(base "$source_vm")/api/v1/configuration/backup/download" || fail "no backup"
 on "$source_vm" "sudo -u zendiloos-acme sed -i '/^_pre_hook=/d' $acme/accounts/901/account.conf"
+# The target's certificate settings changed since: written with the rest,
+# they would be what the backup says again, without this line.
+on "$target_vm" "sudo -u zendiloos-acme sh -es -- $acme/$acme_cert" <<'OWN' || fail "cannot change acme.sh's settings on VM $target_vm"
+printf '%s\n' '# changed on the target' >>"$1/nas.example.org.conf"
+OWN
+target_settings=$(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf")
+[[ $target_settings == *'# changed on the target' ]] || fail "the certificate's settings did not change: $target_settings"
 status=$(restore "$target_vm" /configuration/restore "$work/hooked.tar.zst.age" "$passphrase")
 [[ $status == 200 ]] || fail "not restored ($status): $(cat "$work/restored.json")"
 jq -e '[.warnings[] | select(test("zendiloos-acme.*_pre_hook"))] | length == 1' "$work/restored.json" >/dev/null \
@@ -387,8 +395,8 @@ wait_for "zendiloosd on VM $target_vm" "curl -skf $(base "$target_vm")/api/v1/he
 on "$target_vm" "sudo test ! -e $acme/accounts/901/account.conf && sudo test ! -e $acme/hooked \
     && ! sudo grep -rq _pre_hook $acme" || fail "the hook reached acme.sh's settings on VM $target_vm"
 [[ $(acme_digests "$target_vm") == "$source_acme" \
-    && $(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf") == "Le_Keylength='ec-256'" ]] \
-    || fail "acme.sh's files on VM $target_vm changed"
+    && $(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf") == "$target_settings" ]] \
+    || fail "acme.sh's files on VM $target_vm changed: $(on "$target_vm" "sudo cat $acme/$acme_cert/nas.example.org.conf")"
 check "refused and said so: $(jq -r '.warnings[] | select(test("_pre_hook"))' "$work/restored.json")"
 
 say "7. A database newer than the release refused"
