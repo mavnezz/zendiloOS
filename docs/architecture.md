@@ -3787,7 +3787,8 @@ were made sure of, after a pool is imported (its volume's mounts back) and
 once the plugin is installed. The agent (`DefineVmAgain`) does what it
 does when a VM is made or changed, the same XML with the VM's UUID, but
 makes no disk: only while every disk's zvol is there, otherwise it says
-which are missing. What only a start needs is not checked then (the images
+which are missing (one on a pool that is not imported among them, as ZFS
+says of every dataset of such a pool). What only a start needs is not checked then (the images
 in its drives, its bridges and cards, the host's devices): every start
 checks them, and the VM can be changed once it is defined; an internal
 network that is there must still keep the NAS off. What the host's devices

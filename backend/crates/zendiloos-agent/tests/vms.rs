@@ -137,11 +137,11 @@ fn host(installed: bool) -> Host {
              *'-s local -d 0'*) echo 1 ;;\n\
              'get -H -o value zendiloos:volume tank') echo 1 ;;\n\
              'get -H -o value zendiloos:volume cold') echo 2 ;;\n\
-             'list -H -o name tank'|'list -H -o name cold') exit 0 ;;\n\
+             'list -H -o name tank'|'list -H -o name cold') [ -f \"$state/exported.$last\" ] && missing; exit 0 ;;\n\
              'list -H -o name -d 1 '*) echo \"$last\"; if [ -f \"$state/vms.$last\" ]; then echo \"$last/zendiloos.vms\"; fi ;;\n\
              'list -H -o name -t volume -r '*) for f in \"$state/zvols/${{last%%/*}}+\"*; do [ -e \"$f\" ] && basename \"$f\" | tr + /; done; true ;;\n\
              'list -H -o name '*/zendiloos.vms) test -f \"$state/vms.${{last%%/*}}\" || missing ;;\n\
-             'list -H -o name '*/zendiloos.vms/*) test -f \"$zv\" || missing ;;\n\
+             'list -H -o name '*/zendiloos.vms/*) [ -f \"$state/exported.${{last%%/*}}\" ] && missing; test -f \"$zv\" || missing ;;\n\
              'list -H -p -r -t filesystem,volume '*) for d in \"$@\"; do case \"$d\" in */zendiloos.vms) \
                  printf '%s\\tfilesystem\\t4096\\t1024\\t1024\\t1000000\\t-\\n' \"$d\"; \
                  for f in \"$state/zvols/${{d%%/*}}+\"*; do [ -e \"$f\" ] && printf '%s\\tvolume\\t2048\\t2048\\t2048\\t1000000\\t%s\\n' \"$(basename \"$f\" | tr + /)\" \"$(cat \"$f\")\"; done ;; esac; done ;;\n\
@@ -1378,6 +1378,35 @@ async fn a_missing_domain_is_defined_again_with_its_uuid_only_while_its_disks_ar
         Response::VmDomainAgain { uuid: Some(uuid), defined: false, missing: vec![] }
     );
     assert_eq!(host.calls().iter().filter(|call| call.contains(" define ")).count(), defines);
+}
+
+/// A disk on a pool that is not imported is missing, as ZFS says of every
+/// dataset of it: the VM waits for its pool rather than failing.
+#[tokio::test]
+async fn a_disk_on_a_pool_not_imported_is_missing_until_the_pool_is_there() {
+    let host = host(true);
+    set_up(&host).await;
+    add_cold(&host).await;
+    let two = VmDevices { disks: vec![disk(0, 1), disk_on(1, 1, cold())], ..devices() };
+    let spec = spec_with(two, false);
+    for (pool, slot) in [("tank", 0), ("cold", 1)] {
+        fs::write(host.path(&format!("state/zvols/{pool}+zendiloos.vms+{ID}-disk{slot}")), "1073741824")
+            .unwrap();
+    }
+    fs::write(host.path("state/exported.cold"), "").unwrap();
+
+    assert_eq!(
+        host.run(Request::DefineVmAgain { spec: spec.clone() }).await,
+        Response::VmDomainAgain { uuid: None, defined: false, missing: vec![VmDiskSlot::new(1).unwrap()] }
+    );
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists(), "nothing defined");
+
+    fs::remove_file(host.path("state/exported.cold")).unwrap();
+    let Response::VmDomainAgain { defined, missing, .. } = host.run(Request::DefineVmAgain { spec }).await
+    else {
+        panic!("not defined again")
+    };
+    assert!(defined && missing.is_empty());
 }
 
 #[tokio::test]

@@ -991,6 +991,24 @@ impl Vms {
         self.missing(dataset, &output.stderr).await.map(|()| false)
     }
 
+    /// Whether a disk's zvol is there to define its VM again with. Unlike
+    /// [`Vms::exists`], one on a pool that is not imported is not, as ZFS
+    /// says of every dataset of it: nothing is made or destroyed on the
+    /// answer, the VM waits for its pool. Anything else ZFS says is no
+    /// answer.
+    async fn there_to_define(&self, dataset: &str) -> Result<bool, OperationError> {
+        let output =
+            zendiloos_exec::run(&self.tools.zfs, ["list", "-H", "-o", "name", dataset], QUICK).await?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        if output.stderr.contains("dataset does not exist") {
+            return Ok(false);
+        }
+        let complaint = output.stderr.trim().replace('\n', " ");
+        Err(OperationError::Failed(format!("ZFS does not say whether {dataset} is there: {complaint}")))
+    }
+
     /// Fine if ZFS's `complaint` about `dataset` is that it does not exist
     /// and its pool is imported; else what ZFS said.
     async fn missing(&self, dataset: &str, complaint: &str) -> Result<(), OperationError> {
@@ -1229,7 +1247,7 @@ impl Vms {
         }
         let mut missing = Vec::new();
         for disk in spec.disks() {
-            if !self.exists(&Self::disk_zvol(spec, disk)).await? {
+            if !self.there_to_define(&Self::disk_zvol(spec, disk)).await? {
                 missing.push(disk.slot);
             }
         }
