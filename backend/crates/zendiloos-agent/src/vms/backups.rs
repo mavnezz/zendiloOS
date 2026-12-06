@@ -37,7 +37,7 @@ use zendiloos_agent_proto::{
 };
 use zendiloos_exec::{ExecError, Limits, Surroundings};
 
-use super::{Autostart, DiskPlan, QUICK, SLOW, Vms, refused, remove_if_there, run, virsh};
+use super::{Autostart, DiskPlan, QUICK, Record, SLOW, Vms, refused, remove_if_there, run, virsh};
 use crate::operations::OperationError;
 use crate::vm_backup_unit::{
     BackupDisk, RestoreFile, VmBackupDone, VmBackupJob, VmBackupWork, VmRemoveJob, VmRestoreJob,
@@ -905,7 +905,7 @@ impl Vms {
                 }
             }
             // Before anything is written: what libvirt refuses writes nothing.
-            self.define_domain(spec, true, Autostart::Leave).await
+            self.define_domain(spec, true, Autostart::Leave, Record::Given).await
         }
         .await;
         if let Err(error) = prepared {
@@ -997,7 +997,7 @@ impl Vms {
             for disk in spec.disks() {
                 self.make_disk(spec, disk).await?;
             }
-            self.define_domain(spec, false, Autostart::Leave).await
+            self.define_domain(spec, false, Autostart::Leave, Record::Given).await
         }
         .await;
         if let Err(error) = prepared {

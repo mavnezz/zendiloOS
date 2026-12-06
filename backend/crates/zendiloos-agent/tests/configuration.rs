@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use zendiloos_agent::config::Tools;
 use zendiloos_agent::{
     AccountFiles, AcmePaths, BackupPaths, ConfigurationPlaces, Erasable, ErasePolicy, HostPaths,
-    NetworkPaths, Operations, Paths, SshPaths, TimePaths, WebPaths, WebServerPaths,
+    NetworkPaths, Operations, Paths, SshPaths, TimePaths, VmPaths, WebPaths, WebServerPaths,
 };
 use zendiloos_agent_proto::{
     AcmeAccountFile, AcmeCa, AcmeCertificateFile, AcmeDomain, ConfigurationFile, ConfigurationPath,
@@ -46,6 +46,8 @@ EwT3zzR9G/Z5uQ3dGRMVAAAAEHplbmRpbG9vcy1iYWNrdXABAgMEBQ==
 ";
 const RESTORED_PUBLIC: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA34CDX80Xntd+HU8E+agFa4EwT3zzR9G/Z5uQ3dGRMV zendiloos-backup\n";
+/// What the USB stick a VM is given is.
+const DEVICES: &str = r#"{"usb":{"0781:5583":{"serial":"A1","port":"1-2"}}}"#;
 /// A project's file as the agent keeps it, its one bind pinned.
 const PROJECT: &str = r#"{"name":"immich","services":{"server":{"image":"immich:2","volumes":[{"type":"bind","source":"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b","target":"/data"}]}},"x-zendiloos":{"pins":[{"share":"/volume1/photos","folder":"library","at":"/run/zendiloos-project-shares/immich/0a1b2c3d4e5f6a7b"}]}}"#;
 
@@ -154,6 +156,7 @@ impl Host {
             "outside",
             "projects",
             "units",
+            "vms",
         ] {
             fs::create_dir_all(at(folder)).unwrap();
         }
@@ -173,6 +176,9 @@ impl Host {
         std::os::unix::fs::symlink(at("outside"), at("acme/accounts/2")).unwrap();
         std::os::unix::fs::symlink(at("outside"), at("acme/certificates/4/other.example.org")).unwrap();
         fs::write(at("projects/immich.json"), PROJECT).unwrap();
+        fs::write(at("vms/zendiloos-0a1b2c3d4e5f.devices"), DEVICES).unwrap();
+        fs::write(at("vms/zendiloos-0a1b2c3d4e5f.xml"), "<domain/>").unwrap();
+        fs::write(at("vms/zendiloos-odd.devices"), DEVICES).unwrap();
         fs::write(at("projects/immich.json.pull"), PROJECT).unwrap();
         fs::write(at("projects/Odd.json"), PROJECT).unwrap();
         fs::write(at("tls/zendiloos.crt"), PEM).unwrap();
@@ -218,6 +224,7 @@ impl Host {
                 host_id: at("hostid"),
             },
             backup: BackupPaths { state: at("backup"), ..BackupPaths::default() },
+            vms: VmPaths { domains: at("vms"), ..VmPaths::default() },
             acme: AcmePaths { state: at("acme"), ..AcmePaths::default() },
             // The host id, the Backup plugin's key pair and acme.sh's files
             // are written by this crate's own binary, in a unit.
@@ -279,13 +286,14 @@ async fn a_backup_reads_the_files_of_the_configuration_that_are_there() {
             "/etc/zendiloos/web/certificates/2/fullchain.pem",
             "/etc/zendiloos/web/certificates/2/key.pem",
             "/etc/systemd/network/05-zendiloos-enp1s0.network",
+            "/etc/zendiloos/vms/zendiloos-0a1b2c3d4e5f.devices",
             "/var/lib/zendiloos-acme/accounts/1/account.conf",
             "/var/lib/zendiloos-acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory/account.key",
             "/var/lib/zendiloos-acme/certificates/3/nas.example.org/nas.example.org.conf",
             "/var/lib/zendiloos-acme/certificates/3/nas.example.org/nas.example.org.key",
             "/etc/zendiloos/projects/immich.json",
         ],
-        "neither a link, another's network file, acme.sh's certificates nor a file not a project's"
+        "neither a link, another's network file, acme.sh's certificates, a VM's domain nor a file not a project's"
     );
     let passwords = files.iter().find(|file| file.path == ConfigurationPath::SambaPasswords).unwrap();
     assert_eq!(passwords.content.as_bytes(), b"TDB file\0\x01");

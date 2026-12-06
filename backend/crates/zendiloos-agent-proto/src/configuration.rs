@@ -13,13 +13,16 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::{AcmeCa, AcmeDomain, BACKUP_KEY, BACKUP_STATE, GroupName, ProjectName, UserName};
+use crate::{AcmeCa, AcmeDomain, BACKUP_KEY, BACKUP_STATE, GroupName, ProjectName, UserName, VmId};
 
 /// What acme.sh keeps, its account's (`zendiloos-acme`).
 pub const ACME_STATE: &str = "/var/lib/zendiloos-acme";
 /// Where the agent keeps what an administrator's project was last deployed
 /// from, `<project>.json`.
 pub const PROJECT_FILES: &str = "/etc/zendiloos/projects";
+/// Where the agent keeps the VMs' domains as it defined them, and what the
+/// host's devices each VM is given are (`zendiloos-<id>.devices`).
+pub const VM_DOMAINS: &str = "/etc/zendiloos/vms";
 /// The most a project's file may hold in a backup: what a restore's
 /// request carries at once (a request has 2 MiB, base64 takes a third
 /// more). What Compose made of a project is at most 1 MiB itself.
@@ -135,6 +138,10 @@ pub enum ConfigurationPath {
     /// `/etc/zendiloos/projects/<project>.json`: an administrator's
     /// project as it was last deployed, its binds pinned.
     Project(ProjectName),
+    /// `/etc/zendiloos/vms/zendiloos-<id>.devices`: what the host's USB and
+    /// PCI devices a VM is given are, recorded when it was given them and
+    /// checked before each start.
+    VmDevices(VmId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -232,6 +239,10 @@ impl ConfigurationPath {
                     .strip_prefix(PROJECT_FILES)
                     .and_then(|rest| rest.strip_prefix('/'))
                     .and_then(|rest| rest.strip_suffix(".json"));
+                let vm = path
+                    .strip_prefix(VM_DOMAINS)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .and_then(|rest| rest.strip_suffix(".devices"));
                 if let Some(file) = backup {
                     match file.strip_prefix(BACKUP_KEY) {
                         Some("") => Self::BackupKey,
@@ -242,6 +253,8 @@ impl ConfigurationPath {
                     Self::parse_acme(rest).ok_or(InvalidConfigurationPath)?
                 } else if let Some(name) = project {
                     Self::Project(ProjectName::parse(name).map_err(|_| InvalidConfigurationPath)?)
+                } else if let Some(domain) = vm {
+                    Self::VmDevices(VmId::of_domain(domain).ok_or(InvalidConfigurationPath)?)
                 } else if let Some(rest) = path.strip_prefix(CERTIFICATES) {
                     let (number, file) = rest.split_once('/').ok_or(InvalidConfigurationPath)?;
                     let number = folder_number(number).ok_or(InvalidConfigurationPath)?;
@@ -283,6 +296,7 @@ impl ConfigurationPath {
                 format!("{ACME_STATE}/{}", self.acme_components().unwrap_or_default().join("/"))
             }
             Self::Project(name) => format!("{PROJECT_FILES}/{}.json", name.as_str()),
+            Self::VmDevices(id) => format!("{VM_DOMAINS}/{}.devices", id.domain()),
         }
     }
 }
@@ -459,6 +473,7 @@ mod tests {
             "/var/lib/zendiloos-acme/certificates/3/nas.example.org_ecc/nas.example.org.key",
             "/var/lib/zendiloos-acme/certificates/4/*.example.org/*.example.org.key",
             "/etc/zendiloos/projects/teslamate.json",
+            "/etc/zendiloos/vms/zendiloos-0a1b2c3d4e5f.devices",
         ] {
             let parsed = ConfigurationPath::parse(path).unwrap_or_else(|_| panic!("{path}"));
             assert_eq!(parsed.as_path(), path);
@@ -500,9 +515,15 @@ mod tests {
             "/etc/zendiloos/projects/../shadow.json",
             "/etc/zendiloos/projects/teslamate.json.pull",
             "/etc/zendiloos/apps/kuma.json",
+            "/etc/zendiloos/vms/zendiloos-0a1b2c3d4e5f.xml",
+            "/etc/zendiloos/vms/zendiloos-0A1B2C3D4E5F.devices",
+            "/etc/zendiloos/vms/other-0a1b2c3d4e5f.devices",
+            "/etc/zendiloos/vms/zendiloos-../x.devices",
         ] {
             assert!(ConfigurationPath::parse(path).is_err(), "{path}");
         }
+        let devices = ConfigurationPath::VmDevices(VmId::parse("0a1b2c3d4e5f").unwrap());
+        assert!(devices.restorable() && devices.max_bytes() == 16 * 1024);
         assert!(
             ConfigurationPath::SambaPasswords.restorable() && ConfigurationPath::IssuedKey(1).restorable()
         );

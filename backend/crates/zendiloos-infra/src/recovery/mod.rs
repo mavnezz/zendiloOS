@@ -274,13 +274,14 @@ impl ConfigurationRestorer {
             }
             Err(_) => warnings.push(format!("the machine's name {name} is not taken here")),
         }
-        // In requests of their own, after the others: acme.sh's files (one
-        // refused leaves the web interface's certificates, the IDs handed
-        // out and the volume backups' keys to come back), the Backup
-        // plugin's key with its public half, each project's file (its unit
-        // is enabled here, which can fail on its own), and Samba's
-        // passwords and the host id, last.
+        // In requests of their own, after the others: acme.sh's files and
+        // the records of the VMs' devices (one refused leaves the web
+        // interface's certificates, the IDs handed out and the volume
+        // backups' keys to come back), the Backup plugin's key with its
+        // public half, each project's file (its unit is enabled here, which
+        // can fail on its own), and Samba's passwords and the host id, last.
         let mut acme = Vec::new();
+        let mut vm_devices = Vec::new();
         let mut key_pair = Vec::new();
         let mut alone = Vec::new();
         let mut last = Vec::new();
@@ -295,6 +296,7 @@ impl ConfigurationRestorer {
                 ConfigurationPath::AcmeAccount(..) | ConfigurationPath::AcmeCertificate { .. } => {
                     acme.push(file)
                 }
+                ConfigurationPath::VmDevices(_) => vm_devices.push(file),
                 ConfigurationPath::BackupKey | ConfigurationPath::BackupPublicKey => key_pair.push(file),
                 ConfigurationPath::Project(_) => alone.push(file),
                 ConfigurationPath::SambaPasswords | ConfigurationPath::HostId => last.push(file),
@@ -302,7 +304,7 @@ impl ConfigurationRestorer {
             }
         }
         let mut batches = Vec::new();
-        for group in [files, acme] {
+        for group in [files, acme, vm_devices] {
             let mut batch: Vec<ConfigurationFile> = Vec::new();
             let mut size = 0;
             for file in group {

@@ -3612,7 +3612,9 @@ and at boot. Which device it was is recorded when the VM is given it
 (`/etc/zendiloos/vms/zendiloos-<id>.devices`): a PCI device's vendor,
 device, subsystem and class at its address, a USB device's serial number
 or, a disk or network adapter without one, its port; devices of a VM
-given them before are recorded at its next start. A change of the VM
+given them before (or a USB device not plugged in when given) are
+recorded at its next start, never those of a domain defined again
+without a record of them (*Defined again from the records*). A change of the VM
 keeps what was recorded of the devices it keeps, whatever sits at their
 places since; only a device taken away and given again is recorded anew. Before each start, also
 with the machine, the agent checks again that every device the domain
@@ -3792,8 +3794,15 @@ says of every dataset of such a pool). What only a start needs is not checked th
 in its drives, its bridges and cards, the host's devices): every start
 checks them, and the VM can be changed once it is defined; an internal
 network that is there must still keep the NAS off. What the host's devices
-it is given are is recorded as they are found then, as for a VM given them
-before such records were kept: the backup holds no record of them. It
+it is given are is never recorded then: whatever sits at a device's place
+on this machine may be another device (a controller carrying another
+pool's disks, on other hardware). The configuration backup brings the
+records back (4.15), so on the same hardware the VM starts as before and on
+other hardware the check of its devices refuses as it should; a device of
+it no record says (an archive made before the records were kept) is noted
+as not known (`zendiloos-<id>.unknown-devices`), and every start is refused
+with that said until the device is given again (taken away, saved, and
+given), which a change that keeps it does not do. It
 starts with the machine as its settings say, through the agent. A VM
 whose deletion was cut off or failed once its domain was gone, its disks
 still there, is not defined again (and so not started with the machine):
@@ -4220,7 +4229,8 @@ and the certificate itself is among the web interface's), reached folder
 by folder without following a link (acme.sh's account owns them), the
 projects' files as the agent last deployed them
 (`/etc/zendiloos/projects/<project>.json`, what Compose made of the file
-with its binds pinned), and for reference SSH's, timesyncd's and TLS's
+with its binds pinned), what the host's devices each VM is given are
+(`/etc/zendiloos/vms/zendiloos-<id>.devices`, 4.13), and for reference SSH's, timesyncd's and TLS's
 files and the network's (`05-zendiloos-*`). Each place has a limit of its
 own: Samba's passwords 8 MiB, a certificate 64 KiB, ZFS's host id 4 bytes,
 a project's file 1 MiB (what a restore's request carries, and what
@@ -4354,7 +4364,10 @@ first; a project's file root's alone, with the unit that pins its binds
 imported yet, and only where the project is not deployed here: one that
 is runs on the pins of its own file, which the backup's would take from
 under its containers, so it keeps its file and pins, said among the
-warnings, and a redeploy brings it to the restored configuration), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
+warnings, and a redeploy brings it to the restored configuration; the
+records of the VMs' devices, in a request of their own, each devices by
+PCI address and USB vendor and product, ports and serial numbers of
+plain characters, put back only where the VM has none here), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
 each that fails only named in the answer. The database is staged as
 `restore/zendiloos.db` with the restore's audit entry written into it
 (the account by name: its ID is the other database's), and zendiloosd

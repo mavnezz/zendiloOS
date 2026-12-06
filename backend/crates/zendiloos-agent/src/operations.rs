@@ -133,6 +133,7 @@ impl Operations {
             backup: paths.backup.state.clone(),
             acme: paths.acme.state.clone(),
             projects: paths.host.projects.clone(),
+            vm_domains: paths.vms.domains.clone(),
         };
         let pools = Pools::new(tools, erasable, paths.host.clone())?;
         // What lies directly in `/etc` is changed in units of its own.
@@ -493,7 +494,7 @@ impl Operations {
             Request::ConfirmFirewall {} => self.firewall.confirm().await,
             Request::ReadConfiguration {} => self.configuration.read(&self.accounts).await,
             Request::RestoreConfiguration { files } => {
-                self.configuration.restore(files, &self.web_server, &self.projects).await
+                self.configuration.restore(files, &self.web_server, &self.projects, &self.vms).await
             }
             Request::RestoreAccounts { users, groups } => self.accounts.restore(users, groups).await,
             Request::HostNameState {} => self.host_names.state(),

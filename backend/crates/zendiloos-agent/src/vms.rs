@@ -323,6 +323,44 @@ enum DiskPlan {
     Grow,
 }
 
+/// What a definition does with the record of what the host's devices the
+/// VM is given are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Record {
+    /// They are given now: those new to the VM are recorded as they are.
+    Given,
+    /// Defined again from the records: nothing is recorded, as whatever sits
+    /// at a device's place now may not be what the VM was given.
+    Kept,
+}
+
+/// What the host's devices a VM is given are not known to be
+/// (`zendiloos-<id>.unknown-devices`): those its domain was defined again
+/// with that no record says, by USB vendor and product and PCI address. A
+/// start is refused while it is given one, until it is given it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownDevices {
+    #[serde(default)]
+    usb: Vec<String>,
+    #[serde(default)]
+    pci: Vec<String>,
+}
+
+impl UnknownDevices {
+    fn is_empty(&self) -> bool {
+        self.usb.is_empty() && self.pci.is_empty()
+    }
+
+    fn holds_usb(&self, device: VmUsbDevice) -> bool {
+        self.usb.contains(&device.id())
+    }
+
+    fn holds_pci(&self, address: &PciAddress) -> bool {
+        self.pci.iter().any(|unknown| unknown == address.as_str())
+    }
+}
+
 /// What a definition does with the domain's autostart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Autostart {
@@ -1138,19 +1176,93 @@ impl Vms {
 
     /// Records what the devices the VM is given are: those it had stay as
     /// they were recorded, those new to it are recorded as they are now.
+    /// `before` is the domain as it was: a device not known since the
+    /// domain was defined again stays so unless it is new to it (given
+    /// again).
     fn record_identity(
         &self,
         id: &VmId,
         usb: &[VmUsbDevice],
         pci: &[PciAddress],
+        before: Option<&str>,
     ) -> Result<(), OperationError> {
+        let (had_usb, had_pci) = before.map(devices::handed_over).unwrap_or_default();
+        let mut unknown = self.unknown_devices(id, &had_usb, &had_pci);
+        unknown.usb.retain(|key| {
+            usb.iter().any(|device| device.id() == *key) && had_usb.iter().any(|device| device.id() == *key)
+        });
+        unknown.pci.retain(|key| {
+            pci.iter().any(|address| address.as_str() == key) && had_pci.iter().any(|a| a.as_str() == key)
+        });
+        self.note_unknown(id, &unknown)?;
         let file = self.identity_file(id);
         if usb.is_empty() && pci.is_empty() {
             return remove_if_there(&file);
         }
-        let identity = devices::identify(&self.paths.devices, usb, pci, &self.recorded_identity(id));
+        let usb: Vec<VmUsbDevice> =
+            usb.iter().copied().filter(|device| !unknown.holds_usb(*device)).collect();
+        let pci: Vec<PciAddress> =
+            pci.iter().filter(|address| !unknown.holds_pci(address)).cloned().collect();
+        let identity = devices::identify(&self.paths.devices, &usb, &pci, &self.recorded_identity(id));
         let json = serde_json::to_vec_pretty(&identity)
             .map_err(|e| OperationError::Failed(format!("the devices' record: {e}")))?;
+        crate::durable::replace(&file, &json)
+    }
+
+    /// Puts back the record of what the host's devices a VM is given are
+    /// from a configuration backup (checked: [`is_identity_record`]), only
+    /// where none is kept: a VM given its devices here has its own. The
+    /// devices it records are known from then on.
+    pub(crate) async fn restore_identity(&self, id: &VmId, bytes: &[u8]) -> Result<(), OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        let file = self.identity_file(id);
+        if fs::symlink_metadata(&file).is_ok() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.paths.domains)
+            .map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
+        crate::durable::replace(&file, bytes)?;
+        // A note that cannot be read stays: its devices stay unknown.
+        let noted = fs::read(self.unknown_file(id)).ok();
+        let Some(mut unknown) = noted.and_then(|json| serde_json::from_slice::<UnknownDevices>(&json).ok())
+        else {
+            return Ok(());
+        };
+        let recorded = self.recorded_identity(id);
+        unknown.usb.retain(|key| !recorded.usb.contains_key(key));
+        unknown.pci.retain(|key| !recorded.pci.contains_key(key));
+        self.note_unknown(id, &unknown)
+    }
+
+    /// `zendiloos-<id>.unknown-devices` ([`UnknownDevices`]).
+    fn unknown_file(&self, id: &VmId) -> PathBuf {
+        self.paths.domains.join(format!("{}.unknown-devices", id.domain()))
+    }
+
+    /// The devices of `usb` and `pci` the VM is given that are not known:
+    /// all of them if what says so cannot be read.
+    fn unknown_devices(&self, id: &VmId, usb: &[VmUsbDevice], pci: &[PciAddress]) -> UnknownDevices {
+        let all = || UnknownDevices {
+            usb: usb.iter().map(|device| device.id()).collect(),
+            pci: pci.iter().map(|address| address.as_str().to_owned()).collect(),
+        };
+        match fs::read(self.unknown_file(id)) {
+            Ok(json) => serde_json::from_slice(&json).unwrap_or_else(|_| all()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => UnknownDevices::default(),
+            Err(_) => all(),
+        }
+    }
+
+    /// Notes which devices of the VM are not known; none, nothing.
+    fn note_unknown(&self, id: &VmId, unknown: &UnknownDevices) -> Result<(), OperationError> {
+        let file = self.unknown_file(id);
+        if unknown.is_empty() {
+            return remove_if_there(&file);
+        }
+        fs::create_dir_all(&self.paths.domains)
+            .map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
+        let json = serde_json::to_vec_pretty(unknown)
+            .map_err(|e| OperationError::Failed(format!("the devices not known: {e}")))?;
         crate::durable::replace(&file, &json)
     }
 
@@ -1163,6 +1275,22 @@ impl Vms {
     async fn check_handed_over(&self, id: &VmId) -> Result<(), OperationError> {
         let Ok(xml) = fs::read_to_string(self.domain_file(id)) else { return Ok(()) };
         let (usb, pci) = devices::handed_over(&xml);
+        // Defined again from the records, which do not say what they are:
+        // whatever sits at their places now is not taken for them.
+        let unknown = self.unknown_devices(id, &usb, &pci);
+        let not_known = |what: String, kind: &str| {
+            refused(format!(
+                "the virtual machine was defined again without a record of which {what} it was given: give it \
+                 its {kind} devices again (take the device away, save, and give it again) to have the one there \
+                 now"
+            ))
+        };
+        if let Some(device) = usb.iter().find(|device| unknown.holds_usb(**device)) {
+            return Err(not_known(format!("USB device {}", device.id()), "USB"));
+        }
+        if let Some(address) = pci.iter().find(|address| unknown.holds_pci(address)) {
+            return Err(not_known(format!("PCI device at {}", address.as_str()), "PCI"));
+        }
         for device in usb.iter().copied() {
             match devices::usb_count(&self.paths.devices, device) {
                 1 => {}
@@ -1186,7 +1314,7 @@ impl Vms {
         devices::check_identity(&self.paths.devices, &usb, &pci, &recorded)?;
         let unrecorded = pci.iter().any(|address| !recorded.pci.contains_key(address.as_str()))
             || usb.iter().any(|device| !recorded.usb.contains_key(&device.id()));
-        if unrecorded && let Err(error) = self.record_identity(id, &usb, &pci) {
+        if unrecorded && let Err(error) = self.record_identity(id, &usb, &pci, Some(&xml)) {
             tracing::warn!(%error, vm = id.as_str(), "vms: what the VM's devices are is not recorded");
         }
         Ok(())
@@ -1225,7 +1353,7 @@ impl Vms {
             }
             made.push(zvol);
         }
-        if let Err(error) = self.define_domain(spec, false, Autostart::Spec).await {
+        if let Err(error) = self.define_domain(spec, false, Autostart::Spec, Record::Given).await {
             self.destroy_disks(&made).await;
             return Err(error);
         }
@@ -1273,7 +1401,22 @@ impl Vms {
                 self.check_internal(bridge).await?;
             }
         }
-        self.define_domain(spec, false, Autostart::Spec).await?;
+        // What its devices are is known only from a record: one there is
+        // none of is not taken to be what now sits at its place, which a
+        // start would then pass. Noted first, so a definition cut off after
+        // libvirt took it leaves no device of it taken for known.
+        let recorded = self.recorded_identity(&spec.id);
+        let unknown = UnknownDevices {
+            usb: spec.usb().iter().map(|d| d.id()).filter(|id| !recorded.usb.contains_key(id)).collect(),
+            pci: spec
+                .pci()
+                .iter()
+                .map(|a| a.as_str().to_owned())
+                .filter(|address| !recorded.pci.contains_key(address))
+                .collect(),
+        };
+        self.note_unknown(&spec.id, &unknown)?;
+        self.define_domain(spec, false, Autostart::Spec, Record::Kept).await?;
         let uuid = VmUuid::parse(&self.domain_uuid(&spec.id).await?).ok();
         tracing::info!(vm = spec.id.as_str(), "vms: the domain was defined again");
         Ok(Response::VmDomainAgain { uuid, defined: true, missing: Vec::new() })
@@ -1348,7 +1491,7 @@ impl Vms {
                 return Err(error);
             }
         }
-        if let Err(error) = self.define_domain(spec, true, Autostart::Spec).await {
+        if let Err(error) = self.define_domain(spec, true, Autostart::Spec, Record::Given).await {
             self.destroy_disks(&made).await;
             return Err(error);
         }
@@ -1394,7 +1537,7 @@ impl Vms {
         };
         let drive = spec.drive(slot).ok_or_else(|| refused(format!("there is no drive {}", slot.get())))?;
         self.check_devices(spec).await?;
-        self.define_domain(spec, true, Autostart::Spec).await?;
+        self.define_domain(spec, true, Autostart::Spec, Record::Given).await?;
         if !ON.contains(&state.as_str()) {
             return Ok(Response::Done);
         }
@@ -1452,7 +1595,7 @@ impl Vms {
             }
         }
         self.check_devices(spec).await?;
-        self.define_domain(spec, true, Autostart::Spec).await?;
+        self.define_domain(spec, true, Autostart::Spec, Record::Given).await?;
         if !running {
             return Ok(Response::Done);
         }
@@ -1496,6 +1639,7 @@ impl Vms {
         spec: &VmSpec,
         existing: bool,
         autostart: Autostart,
+        record: Record,
     ) -> Result<(), OperationError> {
         let console = self.paths.consoles.join(format!("{}.vnc", spec.id.as_str()));
         // A new domain takes the UUID zendiloosd keeps for the VM; one defined
@@ -1556,7 +1700,9 @@ impl Vms {
         if fresh_nvram && let Err(error) = crate::durable::replace(&self.reset_marker(&spec.id), b"") {
             tracing::error!(%error, vm, "vms: the UEFI variables will not start afresh at the next start");
         }
-        if let Err(error) = self.record_identity(&spec.id, spec.usb(), spec.pci()) {
+        if record == Record::Given
+            && let Err(error) = self.record_identity(&spec.id, spec.usb(), spec.pci(), before.as_deref())
+        {
             tracing::error!(%error, vm, "vms: what the VM's devices are is not recorded");
         }
         if autostart == Autostart::Spec
@@ -1843,6 +1989,7 @@ impl Vms {
             self.reset_marker(id),
             self.autostart_marker(id),
             self.identity_file(id),
+            self.unknown_file(id),
             file,
             deleting,
         ] {
@@ -1959,6 +2106,32 @@ impl Vms {
         stream.set_nonblocking(false).map_err(|e| OperationError::Failed(format!("the console: {e}")))?;
         Ok((Response::VmConsole {}, OwnedFd::from(stream)))
     }
+}
+
+/// Whether `bytes` is a record of what the host's devices a VM is given
+/// are, as the agent writes one: at most as many devices as a VM may be
+/// given, PCI devices by their addresses, USB devices by vendor and product
+/// (`046d:c31c`) with a port of digits, dots and dashes and a serial number
+/// of printable characters.
+pub(crate) fn is_identity_record(bytes: &[u8]) -> bool {
+    use zendiloos_agent_proto::{VM_PCI_MAX, VM_USB_MAX};
+    let Ok(identity) = serde_json::from_slice::<devices::Identity>(bytes) else { return false };
+    let hex4 = |text: &str| {
+        text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    identity.pci.len() <= VM_PCI_MAX
+        && identity.usb.len() <= VM_USB_MAX
+        && identity.pci.keys().all(|address| PciAddress::parse(address).is_ok())
+        && identity.usb.iter().all(|(id, usb)| {
+            id.split_once(':').is_some_and(|(vendor, product)| hex4(vendor) && hex4(product))
+                && !usb.port.is_empty()
+                && usb.port.len() <= 32
+                && usb.port.bytes().all(|b| b.is_ascii_digit() || b"-.".contains(&b))
+                && usb
+                    .serial
+                    .as_ref()
+                    .is_none_or(|serial| serial.len() <= 255 && serial.chars().all(|c| !c.is_control()))
+        })
 }
 
 /// What `domains` recorded of the host's devices the VM is given.

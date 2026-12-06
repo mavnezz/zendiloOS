@@ -1246,7 +1246,7 @@ impl AgentTransport for SimulatedAgent {
             Request::ReadConfiguration {} => {
                 use zendiloos_agent_proto::{ConfigurationFile, ConfigurationPath};
                 let file = |path, text: &str| ConfigurationFile::new(path, text.as_bytes().to_vec());
-                use zendiloos_agent_proto::{AcmeAccountFile, AcmeCa, ProjectName};
+                use zendiloos_agent_proto::{AcmeAccountFile, AcmeCa, ProjectName, VmId};
                 let files = [
                     file(ConfigurationPath::OwnCertificate, "-----BEGIN CERTIFICATE-----\nsimulated\n"),
                     file(ConfigurationPath::OwnKey, "-----BEGIN PRIVATE KEY-----\nsimulated\n"),
@@ -1264,6 +1264,10 @@ impl AgentTransport for SimulatedAgent {
                     file(
                         ConfigurationPath::Project(ProjectName::parse("immich").expect("a project's name")),
                         r#"{"services":{"server":{"image":"immich:2"}}}"#,
+                    ),
+                    file(
+                        ConfigurationPath::VmDevices(VmId::parse("0a1b2c3d4e5f").expect("a VM's id")),
+                        r#"{"usb":{"046d:c31c":{"serial":null,"port":"1-2"}}}"#,
                     ),
                 ];
                 Response::Configuration {

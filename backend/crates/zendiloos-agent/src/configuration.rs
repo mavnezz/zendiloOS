@@ -33,7 +33,7 @@ use rustix::fs::{Dir, Mode, OFlags, open, openat};
 use rustix::io::Errno;
 use zendiloos_agent_proto::{
     AcmeAccountFile, AcmeCa, AcmeCertificateFile, AcmeDomain, AcmeEmail, AcmeKey, BACKUP_KEY,
-    ConfigurationFile, ConfigurationPath, FileContent, MAX_RESPONSE_BYTES, ProjectName, Response,
+    ConfigurationFile, ConfigurationPath, FileContent, MAX_RESPONSE_BYTES, ProjectName, Response, VmId,
     network_file_name,
 };
 use zendiloos_exec::{Limits, Program};
@@ -43,6 +43,7 @@ use crate::etc_units::{EtcFile, EtcUnits};
 use crate::operations::OperationError;
 use crate::projects::Projects;
 use crate::put_files::{PutFile, PutFiles, Writer};
+use crate::vms::Vms;
 use crate::volume_archive::ManifestKeys;
 use crate::web_server::WebServer;
 
@@ -82,6 +83,9 @@ pub struct ConfigurationPaths {
     pub acme: PathBuf,
     /// The projects' files, `/etc/zendiloos/projects`.
     pub projects: PathBuf,
+    /// The VMs' domains and the records of their devices,
+    /// `/etc/zendiloos/vms`.
+    pub vm_domains: PathBuf,
 }
 
 /// The places of the configuration no operation of its own writes.
@@ -125,6 +129,7 @@ impl ConfigurationPaths {
                 .iter()
                 .fold(self.acme.clone(), |place, part| place.join(part)),
             ConfigurationPath::Project(name) => self.projects.join(format!("{}.json", name.as_str())),
+            ConfigurationPath::VmDevices(id) => self.vm_domains.join(format!("{}.devices", id.domain())),
         }
     }
 }
@@ -186,6 +191,11 @@ impl Configuration {
         for name in names(&self.paths.network)? {
             if network_file_name(&name) {
                 paths.push(ConfigurationPath::Network(name));
+            }
+        }
+        for name in names(&self.paths.vm_domains)? {
+            if let Some(id) = name.strip_suffix(".devices").and_then(VmId::of_domain) {
+                paths.push(ConfigurationPath::VmDevices(id));
             }
         }
         let mut files = Vec::new();
@@ -275,6 +285,7 @@ impl Configuration {
         files: &[ConfigurationFile],
         web: &WebServer,
         projects: &Projects,
+        vms: &Vms,
     ) -> Result<Response, OperationError> {
         for file in files {
             check(file)?;
@@ -397,6 +408,11 @@ impl Configuration {
         if !acme.is_empty() {
             let writer = Writer::Account { user: crate::acme::ACME_USER };
             self.put("zendiloos-restore-acme.service", &self.paths.acme, writer, &acme).await?;
+        }
+        for file in files {
+            if let ConfigurationPath::VmDevices(id) = &file.path {
+                vms.restore_identity(id, file.content.as_bytes()).await?;
+            }
         }
         for (project, pins) in pinned {
             let Some(file) =
@@ -839,6 +855,9 @@ fn check(file: &ConfigurationFile) -> Result<(), OperationError> {
             refused("not what the CA answered")
         }
         ConfigurationPath::HostId if bytes.len() != 4 => refused("not four bytes"),
+        ConfigurationPath::VmDevices(_) if !crate::vms::is_identity_record(bytes) => {
+            refused("not a record of what a VM's devices are")
+        }
         ConfigurationPath::IdHighWater => {
             let lines = std::str::from_utf8(bytes).is_ok_and(|text| {
                 text.lines().all(|line| {

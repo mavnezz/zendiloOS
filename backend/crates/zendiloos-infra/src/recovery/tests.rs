@@ -471,6 +471,10 @@ async fn the_backup_key_acme_shs_files_and_the_projects_go_back_in_requests_of_t
         with_acme[0].iter().all(|path| path.starts_with("/var/lib/zendiloos-acme/")),
         "acme.sh's files in a request of their own: {batches:?}"
     );
+    assert!(
+        batches.iter().any(|batch| batch == &["/etc/zendiloos/vms/zendiloos-0a1b2c3d4e5f.devices"]),
+        "the VMs' devices apart from the others: {batches:?}"
+    );
     assert!(batches[0].iter().any(|path| path.ends_with("zendiloos.key")), "{batches:?}");
     assert!(!batches[0].iter().any(|path| path.starts_with("/var/lib/zendiloos-acme/")), "{batches:?}");
 }

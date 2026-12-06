@@ -57,7 +57,7 @@ pub use client::{AgentTransport, Report, TransportError, UnixTransport};
 pub use configuration::{
     ACME_STATE, AcmeAccountFile, AcmeCertificateFile, ConfigurationFile, ConfigurationPath, FileContent,
     InvalidConfigurationFile, InvalidConfigurationPath, InvalidFileContent, MANAGED_IDS, PROJECT_FILE_MAX,
-    PROJECT_FILES, RestoredGroup, RestoredUser, network_file_name,
+    PROJECT_FILES, RestoredGroup, RestoredUser, VM_DOMAINS, network_file_name,
 };
 pub use descriptor::{MessageReader, read_message_with_file, write_message_with_file};
 pub use docker::{
@@ -721,6 +721,9 @@ pub enum Request {
     /// says so at the start, and the VM can be changed once it is defined;
     /// an internal network that is there must still keep the NAS off. A
     /// VM whose deletion was cut off once its domain was gone is refused.
+    /// What the host's devices it is given are is never recorded: one no
+    /// record says is noted as not known, and every start is refused until
+    /// it is given again.
     /// Answers [`Response::VmDomainAgain`], also when the domain is there.
     DefineVmAgain {
         spec: VmSpec,
