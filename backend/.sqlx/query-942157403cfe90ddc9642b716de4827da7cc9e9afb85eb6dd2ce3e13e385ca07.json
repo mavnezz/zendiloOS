@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT number, state, debian, kernel, bytes, started_at, built_at\n               FROM sandbox_bases ORDER BY number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "debian",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "debian"
+          }
+        }
+      },
+      {
+        "name": "kernel",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "kernel"
+          }
+        }
+      },
+      {
+        "name": "bytes",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "bytes"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "built_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_bases",
+            "name": "built_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "942157403cfe90ddc9642b716de4827da7cc9e9afb85eb6dd2ce3e13e385ca07"
+}

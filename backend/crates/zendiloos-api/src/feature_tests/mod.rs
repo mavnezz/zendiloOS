@@ -10,6 +10,7 @@ mod errors;
 mod firewall;
 mod network;
 mod pools;
+mod sandboxes;
 mod two_factor;
 mod ups;
 mod vm_backups;

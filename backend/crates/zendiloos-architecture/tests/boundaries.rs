@@ -29,6 +29,7 @@ const CONTEXTS: &[&str] = &[
     "zendiloos-certificates",
     "zendiloos-firewall",
     "zendiloos-vms",
+    "zendiloos-sandboxes",
     "zendiloos-backup",
     "zendiloos-recovery",
     "zendiloos-ups",
@@ -119,7 +120,7 @@ fn allowed(name: &str, members: &BTreeSet<String>) -> Option<BTreeSet<String>> {
         "zendiloos-updates" => set(&["zendiloos-kernel", "zendiloos-notify"]),
         "zendiloos-certificates" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
         "zendiloos-firewall" => set(&["zendiloos-kernel", "zendiloos-notify"]),
-        "zendiloos-vms" => set(&["zendiloos-kernel", "zendiloos-jobs"]),
+        "zendiloos-vms" | "zendiloos-sandboxes" => set(&["zendiloos-kernel", "zendiloos-jobs"]),
         "zendiloos-ups" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
         "zendiloos-backup" | "zendiloos-recovery" => {
             set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"])

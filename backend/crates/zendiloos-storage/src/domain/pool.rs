@@ -335,6 +335,8 @@ pub enum Occupant {
     /// A location of the virtual machines' storage: their disks, maybe the
     /// image library.
     VirtualMachines,
+    /// The sandboxes' storage: their disks and base images.
+    Sandboxes,
 }
 
 #[cfg(test)]

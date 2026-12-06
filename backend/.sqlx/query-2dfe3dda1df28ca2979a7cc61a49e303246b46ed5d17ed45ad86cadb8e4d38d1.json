@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sandbox_settings (id, pool, volume) VALUES (1, ?, ?)\n             ON CONFLICT (id) DO UPDATE SET pool = excluded.pool, volume = excluded.volume",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2dfe3dda1df28ca2979a7cc61a49e303246b46ed5d17ed45ad86cadb8e4d38d1"
+}

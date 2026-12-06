@@ -15,6 +15,7 @@ pub(crate) mod live;
 pub(crate) mod logs;
 mod network;
 mod removable;
+mod sandboxes;
 mod security;
 mod shares;
 mod storage;
@@ -57,6 +58,7 @@ pub(crate) fn v1() -> OpenApiRouter<ApiState> {
         .merge(certificates::routes())
         .merge(firewall::routes())
         .merge(vms::routes())
+        .merge(sandboxes::routes())
         .merge(backup::routes())
         .merge(configuration::routes())
 }

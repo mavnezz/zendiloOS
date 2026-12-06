@@ -19,6 +19,7 @@ zendiloos-api = { path = "crates/zendiloos-api" }
 zendiloos-apps = { path = "crates/zendiloos-apps" }
 zendiloos-backup = { path = "crates/zendiloos-backup" }
 zendiloos-recovery = { path = "crates/zendiloos-recovery" }
+zendiloos-sandboxes = { path = "crates/zendiloos-sandboxes" }
 zendiloos-containers = { path = "crates/zendiloos-containers" }
 zendiloos-updates = { path = "crates/zendiloos-updates" }
 zendiloos-ups = { path = "crates/zendiloos-ups" }
