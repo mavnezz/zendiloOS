@@ -1073,7 +1073,10 @@ async fn a_vm_defined_again_is_given_only_the_devices_its_record_says() {
     // A change that keeps the stick does not take it for the one.
     let mut other_memory = with.clone();
     other_memory.memory = VmMemory::new(768).unwrap();
-    assert_eq!(host.run(Request::UpdateVm { spec: other_memory, remove: vec![] }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::UpdateVm { spec: other_memory.clone(), remove: vec![] }).await,
+        Response::Done
+    );
     refused(&host.run(start.clone()).await, "without a record");
     // Given again: taken away, then given.
     let without = spec_of(ID, VmFirmware::Uefi, devices());
@@ -1102,6 +1105,24 @@ async fn a_vm_defined_again_is_given_only_the_devices_its_record_says() {
     refused(&host.run(start.clone()).await, "without a record");
     let file = ConfigurationFile::new(ConfigurationPath::VmDevices(vm()), record.clone()).unwrap();
     assert_eq!(host.run(Request::RestoreConfiguration { files: vec![file] }).await, Response::Done);
+    assert_eq!(host.run(start.clone()).await, Response::Done);
+    off().await;
+
+    // Changed meanwhile, the stick kept and so not known still: the record
+    // restored then is taken for it all the same.
+    installed_afresh();
+    defined_again().await;
+    assert_eq!(
+        host.run(Request::UpdateVm { spec: other_memory.clone(), remove: vec![] }).await,
+        Response::Done
+    );
+    refused(&host.run(start.clone()).await, "without a record");
+    let file = ConfigurationFile::new(ConfigurationPath::VmDevices(vm()), record.clone()).unwrap();
+    assert_eq!(host.run(Request::RestoreConfiguration { files: vec![file] }).await, Response::Done);
+    assert!(!host.path(&format!("domains/zendiloos-{ID}.unknown-devices")).exists(), "the stick is known");
+    fs::write(place.join("serial"), "B2\n").unwrap();
+    refused(&host.run(start.clone()).await, "serial number A1, this one B2");
+    fs::write(place.join("serial"), "A1\n").unwrap();
     assert_eq!(host.run(start.clone()).await, Response::Done);
     off().await;
 

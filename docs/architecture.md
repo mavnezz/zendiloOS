@@ -3805,7 +3805,8 @@ other hardware the check of its devices refuses as it should; a device of
 it no record says (an archive made before the records were kept) is noted
 as not known (`zendiloos-<id>.unknown-devices`), and every start is refused
 with that said until the device is given again (taken away, saved, and
-given), which a change that keeps it does not do. It
+given; a change that keeps it does not do) or a record of it is restored
+(also after such a change). It
 starts with the machine as its settings say, through the agent. A VM
 whose deletion was cut off or failed once its domain was gone, its disks
 still there, is not defined again (and so not started with the machine):
@@ -4370,7 +4371,8 @@ under its containers, so it keeps its file and pins, said among the
 warnings, and a redeploy brings it to the restored configuration; the
 records of the VMs' devices, in a request of their own, each devices by
 PCI address and USB vendor and product, ports and serial numbers of
-plain characters, put back only where the VM has none here), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
+plain characters, put back only where the VM has none here, and where it
+has one for the devices noted as not known, 4.13), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
 each that fails only named in the answer. The database is staged as
 `restore/zendiloos.db` with the restore's audit entry written into it
 (the account by name: its ID is the other database's), and zendiloosd

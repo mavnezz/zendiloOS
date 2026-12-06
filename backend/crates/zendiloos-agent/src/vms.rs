@@ -1212,24 +1212,48 @@ impl Vms {
     }
 
     /// Puts back the record of what the host's devices a VM is given are
-    /// from a configuration backup (checked: [`is_identity_record`]), only
-    /// where none is kept: a VM given its devices here has its own. The
-    /// devices it records are known from then on.
+    /// from a configuration backup (checked: [`is_identity_record`]) where
+    /// none is kept: a VM given its devices here has its own. Where one is,
+    /// only the devices noted as not known take the backup's record (a
+    /// change that kept them wrote a record without them). The devices it
+    /// records are known from then on.
     pub(crate) async fn restore_identity(&self, id: &VmId, bytes: &[u8]) -> Result<(), OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         let file = self.identity_file(id);
-        if fs::symlink_metadata(&file).is_ok() {
-            return Ok(());
-        }
-        fs::create_dir_all(&self.paths.domains)
-            .map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
-        crate::durable::replace(&file, bytes)?;
         // A note that cannot be read stays: its devices stay unknown.
-        let noted = fs::read(self.unknown_file(id)).ok();
-        let Some(mut unknown) = noted.and_then(|json| serde_json::from_slice::<UnknownDevices>(&json).ok())
-        else {
-            return Ok(());
-        };
+        let noted = fs::read(self.unknown_file(id))
+            .ok()
+            .and_then(|json| serde_json::from_slice::<UnknownDevices>(&json).ok());
+        if fs::symlink_metadata(&file).is_ok() {
+            let Some(unknown) = &noted else { return Ok(()) };
+            // One that cannot be read stays as it is.
+            let own =
+                fs::read(&file).ok().and_then(|json| serde_json::from_slice::<devices::Identity>(&json).ok());
+            let backup = serde_json::from_slice::<devices::Identity>(bytes).ok();
+            let (Some(mut own), Some(backup)) = (own, backup) else { return Ok(()) };
+            let before = own.clone();
+            for key in &unknown.usb {
+                if let Some(record) = backup.usb.get(key) {
+                    own.usb.entry(key.clone()).or_insert_with(|| record.clone());
+                }
+            }
+            for key in &unknown.pci {
+                if let Some(record) = backup.pci.get(key) {
+                    own.pci.entry(key.clone()).or_insert_with(|| record.clone());
+                }
+            }
+            if own == before {
+                return Ok(());
+            }
+            let json = serde_json::to_vec_pretty(&own)
+                .map_err(|e| OperationError::Failed(format!("the devices' record: {e}")))?;
+            crate::durable::replace(&file, &json)?;
+        } else {
+            fs::create_dir_all(&self.paths.domains)
+                .map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
+            crate::durable::replace(&file, bytes)?;
+        }
+        let Some(mut unknown) = noted else { return Ok(()) };
         let recorded = self.recorded_identity(id);
         unknown.usb.retain(|key| !recorded.usb.contains_key(key));
         unknown.pci.retain(|key| !recorded.pci.contains_key(key));
