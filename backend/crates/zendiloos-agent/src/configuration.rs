@@ -19,7 +19,8 @@
 //! What lies where the agent's sandbox may not write is put back by a unit
 //! of its own ([`crate::put_files`]): acme.sh's files as its account, the
 //! Backup plugin's key pair as root without capabilities. A project's file
-//! goes back with the unit that pins its binds, enabled for the next start.
+//! goes back with the unit that pins its binds, enabled for the next start,
+//! where the project is not deployed here.
 
 use std::fs;
 use std::io::{self, Read as _};
@@ -403,7 +404,12 @@ impl Configuration {
             else {
                 continue;
             };
-            projects.restore(project, file.content.as_bytes(), &pins).await?;
+            if !projects.restore(project, file.content.as_bytes(), &pins).await? {
+                left_out.push(format!(
+                    "the project {} is deployed here: its file and pins stay as they are",
+                    project.as_str()
+                ));
+            }
         }
         tracing::info!(
             files = files.len(),

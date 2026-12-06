@@ -4345,7 +4345,10 @@ or other processes, an empty `/run`, none of the system's secrets),
 folders made private, nothing through a link, each file beside its place
 first; a project's file root's alone, with the unit that pins its binds
 (4.9), enabled for the next start but not started, as its pool may not be
-imported yet), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
+imported yet, and only where the project is not deployed here: one that
+is runs on the pins of its own file, which the backup's would take from
+under its containers, so it keeps its file and pins, said among the
+warnings, and a redeploy brings it to the restored configuration), and the settings through their own requests (the machine's name, 6; the clock; SSH; TLS),
 each that fails only named in the answer. The database is staged as
 `restore/zendiloos.db` with the restore's audit entry written into it
 (the account by name: its ID is the other database's), and zendiloosd

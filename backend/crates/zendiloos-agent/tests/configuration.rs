@@ -458,6 +458,28 @@ async fn a_key_without_its_half_acme_shs_shell_and_projects_pinning_elsewhere_ar
     assert!(host.calls().is_empty());
 }
 
+/// A project deployed here runs on the pins of its own file: the backup's
+/// is not put in its place, nor its unit changed.
+#[tokio::test]
+async fn a_project_deployed_here_keeps_its_file_and_pins() {
+    let host = Host::new();
+    let other = PROJECT.replace("\"share\":\"/volume1/photos\"", "\"share\":\"/volume2/archive\"");
+    let files =
+        vec![file(ConfigurationPath::Project(ProjectName::parse("immich").unwrap()), other.as_bytes())];
+
+    let response = host.agent.execute(&Request::RestoreConfiguration { files }).await;
+
+    assert_eq!(
+        response,
+        Response::RestoredWithout {
+            left_out: vec!["the project immich is deployed here: its file and pins stay as they are".into()]
+        }
+    );
+    assert_eq!(host.text("projects/immich.json"), PROJECT);
+    assert!(!host.at("units/zendiloos-project-immich-shares.service").exists());
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+}
+
 /// A project's pins go into a unit that runs as root: one that would add
 /// a line to it, or pin what lies above a volume or a share's root, is
 /// refused, and no unit is written.

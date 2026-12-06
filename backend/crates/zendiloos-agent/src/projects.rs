@@ -154,22 +154,33 @@ impl Projects {
     /// up as before once their shares are mounted. It is not started now,
     /// as the shares' pool may not be imported yet; a redeploy does it at
     /// once.
+    ///
+    /// Only where the project is not deployed here (no file of it kept):
+    /// one that is runs on the pins of its own file, which the backup's
+    /// would take from under its containers, and would come up without
+    /// them after the next boot. It is left as it is (`false`); a redeploy
+    /// brings it to what the restored configuration says.
     pub(crate) async fn restore(
         &self,
         project: &ProjectName,
         bytes: &[u8],
         pins: &[Pin],
-    ) -> Result<(), OperationError> {
+    ) -> Result<bool, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         let owner = Owner::Project(project);
+        let kept = owner.kept(&self.paths);
+        if fs::symlink_metadata(&kept).is_ok() {
+            return Ok(false);
+        }
         let folder = &self.paths.projects;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(folder)
             .map_err(|e| OperationError::Write(folder.to_owned(), e))?;
-        crate::durable::replace_mode(&owner.kept(&self.paths), bytes, 0o600)?;
-        app_shares::place_unit(&self.systemctl, &self.paths, owner, pins).await
+        crate::durable::replace_mode(&kept, bytes, 0o600)?;
+        app_shares::place_unit(&self.systemctl, &self.paths, owner, pins).await?;
+        Ok(true)
     }
 
     /// The file kept from the last deploy and its pins; none if there is no
