@@ -270,6 +270,76 @@ const en = {
       toApp: 'Open Virtual machines',
       count: 'No virtual machines | One virtual machine | {n} virtual machines',
     },
+    sandboxes: {
+      name: 'Sandboxes',
+      subtitle:
+        'Small virtual machines in which coding agents work, apart from the rest of the NAS',
+      installing: 'Installing libvirt, QEMU and mmdebstrap …',
+      settingUp: 'Setting up the storage …',
+      installFailed: 'The packages could not be installed. What apt said:',
+      storageFailed: 'The storage could not be set up. What the system said:',
+      missing: 'Missing',
+      checks: {
+        kvm: 'CPU virtualisation',
+        architecture: 'Architecture',
+        vsock: 'vsock',
+        memory: 'Memory',
+        relay: 'Relay',
+      },
+      kvmFlagless: 'KVM',
+      kvmOn: 'Usable: each sandbox runs its own kernel with the CPU’s help, never the NAS’s.',
+      architectureOn: 'Sandboxes run on this architecture.',
+      architectureOff:
+        'Sandboxes are offered on amd64 (x86-64) and arm64 only, not on {architecture}, so the plugin cannot be installed.',
+      vsockOn:
+        'The kernel brings vhost_vsock: a sandbox has no network card and reaches the internet only over it, through the relay on the NAS.',
+      vsockOff:
+        'There is no /dev/vhost-vsock: without it a sandbox has no way out at all. Debian’s kernel brings it; restart the NAS if it was just updated.',
+      memoryOk: 'Enough for the NAS, ZFS’s cache and a sandbox of 4 GB.',
+      memoryLow:
+        'Less than the 8 GB recommended: the NAS and ZFS’s cache keep part of it, so only small sandboxes fit beside them.',
+      relayOn: 'The relay came with zendiloOS: it carries every sandbox’s connections.',
+      relayOff:
+        'This release of zendiloOS does not bring the relay yet: sandboxes would have no way out. Updating zendiloOS brings it.',
+      packagesMissing: 'Not installed yet:',
+      noKvm:
+        'This machine cannot run sandboxes: there is no /dev/kvm. Turn on VT-x or AMD-V in the firmware (BIOS/UEFI).',
+      noPool: 'Create a pool first: the sandboxes’ disks and base images go there.',
+      placeQuestion: 'Which pool holds the sandboxes’ disks and base images?',
+      placeHint:
+        "A dataset zendiloos.sandboxes is made on the pool, mounted at /volume<N>/{'@'}sandboxes. It never becomes a share; programs never run from it.",
+      bases: 'Base image',
+      basesAbout:
+        'Every sandbox’s system is a copy of the newest base image: Debian 13 with Docker, git, Node.js and Python, built on the NAS from Debian’s signed packages. Building it again brings Debian’s newest packages to new sandboxes; those made before keep theirs until they are reset.',
+      build: 'Build base image',
+      rebuild: 'Build again',
+      building: 'Being built',
+      newest: 'Newest',
+      older: 'Older',
+      baseFacts: 'Debian {debian} · {size} · built {built}',
+      usedBy: 'Used by {names}',
+      noBase: 'No base image yet: build one, which takes a few minutes.',
+      buildFailed: 'The last build failed; nothing of it was kept.',
+      log: 'Log',
+      logTitle: 'Building the base image',
+      logWaiting: 'Waiting for the first lines …',
+      logNone: 'No log of this build is left.',
+      logRunning: 'Building: mmdebstrap fetches Debian’s packages and installs them.',
+      remove: 'Remove',
+      removeTitle: 'Remove {name}?',
+      removeText: 'Its disk, kernel and initramfs are deleted. No sandbox uses it.',
+      about:
+        'A sandbox is a small virtual machine in which a coding agent (Claude Code, Codex or just a shell) works on one folder of a share. It has its own kernel and its own Docker, never the NAS’s, and no way to the rest of the NAS’s files.',
+      aboutNetwork:
+        'A sandbox has no network card: its connections go through a relay on the NAS, to the internet only, never to the NAS itself or the LAN. API keys stay on the NAS.',
+      aboutLater:
+        'This page installs the plugin, puts its storage on a pool and builds the base image; the sandboxes themselves come with the Sandboxes app.',
+      needsKvm: 'A CPU with VT-x, AMD-V or ARM’s virtualisation, turned on in the firmware',
+      needsPackages:
+        'The Debian packages libvirt-daemon, its QEMU driver, QEMU, virtiofsd and mmdebstrap (about 120 MB)',
+      needsPool: 'A pool for the sandboxes’ disks and base images (about 1 GB for each image)',
+      needsMemory: '8 GB of memory are recommended',
+    },
     acme: {
       name: 'ACME client',
       subtitle: "Certificates from Let's Encrypt for the web interface, renewed by themselves",
@@ -2875,6 +2945,9 @@ const en = {
       certificates_acme_install: 'Install the ACME client',
       certificates_issue: 'Issue certificate',
       vms_install: 'Install libvirt and QEMU',
+      sandboxes_install: 'Install the sandboxes’ packages',
+      sandboxes_storage: 'Set up the sandboxes’ storage',
+      sandboxes_image: 'Build base image',
       vms_create: 'Create virtual machine',
       vms_backup: 'Back up virtual machine',
       vms_restore: 'Restore virtual machine',
@@ -4737,6 +4810,14 @@ const en = {
     vms_not_installed: 'Install the Virtual machines plugin first.',
     vms_installed: 'libvirt and QEMU are installed already.',
     vms_not_set_up: 'Choose where the virtual machines’ disks go first.',
+    sandboxes_architecture:
+      'Sandboxes are offered on amd64 and arm64 only, not on this machine’s architecture',
+    sandboxes_not_installed: 'Install the Sandboxes plugin first.',
+    sandboxes_installed: 'The sandboxes’ packages are installed already.',
+    sandboxes_not_set_up: 'Choose where the sandboxes’ disks go first.',
+    sandboxes_storage_elsewhere: 'The sandboxes’ storage is on another pool already',
+    sandbox_base_building: 'A base image is being built; wait until it is done.',
+    sandbox_base_in_use: 'Sandboxes use this base image: it goes once they are reset or removed',
     vm_creating: 'The virtual machine is still being created.',
     vm_not_running: 'The virtual machine is not running.',
     vm_running: 'Shut the virtual machine down first: its hardware changes only while it is off.',

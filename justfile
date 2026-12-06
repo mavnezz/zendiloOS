@@ -332,6 +332,10 @@ vm-web-server-test:
 vm-vms-test:
     scripts/vm-vms-test.sh
 
+# Sandboxes: the plugin installed, its storage on a pool, a base image built and removed
+vm-sandboxes-test:
+    scripts/vm-sandboxes-test.sh
+
 # Snapshots, backups and restores of VMs, a TPM and Secure Boot, the IOMMU
 # and USB passthrough, in the second test VM (see the script)
 vm-vm-backup-test:

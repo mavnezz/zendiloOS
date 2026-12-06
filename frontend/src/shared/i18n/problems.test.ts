@@ -64,6 +64,13 @@ const CODES = [
   'agent_failed',
   'newer_snapshots',
   'app_architecture',
+  'sandboxes_architecture',
+  'sandboxes_not_installed',
+  'sandboxes_installed',
+  'sandboxes_not_set_up',
+  'sandboxes_storage_elsewhere',
+  'sandbox_base_building',
+  'sandbox_base_in_use',
 ]
 
 describe('problem messages', () => {

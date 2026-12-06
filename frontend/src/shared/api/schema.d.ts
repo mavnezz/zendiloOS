@@ -3268,6 +3268,109 @@ export interface paths {
         patch: operations["save_preferences"];
         trace?: never;
     };
+    "/api/v1/sandboxes/bases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Builds the next base image from Debian's newest packages, as a job with
+         *     its log (`sandboxes.image`). Sandboxes keep the base they were made from
+         *     until they are reset. Needs `sandboxes.manage`.
+         */
+        post: operations["build_sandbox_base"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/bases/{number}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Removes a base image no sandbox uses: its zvol, kernel and initramfs.
+         *     Needs `sandboxes.manage`.
+         */
+        post: operations["remove_sandbox_base"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/plugin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The plugin: hardware, installation, storage and base images. Needs
+         *     `sandboxes.manage`.
+         */
+        get: operations["sandbox_plugin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/plugin/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Installs libvirt, QEMU, virtiofsd and mmdebstrap from Debian (without
+         *     libvirt's own network), as a job; again, what is missing. Needs
+         *     `sandboxes.manage`.
+         */
+        post: operations["install_sandbox_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/plugin/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Puts the sandboxes' storage on a pool, as a job: `<pool>/zendiloos.sandboxes`,
+         *     mounted at `/volume<N>/@sandboxes`; libvirt waits for it and is enabled.
+         *     Needs `sandboxes.manage`.
+         */
+        post: operations["set_up_sandbox_storage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/security/blocked": {
         parameters: {
             query?: never;
@@ -8812,6 +8915,136 @@ export interface components {
              * @description What is left, 0 to 100, if the drive says.
              */
             remaining_percent?: number | null;
+        };
+        /** @description A base image: Debian built on the NAS from Debian's signed archives. */
+        SandboxBase: {
+            /** Format: int64 */
+            built_at?: number | null;
+            /**
+             * Format: int64
+             * @description What it takes on the pool.
+             */
+            bytes?: number | null;
+            /** @description `/etc/debian_version` of its tree: `13.2`; none while it is built. */
+            debian?: string | null;
+            /** @description Its kernel's version. */
+            kernel?: string | null;
+            /** @description The newest ready one: new sandboxes are made from it. */
+            newest: boolean;
+            /**
+             * Format: int32
+             * @description Counted up from 1; its zvol is `base-<number>`.
+             */
+            number: number;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            started_at: number;
+            state: components["schemas"]["SandboxBaseState"];
+            /**
+             * @description The sandboxes whose system disks are clones of it, by name: it goes
+             *     only once none is left.
+             */
+            used_by: string[];
+        };
+        /** @enum {string} */
+        SandboxBaseState: "building" | "ready";
+        /** @description What the machine offers sandboxes. */
+        SandboxHardware: {
+            /** @description Debian's name of the machine's architecture: `amd64`, `arm64`. */
+            architecture: string;
+            /**
+             * @description zendiloOS offers sandboxes on that architecture: amd64 and arm64
+             *     (`sandboxes_architecture` otherwise).
+             */
+            architecture_supported: boolean;
+            /**
+             * Format: int32
+             * @description Threads and memory of the machine.
+             */
+            cores: number;
+            /**
+             * @description `vmx` (Intel VT-x) or `svm` (AMD-V) on amd64; none if the CPU has
+             *     neither, it is off in the firmware, or on arm64, which names none.
+             */
+            cpu_virtualization?: string | null;
+            /** @description `/dev/kvm` is there: the kernel can run VMs with the CPU's help. */
+            kvm: boolean;
+            /** Format: int64 */
+            memory_bytes: number;
+            /**
+             * @description Less than the 8 GiB the NAS, ZFS's cache and one sandbox need: said,
+             *     not refused.
+             */
+            memory_low: boolean;
+            /**
+             * @description The kernel brings `vhost_vsock`, over which a sandbox reaches its
+             *     only way out, the relay on the NAS.
+             */
+            vsock: boolean;
+        };
+        /**
+         * @description The plugin: the hardware check, its packages, where its storage is and
+         *     the base images.
+         */
+        SandboxPlugin: {
+            /** @description The base images, the oldest first. */
+            bases: components["schemas"]["SandboxBase"][];
+            /**
+             * Format: int32
+             * @description The number of the base being built now.
+             */
+            building?: number | null;
+            hardware: components["schemas"]["SandboxHardware"];
+            /** @description Every package of the plugin is there. */
+            installed: boolean;
+            /**
+             * @description The plugin's packages that are missing, by Debian's name: installing
+             *     again brings them.
+             */
+            missing_packages: string[];
+            /** @description Where the storage can go. */
+            pools: components["schemas"]["SandboxPoolInfo"][];
+            /**
+             * @description Installed, the storage set up and a base image ready: sandboxes can
+             *     be made.
+             */
+            ready: boolean;
+            /**
+             * @description The relay, which carries the sandboxes' connections, came with this
+             *     release of zendiloOS.
+             */
+            relay: boolean;
+            storage?: components["schemas"]["SandboxStoragePlace"] | null;
+        };
+        /** @description Where the sandboxes' storage is, or a pool zendiloOS made where it can go. */
+        SandboxPoolInfo: {
+            /** Format: int64 */
+            available_bytes: number;
+            /** @description ZFS's word: `online`, `degraded`, `faulted`, … */
+            health: string;
+            pool: string;
+            /**
+             * Format: int64
+             * @description Space as files see it.
+             */
+            used_bytes: number;
+            /** Format: int32 */
+            volume: number;
+        };
+        /**
+         * @description Where the sandboxes' storage is: `<pool>/zendiloos.sandboxes`, mounted at
+         *     `/volume<N>/@sandboxes`.
+         */
+        SandboxStoragePlace: {
+            pool: string;
+            /** Format: int32 */
+            volume: number;
+        };
+        SandboxStorageRequest: {
+            /** @description A pool zendiloOS made. */
+            pool: string;
         };
         /** @enum {string} */
         ScanKind: "scrub" | "resilver";
@@ -18273,6 +18506,159 @@ export interface operations {
             };
             /** @description `invalid_input`: no such wallpaper name, colour or layout, or a star prompt shown neither once nor twice */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    build_sandbox_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `sandboxes_not_installed`, `sandboxes_not_set_up`; `sandbox_base_building`: one is being built */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_sandbox_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_base_in_use`: sandboxes use it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk cloned from it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sandbox_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxPlugin"];
+                };
+            };
+        };
+    };
+    install_sandbox_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_up_sandbox_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxStorageRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `not_found`: no such pool */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandboxes_not_installed`; `sandboxes_storage_elsewhere`: the storage is on another pool (the detail names it) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

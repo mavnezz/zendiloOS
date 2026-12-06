@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ChevronRight, Container, FileBadge, HardDriveDownload, MonitorCog } from 'lucide-vue-next'
+import {
+  ChevronRight,
+  Container,
+  FileBadge,
+  HardDriveDownload,
+  MonitorCog,
+  SquareTerminal,
+} from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -9,10 +16,11 @@ import { Badge } from '@/shared/ui/badge'
 import { useAcmePlugin, useCertificates } from '../acme'
 import { useDocker } from '../api'
 import { useBackupPlugin } from '../backup'
+import { sandboxesStage, useSandboxPlugin } from '../sandboxes'
 import { useVmPlugin, vmsReady } from '../vms'
 
 /** What extends the NAS beyond its own functions; one opens its page. */
-const emit = defineEmits<{ open: [plugin: 'docker' | 'acme' | 'vms' | 'backup'] }>()
+const emit = defineEmits<{ open: [plugin: 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup'] }>()
 
 const { t } = useI18n()
 const { data: docker } = useDocker()
@@ -57,6 +65,29 @@ const vmsState = computed<{ text: string; variant: 'success' | 'secondary' | 'wa
   return { text: t('appStore.vms.ready'), variant: 'success' }
 })
 
+const { data: sandboxes } = useSandboxPlugin()
+/** The Sandboxes plugin in a word: not possible without KVM or on another
+ * architecture; set up in three steps, each saying it is not done yet. */
+const sandboxesState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(
+  () => {
+    if (running('sandboxes.install'))
+      return { text: t('appStore.plugins.installing'), variant: 'warning' }
+    switch (sandboxesStage(sandboxes.value)) {
+      case 'impossible':
+        return { text: t('appStore.vms.notPossible'), variant: 'secondary' }
+      case 'install':
+        return { text: t('appStore.vms.notInstalled'), variant: 'secondary' }
+      case 'storage':
+      case 'base':
+        return { text: t('appStore.plugins.needsSetUp'), variant: 'warning' }
+      case 'ready':
+        return { text: t('appStore.vms.ready'), variant: 'success' }
+      default:
+        return { text: '–', variant: 'secondary' }
+    }
+  },
+)
+
 const { data: backup } = useBackupPlugin()
 /** The Backup plugin in a word. */
 const backupState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(() => {
@@ -69,7 +100,7 @@ const backupState = computed<{ text: string; variant: 'success' | 'secondary' | 
 })
 </script>
 
-<!-- The plugins: Docker, the ACME client and virtual machines now, more to come. -->
+<!-- The plugins: Docker, the ACME client, virtual machines, sandboxes and backup. -->
 <template>
   <div class="grid gap-4">
     <header class="grid gap-1 px-2">
@@ -139,6 +170,30 @@ const backupState = computed<{ text: string; variant: 'success' | 'secondary' | 
               <Badge :variant="vmsState.variant">{{ vmsState.text }}</Badge>
             </span>
             <span class="text-sm text-muted-foreground">{{ t('appStore.vms.subtitle') }}</span>
+          </span>
+          <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
+        </button>
+      </li>
+      <li>
+        <button
+          type="button"
+          class="flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="plugin-sandboxes"
+          @click="emit('open', 'sandboxes')"
+        >
+          <span
+            class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br from-zinc-600 to-zinc-900 text-white"
+          >
+            <SquareTerminal class="size-6" />
+          </span>
+          <span class="grid min-w-0 flex-1 gap-0.5">
+            <span class="flex flex-wrap items-center gap-2">
+              <span class="font-medium">{{ t('appStore.sandboxes.name') }}</span>
+              <Badge :variant="sandboxesState.variant">{{ sandboxesState.text }}</Badge>
+            </span>
+            <span class="text-sm text-muted-foreground">{{
+              t('appStore.sandboxes.subtitle')
+            }}</span>
           </span>
           <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
         </button>
