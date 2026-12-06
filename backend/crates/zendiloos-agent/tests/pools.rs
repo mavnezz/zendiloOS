@@ -196,6 +196,7 @@ fn host(erasable: Erasable) -> Host {
         web_server: Default::default(),
         firewall: Default::default(),
         vms: Default::default(),
+        sandboxes: Default::default(),
         backup: Default::default(),
         ups: Default::default(),
         accounts: AccountFiles {

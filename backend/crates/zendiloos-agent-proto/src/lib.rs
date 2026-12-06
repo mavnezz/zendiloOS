@@ -23,6 +23,7 @@ mod host;
 mod network;
 mod packages;
 mod removable;
+mod sandboxes;
 mod services;
 mod ssh;
 mod time;
@@ -92,6 +93,12 @@ pub use packages::{
 };
 pub use removable::{
     InvalidRemovableId, MEMBER_SIGNATURES, REMOVABLE_PLACE, RemovableFilesystem, RemovableId,
+};
+pub use sandboxes::{
+    InvalidSandboxBase, InvalidSandboxId, SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_DOMAIN_PREFIX,
+    SANDBOX_FOLDER_TAG, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_RELAY_UNIT,
+    SANDBOX_ROOT_LABEL, SANDBOX_TOOLS_LABEL, SANDBOXES_DATASET, SANDBOXES_DIRECTORY, SandboxBase,
+    SandboxBaseBuilt, SandboxBaseFacts, SandboxId, SandboxStorage,
 };
 pub use services::{
     FileServices, InvalidVetoFiles, InvalidWorkgroup, SmbEncryption, SmbProtocol, SmbSigning, VetoFiles,
@@ -856,6 +863,41 @@ pub enum Request {
         folder: SharePath,
         files: Vec<VmBackupPart>,
     },
+    /// What the machine offers sandboxes (4.17): its architecture, KVM,
+    /// vsock for the host (`vhost_vsock`), cores and memory, which of the
+    /// plugin's packages are missing, where the sandboxes' storage is and
+    /// the base images on it. Answers [`Response::SandboxHost`].
+    SandboxHost {},
+    /// Puts the sandboxes' storage on a pool zendiloOS made: the dataset
+    /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off),
+    /// mounted at `/volume<N>/@sandboxes` by its own unit, which libvirt's
+    /// daemon waits for; the daemon enabled and started, as for VMs. One
+    /// pool only: refused while the storage is on another.
+    SetUpSandboxStorage {
+        pool: PoolName,
+        volume: VolumeNumber,
+    },
+    /// Builds base image `base` on the sandboxes' storage: Debian from its
+    /// signed archives (`mmdebstrap`, the NAS's own mirrors and keyring) in
+    /// a unit of its own that may reach the network and write only the
+    /// storage's folder; the kernel and initramfs copied out beside it, the
+    /// tree written as ext4 onto the sparse zvol `base-<n>`, snapshotted as
+    /// `@ready`. What the build writes comes as [`Response::Output`]; the
+    /// answer is [`Response::SandboxBaseBuilt`]. Refused while one is built,
+    /// and for a base that is there already.
+    BuildSandboxBase {
+        pool: PoolName,
+        volume: VolumeNumber,
+        base: SandboxBase,
+    },
+    /// Removes a base image: its zvol with its snapshots, and its kernel and
+    /// initramfs. Refused while a zvol is a clone of it (a sandbox's
+    /// system disk); zendiloosd checked that no sandbox uses it.
+    RemoveSandboxBase {
+        pool: PoolName,
+        volume: VolumeNumber,
+        base: SandboxBase,
+    },
     /// Whether rsync, the SSH client and rclone are installed, and the
     /// NAS's public key for SSH servers once made. Answers
     /// [`Response::BackupFacts`].
@@ -1351,6 +1393,10 @@ impl Request {
             Request::RestoreVm { .. } => "restore_vm",
             Request::EndVmWork { .. } => "end_vm_work",
             Request::RemoveVmBackup { .. } => "remove_vm_backup",
+            Request::SandboxHost {} => "sandbox_host",
+            Request::SetUpSandboxStorage { .. } => "set_up_sandbox_storage",
+            Request::BuildSandboxBase { .. } => "build_sandbox_base",
+            Request::RemoveSandboxBase { .. } => "remove_sandbox_base",
             Request::BackupFacts {} => "backup_facts",
             Request::MakeBackupKey {} => "make_backup_key",
             Request::ScanBackupHostKeys { .. } => "scan_backup_host_keys",
@@ -1752,6 +1798,36 @@ pub enum Response {
     /// was stopped.
     VmWorkEnded {
         stopped: bool,
+    },
+    SandboxHost {
+        /// Debian's name of the machine's architecture ([`ARCHITECTURE`]).
+        architecture: String,
+        /// `/dev/kvm` is there: the kernel's KVM module is loaded.
+        kvm: bool,
+        /// The CPU's virtualisation as `/proc/cpuinfo` names it on amd64:
+        /// `vmx` (Intel VT-x) or `svm` (AMD-V); none if it has neither,
+        /// and on arm64, which names none.
+        cpu_virtualization: Option<String>,
+        /// `/dev/vhost-vsock` is there: the kernel brings `vhost_vsock`,
+        /// over which a sandbox reaches the relay.
+        vsock: bool,
+        /// The machine's CPUs (threads) and memory.
+        cores: u32,
+        memory_bytes: u64,
+        /// The plugin's packages whose programs are missing, by Debian's
+        /// name; none once it is installed.
+        missing: Vec<String>,
+        /// The relay's unit is there: the package brought it.
+        #[serde(default)]
+        relay: bool,
+        /// Where the sandboxes' storage is, by its mount unit.
+        storage: Option<SandboxStorage>,
+        /// The base images on it, the oldest first.
+        bases: Vec<SandboxBaseFacts>,
+    },
+    /// A base image was built ([`Request::BuildSandboxBase`]).
+    SandboxBaseBuilt {
+        built: SandboxBaseBuilt,
     },
     BackupFacts {
         rsync: bool,
@@ -2171,6 +2247,10 @@ impl Request {
             | Request::RestoreVm { .. }
             | Request::EndVmWork { .. }
             | Request::RemoveVmBackup { .. }
+            // A Debian system fetched and written, minutes; a base's zvol
+            // destroyed.
+            | Request::BuildSandboxBase { .. }
+            | Request::RemoveSandboxBase { .. }
             | Request::MoveDocker { .. }
             // Fetch images, start or stop containers.
             | Request::StartApp { .. }
@@ -2294,6 +2374,7 @@ impl Request {
                 | Request::VmStats { .. }
                 | Request::VmHostDevices { .. }
                 | Request::VmSnapshots { .. }
+                | Request::SandboxHost { .. }
                 | Request::BackupFacts { .. }
                 | Request::ListBackup { .. }
                 | Request::AppsStatus { .. }

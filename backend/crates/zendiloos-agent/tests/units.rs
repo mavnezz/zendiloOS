@@ -72,7 +72,7 @@ fn the_agent_may_open_optical_drives_and_memory_cards_read_only() {
 
 /// The places below `/etc` the agent only reads; what writes them runs
 /// outside its sandbox.
-const READ_ONLY: [&str; 5] = [
+const READ_ONLY: [&str; 8] = [
     // The shadow tools, in units of their own.
     "/etc/passwd",
     "/etc/group",
@@ -82,6 +82,11 @@ const READ_ONLY: [&str; 5] = [
     "/etc/localtime",
     // libvirtd (virsh autostart --disable).
     "/etc/libvirt/qemu/autostart",
+    // Only read: which Debian a sandbox's base image is, and from which
+    // mirrors.
+    "/etc/os-release",
+    "/etc/apt/sources.list",
+    "/etc/apt/sources.list.d",
 ];
 
 /// Folders the agent may write that no place in its paths names: what

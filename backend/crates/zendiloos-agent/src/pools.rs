@@ -331,6 +331,9 @@ impl Pools {
         if self.paths.units.join(crate::vms::vms_unit_name(volume)).exists() {
             return Err(refused("the virtual machines' storage lies on this pool".to_owned()));
         }
+        if self.paths.units.join(crate::sandboxes::sandboxes_unit_name(volume)).exists() {
+            return Err(refused("the sandboxes' storage lies on this pool".to_owned()));
+        }
 
         // The shares' mounts first, then the volume's: all are stopped
         // before anything is removed, so one that is busy leaves everything
@@ -852,6 +855,71 @@ impl Pools {
         Ok(())
     }
 
+    /// Puts the sandboxes' storage on the pool: the dataset
+    /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off: its
+    /// zvols are the sandboxes' disks, its folder holds the base images'
+    /// kernels), its mount unit, and a drop-in of libvirt's of its own, so
+    /// libvirt starts only with it mounted. The caller checked that the
+    /// storage is on no other pool.
+    pub(crate) async fn enable_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        use zendiloos_agent_proto::SANDBOXES_DATASET;
+
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        self.require_managed(pool, Some(volume)).await?;
+        let unit = crate::sandboxes::sandboxes_unit_name(volume);
+        let dataset = format!("{}/{SANDBOXES_DATASET}", pool.as_str());
+        let existing = output(&self.zfs, &["list", "-H", "-o", "name", "-d", "1", pool.as_str()]).await?;
+        if !existing.lines().any(|line| line == dataset) {
+            let options = [
+                "create",
+                "-o",
+                "mountpoint=legacy",
+                "-o",
+                "setuid=off",
+                "-o",
+                "devices=off",
+                "-o",
+                "exec=off",
+            ];
+            run(&self.zfs, &[&options[..], &[dataset.as_str()]].concat()).await?;
+        }
+        self.install_unit(&unit, &sandboxes_unit(pool, volume)).await?;
+        if self.libvirt_waits_for_sandboxes(Some(volume))? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
+    /// libvirt's drop-in for the sandboxes (beside the VMs' one, either
+    /// there without the other): it starts only with their storage
+    /// mounted; without it the file goes. `true` when the file changed.
+    fn libvirt_waits_for_sandboxes(&self, volume: Option<VolumeNumber>) -> Result<bool, OperationError> {
+        use zendiloos_agent_proto::SANDBOXES_DIRECTORY;
+
+        let drop_in = self.paths.units.join("libvirtd.service.d");
+        let file = drop_in.join("zendiloos-sandboxes.conf");
+        let Some(volume) = volume else {
+            return match fs::remove_file(&file) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(OperationError::Write(file, error)),
+            };
+        };
+        fs::create_dir_all(&drop_in).map_err(|e| OperationError::Write(drop_in.clone(), e))?;
+        let requires = format!(
+            "# Written by zendiloOS: the sandboxes' storage is on a pool; without it, libvirt waits.
+             [Unit]
+RequiresMountsFor=/volume{}/{SANDBOXES_DIRECTORY}
+",
+            volume.get()
+        );
+        crate::durable::replace_if_changed(&file, requires.as_bytes())
+    }
+
     /// libvirt's drop-in: it starts only with every location mounted
     /// (`RequiresMountsFor=`, one line each); without a location it goes.
     /// `true` when the file changed, so systemd needs to read it again.
@@ -1313,6 +1381,10 @@ impl Pools {
         if has(VMS_DATASET) {
             units.push((crate::vms::vms_unit_name(volume), vms_unit(pool, volume)));
         }
+        let sandboxes = has(zendiloos_agent_proto::SANDBOXES_DATASET);
+        if sandboxes {
+            units.push((crate::sandboxes::sandboxes_unit_name(volume), sandboxes_unit(pool, volume)));
+        }
         let mut written = Vec::new();
         for (unit, content) in &units {
             if crate::durable::replace_if_changed(&self.paths.units.join(unit), content.as_bytes())? {
@@ -1330,6 +1402,13 @@ impl Pools {
             drop_ins |= self.docker_waits_for(volume)?;
         }
         drop_ins |= self.libvirt_waits_for(&crate::vms::vms_locations(&self.paths))?;
+        // The sandboxes' storage is on one pool: this one's, once written.
+        if sandboxes
+            && crate::sandboxes::sandboxes_storage(&self.paths)
+                .is_some_and(|storage| storage.volume == volume)
+        {
+            drop_ins |= self.libvirt_waits_for_sandboxes(Some(volume))?;
+        }
         if !written.is_empty() || drop_ins {
             run(&self.systemctl, &["daemon-reload"]).await?;
         } else {
@@ -1687,6 +1766,30 @@ fn docker_unit(pool: &PoolName, volume: VolumeNumber) -> String {
          Where=/volume{number}/{DOCKER_DIRECTORY}\n\
          Type=zfs\n\
          Options=nosuid,nodev\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n",
+        pool = pool.as_str(),
+        number = volume.get(),
+    )
+}
+
+/// The mount unit of the sandboxes' dataset at `/volume<N>/@sandboxes`.
+fn sandboxes_unit(pool: &PoolName, volume: VolumeNumber) -> String {
+    use zendiloos_agent_proto::{SANDBOXES_DATASET, SANDBOXES_DIRECTORY};
+    format!(
+        "# Created by zendiloOS: the sandboxes' disks and base images on pool {pool}.\n\
+         [Unit]\n\
+         Description=zendiloOS: the sandboxes' storage (ZFS dataset {pool}/{SANDBOXES_DATASET})\n\
+         Requires=zfs-import.target\n\
+         After=zfs-import.target\n\
+         Before=libvirtd.service\n\
+         \n\
+         [Mount]\n\
+         What={pool}/{SANDBOXES_DATASET}\n\
+         Where=/volume{number}/{SANDBOXES_DIRECTORY}\n\
+         Type=zfs\n\
+         Options=nosuid,nodev,noexec\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",
