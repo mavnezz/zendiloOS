@@ -719,7 +719,8 @@ pub enum Request {
     /// is the spec's. What only a start needs (the images in its drives,
     /// its bridges and cards, the host's devices) is not looked at: libvirt
     /// says so at the start, and the VM can be changed once it is defined;
-    /// an internal network that is there must still keep the NAS off.
+    /// an internal network that is there must still keep the NAS off. A
+    /// VM whose deletion was cut off once its domain was gone is refused.
     /// Answers [`Response::VmDomainAgain`], also when the domain is there.
     DefineVmAgain {
         spec: VmSpec,

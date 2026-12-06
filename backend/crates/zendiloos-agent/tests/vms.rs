@@ -1380,6 +1380,38 @@ async fn a_missing_domain_is_defined_again_with_its_uuid_only_while_its_disks_ar
     assert_eq!(host.calls().iter().filter(|call| call.contains(" define ")).count(), defines);
 }
 
+/// A deletion cut off once the domain is gone, the disks still there,
+/// leaves the VM marked: it is not defined again from the records (nor
+/// started with the machine) until it is deleted again.
+#[tokio::test]
+async fn a_vm_whose_deletion_was_cut_off_is_not_defined_again() {
+    let host = host(true);
+    set_up(&host).await;
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(devices(), true) }).await, Response::Done);
+    // ZFS does not destroy the disk: the deletion stops between the two.
+    let zfs = host.path("zfs");
+    let script = fs::read_to_string(&zfs).unwrap();
+    fs::write(&zfs, script.replacen("case \"$*\" in\n", "case \"$*\" in\n'destroy -r '*) exit 1 ;;\n", 1))
+        .unwrap();
+    assert!(matches!(host.run(Request::DeleteVm { id: id() }).await, Response::Error { .. }));
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists(), "its domain is gone");
+    assert_eq!(host.zvols().len(), 1, "its disk is not");
+
+    refused(
+        host.run(Request::DefineVmAgain { spec: spec_with(devices(), true) }).await,
+        ErrorCode::Forbidden,
+        "was being deleted",
+    );
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists(), "not defined again");
+
+    fs::write(&zfs, script).unwrap();
+    assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
+    assert!(host.zvols().is_empty());
+    assert!(!host.path(&format!("domains/zendiloos-{ID}.deleting")).exists());
+    // A VM made again of that id later is one like any other.
+    assert_eq!(host.run(Request::DefineVm { spec: spec() }).await, Response::Done);
+}
+
 /// A disk on a pool that is not imported is missing, as ZFS says of every
 /// dataset of it: the VM waits for its pool rather than failing.
 #[tokio::test]

@@ -3794,7 +3794,12 @@ checks them, and the VM can be changed once it is defined; an internal
 network that is there must still keep the NAS off. What the host's devices
 it is given are is recorded as they are found then, as for a VM given them
 before such records were kept: the backup holds no record of them. It
-starts with the machine as its settings say, through the agent. Nothing is
+starts with the machine as its settings say, through the agent. A VM
+whose deletion was cut off or failed once its domain was gone, its disks
+still there, is not defined again (and so not started with the machine):
+the agent marks a deletion before anything of the VM goes until all of it
+went (`zendiloos-<id>.deleting`; gone again should its domain stay), and
+the VM's card says to delete it again. Nothing is
 defined while a backup or restore of the VM runs, and a restore over it
 that was cut off is undone first (above), which gives it its domain from
 before; zendiloosd holds the VM meanwhile, so no change, deletion or start

@@ -1245,6 +1245,13 @@ impl Vms {
             let uuid = VmUuid::parse(&self.domain_uuid(&spec.id).await?).ok();
             return Ok(Response::VmDomainAgain { uuid, defined: false, missing: Vec::new() });
         }
+        // Its deletion was cut off once its domain was gone: it is not to
+        // come back, nor to start with the machine.
+        if self.deleting_marker(&spec.id).exists() {
+            return Err(refused(
+                "the virtual machine was being deleted when that was cut off: delete it again",
+            ));
+        }
         let mut missing = Vec::new();
         for disk in spec.disks() {
             if !self.there_to_define(&Self::disk_zvol(spec, disk)).await? {
@@ -1791,15 +1798,38 @@ impl Vms {
         Ok(Response::Done)
     }
 
-    /// What [`Vms::delete`] does, with the lock held.
+    /// What [`Vms::delete`] does, with the lock held. The VM is marked as
+    /// being deleted before anything of it goes and until all of it went:
+    /// should the deletion be cut off or fail with its disks still there,
+    /// it is not defined again from the records (and so not started with
+    /// the machine) until it is deleted again.
     pub(super) async fn remove_vm(&self, id: &VmId) -> Result<(), OperationError> {
         let domain = id.domain();
-        if self.installed() && self.defined(id).await? {
-            // Not running is fine; anything else shows in undefine.
-            let _ = zendiloos_exec::run(&self.tools.virsh, virsh(&["destroy", &domain]), SLOW).await;
-            let undefine =
-                ["undefine", "--nvram", "--tpm", "--managed-save", "--snapshots-metadata", domain.as_str()];
-            run(&self.tools.virsh, &virsh(&undefine), QUICK).await?;
+        let deleting = self.deleting_marker(id);
+        fs::create_dir_all(&self.paths.domains)
+            .map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
+        crate::durable::replace(&deleting, b"")?;
+        let undefined = async {
+            if self.installed() && self.defined(id).await? {
+                // Not running is fine; anything else shows in undefine.
+                let _ = zendiloos_exec::run(&self.tools.virsh, virsh(&["destroy", &domain]), SLOW).await;
+                let undefine = [
+                    "undefine",
+                    "--nvram",
+                    "--tpm",
+                    "--managed-save",
+                    "--snapshots-metadata",
+                    domain.as_str(),
+                ];
+                run(&self.tools.virsh, &virsh(&undefine), QUICK).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = undefined {
+            // Its domain is as it was, and so is the VM.
+            let _ = remove_if_there(&deleting);
+            return Err(error);
         }
         for slot in (0..).map_while(|slot| VmDiskSlot::new(slot).ok()) {
             for zvol in self.zvols_in(id, slot).await? {
@@ -1814,10 +1844,17 @@ impl Vms {
             self.autostart_marker(id),
             self.identity_file(id),
             file,
+            deleting,
         ] {
             remove_if_there(&file)?;
         }
         Ok(())
+    }
+
+    /// `zendiloos-<id>.deleting`: the VM's deletion began, its domain may
+    /// be gone, its disks not yet ([`Vms::remove_vm`]).
+    fn deleting_marker(&self, id: &VmId) -> PathBuf {
+        self.paths.domains.join(format!("{}.deleting", id.domain()))
     }
 
     /// A VM with a card through passt starts only while the rules of what
