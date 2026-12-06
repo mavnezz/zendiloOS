@@ -49,12 +49,19 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   as put-etc-file, with no capability), the machine's own certificate
 #   goes to /etc/zendiloos/tls (openssl); Avahi, smbd and wsdd2, which
 #   read the name when they start, are restarted by systemd;
-# - the configuration backup: its files are read where they are; restored,
-#   the certificates go to /etc/zendiloos (nginx -t and a reload, as for
+# - the configuration backup: its files are read where they are (acme.sh's
+#   in its account's folders with CAP_DAC_READ_SEARCH); restored, the
+#   certificates go to /etc/zendiloos (nginx -t and a reload, as for
 #   issued ones), Samba's passwords to /var/lib/samba/private (smbd
 #   stopped meanwhile), ZFS's host id to /etc/hostid (put-etc-file, as
-#   /etc/hosts); the people's users and groups are made with the IDs they
-#   had by the shadow tools, as above;
+#   /etc/hosts), the projects' files to /etc/zendiloos/projects with their
+#   pinning units as for apps; the Backup plugin's key pair and acme.sh's
+#   files lie in /var, which this sandbox keeps read only: transient units
+#   write them (systemd-run, this binary as put-files, in put-etc-file's
+#   sandbox), as root without capabilities into the plugin's state
+#   directory and as acme.sh's account into its own; the people's users
+#   and groups are made with the IDs they had by the shadow tools, as
+#   above;
 # - SSH: its settings go to /etc/ssh/sshd_config.d; `sshd -t` checks them
 #   in a transient unit (systemd-run), which brings /run/sshd along when
 #   the service is stopped; ssh.service is started, stopped, enabled and
@@ -154,7 +161,9 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   the state directory), with the checks of any start. What a VM's cards
 #   through passt reach (QEMU's account's traffic) is held by nftables
 #   rules in /etc/zendiloos/network, loaded by
-#   zendiloos-passt.service outside this sandbox.
+#   zendiloos-passt.service outside this sandbox. A VM whose domain is
+#   missing (a restore onto a system disk installed afresh) is defined
+#   again as when it is made, only while its zvols are there.
 #   Snapshots of a VM's disks are taken with zfs; a VM's backups and
 #   restores run in transient units (this binary as back-up-vm,
 #   restore-vm and remove-vm-backup) that may open the VM's own zvols'

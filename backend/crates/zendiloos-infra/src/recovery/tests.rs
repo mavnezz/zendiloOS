@@ -424,3 +424,57 @@ async fn a_restored_database_forgets_what_the_backed_up_machine_was_in_the_middl
     assert_eq!(count("SELECT count(*) FROM configuration_backup_files").await, 0);
     assert_eq!(forget_unfinished_work(&db).await.unwrap(), Forgotten::default(), "done twice, nothing more");
 }
+
+#[tokio::test]
+async fn the_backup_key_acme_shs_files_and_the_projects_go_back_in_requests_of_their_own() {
+    let (_dir, db) = temporary_database().await;
+    let state = tempfile::tempdir().unwrap();
+    let source: Arc<dyn AgentTransport> = Arc::new(SimulatedAgent::new());
+    let snapshots =
+        ConfigurationSnapshots::new(db, source, state.path().to_owned(), "0.1.0", Arc::new(SystemClock));
+    let archive = snapshots.create(&passphrase(), &RequestContext::default()).await.unwrap();
+    let target = Arc::new(SimulatedAgent::new());
+    let fresh = tempfile::tempdir().unwrap();
+    let transport: Arc<dyn AgentTransport> = target.clone();
+    let restorer = ConfigurationRestorer::new(transport, fresh.path().to_owned());
+
+    let restored =
+        restorer.restore(archive.bytes, &passphrase(), audit(), &RequestContext::default()).await.unwrap();
+
+    assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+    let batches: Vec<Vec<String>> = target
+        .received()
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::RestoreConfiguration { files } => {
+                Some(files.into_iter().map(|file| file.path.as_path()).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    let key_pair = ["/var/lib/zendiloos-backup/id_ed25519", "/var/lib/zendiloos-backup/id_ed25519.pub"];
+    assert!(
+        batches.iter().any(|batch| batch == &key_pair),
+        "the key pair in a request of its own: {batches:?}"
+    );
+    assert!(
+        batches.iter().any(|batch| batch == &["/etc/zendiloos/projects/immich.json"]),
+        "a project's file alone: {batches:?}"
+    );
+    // acme.sh's files apart from the others: one the agent refuses keeps
+    // neither the web interface's certificates nor the IDs from coming back.
+    let acme = "/var/lib/zendiloos-acme/accounts/1/ca/acme-v02.api.letsencrypt.org/directory/account.key";
+    let with_acme: Vec<&Vec<String>> =
+        batches.iter().filter(|batch| batch.iter().any(|path| path == acme)).collect();
+    assert_eq!(with_acme.len(), 1, "{batches:?}");
+    assert!(
+        with_acme[0].iter().all(|path| path.starts_with("/var/lib/zendiloos-acme/")),
+        "acme.sh's files in a request of their own: {batches:?}"
+    );
+    assert!(
+        batches.iter().any(|batch| batch == &["/etc/zendiloos/vms/zendiloos-0a1b2c3d4e5f.devices"]),
+        "the VMs' devices apart from the others: {batches:?}"
+    );
+    assert!(batches[0].iter().any(|path| path.ends_with("zendiloos.key")), "{batches:?}");
+    assert!(!batches[0].iter().any(|path| path.starts_with("/var/lib/zendiloos-acme/")), "{batches:?}");
+}

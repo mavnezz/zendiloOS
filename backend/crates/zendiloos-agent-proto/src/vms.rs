@@ -88,6 +88,47 @@ impl TryFrom<String> for VmId {
     }
 }
 
+/// A domain's UUID as libvirt writes it (`virsh domuuid`): hexadecimal
+/// digits in groups of 8, 4, 4, 4 and 12, lowercase. libvirt hands it to
+/// the guest as its machine's (SMBIOS) UUID, and keeps a TPM's state by it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct VmUuid(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not a VM's UUID")]
+pub struct InvalidVmUuid;
+
+impl VmUuid {
+    pub fn parse(text: &str) -> Result<Self, InvalidVmUuid> {
+        let groups: Vec<&str> = text.split('-').collect();
+        let valid = groups.len() == 5
+            && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+                group.len() == length
+                    && group.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            });
+        if valid { Ok(Self(text.to_owned())) } else { Err(InvalidVmUuid) }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for VmUuid {
+    type Error = InvalidVmUuid;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<VmUuid> for String {
+    fn from(uuid: VmUuid) -> Self {
+        uuid.0
+    }
+}
+
 impl From<VmId> for String {
     fn from(id: VmId) -> Self {
         id.0
@@ -578,6 +619,10 @@ pub struct VmSpec {
     /// The volume of the location that holds the image library, where the
     /// images in its drives are.
     pub library: VolumeNumber,
+    /// The UUID zendiloosd keeps for it: a domain defined anew gets it, so
+    /// the guest sees the same machine (and libvirt finds its TPM's state).
+    /// A domain defined already keeps libvirt's.
+    pub uuid: Option<VmUuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -674,7 +719,13 @@ impl VmSpec {
             secure_boot,
             autostart,
             library,
+            uuid: None,
         })
+    }
+
+    /// With the UUID zendiloosd keeps for it.
+    pub fn with_uuid(self, uuid: Option<VmUuid>) -> Self {
+        Self { uuid, ..self }
     }
 
     pub fn disks(&self) -> &[VmDisk] {
@@ -759,6 +810,8 @@ struct SpecFields {
     secure_boot: bool,
     autostart: bool,
     library: VolumeNumber,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uuid: Option<VmUuid>,
 }
 
 impl TryFrom<SpecFields> for VmSpec {
@@ -785,6 +838,7 @@ impl TryFrom<SpecFields> for VmSpec {
             fields.autostart,
             fields.library,
         )
+        .map(|spec| spec.with_uuid(fields.uuid))
     }
 }
 
@@ -806,6 +860,7 @@ impl From<VmSpec> for SpecFields {
             secure_boot: spec.secure_boot,
             autostart: spec.autostart,
             library: spec.library,
+            uuid: spec.uuid,
         }
     }
 }
@@ -1044,6 +1099,30 @@ mod tests {
         assert!(serde_json::from_str::<VmSpec>(&pool).is_err());
         let locations: Vec<&str> = parsed.locations().iter().map(|l| l.pool.as_str()).collect();
         assert_eq!(locations, ["tank", "cold"]);
+    }
+
+    #[test]
+    fn a_spec_carries_the_uuid_zendiloosd_keeps() {
+        let plain: VmSpec = serde_json::from_str(SPEC).unwrap();
+        assert_eq!(plain.uuid, None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("uuid"), "left out when none");
+        let uuid = VmUuid::parse("8b45cec4-586f-4885-973a-9e24c63b82fe").unwrap();
+        let with = plain.clone().with_uuid(Some(uuid.clone()));
+        let text = serde_json::to_string(&with).unwrap();
+        assert!(text.contains(r#""uuid":"8b45cec4-586f-4885-973a-9e24c63b82fe""#), "{text}");
+        assert_eq!(serde_json::from_str::<VmSpec>(&text).unwrap().uuid, Some(uuid));
+        for bad in [
+            "",
+            "8B45CEC4-586F-4885-973A-9E24C63B82FE",
+            "8b45cec4586f4885973a9e24c63b82fe",
+            "8b45cec4-586f-4885-973a-9e24c63b82f",
+            "8b45cec4-586f-4885-973a-9e24c63b82fg",
+            "8b45cec4-586f-4885-973a-9e24c63b82fe'/><x",
+        ] {
+            assert!(VmUuid::parse(bad).is_err(), "{bad}");
+        }
+        let bad = text.replace("9e24c63b82fe", "9e24c63b82fe'/>");
+        assert!(serde_json::from_str::<VmSpec>(&bad).is_err());
     }
 
     #[test]

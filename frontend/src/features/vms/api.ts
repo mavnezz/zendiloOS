@@ -144,6 +144,9 @@ export function useVmActions() {
       refreshing(unwrap(api.PUT('/api/v1/vms/{id}/autostart', { ...id(vm), body: { autostart } }))),
     remove: (vm: string, confirm: string) =>
       refreshing(unwrap(api.POST('/api/v1/vms/{id}/delete', { ...id(vm), body: { confirm } }))),
+    /** Forgets that the VM's domain was defined again from its settings. */
+    dismissDefinedAgain: (vm: string): Promise<VirtualMachine> =>
+      refreshing(unwrap(api.DELETE('/api/v1/vms/{id}/defined-again', id(vm)))),
   }
 }
 

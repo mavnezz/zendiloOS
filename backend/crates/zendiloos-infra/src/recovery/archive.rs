@@ -26,6 +26,9 @@ const MAX_JSON: u64 = 4 * 1024 * 1024;
 /// More than a database of zendiloOS reaches.
 const MAX_DATABASE: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
+/// The most the host's files take together: they came in one answer of
+/// the agent, which has 16 MiB (a project's file alone may have 1 MiB).
+const MAX_FILES: usize = zendiloos_agent_proto::MAX_RESPONSE_BYTES;
 /// age's default for decrypting is lower than what a slow machine
 /// encrypting with its own default may have made; 2^22 is about four
 /// GiB of work and still bounded.
@@ -139,6 +142,7 @@ pub(crate) fn read(archive: &[u8], passphrase: &str, database: &Path) -> Result<
     let mut tar = tar::Archive::new(decompressed);
     let (mut manifest, mut settings, mut accounts, mut stored) = (None, None, None, false);
     let mut files: Vec<(ConfigurationPath, Vec<u8>)> = Vec::new();
+    let mut taken = 0;
     for (count, entry) in tar.entries().map_err(|e| not_a_backup(e.to_string()))?.enumerate() {
         let mut entry = entry.map_err(|e| not_a_backup(e.to_string()))?;
         if count >= MAX_ENTRIES {
@@ -185,6 +189,10 @@ pub(crate) fn read(archive: &[u8], passphrase: &str, database: &Path) -> Result<
                 (&mut entry).take(path.max_bytes() as u64 + 1).read_to_end(&mut bytes)?;
                 if bytes.len() > path.max_bytes() {
                     return Err(not_a_backup(format!("{other} is too large")));
+                }
+                taken += bytes.len();
+                if taken > MAX_FILES {
+                    return Err(not_a_backup("its files are too large together"));
                 }
                 files.push((path, bytes));
             }
@@ -262,6 +270,10 @@ mod tests {
             output
         };
         let manifest = serde_json::to_vec(&manifest()).unwrap();
+        // Projects' files each within their limit, more than any answer
+        // of the agent's together.
+        let project = vec![b'{'; zendiloos_agent_proto::PROJECT_FILE_MAX];
+        let too_much = MAX_FILES / project.len() + 1;
         let cases: Vec<Vec<u8>> = vec![
             encrypted(&|b| entry(b, "zendiloos.db", 0o600, 1, b"x".as_slice()).unwrap()),
             encrypted(&|b| {
@@ -274,5 +286,20 @@ mod tests {
             let result = read(bytes, "pass phrase 12", &dir.path().join(format!("{at}.db")));
             assert!(matches!(result, Err(ReadError::NotABackup(_))), "case {at}");
         }
+        let large = encrypted(&|b| {
+            entry(b, MANIFEST, 0o600, manifest.len() as u64, manifest.as_slice()).unwrap();
+            entry(b, SETTINGS, 0o600, 2, b"{}".as_slice()).unwrap();
+            entry(b, ACCOUNTS, 0o600, 2, b"{}".as_slice()).unwrap();
+            entry(b, DATABASE, 0o600, 1, b"x".as_slice()).unwrap();
+            for at in 0..too_much {
+                let name = format!("files/etc/zendiloos/projects/p{at}.json");
+                entry(b, &name, 0o600, project.len() as u64, project.as_slice()).unwrap();
+            }
+        });
+        let refused = read(&large, "pass phrase 12", &dir.path().join("large.db")).err();
+        assert!(
+            matches!(&refused, Some(ReadError::NotABackup(why)) if why.contains("too large together")),
+            "{refused:?}"
+        );
     }
 }

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// A host name a certificate is for, in lower case, or a wildcard
 /// (`*.example.org`): letters, digits and hyphens in labels of 1 to 63,
 /// at least two labels, at most 253 characters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AcmeDomain(String);
 
@@ -105,7 +105,7 @@ impl From<AcmeDomains> for Vec<AcmeDomain> {
 }
 
 /// The ACME servers acme.sh is pointed at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AcmeCa {
     LetsEncrypt,
@@ -114,11 +114,22 @@ pub enum AcmeCa {
 }
 
 impl AcmeCa {
+    pub const ALL: [AcmeCa; 2] = [AcmeCa::LetsEncrypt, AcmeCa::LetsEncryptStaging];
+
     /// acme.sh's `--server` for it.
     pub fn server(self) -> &'static str {
         match self {
             AcmeCa::LetsEncrypt => "letsencrypt",
             AcmeCa::LetsEncryptStaging => "letsencrypt_test",
+        }
+    }
+
+    /// Where acme.sh keeps an account's key at this CA, below the account's
+    /// `ca/`: the host and path of the CA's directory URL.
+    pub fn folder(self) -> [&'static str; 2] {
+        match self {
+            AcmeCa::LetsEncrypt => ["acme-v02.api.letsencrypt.org", "directory"],
+            AcmeCa::LetsEncryptStaging => ["acme-staging-v02.api.letsencrypt.org", "directory"],
         }
     }
 }

@@ -294,6 +294,8 @@ impl Vms {
                     settings,
                     created_at: self.ports.clock.now(),
                     ready: false,
+                    uuid: Some(self.ports.ids.new_uuid()),
+                    defined_again_at: None,
                 };
                 if !self.ports.repository.create(&vm).await? {
                     return Err(VmsError::NameTaken);
@@ -391,8 +393,12 @@ impl Vms {
                             // Not canceled: the cancel came once it was written.
                             progress.line("The restore was written before the cancel reached it: it holds.");
                         }
+                        // Its UEFI variables and TPM are the backup's again.
                         let recorded = if over {
-                            this.ports.repository.update(&restored).await.map(|_| ())
+                            match this.ports.repository.update(&restored).await {
+                                Ok(_) => this.ports.repository.set_defined_again(&restored.id, None).await,
+                                Err(error) => Err(error),
+                            }
                         } else {
                             this.ports.repository.set_ready(&restored.id).await
                         };

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE vms SET defined_again_at = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "bf8f6dbf6707da18bd9c21460c55e3049a1d967aa5dc51c70dcaa2227c0efd2b"
+}

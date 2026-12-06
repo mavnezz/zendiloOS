@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 68,
-            applied: (1..=68).collect(),
+            schema_after: 69,
+            applied: (1..=69).collect(),
             backup: None
         }
     );
@@ -186,8 +186,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(68),
-            schema_after: 68,
+            schema_before: Some(69),
+            schema_after: 69,
             applied: vec![],
             backup: None
         }
@@ -504,8 +504,8 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // host devices, snapshot schedules and backups, the settings a
     // restored backup brought after it, the UPS's, the pools' GUIDs, the
     // configuration backups written, the shares' datasets, the sessions'
-    // link tokens, and HSTS and since when it is off.
-    assert_eq!(report.applied, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68]);
+    // link tokens, HSTS and since when it is off, and the VMs' UUIDs.
+    assert_eq!(report.applied, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69]);
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
     let locations = super::SqliteVmLocations::new(db.clone()).list().await.unwrap();
@@ -518,4 +518,8 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     let mail = &vms.iter().find(|vm| vm.settings.name == "mail").unwrap().settings;
     assert!(mail.disks.iter().all(|disk| disk.location == tank));
     assert_eq!(mail.nics[0].network, Network::Bridge("br0".into()));
+    assert!(
+        vms.iter().all(|vm| vm.uuid.is_none() && vm.defined_again_at.is_none()),
+        "learnt of libvirt later"
+    );
 }

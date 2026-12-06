@@ -10,8 +10,8 @@ use zendiloos_agent::config::Config;
 use zendiloos_agent::{
     HostPaths, Operations, Server, VmBackupWork, VolumeJob, choose_boot_kernel, docker_bridges,
     lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, run_backup_unit, run_iso_job,
-    run_packages, run_put_etc_file, run_upload_job, run_vm_backup_job, run_volume_job, serve, unpin_project,
-    unpin_shares,
+    run_packages, run_put_etc_file, run_put_files, run_upload_job, run_vm_backup_job, run_volume_job, serve,
+    unpin_project, unpin_shares,
 };
 use zendiloos_agent_proto::{AppName, DiskName, ProjectName, Role};
 
@@ -85,13 +85,17 @@ enum Command {
     /// Set GRUB to start the newest kernel that has its ZFS module (from
     /// the package's kernel hooks and maintainer scripts)
     ChooseBootKernel,
+    /// Write the files of a configuration backup read from standard input
+    /// below a folder the agent may not write (in a unit of its own, as the
+    /// folder's owner)
+    PutFiles { base: PathBuf },
 }
 
 impl Command {
     /// Whether it is a unit's work, all of it in this process, that runs as
     /// the first process of a PID namespace of its own (`PrivatePIDs=`):
     /// the volumes' units, the VMs' backups, ISOs and uploads, the files
-    /// directly in /etc.
+    /// directly in /etc and those a configuration backup puts back.
     fn in_own_pid_namespace(&self) -> bool {
         matches!(
             self,
@@ -107,6 +111,7 @@ impl Command {
                 | Command::RestoreVm { .. }
                 | Command::RemoveVmBackup { .. }
                 | Command::PutEtcFile { .. }
+                | Command::PutFiles { .. }
         )
     }
 }
@@ -255,6 +260,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Some(Command::PutFiles { base }) = &cli.command {
+        match run_put_files(base, &mut std::io::stdin().lock()) {
+            Ok(count) => {
+                println!("{count} files put back");
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(Command::ChooseBootKernel) = &cli.command {
         let said = choose_boot_kernel().map_err(|error| anyhow::anyhow!("{error}"))?;
         println!("{said}");
@@ -294,6 +311,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             | Command::BackupUnit { .. }
             | Command::PutEtcFile { .. }
             | Command::DockerBridges
+            | Command::PutFiles { .. }
             | Command::ChooseBootKernel => unreachable!("handled above"),
         };
         outcome.map_err(|error| anyhow::anyhow!("{name}: {error}"))?;

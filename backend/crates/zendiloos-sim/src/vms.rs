@@ -11,8 +11,8 @@ use std::os::unix::net::UnixStream;
 use zendiloos_agent_proto::{
     ArchiveDigest, ErrorCode, HostIommu, HostNeeds, HostPciDevice, HostUsbDevice, PciAddress, Request,
     Response, VM_BACKUP_MANIFEST, VM_IMAGE_UPLOAD_MAX, VMS_DATASET, VmAction, VmBackupFile, VmBackupPart,
-    VmConsistency, VmDiskSlot, VmId, VmImageFile, VmImageId, VmNetwork, VmSpec, VmStorage, VolumeNumber,
-    WrittenFile,
+    VmConsistency, VmDiskSlot, VmId, VmImageFile, VmImageId, VmNetwork, VmSpec, VmStorage, VmUuid,
+    VolumeNumber, WrittenFile,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,14 @@ pub(crate) struct SimVms {
     backups: BTreeMap<String, Vec<VmBackupFile>>,
     /// The USB devices given to each VM.
     usb: BTreeMap<VmId, Vec<zendiloos_agent_proto::VmUsbDevice>>,
+    /// The domains' UUIDs: the spec's, or one libvirt would make up.
+    uuids: BTreeMap<VmId, VmUuid>,
+}
+
+/// The UUID libvirt makes up for a domain defined without one: here one
+/// of its id.
+fn made_up_uuid(id: &VmId) -> VmUuid {
+    VmUuid::parse(&format!("5e1a0000-0000-4000-8000-{}", id.as_str())).expect("a UUID of 36 hex digits")
 }
 
 /// What a backup of the simulated host's files hashes to: the file's name.
@@ -214,8 +222,38 @@ impl SimVms {
                     refusal
                 } else {
                     self.domains.insert(spec.id.clone(), Power::Off);
+                    self.uuids
+                        .insert(spec.id.clone(), spec.uuid.clone().unwrap_or_else(|| made_up_uuid(&spec.id)));
                     self.make_disks(spec);
                     Response::Done
+                }
+            }
+            Request::DefineVmAgain { .. } if !self.installed => not_installed(),
+            Request::DefineVmAgain { spec } => {
+                if self.domains.contains_key(&spec.id) {
+                    let uuid = self.uuids.get(&spec.id).cloned();
+                    return Some(Response::VmDomainAgain { uuid, defined: false, missing: vec![] });
+                }
+                let missing: Vec<VmDiskSlot> = spec
+                    .disks()
+                    .iter()
+                    .filter(|disk| {
+                        let zvol = format!(
+                            "{}/{VMS_DATASET}/{}",
+                            disk.location.pool.as_str(),
+                            spec.id.disk(disk.slot)
+                        );
+                        !self.zvols.contains_key(&zvol)
+                    })
+                    .map(|disk| disk.slot)
+                    .collect();
+                if missing.is_empty() {
+                    let uuid = spec.uuid.clone().unwrap_or_else(|| made_up_uuid(&spec.id));
+                    self.domains.insert(spec.id.clone(), Power::Off);
+                    self.uuids.insert(spec.id.clone(), uuid.clone());
+                    Response::VmDomainAgain { uuid: Some(uuid), defined: true, missing }
+                } else {
+                    Response::VmDomainAgain { uuid: None, defined: false, missing }
                 }
             }
             Request::UpdateVm { spec, remove } => match self.domains.get(&spec.id) {
@@ -278,6 +316,7 @@ impl SimVms {
             }
             Request::DeleteVm { id } => {
                 self.domains.remove(id);
+                self.uuids.remove(id);
                 self.remove_disks(id, None);
                 let prefix = format!("{}-disk", id.as_str());
                 self.snapshots.retain(|(name, ..)| !name.contains(&prefix));
@@ -523,6 +562,13 @@ impl SimVms {
         }
         self.locations.retain(|other| other != location);
         Response::Done
+    }
+
+    /// As a system disk installed afresh: libvirt knows no domain; the
+    /// zvols stay, as the pools do.
+    pub(crate) fn forget_domains(&mut self) {
+        self.domains.clear();
+        self.uuids.clear();
     }
 
     /// The disks `spec` has and the host not yet, made; those smaller grown.

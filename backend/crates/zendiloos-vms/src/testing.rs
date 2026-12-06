@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use zendiloos_jobs::Jobs;
 use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
-use zendiloos_kernel::{Actor, AuditEntry, AuditLog, PortError, RequestContext};
+use zendiloos_kernel::{Actor, AuditEntry, AuditLog, PortError, RequestContext, Timestamp};
 
 use crate::application::{
-    BackupShare, BackupShares, BackupWritten, ConsoleSession, DatasetUsage, HostError, HostFacts, IsoError,
-    IsoFiles, IsoSource, Steps, VmBackupRepository, VmHost, VmIds, VmImageRepository, VmLocationRepository,
-    VmPool, VmRepository, VmScheduleRepository, Vms, VmsPorts, ZvolUsage,
+    BackupShare, BackupShares, BackupWritten, ConsoleSession, DatasetUsage, DomainAgain, HostError,
+    HostFacts, IsoError, IsoFiles, IsoSource, Steps, VmBackupRepository, VmHost, VmIds, VmImageRepository,
+    VmLocationRepository, VmPool, VmRepository, VmScheduleRepository, Vms, VmsPorts, ZvolUsage,
 };
 use crate::domain::{
     BackupFile, BackupPart, BackupPlace, Consistency, Frequency, HostDevices, HostLimits, HostNeeds, HostPci,
@@ -84,6 +84,20 @@ impl VmRepository for MemoryVms {
         let before = vms.len();
         vms.retain(|vm| vm.id != id);
         Ok(vms.len() < before)
+    }
+
+    async fn set_uuid(&self, id: &str, uuid: &str) -> Result<(), PortError> {
+        if let Some(vm) = lock(&self.vms).iter_mut().find(|vm| vm.id == id) {
+            vm.uuid = Some(uuid.to_owned());
+        }
+        Ok(())
+    }
+
+    async fn set_defined_again(&self, id: &str, at: Option<Timestamp>) -> Result<(), PortError> {
+        if let Some(vm) = lock(&self.vms).iter_mut().find(|vm| vm.id == id) {
+            vm.defined_again_at = at;
+        }
+        Ok(())
     }
 }
 
@@ -293,6 +307,8 @@ pub struct FakeVmHost {
     pub fail_restore: Mutex<Option<String>>,
     /// The next removal fails with this.
     pub fail_remove: Mutex<Option<String>>,
+    /// The UUIDs of the domains, as libvirt keeps them.
+    pub uuids: Mutex<BTreeMap<String, String>>,
 }
 
 /// A keyboard plugged in; with an IOMMU, a graphics card with its sound in
@@ -368,6 +384,7 @@ impl Default for FakeVmHost {
             hold_work: Mutex::default(),
             fail_restore: Mutex::default(),
             fail_remove: Mutex::default(),
+            uuids: Mutex::default(),
         }
     }
 }
@@ -562,7 +579,45 @@ impl VmHost for FakeVmHost {
         }
         self.make_disks(vm);
         lock(&self.domains).insert(vm.id.clone(), PowerState::ShutOff);
+        let uuid = vm.uuid.clone().unwrap_or_else(|| "8b45cec4-586f-4885-973a-9e24c63b82fe".into());
+        lock(&self.uuids).insert(vm.id.clone(), uuid);
         Ok(())
+    }
+
+    async fn define_again(
+        &self,
+        vm: &Vm,
+        library: u16,
+        _: &RequestContext,
+    ) -> Result<DomainAgain, HostError> {
+        self.call(format!("define again {} {library}", vm.id));
+        if !lock(&self.facts).installed {
+            return Err(HostError::Refused("libvirt and QEMU are not installed".into()));
+        }
+        if lock(&self.domains).contains_key(&vm.id) {
+            return Ok(DomainAgain::There { uuid: lock(&self.uuids).get(&vm.id).cloned() });
+        }
+        let zvols = lock(&self.zvols);
+        let slots: Vec<u8> = vm
+            .settings
+            .disks
+            .iter()
+            .filter(|disk| {
+                !zvols.contains_key(&format!("{}/{}-disk{}", disk.location.pool, vm.id, disk.slot))
+            })
+            .map(|disk| disk.slot)
+            .collect();
+        drop(zvols);
+        if !slots.is_empty() {
+            return Ok(DomainAgain::DisksMissing { slots });
+        }
+        if let Some(reason) = lock(&self.fail_define).take() {
+            return Err(HostError::Failed(reason));
+        }
+        lock(&self.domains).insert(vm.id.clone(), PowerState::ShutOff);
+        let uuid = vm.uuid.clone().unwrap_or_else(|| "3f2504e0-4f89-41d3-9a0c-0305e82c3301".into());
+        lock(&self.uuids).insert(vm.id.clone(), uuid.clone());
+        Ok(DomainAgain::Defined { uuid: Some(uuid) })
     }
 
     async fn update(
@@ -875,6 +930,11 @@ impl VmIds for CountingIds {
     fn new_mac(&self) -> String {
         let n = self.1.fetch_add(1, Ordering::SeqCst) + 1;
         format!("52:54:00:{:02x}:{:02x}:{:02x}", (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff)
+    }
+
+    /// `00000000-0000-4000-8000-00000000000<n>`, numbered as the ids.
+    fn new_uuid(&self) -> String {
+        format!("00000000-0000-4000-8000-{:012x}", self.0.load(Ordering::SeqCst))
     }
 }
 

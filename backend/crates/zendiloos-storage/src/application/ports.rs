@@ -109,7 +109,7 @@ pub trait KnownPools: Send + Sync {
 
 /// Told when a volume's mounts came back (a pool imported, or its units
 /// made again at the start), so what serves its folders follows: Samba's
-/// and NFS's configuration written again.
+/// and NFS's configuration written again, the VMs on it defined again.
 #[async_trait]
 pub trait VolumeObserver: Send + Sync {
     async fn volume_back(&self, volume: VolumeNumber, context: &RequestContext);
@@ -119,6 +119,24 @@ pub trait VolumeObserver: Send + Sync {
     /// than the one of that name before, so what was noted of that one (the
     /// GUIDs of the shares' datasets) is noted anew.
     async fn pool_imported(&self, pool: &str, context: &RequestContext);
+}
+
+/// Several observers, told one after another in their order.
+pub struct VolumeObservers(pub Vec<std::sync::Arc<dyn VolumeObserver>>);
+
+#[async_trait]
+impl VolumeObserver for VolumeObservers {
+    async fn volume_back(&self, volume: VolumeNumber, context: &RequestContext) {
+        for observer in &self.0 {
+            observer.volume_back(volume, context).await;
+        }
+    }
+
+    async fn pool_imported(&self, pool: &str, context: &RequestContext) {
+        for observer in &self.0 {
+            observer.pool_imported(pool, context).await;
+        }
+    }
 }
 
 /// A pool to import: by its identifier, named `name`, as volume `volume`;
@@ -343,4 +361,36 @@ pub trait DiskInventoryStore: Send + Sync {
     /// Notes `serials` as shared, for good: forgetting a disk does not
     /// forget that its serial number is not its own.
     async fn note_shared(&self, serials: &BTreeSet<String>) -> Result<(), PortError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    struct Told(&'static str, Arc<Mutex<Vec<String>>>);
+
+    #[async_trait]
+    impl VolumeObserver for Told {
+        async fn volume_back(&self, volume: VolumeNumber, _: &RequestContext) {
+            self.1.lock().unwrap().push(format!("{} {}", self.0, volume.get()));
+        }
+
+        async fn pool_imported(&self, pool: &str, _: &RequestContext) {
+            self.1.lock().unwrap().push(format!("{} {pool}", self.0));
+        }
+    }
+
+    #[tokio::test]
+    async fn every_observer_is_told_in_its_turn() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let observers = VolumeObservers(vec![
+            Arc::new(Told("sharing", told.clone())),
+            Arc::new(Told("vms", told.clone())),
+        ]);
+        observers.pool_imported("tank", &RequestContext::default()).await;
+        observers.volume_back(VolumeNumber::new(2).unwrap(), &RequestContext::default()).await;
+        assert_eq!(*told.lock().unwrap(), ["sharing tank", "vms tank", "sharing 2", "vms 2"]);
+    }
 }

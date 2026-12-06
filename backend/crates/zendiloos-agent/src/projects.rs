@@ -114,6 +114,75 @@ impl Projects {
         Ok(done)
     }
 
+    /// The pins of a project's file from a configuration backup, if it is
+    /// one: what Compose made of a project (an object with its services)
+    /// whose pins are folders and files of shares, each mounted at a place
+    /// of this project's. A restore refuses it otherwise. Its pins go into
+    /// a unit that runs as root: each is of a volume or a file system
+    /// mounted directly in one, as a deploy finds them
+    /// ([`app_shares::is_pin_root`]), never of a path of other characters,
+    /// and of a folder or file in it, never its root, as a deploy pins.
+    pub(crate) fn checked_pins(
+        &self,
+        project: &ProjectName,
+        bytes: &[u8],
+    ) -> Result<Vec<Pin>, OperationError> {
+        let refused = |why: &str| OperationError::Refused(format!("the project {}: {why}", project.as_str()));
+        let normalized: Value =
+            serde_json::from_slice(bytes).map_err(|_| refused("its file is not what Compose made of it"))?;
+        if !normalized.get("services").is_some_and(Value::is_object) {
+            return Err(refused("its file names no services"));
+        }
+        let pins = app_shares::pins_of(&normalized)?;
+        let owner = Owner::Project(project);
+        for pin in &pins {
+            let at = Path::new(&pin.at);
+            let id = at.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            if !app_shares::is_pin_root(&pin.share)
+                || pin.folder.is_whole()
+                || app_shares::pin_path(&self.paths, owner, id)? != at
+            {
+                return Err(refused("it pins something other than its shares' folders"));
+            }
+        }
+        Ok(pins)
+    }
+
+    /// Puts back a project's file from a configuration backup, as it was
+    /// last deployed (checked: [`Projects::checked_pins`]), and the unit
+    /// that pins its binds, enabled for the next start: its containers come
+    /// up as before once their shares are mounted. It is not started now,
+    /// as the shares' pool may not be imported yet; a redeploy does it at
+    /// once.
+    ///
+    /// Only where the project is not deployed here (no file of it kept):
+    /// one that is runs on the pins of its own file, which the backup's
+    /// would take from under its containers, and would come up without
+    /// them after the next boot. It is left as it is (`false`); a redeploy
+    /// brings it to what the restored configuration says.
+    pub(crate) async fn restore(
+        &self,
+        project: &ProjectName,
+        bytes: &[u8],
+        pins: &[Pin],
+    ) -> Result<bool, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        let owner = Owner::Project(project);
+        let kept = owner.kept(&self.paths);
+        if fs::symlink_metadata(&kept).is_ok() {
+            return Ok(false);
+        }
+        let folder = &self.paths.projects;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .map_err(|e| OperationError::Write(folder.to_owned(), e))?;
+        crate::durable::replace_mode(&kept, bytes, 0o600)?;
+        app_shares::place_unit(&self.systemctl, &self.paths, owner, pins).await?;
+        Ok(true)
+    }
+
     /// The file kept from the last deploy and its pins; none if there is no
     /// such file or it cannot be read.
     fn kept_file(&self, owner: Owner<'_>) -> Option<(Value, Vec<Pin>)> {

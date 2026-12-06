@@ -466,6 +466,12 @@ impl SimulatedAgent {
         self
     }
 
+    /// As a machine whose system disk was installed afresh: libvirt knows
+    /// none of the VMs' domains, their zvols are still there.
+    pub fn forget_vm_domains(&self) {
+        self.vms.lock().unwrap_or_else(PoisonError::into_inner).forget_domains();
+    }
+
     /// Takes the pool `name` out of those imported, as a machine installed
     /// afresh finds it on its disks; `other_host`: another machine used it
     /// last, so it is imported only by force.
@@ -936,6 +942,7 @@ impl AgentTransport for SimulatedAgent {
             | Request::DeleteVmImage { .. }
             | Request::OpenVmImageUpload { .. }
             | Request::DefineVm { .. }
+            | Request::DefineVmAgain { .. }
             | Request::UpdateVm { .. }
             | Request::ChangeVmMedia { .. }
             | Request::SetVmAutostart { .. }
@@ -1239,11 +1246,29 @@ impl AgentTransport for SimulatedAgent {
             Request::ReadConfiguration {} => {
                 use zendiloos_agent_proto::{ConfigurationFile, ConfigurationPath};
                 let file = |path, text: &str| ConfigurationFile::new(path, text.as_bytes().to_vec());
+                use zendiloos_agent_proto::{AcmeAccountFile, AcmeCa, ProjectName, VmId};
                 let files = [
                     file(ConfigurationPath::OwnCertificate, "-----BEGIN CERTIFICATE-----\nsimulated\n"),
                     file(ConfigurationPath::OwnKey, "-----BEGIN PRIVATE KEY-----\nsimulated\n"),
                     file(ConfigurationPath::SambaPasswords, "TDB"),
                     file(ConfigurationPath::HostId, "a1b2"),
+                    file(
+                        ConfigurationPath::BackupKey,
+                        "-----BEGIN OPENSSH PRIVATE KEY-----\nsimulated\n-----END OPENSSH PRIVATE KEY-----\n",
+                    ),
+                    file(ConfigurationPath::BackupPublicKey, "ssh-ed25519 AAAAsimulated zendiloos-backup\n"),
+                    file(
+                        ConfigurationPath::AcmeAccount(1, AcmeAccountFile::Key(AcmeCa::LetsEncrypt)),
+                        "-----BEGIN EC PRIVATE KEY-----\nsimulated\n",
+                    ),
+                    file(
+                        ConfigurationPath::Project(ProjectName::parse("immich").expect("a project's name")),
+                        r#"{"services":{"server":{"image":"immich:2"}}}"#,
+                    ),
+                    file(
+                        ConfigurationPath::VmDevices(VmId::parse("0a1b2c3d4e5f").expect("a VM's id")),
+                        r#"{"usb":{"046d:c31c":{"serial":null,"port":"1-2"}}}"#,
+                    ),
                 ];
                 Response::Configuration {
                     files: files.into_iter().flatten().collect(),
@@ -1252,10 +1277,17 @@ impl AgentTransport for SimulatedAgent {
                 }
             }
             Request::RestoreConfiguration { files } => {
-                if files.iter().all(|file| file.path.restorable()) {
-                    Response::Done
-                } else {
+                use zendiloos_agent_proto::ConfigurationPath;
+                let has = |path: ConfigurationPath| files.iter().any(|file| file.path == path);
+                if !files.iter().all(|file| file.path.restorable()) {
                     error(ErrorCode::Forbidden, "refused: not restored from a backup")
+                } else if has(ConfigurationPath::BackupKey) != has(ConfigurationPath::BackupPublicKey) {
+                    error(
+                        ErrorCode::Forbidden,
+                        "refused: the Backup plugin's key is put back with its public half",
+                    )
+                } else {
+                    Response::Done
                 }
             }
             Request::RestoreAccounts { .. } => Response::Done,

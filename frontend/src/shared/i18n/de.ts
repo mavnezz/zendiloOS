@@ -3381,6 +3381,29 @@ const de: Messages = {
     notReady:
       'Installieren Sie zuerst im App Center das Plugin Virtuelle Maschinen und wählen Sie seinen Speicher.',
     toAppCenter: 'App Center öffnen',
+    restored: {
+      notInstalled:
+        'Dieses NAS hat eine virtuelle Maschine aus seiner Konfiguration: Installieren Sie das Plugin; sie wird wieder definiert, sobald der Pool ihrer Festplatten importiert ist. | Dieses NAS hat {n} virtuelle Maschinen aus seiner Konfiguration: Installieren Sie das Plugin; jede wird wieder definiert, sobald der Pool ihrer Festplatten importiert ist.',
+      noStorage:
+        'Eine virtuelle Maschine dieses NAS wartet auf ihren Speicher: Importieren Sie den Pool ihrer Festplatten. | {n} virtuelle Maschinen dieses NAS warten auf ihren Speicher: Importieren Sie die Pools ihrer Festplatten.',
+    },
+    missing: {
+      disks:
+        'libvirt kennt diese VM nicht: Ihre Festplatten sind nicht da. Importieren Sie den Pool {pools} auf der Seite Pools, dann wird sie aus ihren Einstellungen wieder definiert.',
+      failed:
+        'libvirt kennt diese VM nicht, und sie aus ihren Einstellungen wieder zu definieren ist fehlgeschlagen: {detail}',
+      notInstalled:
+        'libvirt kennt diese VM nicht: Installieren Sie das Plugin, dann wird sie wieder definiert.',
+      toStorage: 'Pools öffnen',
+    },
+    definedAgain: {
+      uefiTpm:
+        'Am {at} aus ihren Einstellungen wieder definiert. Ihre UEFI-Variablen (Booteinträge, Secure-Boot-Schlüssel) und ihr TPM (unter anderem die Schlüssel von BitLocker) sind auf dieser Maschine neu: Stellen Sie eine Sicherung der VM wieder her, um sie zurückzubekommen.',
+      uefi: 'Am {at} aus ihren Einstellungen wieder definiert. Ihre UEFI-Variablen (Booteinträge, Secure-Boot-Schlüssel) sind auf dieser Maschine neu: Stellen Sie eine Sicherung der VM wieder her, um sie zurückzubekommen.',
+      tpm: 'Am {at} aus ihren Einstellungen wieder definiert. Ihr TPM (unter anderem die Schlüssel von BitLocker) ist auf dieser Maschine neu: Stellen Sie eine Sicherung der VM wieder her, um es zurückzubekommen.',
+      nothing: 'Am {at} aus ihren Einstellungen wieder definiert.',
+      dismiss: 'Ausblenden',
+    },
     os: { linux: 'Linux', windows: 'Windows', other: 'Anderes' },
     osHints: {
       linux: 'Debian, Ubuntu, Fedora …: virtio für Festplatte und Netz',

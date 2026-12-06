@@ -605,3 +605,65 @@ async fn cards_go_directly_on_a_card_and_on_internal_networks() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
 }
+
+/// As after a restore onto a system disk installed afresh: libvirt is not
+/// installed and knows no domain; the zvols are there unless `pools` is
+/// false (their pool not imported).
+fn installed_afresh(h: &Harness, pools: bool) {
+    h.vm_host.facts.lock().unwrap().installed = false;
+    h.vm_host.domains.lock().unwrap().clear();
+    h.vm_host.uuids.lock().unwrap().clear();
+    if !pools {
+        h.vm_host.zvols.lock().unwrap().clear();
+    }
+}
+
+async fn install(h: &Harness, admin: &Session) {
+    let install = send(h, admin, Method::POST, "/api/v1/vms/plugin/install", Value::Null).await;
+    assert_eq!(install.status, StatusCode::ACCEPTED, "{:?}", install.body);
+    assert_eq!(finished(h, &install.body).await.state, zendiloos_jobs::JobState::Succeeded);
+}
+
+#[tokio::test]
+async fn a_restored_vm_waits_for_the_plugin_and_its_disks_then_is_defined_again_with_its_uuid() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    ready(&h, &admin).await;
+    let created = send(&h, &admin, Method::POST, "/api/v1/vms", small("web")).await;
+    assert_eq!(finished(&h, &created.body["job"]).await.state, zendiloos_jobs::JobState::Succeeded);
+    let id = created.body["vm"]["id"].as_str().unwrap().to_owned();
+    let uuid = h.vm_host.uuids.lock().unwrap().get(&id).cloned().expect("defined with a UUID");
+    let zvols = h.vm_host.zvols.lock().unwrap().clone();
+    let vm = read(&h, &admin, &format!("/api/v1/vms/{id}")).await;
+    assert_eq!((vm.body["missing"].clone(), vm.body["defined_again_at"].clone()), (Value::Null, Value::Null));
+
+    installed_afresh(&h, false);
+    let plugin = read(&h, &admin, "/api/v1/vms/plugin").await;
+    assert_eq!(
+        (plugin.body["installed"].clone(), plugin.body["recorded_vms"].clone()),
+        (json!(false), json!(1))
+    );
+    install(&h, &admin).await;
+    let vm = read(&h, &admin, &format!("/api/v1/vms/{id}")).await;
+    assert_eq!(vm.body["missing"], json!({ "reason": "disks_missing", "pools": ["tank"] }));
+    assert_eq!(vm.body["state"], "unknown");
+
+    // Its pool imported; the plugin installed once more brings it along.
+    *h.vm_host.zvols.lock().unwrap() = zvols;
+    installed_afresh(&h, true);
+    install(&h, &admin).await;
+    let vm = read(&h, &admin, &format!("/api/v1/vms/{id}")).await;
+    assert_eq!((vm.body["state"].as_str(), vm.body["missing"].clone()), (Some("shut_off"), Value::Null));
+    assert!(vm.body["defined_again_at"].is_i64(), "{:?}", vm.body);
+    assert_eq!(h.vm_host.uuids.lock().unwrap().get(&id), Some(&uuid), "the same machine to its guest");
+
+    let dismissed =
+        send(&h, &admin, Method::DELETE, &format!("/api/v1/vms/{id}/defined-again"), Value::Null).await;
+    assert_eq!((dismissed.status, dismissed.body["defined_again_at"].clone()), (StatusCode::OK, Value::Null));
+    let user = h.sign_in("bob", Role::User).await;
+    let refused =
+        send(&h, &user, Method::DELETE, &format!("/api/v1/vms/{id}/defined-again"), Value::Null).await;
+    assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
+    let audit = read(&h, &admin, "/api/v1/logs/audit").await;
+    assert!(audit.body.to_string().contains("vms.define_again"), "audited");
+}

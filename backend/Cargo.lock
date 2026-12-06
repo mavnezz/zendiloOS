@@ -3702,6 +3702,7 @@ name = "zendiloos-agent"
 version = "0.5.3"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
  "hmac 0.13.0",
  "listenfd",

@@ -6,25 +6,38 @@
 #
 #   On the third VM, set up afresh:
 #   1. a mirror pool on two of its spare disks, a share on it with a file
-#      written over SMB, and the firewall on with rules; then a
-#      configuration backup downloaded
+#      written over SMB, the firewall on with rules, the Backup plugin's
+#      SSH key, a project's file whose bind is pinned to a folder of the
+#      share, and a VM on the pool (the VM plugin installed, its UUID
+#      noted); then a configuration backup downloaded
 #   2. the VM reinstalled (`vm.sh reinstall`: a fresh system disk, a new
 #      host id, the spare disks as they were) and the package installed:
 #      `zpool import` finds the pool, last used by another machine (the old
 #      host id), and nothing mounts it
 #   3. the backup restored instead of the first setup: the pool is offered
 #      on the Storage page, as the restored host id makes it this
-#      machine's own (`other_host` false), and nothing is imported by itself
+#      machine's own (`other_host` false), and nothing is imported by
+#      itself; the Backup plugin's key is the old one, the project's file
+#      is back with its pinning unit enabled; the VM waits for the plugin,
+#      then, the plugin installed again, for its pool
 #   4. imported: the volume's and the share's mount units written and
 #      started (nosuid, nodev), enabled for the next boot; the file
 #      reachable over SMB again; a dataset given a mount point and set-ID
 #      programs of its own before the reinstall (as whoever made a pool
-#      may) set as zendiloOS sets its datasets
+#      may) set as zendiloOS sets its datasets; the project's folder
+#      pinned; the VM defined again with its UUID, told as defined again,
+#      and it starts
 #   5. the network's settings set aside, not told as drift; the firewall's
 #      defaults (off) in force, the backup's rules offered; applied, they
 #      go back unless confirmed; applied again and confirmed, they hold
 #   6. after a reboot the pool is imported and mounted by itself, and
-#      that dataset is not
+#      that dataset is not; the project's folder is pinned at the boot,
+#      the VM still defined
+#
+# The VM part needs KVM in the third VM (nested virtualisation) and takes
+# the longest (the VM plugin's packages twice); ZENDILOOS_SKIP_VMS=1 leaves
+# it out. The project's file is written by hand as the agent keeps one
+# once deployed: Docker is not needed to back it up and put it back.
 #
 # One VM serves as both machines, since `vm.sh reinstall` keeps the spare
 # disks: a fresh third VM (QEMU cannot hand a disk image to another VM
@@ -46,6 +59,11 @@ password=${ZENDILOOS_PASSWORD:-correct horse battery}
 passphrase="vm test passphrase $(date +%s)"
 pool=tank
 share=photos
+project=restoretest
+project_folder=restoretest
+pin_at="/run/zendiloos-project-shares/$project/0a1b2c3d4e5f6a7b"
+with_vms=true
+[[ ${ZENDILOOS_SKIP_VMS:-} == "1" ]] && with_vms=false
 content="written before the reinstall, $(date +%s)"
 base="https://127.0.0.1:$((8442 + vm_number))"
 work=$(mktemp -d)
@@ -89,10 +107,10 @@ wait_for() {
     fail "timed out waiting for $what"
 }
 
-# The job's end state, once it ended.
+# ID [SECONDS]: the job's end state, once it ended.
 job_end() {
-    local id=$1 state
-    for _ in $(seq 1 600); do
+    local id=$1 seconds=${2:-600} state
+    for _ in $(seq 1 "$seconds"); do
         state=$(call GET "/jobs/$id" | jq -r .state)
         [[ $state == running ]] || { call GET "/jobs/$id" | jq -r '"\(.state) \(.error_code // "") \(.error_detail // "")"'; return; }
         sleep 1
@@ -121,8 +139,19 @@ curl -sk "$base/api/v1/setup" | jq -e .required >/dev/null \
 # disk has none.
 smb_client() { vm "command -v smbclient >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq smbclient >/dev/null"; }
 smb_client
+# The VM's domain as libvirt has it: its UUID, or nothing.
+domain_uuid() { vm "sudo virsh -c qemu:///system domuuid zendiloos-$1 2>/dev/null" | tr -d '[:space:]' || true; }
+# Whether the project's folder is pinned at its place.
+pinned() { [[ $(vm "findmnt -n -o TARGET $pin_at 2>/dev/null || true") == "$pin_at" ]]; }
+# PLUGIN-PATH: installs a plugin of the App Center in its job.
+install_plugin() {
+    [[ $(status POST "$1") == "202" ]] || fail "$1: $(cat "$work/last")"
+    local state
+    state=$(job_end "$(jq -r .id "$work/last")" 1800)
+    [[ $state == "succeeded"* ]] || fail "$1: $state"
+}
 
-say "1. A pool, a share with a file and the firewall's rules, backed up"
+say "1. A pool, a share with a file, the firewall's rules, a backup key, a project and a VM, backed up"
 reply=$(curl -sk -o "$work/setup" -w '%{http_code}' -H "Origin: $base" -H 'Content-Type: application/json' \
     -d "$(jq -n --arg n "$user" --arg p "$password" --arg c "$(setup_code)" \
         '{name: $n, password: $p, setup_code: (if $c == "" then null else $c end)}')" "$base/api/v1/setup")
@@ -144,6 +173,34 @@ vm "printf '%s\n' '$content' > /tmp/hello.txt"
 wait_for "the share over SMB" smb_put 60
 smb 'get hello.txt /tmp/back.txt' >/dev/null
 [[ $(vm 'cat /tmp/back.txt') == "$content" ]] || fail "the file did not go in"
+install_plugin /backup/plugin/install
+backup_key=$(call POST /backup/key | jq -er .public_key) || fail "no key of the Backup plugin's"
+# A project's file as the agent keeps it once deployed: its bind pinned to
+# a folder of the share.
+vm "sudo mkdir -p /volume$volume/$share/$project_folder"
+project_json=$(jq -cn --arg share "/volume$volume/$share" --arg folder "$project_folder" --arg at "$pin_at" \
+    '{name: "restoretest",
+      services: {web: {image: "nginx:stable",
+                       volumes: [{type: "bind", source: $at, target: "/data", bind: {create_host_path: false}}]}},
+      "x-zendiloos": {pins: [{share: $share, folder: $folder, at: $at}]}}')
+printf '%s\n' "$project_json" | vm "sudo install -d -m 0700 /etc/zendiloos/projects \
+    && sudo tee /etc/zendiloos/projects/$project.json >/dev/null && sudo chmod 0600 /etc/zendiloos/projects/$project.json"
+vm_id= vm_uuid=
+if $with_vms; then
+    kvm=$(call GET /vms/plugin | jq -r .hardware.kvm)
+    [[ $kvm == "true" ]] || fail "no KVM in VM $vm_number (nested virtualisation off?); ZENDILOOS_SKIP_VMS=1 leaves the VM out"
+    install_plugin /vms/plugin/install
+    [[ $(status POST /vms/plugin/storage "{\"pool\":\"$pool\"}") == "200" ]] || fail "the VMs' storage: $(cat "$work/last")"
+    new=$(jq -n '{name: "restored", os: "linux", cpus: 1, memory_mib: 256, firmware: "uefi",
+        disks: [{slot: 0, size_gib: 1, bus: "virtio"}], nics: [{slot: 0, model: "virtio", network: {kind: "user"}}],
+        drives: [], boot: [{kind: "disk", slot: 0}], autostart: false}')
+    [[ $(status POST /vms "$new") == "202" ]] || fail "a VM: $(cat "$work/last")"
+    vm_id=$(jq -er .vm.id "$work/last")
+    state=$(job_end "$(jq -r .job.id "$work/last")")
+    [[ $state == "succeeded"* ]] || fail "making the VM: $state"
+    vm_uuid=$(domain_uuid "$vm_id")
+    [[ $vm_uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "the VM has no UUID: $vm_uuid"
+fi
 firewall=$(jq -cn --argjson host "$host_rules" \
     '{enabled: true, fallback: "allow", rules: ($host + [{enabled: true, service: "ping", source: "10.99.0.0/16", action: "deny"}])}')
 [[ $(status PUT /security/firewall "$firewall") == "202" ]] || fail "the firewall: $(cat "$work/last")"
@@ -156,6 +213,8 @@ old_hostid=$(vm 'od -An -tx4 /etc/hostid | tr -d " "')
 vm "sudo zfs create -o mountpoint=/mnt/stray -o setuid=on -o devices=on $pool/stray" || fail "no dataset stray"
 zfs_at /mnt/stray || fail "$pool/stray is not mounted at /mnt/stray"
 check "$pool (volume $volume) on $(jq -r 'join(", ")' <<<"$free"), $share with hello.txt, the firewall on, host id $old_hostid"
+check "the Backup plugin's key ${backup_key:0:40}…, the project $project pinning $share/$project_folder"
+$with_vms && check "the VM $vm_id with UUID $vm_uuid on $pool"
 
 say "2. Reinstalled, the spare disks kept"
 "$root/scripts/vm.sh" reinstall
@@ -170,6 +229,7 @@ grep -q "pool: $pool" <<<"$listed" || fail "zpool import does not find $pool: $l
 grep -q 'another system' <<<"$listed" || fail "not told as another machine's: $listed"
 mounted=$(vm 'findmnt -n /volume1 || true')
 [[ -z $mounted ]] || fail "something is mounted at /volume1: $mounted"
+if vm 'sudo test -e /var/lib/zendiloos-backup/id_ed25519'; then fail "the fresh system disk has a backup key"; fi
 check "zpool import finds $pool, last used by another machine (host id $new_hostid now); nothing mounted"
 
 say "3. The backup restored instead of the first setup"
@@ -192,6 +252,28 @@ mounted=$(vm 'findmnt -n /volume1 || true')
 notified=$(call GET /notifications | jq -c '[.. | objects | select(.code? == "pools_not_imported")] | length')
 [[ $notified -ge 1 ]] || fail "the pools not imported are not told"
 check "$pool offered as volume $volume with $share, this machine's own by the restored host id; told; not imported by itself"
+restored_key=$(call GET /backup/plugin | jq -r '.public_key // empty')
+[[ $restored_key == "$backup_key" ]] || fail "the Backup plugin's key is not the old one: $restored_key"
+derived=$(vm 'sudo ssh-keygen -y -f /var/lib/zendiloos-backup/id_ed25519 2>&1' || true)
+[[ $(cut -d' ' -f1,2 <<<"$derived") == "$(cut -d' ' -f1,2 <<<"$backup_key")" ]] \
+    || fail "the private key does not belong to the public one: $derived"
+[[ $(vm 'sudo stat -c %a:%U /var/lib/zendiloos-backup/id_ed25519') == "600:root" ]] || fail "the key is not root's alone"
+restored_project=$(vm "sudo cat /etc/zendiloos/projects/$project.json" || true)
+[[ $restored_project == "$project_json" ]] || fail "the project's file is not back: $restored_project"
+[[ $(vm "sudo stat -c %a /etc/zendiloos/projects/$project.json") == "600" ]] || fail "the project's file is not root's alone"
+enabled=$(vm "systemctl is-enabled zendiloos-project-$project-shares.service 2>&1 || true")
+[[ $enabled == "enabled" ]] || fail "the project's pinning unit is $enabled"
+check "the Backup plugin's key is the old one; the project's file is back, its pinning unit enabled"
+if $with_vms; then
+    plugin=$(call GET /vms/plugin)
+    jq -e '(.installed | not) and .recorded_vms == 1' <<<"$plugin" >/dev/null || fail "the VM plugin's page: $plugin"
+    install_plugin /vms/plugin/install
+    vmjson=$(call GET "/vms/$vm_id")
+    jq -e --arg p "$pool" '.missing.reason == "disks_missing" and (.missing.pools | index($p)) != null' <<<"$vmjson" >/dev/null \
+        || fail "the VM is not told as waiting for its pool: $vmjson"
+    [[ -z $(domain_uuid "$vm_id") ]] || fail "the VM was defined before its pool was there"
+    check "the VM waited for the plugin, and now waits for $pool"
+fi
 
 say "4. Imported"
 pool_id=$(jq -r .found.id <<<"$entry")
@@ -219,6 +301,22 @@ stray=$(vm "sudo zfs get -H -o value mountpoint,setuid,devices $pool/stray" | pa
 cached=$(vm "sudo zpool get -H -o value cachefile $pool")
 [[ $cached == "-" ]] || fail "$pool is not in the default cache file: $cached"
 check "/volume$volume and /volume$volume/$share mounted nosuid,nodev, their units enabled, hello.txt over SMB; $pool/stray legacy, setuid and devices off; in the cache file"
+wait_for "the project's folder pinned" pinned 60
+check "the project's folder pinned at $pin_at"
+if $with_vms; then
+    vmjson=$(call GET "/vms/$vm_id")
+    jq -e '.missing == null and .state == "shut_off" and .defined_again_at != null' <<<"$vmjson" >/dev/null \
+        || fail "the VM is not defined again: $vmjson"
+    uuid_now=$(domain_uuid "$vm_id")
+    [[ $uuid_now == "$vm_uuid" ]] || fail "defined again with another UUID: $uuid_now, not $vm_uuid"
+    [[ $(status POST "/vms/$vm_id/start") == "200" ]] || fail "the VM defined again does not start: $(cat "$work/last")"
+    [[ $(status POST "/vms/$vm_id/force-off") == "200" ]] || fail "force off: $(cat "$work/last")"
+    [[ $(status DELETE "/vms/$vm_id/defined-again") == "200" ]] && jq -e '.defined_again_at == null' "$work/last" >/dev/null \
+        || fail "the note is not dismissed: $(cat "$work/last")"
+    audit=$(call GET /logs/audit)
+    [[ $audit == *vms.define_again* ]] || fail "defining it again is not in the audit log"
+    check "the VM defined again with its UUID $vm_uuid, told so, started and forced off"
+fi
 
 say "5. The network's settings set aside, the firewall's applied with confirmation"
 call GET /network/setup | jq -e '.drift == null' >/dev/null || fail "drift told: $(call GET /network/setup | jq -c .drift)"
@@ -243,12 +341,28 @@ call GET /security/firewall | jq -e '.restored == null and .current.enabled' >/d
 check "unconfirmed the defaults came back; confirmed, the backup's rules hold"
 
 say "6. After a reboot"
+# A new boot, not only SSH: the old system may still answer meanwhile.
+boot=$(vm 'cat /proc/sys/kernel/random/boot_id')
+booted_anew() {
+    local now
+    now=$(vm 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null) || return 1
+    [[ -n $now && $now != "$boot" ]]
+}
 vm 'sudo systemctl reboot' || true
 sleep 10
+wait_for "a new boot" booted_anew 600
 wait_for "zendiloosd after the reboot" "curl -skf $base/api/v1/health" 300
+sign_in || fail "cannot sign in after the reboot"
 wait_for "/volume$volume/$share" "zfs_at /volume$volume/$share" 120
 [[ $(vm "sudo cat /volume$volume/$share/hello.txt") == "$content" ]] || fail "hello.txt after the reboot"
 ! zfs_at /mnt/stray || fail "$pool/stray is mounted at /mnt/stray after the reboot"
 check "$pool imported and mounted by itself; $pool/stray not"
+wait_for "the project's folder pinned at the boot" pinned 120
+check "the project's folder pinned at the boot"
+if $with_vms; then
+    [[ $(domain_uuid "$vm_id") == "$vm_uuid" ]] || fail "the VM is not defined after the reboot"
+    call GET "/vms/$vm_id" | jq -e '.missing == null' >/dev/null || fail "the VM after the reboot: $(call GET "/vms/$vm_id")"
+    check "the VM still defined"
+fi
 
-say "Passed: a pool of the old installation imported after a restore, its share reachable; the firewall's rules applied with confirmation"
+say "Passed: a pool of the old installation imported after a restore, its share reachable; the firewall's rules applied with confirmation; the backup key, a project's file and a VM back"

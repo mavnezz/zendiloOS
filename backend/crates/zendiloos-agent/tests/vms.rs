@@ -16,7 +16,7 @@ use zendiloos_agent_proto::{
     ErrorCode, InterfaceName, MacAddress, PoolName, Request, Response, Role, ShareLocation, ShareName,
     SharePath, VM_IMAGE_UPLOAD_MAX, VmAction, VmBoot, VmCpus, VmDevices, VmDisk, VmDiskBus, VmDiskSize,
     VmDiskSlot, VmDrive, VmDriveSlot, VmFirmware, VmId, VmImageFile, VmImageId, VmIsoSource, VmMemory,
-    VmNetwork, VmNic, VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VolumeNumber,
+    VmNetwork, VmNic, VmNicModel, VmNicSlot, VmOs, VmSpec, VmStorage, VmUuid, VolumeNumber,
 };
 
 const ID: &str = "0a1b2c3d4e5f";
@@ -110,7 +110,7 @@ fn host(installed: bool) -> Host {
                      uuid=$(sed -n 's/.*<uuid>\\(.*\\)<\\/uuid>.*/\\1/p' \"$3\"); \
                      if [ -f \"$state/$name\" ]; then [ \"$uuid\" = \"$(cat \"$state/uuid.$name\")\" ] || \
                        {{ echo \"error: operation failed: domain '$name' already exists with uuid $(cat \"$state/uuid.$name\")\" >&2; exit 1; }}; \
-                     else echo 'shut off' > \"$state/$name\"; echo 8b45cec4-586f-4885-973a-9e24c63b82fe > \"$state/uuid.$name\"; fi ;;\n\
+                     else echo 'shut off' > \"$state/$name\"; echo ${{uuid:-8b45cec4-586f-4885-973a-9e24c63b82fe}} > \"$state/uuid.$name\"; fi ;;\n\
              domuuid) cat \"$state/uuid.$2\" ;;\n\
              undefine) eval last=\\${{$#}}; rm \"$state/$last\" \"$state/uuid.$last\" ;;\n\
              list) if [ \"$3\" = --name ]; then for f in \"$state\"/zendiloos-*; do [ -e \"$f\" ] && basename \"$f\"; done; exit 0; fi\n\
@@ -137,11 +137,11 @@ fn host(installed: bool) -> Host {
              *'-s local -d 0'*) echo 1 ;;\n\
              'get -H -o value zendiloos:volume tank') echo 1 ;;\n\
              'get -H -o value zendiloos:volume cold') echo 2 ;;\n\
-             'list -H -o name tank'|'list -H -o name cold') exit 0 ;;\n\
+             'list -H -o name tank'|'list -H -o name cold') [ -f \"$state/exported.$last\" ] && missing; exit 0 ;;\n\
              'list -H -o name -d 1 '*) echo \"$last\"; if [ -f \"$state/vms.$last\" ]; then echo \"$last/zendiloos.vms\"; fi ;;\n\
              'list -H -o name -t volume -r '*) for f in \"$state/zvols/${{last%%/*}}+\"*; do [ -e \"$f\" ] && basename \"$f\" | tr + /; done; true ;;\n\
              'list -H -o name '*/zendiloos.vms) test -f \"$state/vms.${{last%%/*}}\" || missing ;;\n\
-             'list -H -o name '*/zendiloos.vms/*) test -f \"$zv\" || missing ;;\n\
+             'list -H -o name '*/zendiloos.vms/*) [ -f \"$state/exported.${{last%%/*}}\" ] && missing; test -f \"$zv\" || missing ;;\n\
              'list -H -p -r -t filesystem,volume '*) for d in \"$@\"; do case \"$d\" in */zendiloos.vms) \
                  printf '%s\\tfilesystem\\t4096\\t1024\\t1024\\t1000000\\t-\\n' \"$d\"; \
                  for f in \"$state/zvols/${{d%%/*}}+\"*; do [ -e \"$f\" ] && printf '%s\\tvolume\\t2048\\t2048\\t2048\\t1000000\\t%s\\n' \"$(basename \"$f\" | tr + /)\" \"$(cat \"$f\")\"; done ;; esac; done ;;\n\
@@ -1314,4 +1314,203 @@ async fn a_vm_through_passt_starts_only_with_the_rules_of_what_passt_reaches_in_
     .unwrap();
     refused(host.run(start).await, ErrorCode::Forbidden, "card through passt");
     assert_eq!(host.state(), "shut off");
+}
+
+#[tokio::test]
+async fn a_missing_domain_is_defined_again_with_its_uuid_only_while_its_disks_are_there() {
+    let host = host(true);
+    set_up(&host).await;
+    let uuid = VmUuid::parse("3f2504e0-4f89-41d3-9a0c-0305e82c3301").unwrap();
+    let again = |spec: VmSpec| Request::DefineVmAgain { spec };
+    let two = VmDevices { disks: vec![disk(0, 1), disk(1, 4)], ..devices() };
+    let spec = spec_with(two, true).with_uuid(Some(uuid.clone()));
+
+    // A restore onto a machine installed afresh: the pool, its zvols, no domain.
+    assert_eq!(
+        host.run(again(spec.clone())).await,
+        Response::VmDomainAgain {
+            uuid: None,
+            defined: false,
+            missing: vec![VmDiskSlot::new(0).unwrap(), VmDiskSlot::new(1).unwrap()],
+        }
+    );
+    for slot in 0..2 {
+        fs::write(host.path(&format!("state/zvols/tank+zendiloos.vms+{ID}-disk{slot}")), "1073741824")
+            .unwrap();
+    }
+    fs::remove_file(host.path(&format!("state/zvols/tank+zendiloos.vms+{ID}-disk1"))).unwrap();
+    let Response::VmDomainAgain { missing, .. } = host.run(again(spec.clone())).await else { panic!() };
+    assert_eq!(missing, [VmDiskSlot::new(1).unwrap()], "one is still missing");
+    assert!(!host.calls().iter().any(|call| call.contains(" define ")), "nothing defined meanwhile");
+    assert!(!host.calls().iter().any(|call| call.starts_with("zfs create -s")), "no disk made");
+
+    fs::write(host.path(&format!("state/zvols/tank+zendiloos.vms+{ID}-disk1")), "4294967296").unwrap();
+    // A bridge it was on that is not there yet is left to its start.
+    let mut on_bridge = spec.clone();
+    on_bridge = VmSpec::new(
+        on_bridge.id.clone(),
+        on_bridge.os,
+        on_bridge.cpus,
+        on_bridge.memory,
+        on_bridge.firmware,
+        VmDevices { nics: vec![nic(0, bridge("br7"))], disks: vec![disk(0, 1), disk(1, 4)], ..devices() },
+        true,
+        volume(),
+    )
+    .unwrap()
+    .with_uuid(Some(uuid.clone()));
+    assert_eq!(
+        host.run(again(on_bridge)).await,
+        Response::VmDomainAgain { uuid: Some(uuid.clone()), defined: true, missing: vec![] }
+    );
+    let xml = fs::read_to_string(host.path(&format!("domains/zendiloos-{ID}.xml"))).unwrap();
+    assert!(xml.contains(&format!("<uuid>{}</uuid>", uuid.as_str())), "{xml}");
+    assert!(xml.contains("<source bridge='br7'/>"), "{xml}");
+    assert_eq!(host.state(), "shut off");
+    // It starts with the machine through the agent, with the checks of a start.
+    assert!(host.path(&format!("domains/zendiloos-{ID}.autostart")).exists());
+    assert!(!host.calls().iter().any(|call| call.contains(" autostart ")), "libvirt's own autostart");
+
+    // There now: its UUID said, nothing defined again.
+    let defines = host.calls().iter().filter(|call| call.contains(" define ")).count();
+    assert_eq!(
+        host.run(again(spec.with_uuid(None))).await,
+        Response::VmDomainAgain { uuid: Some(uuid), defined: false, missing: vec![] }
+    );
+    assert_eq!(host.calls().iter().filter(|call| call.contains(" define ")).count(), defines);
+}
+
+/// A deletion cut off once the domain is gone, the disks still there,
+/// leaves the VM marked: it is not defined again from the records (nor
+/// started with the machine) until it is deleted again.
+#[tokio::test]
+async fn a_vm_whose_deletion_was_cut_off_is_not_defined_again() {
+    let host = host(true);
+    set_up(&host).await;
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(devices(), true) }).await, Response::Done);
+    // ZFS does not destroy the disk: the deletion stops between the two.
+    let zfs = host.path("zfs");
+    let script = fs::read_to_string(&zfs).unwrap();
+    fs::write(&zfs, script.replacen("case \"$*\" in\n", "case \"$*\" in\n'destroy -r '*) exit 1 ;;\n", 1))
+        .unwrap();
+    assert!(matches!(host.run(Request::DeleteVm { id: id() }).await, Response::Error { .. }));
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists(), "its domain is gone");
+    assert_eq!(host.zvols().len(), 1, "its disk is not");
+
+    refused(
+        host.run(Request::DefineVmAgain { spec: spec_with(devices(), true) }).await,
+        ErrorCode::Forbidden,
+        "was being deleted",
+    );
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists(), "not defined again");
+
+    fs::write(&zfs, script).unwrap();
+    assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
+    assert!(host.zvols().is_empty());
+    assert!(!host.path(&format!("domains/zendiloos-{ID}.deleting")).exists());
+    // A VM made again of that id later is one like any other.
+    assert_eq!(host.run(Request::DefineVm { spec: spec() }).await, Response::Done);
+}
+
+/// An undefinition that fails leaves the VM marked as being deleted unless
+/// libvirt says its domain is still there: virsh cut off by its time limit
+/// while libvirtd went on undefined it all the same.
+#[tokio::test]
+async fn a_deletion_whose_undefinition_failed_keeps_its_mark_unless_the_domain_stays() {
+    let host = host(true);
+    set_up(&host).await;
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(devices(), true) }).await, Response::Done);
+    let virsh = host.path("virsh");
+    let script = fs::read_to_string(&virsh).unwrap();
+    let undefine = |what: &str| {
+        fs::write(
+            &virsh,
+            script.replacen("case \"$1\" in\n", &format!("case \"$1\" in\nundefine) {what} ;;\n"), 1),
+        )
+        .unwrap();
+    };
+    let deleting = host.path(&format!("domains/zendiloos-{ID}.deleting"));
+    let domain = host.path(&format!("state/zendiloos-{ID}"));
+    // libvirt refuses: the domain stays, and the VM with it.
+    undefine("echo 'error: Requested operation is not valid' >&2; exit 1");
+    assert!(matches!(host.run(Request::DeleteVm { id: id() }).await, Response::Error { .. }));
+    assert!(domain.exists() && !deleting.exists(), "the VM is as it was");
+    // Undefined, though virsh fails.
+    undefine("eval last=\\${$#}; rm \"$state/$last\" \"$state/uuid.$last\"; exit 124");
+    assert!(matches!(host.run(Request::DeleteVm { id: id() }).await, Response::Error { .. }));
+    assert!(!domain.exists(), "its domain is gone");
+    assert!(deleting.exists(), "the deletion is still marked");
+    refused(
+        host.run(Request::DefineVmAgain { spec: spec_with(devices(), true) }).await,
+        ErrorCode::Forbidden,
+        "was being deleted",
+    );
+    assert!(!domain.exists(), "not defined again");
+    fs::write(&virsh, &script).unwrap();
+    assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
+    assert!(host.zvols().is_empty() && !deleting.exists());
+}
+
+/// A disk on a pool that is not imported is missing, as ZFS says of every
+/// dataset of it: the VM waits for its pool rather than failing.
+#[tokio::test]
+async fn a_disk_on_a_pool_not_imported_is_missing_until_the_pool_is_there() {
+    let host = host(true);
+    set_up(&host).await;
+    add_cold(&host).await;
+    let two = VmDevices { disks: vec![disk(0, 1), disk_on(1, 1, cold())], ..devices() };
+    let spec = spec_with(two, false);
+    for (pool, slot) in [("tank", 0), ("cold", 1)] {
+        fs::write(host.path(&format!("state/zvols/{pool}+zendiloos.vms+{ID}-disk{slot}")), "1073741824")
+            .unwrap();
+    }
+    fs::write(host.path("state/exported.cold"), "").unwrap();
+
+    assert_eq!(
+        host.run(Request::DefineVmAgain { spec: spec.clone() }).await,
+        Response::VmDomainAgain { uuid: None, defined: false, missing: vec![VmDiskSlot::new(1).unwrap()] }
+    );
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists(), "nothing defined");
+
+    fs::remove_file(host.path("state/exported.cold")).unwrap();
+    let Response::VmDomainAgain { defined, missing, .. } = host.run(Request::DefineVmAgain { spec }).await
+    else {
+        panic!("not defined again")
+    };
+    assert!(defined && missing.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_vm_gets_the_uuid_zendiloosd_keeps_and_an_internal_network_must_still_keep_the_nas_off() {
+    let host = host(true);
+    set_up(&host).await;
+    let uuid = VmUuid::parse("3f2504e0-4f89-41d3-9a0c-0305e82c3301").unwrap();
+    assert_eq!(
+        host.run(Request::DefineVm { spec: spec().with_uuid(Some(uuid.clone())) }).await,
+        Response::Done
+    );
+    let xml = fs::read_to_string(host.path(&format!("domains/zendiloos-{ID}.xml"))).unwrap();
+    assert!(xml.contains("<uuid>3f2504e0-4f89-41d3-9a0c-0305e82c3301</uuid>"), "{xml}");
+    assert_eq!(
+        fs::read_to_string(host.path(&format!("state/uuid.zendiloos-{ID}"))).unwrap().trim(),
+        uuid.as_str()
+    );
+
+    let host = self::host(true);
+    set_up(&host).await;
+    fs::write(host.path(&format!("state/zvols/tank+zendiloos.vms+{ID}-disk0")), "1073741824").unwrap();
+    // vmnet0 is there, but its rules are not: the NAS would not be kept off it.
+    let internal = VmDevices {
+        nics: vec![nic(0, VmNetwork::Internal { bridge: InterfaceName::parse("vmnet0").unwrap() })],
+        ..devices()
+    };
+    refused(
+        host.run(Request::DefineVmAgain { spec: spec_with(internal, false) }).await,
+        ErrorCode::Forbidden,
+        "no internal network the NAS keeps itself off",
+    );
+    assert!(!host.path(&format!("state/zendiloos-{ID}")).exists());
+
+    let host = self::host(false);
+    refused(host.run(Request::DefineVmAgain { spec: spec() }).await, ErrorCode::Forbidden, "not installed");
 }

@@ -3,6 +3,8 @@ import {
   Archive,
   Camera,
   CirclePower,
+  HardDrive,
+  Info,
   LoaderCircle,
   Monitor,
   Pencil,
@@ -11,13 +13,14 @@ import {
   RotateCcw,
   Square,
   Trash2,
+  TriangleAlert,
   Zap,
 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Job, VirtualMachine, VmLoad } from '@/shared/api/types'
-import { formatBytes, formatPercent, formatRate } from '@/shared/lib/format'
+import { formatBytes, formatDateTime, formatPercent, formatRate } from '@/shared/lib/format'
 import { ActionMenu, type Action } from '@/shared/ui/action-menu'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
@@ -52,12 +55,39 @@ const emit = defineEmits<{
   shutDown: []
   cancel: []
   action: [id: CardAction]
+  /** The pools its disks are on, to import. */
+  storage: []
+  dismissNote: []
 }>()
 
 const i18n = useI18n()
 const { t } = i18n
 const on = computed(() => isOn(props.vm.state))
 const creating = computed(() => props.vm.state === 'creating')
+/** libvirt has no domain of it (a restore onto a system disk installed afresh). */
+const missing = computed(() => props.vm.missing ?? null)
+const missingText = computed(() => {
+  const why = missing.value
+  if (!why) return ''
+  if (why.reason === 'disks_missing') return t('vms.missing.disks', { pools: why.pools.join(', ') })
+  if (why.reason === 'failed') return t('vms.missing.failed', { detail: why.detail })
+  return t('vms.missing.notInstalled')
+})
+/** Defined again from its settings: what is lost here with its firmware's state. */
+const definedAgain = computed(() => {
+  const at = props.vm.defined_again_at
+  if (at === null || at === undefined) return null
+  const lost =
+    props.vm.firmware === 'uefi' && props.vm.tpm
+      ? 'uefiTpm'
+      : props.vm.firmware === 'uefi'
+        ? 'uefi'
+        : props.vm.tpm
+          ? 'tpm'
+          : 'nothing'
+  return t(`vms.definedAgain.${lost}`, { at: formatDateTime(at * 1000) })
+})
+const unusable = computed(() => creating.value || Boolean(missing.value))
 
 const stops = computed<Action[]>(() => [
   { id: 'restart', label: t('vms.restart'), icon: RotateCcw },
@@ -65,19 +95,19 @@ const stops = computed<Action[]>(() => [
 ])
 
 const more = computed<Action[]>(() => [
-  { id: 'edit', label: t('vms.editVm'), icon: Pencil, disabled: creating.value },
-  { id: 'snapshots', label: t('vms.snapshots.action'), icon: Camera, disabled: creating.value },
+  { id: 'edit', label: t('vms.editVm'), icon: Pencil, disabled: unusable.value },
+  { id: 'snapshots', label: t('vms.snapshots.action'), icon: Camera, disabled: unusable.value },
   {
     id: 'backup',
     label: t('vms.backup.action'),
     icon: Archive,
-    disabled: creating.value || Boolean(props.work),
+    disabled: unusable.value || Boolean(props.work),
   },
   {
     id: 'autostart',
     label: props.vm.autostart ? t('vms.autostartOff') : t('vms.autostartOn'),
     icon: CirclePower,
-    disabled: creating.value,
+    disabled: unusable.value,
   },
   {
     id: 'delete',
@@ -192,6 +222,46 @@ const counted = computed(
     </dl>
 
     <div
+      v-if="missing"
+      class="grid gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
+      data-testid="vm-missing"
+    >
+      <p class="flex gap-2">
+        <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" />
+        <span>{{ missingText }}</span>
+      </p>
+      <Button
+        v-if="missing.reason === 'disks_missing'"
+        size="sm"
+        variant="outline"
+        class="justify-self-start"
+        @click="emit('storage')"
+      >
+        <HardDrive />
+        {{ t('vms.missing.toStorage') }}
+      </Button>
+    </div>
+    <div
+      v-else-if="definedAgain"
+      class="grid gap-2 rounded-lg border border-info/30 bg-info/5 p-3 text-sm"
+      data-testid="vm-defined-again"
+    >
+      <p class="flex gap-2">
+        <Info class="mt-0.5 size-4 shrink-0 text-info" />
+        <span>{{ definedAgain }}</span>
+      </p>
+      <Button
+        size="sm"
+        variant="outline"
+        class="justify-self-start"
+        :disabled="busy"
+        @click="emit('dismissNote')"
+      >
+        {{ t('vms.definedAgain.dismiss') }}
+      </Button>
+    </div>
+
+    <div
       v-if="work"
       class="grid gap-2 rounded-lg border border-info/30 bg-info/5 p-3 text-sm"
       data-testid="vm-work"
@@ -236,7 +306,7 @@ const counted = computed(
         v-else
         size="sm"
         variant="outline"
-        :disabled="busy || creating || Boolean(work)"
+        :disabled="busy || unusable || Boolean(work)"
         @click="emit('start')"
       >
         <Play />

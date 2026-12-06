@@ -4968,6 +4968,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vms/{id}/defined-again": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Dismisses the note that the VM's domain was defined again from its
+         *     settings. Needs `vms.manage`.
+         */
+        delete: operations["dismiss_vm_defined_again"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vms/{id}/delete": {
         parameters: {
             query?: never;
@@ -9869,6 +9889,14 @@ export interface components {
             cpus: number;
             /** Format: int64 */
             created_at: number;
+            /**
+             * Format: int64
+             * @description When its domain was defined again from its settings: its UEFI
+             *     variables and TPM state are new on this machine since (a backup of
+             *     the VM brings them back). Until dismissed or a backup is restored
+             *     onto it.
+             */
+            defined_again_at?: number | null;
             disks: components["schemas"]["VmDisk"][];
             drives: components["schemas"]["VmDrive"][];
             firmware: components["schemas"]["VmFirmware"];
@@ -9876,6 +9904,7 @@ export interface components {
             id: string;
             /** Format: int32 */
             memory_mib: number;
+            missing?: components["schemas"]["VmMissing"] | null;
             name: string;
             nics: components["schemas"]["VmNic"][];
             os: components["schemas"]["VmOs"];
@@ -10199,6 +10228,24 @@ export interface components {
             /** Format: int32 */
             volume: number;
         };
+        /**
+         * @description Why libvirt has no domain for a VM recorded here (after a restore onto
+         *     a system disk installed afresh): it is defined again from its settings
+         *     once it can be, at zendiloosd's start, after a pool is imported and once
+         *     the plugin is installed.
+         */
+        VmMissing: {
+            /** @enum {string} */
+            reason: "not_installed";
+        } | {
+            pools: string[];
+            /** @enum {string} */
+            reason: "disks_missing";
+        } | {
+            detail: string;
+            /** @enum {string} */
+            reason: "failed";
+        };
         /** @description How a network card reaches the network. */
         VmNetwork: {
             /** @enum {string} */
@@ -10296,6 +10343,12 @@ export interface components {
             memory_bytes: number;
             /** @description Where a location can go. */
             pools: components["schemas"]["VmPoolInfo"][];
+            /**
+             * @description The VMs recorded here. Those of a restored configuration wait for
+             *     the plugin and the pools of their storage, and are defined again
+             *     once both are there.
+             */
+            recorded_vms: number;
             storage?: components["schemas"]["VmStoragePlace"] | null;
         };
         /** @description A pool zendiloOS made, where a location of the VMs' storage can go. */
@@ -21978,6 +22031,45 @@ export interface operations {
                 content?: never;
             };
             /** @description `refused`: none runs */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismiss_vm_defined_again: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VirtualMachine"];
+                };
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `vm_creating` */
             409: {
                 headers: {
                     [name: string]: unknown;
