@@ -481,8 +481,27 @@ gateway_answers() {
     grep -qi 'invalid x-api-key' "$work/probe" || fail "not the stored key that reached Anthropic: $(cat "$work/probe")"
 }
 gateway_answers
-# The relay restarted: zendiloosd names the running set again, keys and
-# all, as it reconnects.
+# The agent: Claude Code from its publisher, onto the home disk, as agent.
+installed=""
+for _ in $(seq 120); do
+    installed=$(call GET "/sandboxes/$id" | jq -r '.agent_status.state // empty')
+    [[ $installed == installed || $installed == failed ]] && break
+    sleep 5
+done
+if [[ $installed != installed ]]; then
+    in_sandbox "$id" 'tail -n 60 /var/log/zendiloos-sandbox/agent.log' 60 || true
+    fail "Claude Code was not installed ($installed: $(call GET "/sandboxes/$id" | jq -c .agent_status)): $(cat "$work/probe")"
+fi
+in_sandbox "$id" 'id -un; readlink -f ~/.local/bin/claude; ~/.local/bin/claude --version; findmnt -n -o TARGET --target "$(readlink -f ~/.local/bin/claude)"' 120 \
+    || fail "claude --version: $(cat "$work/probe")"
+grep -Eq '^agent[[:space:]]*$' "$work/probe" || fail "claude ran as someone else: $(cat "$work/probe")"
+grep -Eq '^/home/agent/' "$work/probe" || fail "claude is not on the home disk: $(cat "$work/probe")"
+grep -Eq '\(Claude Code\)' "$work/probe" || fail "claude --version: $(cat "$work/probe")"
+grep -Eq '^/home/agent[[:space:]]*$' "$work/probe" || fail "claude is not on the home disk's mount: $(cat "$work/probe")"
+note "Claude Code $(call GET "/sandboxes/$id" | jq -r .agent_status.detail) installed into the home disk, run as agent"
+# The relay restarted (once the agent is installed: a restart cuts what
+# goes through it, its installer's downloads too): zendiloosd names the
+# running set again, keys and all, as it reconnects.
 vm "sudo systemctl restart zendiloos-sandbox-relay.service"
 sleep 5
 again=0
@@ -522,24 +541,6 @@ done
 [[ $(call GET "/sandboxes/connections?refused=true&limit=500" | jq '[.entries[] | select(.sandbox == $id)] | length' --arg id "$id") -ge 2 ]] \
     || fail "the refused aren't listed apart"
 note "the log has deb.debian.org, the gateway's 401 and $nas and 192.168.1.1 refused"
-# The agent: Claude Code from its publisher, onto the home disk, as agent.
-installed=""
-for _ in $(seq 120); do
-    installed=$(call GET "/sandboxes/$id" | jq -r '.agent_status.state // empty')
-    [[ $installed == installed || $installed == failed ]] && break
-    sleep 5
-done
-if [[ $installed != installed ]]; then
-    in_sandbox "$id" 'tail -n 60 /var/log/zendiloos-sandbox/agent.log' 60 || true
-    fail "Claude Code was not installed ($installed: $(call GET "/sandboxes/$id" | jq -c .agent_status)): $(cat "$work/probe")"
-fi
-in_sandbox "$id" 'id -un; readlink -f ~/.local/bin/claude; ~/.local/bin/claude --version; findmnt -n -o TARGET --target "$(readlink -f ~/.local/bin/claude)"' 120 \
-    || fail "claude --version: $(cat "$work/probe")"
-grep -Eq '^agent[[:space:]]*$' "$work/probe" || fail "claude ran as someone else: $(cat "$work/probe")"
-grep -Eq '^/home/agent/' "$work/probe" || fail "claude is not on the home disk: $(cat "$work/probe")"
-grep -Eq '\(Claude Code\)' "$work/probe" || fail "claude --version: $(cat "$work/probe")"
-grep -Eq '^/home/agent[[:space:]]*$' "$work/probe" || fail "claude is not on the home disk's mount: $(cat "$work/probe")"
-note "Claude Code $(call GET "/sandboxes/$id" | jq -r .agent_status.detail) installed into the home disk, run as agent"
 # The key is nowhere but the NAS's database and the relay's memory: not in
 # the guest (looked for without typing it whole), not in any answer of the
 # API, not in the journal.
