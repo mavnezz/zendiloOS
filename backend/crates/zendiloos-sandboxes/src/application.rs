@@ -1,7 +1,8 @@
 //! Use cases: the plugin installed in a job, its storage set up on a pool
 //! in a job and taken off it once empty, base images built in a job with
-//! their log, listed and removed once no sandbox uses them. All for
-//! administrators (`sandboxes.manage`); the caller checks that.
+//! their log, listed and removed once no sandbox uses them; the sandboxes
+//! themselves. All for administrators (`sandboxes.manage`); the
+//! caller checks that.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,6 +11,10 @@ use zendiloos_jobs::{Job, JobError, Jobs};
 use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext};
 
 use crate::domain::{ARCHITECTURES, Base, BaseState, MEMORY_RECOMMENDED, Storage, base_name, next_number};
+
+mod life;
+
+pub use life::*;
 
 /// The base images as zendiloosd keeps them.
 #[async_trait]
@@ -36,8 +41,7 @@ pub trait SettingsRepository: Send + Sync {
 }
 
 /// Which sandboxes use a base image, by name: their system disks are
-/// clones of it. Sandboxes themselves come later (their own part of this
-/// context); until then none does.
+/// clones of it.
 #[async_trait]
 pub trait BaseUsers: Send + Sync {
     async fn users(&self, number: u32) -> Result<Vec<String>, PortError>;
@@ -181,6 +185,14 @@ pub struct SandboxesPorts {
     pub settings: Arc<dyn SettingsRepository>,
     pub users: Arc<dyn BaseUsers>,
     pub host: Arc<dyn SandboxHost>,
+    pub sandboxes: Arc<dyn SandboxRepository>,
+    pub runtime: Arc<dyn SandboxRuntime>,
+    pub relay: Arc<dyn RelayControl>,
+    pub terminals: Arc<dyn SandboxTerminals>,
+    pub shares: Arc<dyn SandboxShares>,
+    pub accounts: Arc<dyn SandboxAccounts>,
+    pub ids: Arc<dyn SandboxIds>,
+    pub removed: Arc<dyn SandboxRemoved>,
     pub jobs: Jobs,
     pub audit: Arc<dyn AuditLog>,
     pub clock: Arc<dyn Clock>,
@@ -212,9 +224,36 @@ pub enum SandboxesError {
     /// The sandboxes whose system disks are clones of the base.
     #[error("the base image is in use by {}", .0.join(", "))]
     BaseInUse(Vec<String>),
-    /// What is still on the storage: base images (later sandboxes), by name.
+    /// What is still on the storage: base images and sandboxes, by name.
     #[error("the sandboxes' storage still holds {}", .0.join(", "))]
     StorageInUse(Vec<String>),
+    #[error("a sandbox of that name is there already")]
+    NameTaken,
+    #[error("{0}")]
+    Invalid(String),
+    /// Its resources and folder change, and it resets, only while stopped.
+    #[error("the sandbox runs")]
+    Running,
+    #[error("the sandbox is not running")]
+    NotRunning,
+    /// A job works on it: `creating`, `starting`, …
+    #[error("the sandbox is {0}")]
+    Busy(&'static str),
+    /// zendiloosd is not connected to the relay, the sandboxes' only way
+    /// out: none starts.
+    #[error("the sandboxes' relay is not running")]
+    RelayAbsent,
+    /// The memory a start would leave the NAS is too little.
+    #[error("not enough memory: {0}")]
+    MemoryReserve(String),
+    #[error("no base image is ready")]
+    NoBase,
+    #[error("the name typed is not the sandbox's")]
+    ConfirmationMismatch,
+    #[error("{0} is no account zendiloOS manages")]
+    AccountUnknown(String),
+    #[error("there is no such share")]
+    ShareNotFound,
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -298,6 +337,8 @@ impl Lines for JobLines {
 #[derive(Clone)]
 pub struct Sandboxes {
     ports: Arc<SandboxesPorts>,
+    /// What the sandboxes' use cases keep in memory.
+    life: Arc<LifeState>,
     /// The base being built: one at a time.
     building: Arc<Mutex<Option<u32>>>,
     /// Held while the bases' records are matched with the host's, and while
@@ -312,6 +353,7 @@ impl Sandboxes {
     pub fn new(ports: SandboxesPorts) -> Self {
         Self {
             ports: Arc::new(ports),
+            life: Arc::default(),
             building: Arc::default(),
             records: Arc::default(),
             setting_up: Arc::default(),
@@ -614,9 +656,8 @@ impl Sandboxes {
     }
 
     /// Takes the storage off its pool, so that pool can be deleted or the
-    /// storage go on another: refused while a base image is recorded or
-    /// ready on the host, or one is being built (later also while a
-    /// sandbox is there). Its dataset and mount unit go, and the setting
+    /// storage go on another: refused while a sandbox is there, a base
+    /// image is recorded or ready on the host, or one is being built. Its dataset and mount unit go, and the setting
     /// with them; the numbers given stay taken. Audited as
     /// `sandboxes.storage_remove`.
     pub async fn remove_storage(
@@ -636,8 +677,10 @@ impl Sandboxes {
         held.extend(facts.bases.iter().filter(|found| found.ready).map(|found| found.number));
         held.sort_unstable();
         held.dedup();
-        if !held.is_empty() {
-            return Err(SandboxesError::StorageInUse(held.into_iter().map(base_name).collect()));
+        let mut names: Vec<String> = self.ports.sandboxes.list().await?.into_iter().map(|sandbox| sandbox.name).collect();
+        names.extend(held.into_iter().map(base_name));
+        if !names.is_empty() {
+            return Err(SandboxesError::StorageInUse(names));
         }
         let done = self.ports.host.remove_storage(&storage, context).await;
         self.audit("sandboxes.storage_remove", outcome(&done), &storage.pool, actor, context).await;

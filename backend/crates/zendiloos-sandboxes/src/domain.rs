@@ -1,7 +1,12 @@
 //! The plugin's rules: where sandboxes are offered, what the machine should
-//! bring, where their storage is and how base images are numbered.
+//! bring, where their storage is and how base images are numbered; and a
+//! sandbox's.
 
 use zendiloos_kernel::Timestamp;
+
+mod sandbox;
+
+pub use sandbox::*;
 
 /// The architectures sandboxes are offered on: a sandbox is QEMU's `q35`
 /// machine on amd64 and its `virt` machine on arm64, both started from

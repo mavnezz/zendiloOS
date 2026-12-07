@@ -185,7 +185,18 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   and open of the disks only the base's zvol; a base's kernel, and what a
 #   cut-off build left, goes again by rm in a unit as the VMs' images do.
 #   The package runner, outside this sandbox, gives /var/lib/libvirt/qemu
-#   its mode, masks systemd's SSH generator and enables the relay;
+#   its mode, masks systemd's SSH generator and enables the relay. Each
+#   sandbox's QEMU account is made and removed by the shadow tools as
+#   people's are; its disks are zvols as the VMs' are, formatted, its
+#   kernel copied and the guest tools' disk made in transient units that
+#   write only the device or the sandboxes' folder. Its run directory in
+#   /run and the pin of its folder are made by a transient unit of its own
+#   (this binary as sandbox-up and sandbox-down) in the host's namespace,
+#   virtiofsd by a socket unit as the sandbox's account; libvirt starts
+#   QEMU. The terminal's channel, a socket QEMU's account owns with the
+#   group kvm, is connected to here and handed to zendiloosd: hence the
+#   supplementary group kvm (/dev/kvm itself stays closed by the device
+#   rules below);
 # - a UPS: Network UPS Tools' files go to /etc/nut, with the group of that
 #   folder (CAP_CHOWN), which NUT's programs run in; its driver, server and
 #   monitor are enabled, started and stopped by systemd, outside this
@@ -197,6 +208,7 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 # The contents of volumes are the files agent's (zendiloos-files.service).
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_READ_SEARCH
+SupplementaryGroups=kvm
 PrivateNetwork=yes
 # Of /etc only the folders named here may be written, never /etc itself:
 # what lies directly in it (the account databases, /etc/hosts,
