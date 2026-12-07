@@ -1,7 +1,9 @@
 //! Sandboxes (`sandboxes.manage`, administrators): the App Center's plugin
 //! with its hardware check, its packages, its storage on a pool (set up,
 //! and taken off once empty) and the base images every sandbox's system
-//! disk is cloned from.
+//! disk is cloned from; the sandboxes themselves, made, started, stopped,
+//! reset, edited and removed, with their use and their serial log. Their
+//! terminal is a WebSocket of its own (`sandbox_terminal`).
 
 use axum::Json;
 use axum::extract::State;
@@ -12,7 +14,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
 use zendiloos_sandboxes::application::{self as sandboxes, SandboxesError};
-use zendiloos_sandboxes::domain::{self as domain, BaseState};
+use zendiloos_sandboxes::domain::{self as domain, BaseState, Power};
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
@@ -28,6 +30,14 @@ pub(super) fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(remove_sandbox_storage))
         .routes(routes!(build_sandbox_base))
         .routes(routes!(remove_sandbox_base))
+        .routes(routes!(list_sandboxes, create_sandbox))
+        .routes(routes!(get_sandbox, edit_sandbox))
+        .routes(routes!(start_sandbox))
+        .routes(routes!(stop_sandbox))
+        .routes(routes!(restart_sandbox))
+        .routes(routes!(reset_sandbox))
+        .routes(routes!(remove_sandbox))
+        .routes(routes!(sandbox_serial_log))
 }
 
 impl From<SandboxesError> for ApiError {
@@ -53,6 +63,27 @@ impl From<SandboxesError> for ApiError {
                 rejected(StatusCode::CONFLICT, "sandboxes_storage_in_use", Some(held.join(", ")))
             }
             SandboxesError::Refused(detail) => rejected(StatusCode::CONFLICT, "refused", Some(detail)),
+            SandboxesError::NameTaken => ApiError::NameTaken,
+            SandboxesError::Invalid(detail) => ApiError::InvalidInput(detail),
+            SandboxesError::Running => rejected(StatusCode::CONFLICT, "sandbox_running", None),
+            SandboxesError::NotRunning => rejected(StatusCode::CONFLICT, "sandbox_not_running", None),
+            SandboxesError::Busy(doing) => {
+                rejected(StatusCode::CONFLICT, "sandbox_busy", Some(doing.to_owned()))
+            }
+            SandboxesError::RelayAbsent => rejected(StatusCode::CONFLICT, "sandbox_relay_absent", None),
+            SandboxesError::MemoryReserve(detail) => {
+                rejected(StatusCode::CONFLICT, "sandbox_memory", Some(detail))
+            }
+            SandboxesError::NoBase => rejected(StatusCode::CONFLICT, "sandbox_no_base", None),
+            SandboxesError::ConfirmationMismatch => {
+                rejected(StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch", None)
+            }
+            SandboxesError::AccountUnknown(account) => {
+                rejected(StatusCode::UNPROCESSABLE_ENTITY, "sandbox_account_unknown", Some(account))
+            }
+            SandboxesError::ShareNotFound => {
+                rejected(StatusCode::UNPROCESSABLE_ENTITY, "share_not_found", None)
+            }
             SandboxesError::HostFailed(detail) => {
                 rejected(StatusCode::BAD_GATEWAY, "agent_failed", Some(detail))
             }
@@ -368,4 +399,511 @@ async fn remove_sandbox_base(
     auth.require(Permission::SandboxesManage)?;
     state.sandboxes.remove_base(number, &auth.0.actor(), &client).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// The sandboxes themselves.
+
+/// Which agent a sandbox is made for.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxAgent {
+    ClaudeCode,
+    Codex,
+    /// No agent: a shell only.
+    Shell,
+}
+
+impl From<SandboxAgent> for domain::AgentKind {
+    fn from(agent: SandboxAgent) -> Self {
+        match agent {
+            SandboxAgent::ClaudeCode => Self::ClaudeCode,
+            SandboxAgent::Codex => Self::Codex,
+            SandboxAgent::Shell => Self::Shell,
+        }
+    }
+}
+
+impl From<domain::AgentKind> for SandboxAgent {
+    fn from(agent: domain::AgentKind) -> Self {
+        match agent {
+            domain::AgentKind::ClaudeCode => Self::ClaudeCode,
+            domain::AgentKind::Codex => Self::Codex,
+            domain::AgentKind::Shell => Self::Shell,
+        }
+    }
+}
+
+/// What a sandbox does, as libvirt says it.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxPower {
+    /// Its job makes it.
+    Creating,
+    Running,
+    Stopped,
+    /// libvirt has no domain for it (its storage's pool not imported).
+    Missing,
+    /// libvirt could not be asked.
+    Unknown,
+}
+
+/// The folder a sandbox works on: a folder of a share, never its root.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxFolder {
+    pub share_id: i64,
+    /// In the share: names separated by `/`.
+    pub path: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// What a sandbox is given. Disks only grow.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxResources {
+    pub vcpus: u16,
+    /// 1024 at least.
+    pub memory_mib: u32,
+    /// 8 at least.
+    pub system_gib: u32,
+    /// 1 at least.
+    pub home_gib: u32,
+}
+
+impl From<SandboxResources> for domain::Resources {
+    fn from(r: SandboxResources) -> Self {
+        Self { vcpus: r.vcpus, memory_mib: r.memory_mib, system_gib: r.system_gib, home_gib: r.home_gib }
+    }
+}
+
+impl From<domain::Resources> for SandboxResources {
+    fn from(r: domain::Resources) -> Self {
+        Self { vcpus: r.vcpus, memory_mib: r.memory_mib, system_gib: r.system_gib, home_gib: r.home_gib }
+    }
+}
+
+/// What a running sandbox uses.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SandboxLoad {
+    /// Busy share of its vCPUs, 0 to 100; none at the first look.
+    pub cpu_percent: Option<f32>,
+    /// As its guest says through the balloon, else what QEMU holds.
+    pub memory_used_bytes: Option<u64>,
+}
+
+/// A sandbox: a small VM a coding agent works in.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Sandbox {
+    pub id: String,
+    /// Also its guest's host name.
+    pub name: String,
+    pub agent: SandboxAgent,
+    /// The account its folder's files belong to.
+    pub account: String,
+    pub folder: Option<SandboxFolder>,
+    /// The share of its folder, by name, and its volume.
+    pub share: Option<String>,
+    pub volume: Option<u16>,
+    pub resources: SandboxResources,
+    /// Started by the NAS as it starts.
+    pub autostart: bool,
+    pub power: SandboxPower,
+    /// What a job does with it now: `creating`, `starting`, `stopping`,
+    /// `resetting`, `removing`, `changing`.
+    pub busy: Option<String>,
+    pub load: Option<SandboxLoad>,
+    /// Why its last start did not come to a ready guest: its serial log
+    /// tells more.
+    pub problem: Option<String>,
+    /// The base image its system disk is a clone of.
+    pub base: u32,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub stopped_at: Option<i64>,
+}
+
+fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
+    let sandbox = view.sandbox;
+    Sandbox {
+        power: match view.power {
+            Power::Creating => SandboxPower::Creating,
+            Power::Running => SandboxPower::Running,
+            Power::Stopped => SandboxPower::Stopped,
+            Power::Missing => SandboxPower::Missing,
+            Power::Unknown => SandboxPower::Unknown,
+        },
+        busy: view.busy.map(str::to_owned),
+        load: view.load.map(|load| SandboxLoad {
+            cpu_percent: load.cpu_percent,
+            memory_used_bytes: load.memory_used_bytes,
+        }),
+        problem: view.problem,
+        share: view.share.as_ref().map(|share| share.name.clone()),
+        volume: view.share.as_ref().map(|share| share.volume),
+        folder: sandbox.folder.map(|folder| SandboxFolder {
+            share_id: folder.share_id,
+            path: folder.path,
+            read_only: folder.read_only,
+        }),
+        agent: sandbox.agent.into(),
+        resources: sandbox.resources.into(),
+        autostart: sandbox.autostart,
+        base: sandbox.base,
+        created_at: sandbox.created_at.unix_seconds(),
+        started_at: sandbox.started_at.map(|at| at.unix_seconds()),
+        stopped_at: sandbox.stopped_at.map(|at| at.unix_seconds()),
+        id: sandbox.id,
+        name: sandbox.name,
+        account: sandbox.account,
+    }
+}
+
+/// The sandboxes and what they take of the machine.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SandboxesOverview {
+    pub sandboxes: Vec<Sandbox>,
+    pub running: usize,
+    /// What the running sandboxes were given.
+    pub sandboxes_memory_bytes: u64,
+    /// What every running domain was given, VMs' too.
+    pub given_bytes: u64,
+    pub host_memory_bytes: u64,
+    /// What the NAS keeps for itself: 2 GiB and ZFS's least cache. A start
+    /// is refused when it would be left less.
+    pub reserve_bytes: u64,
+    /// The relay, the sandboxes' only way out, is connected: they can start.
+    pub relay: bool,
+}
+
+/// The sandboxes, what each does and uses, and what they take of the
+/// machine. Needs `sandboxes.manage`.
+#[utoipa::path(get, path = "/sandboxes", tag = "sandboxes", security(("session" = [])), responses((status = OK, body = SandboxesOverview)))]
+async fn list_sandboxes(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+) -> Result<Json<SandboxesOverview>, ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let overview = state.sandboxes.list(&client).await?;
+    Ok(Json(SandboxesOverview {
+        running: overview.running,
+        sandboxes_memory_bytes: overview.sandboxes_memory_bytes,
+        given_bytes: overview.given_bytes,
+        host_memory_bytes: overview.host_memory_bytes,
+        reserve_bytes: overview.reserve_bytes,
+        relay: overview.relay,
+        sandboxes: overview.sandboxes.into_iter().map(sandbox_dto).collect(),
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSandboxRequest {
+    pub name: String,
+    pub agent: SandboxAgent,
+    /// An account zendiloOS manages; the administrator making it if none.
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub folder: Option<SandboxFolder>,
+    /// 2 vCPUs, 4 GiB, a system disk of 32 GiB and a home disk of 8 if none.
+    #[serde(default)]
+    pub resources: Option<SandboxResources>,
+    #[serde(default)]
+    pub autostart: bool,
+}
+
+/// A sandbox being made, and the job making it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreatedSandbox {
+    pub sandbox: Sandbox,
+    pub job: Job,
+}
+
+fn folder(folder: Option<SandboxFolder>) -> Option<domain::Folder> {
+    folder.map(|folder| domain::Folder {
+        share_id: folder.share_id,
+        path: folder.path,
+        read_only: folder.read_only,
+    })
+}
+
+/// Makes a sandbox from the newest base image, as a job (`sandboxes.create`).
+/// Needs `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes",
+    tag = "sandboxes",
+    security(("session" = [])),
+    request_body = CreateSandboxRequest,
+    responses(
+        (status = ACCEPTED, body = CreatedSandbox),
+        (status = CONFLICT, body = Problem, description = "`sandboxes_not_installed`, `sandboxes_not_set_up`; `sandbox_no_base`: no base image is ready; `name_taken`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a name that is no host name, resources out of range, a share's root; `sandbox_account_unknown`; `share_not_found`"),
+    )
+)]
+async fn create_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    ApiJson(request): ApiJson<CreateSandboxRequest>,
+) -> Result<(StatusCode, Json<CreatedSandbox>), ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let new = sandboxes::NewSandbox {
+        name: request.name,
+        agent: request.agent.into(),
+        account: request.account,
+        folder: folder(request.folder),
+        resources: request.resources.map(Into::into).unwrap_or_default(),
+        autostart: request.autostart,
+    };
+    let (view, job) = state.sandboxes.create(new, &auth.0.actor(), &client).await?;
+    Ok((StatusCode::ACCEPTED, Json(CreatedSandbox { sandbox: sandbox_dto(view), job: job.into() })))
+}
+
+/// One sandbox. Needs `sandboxes.manage`.
+#[utoipa::path(
+    get,
+    path = "/sandboxes/{id}",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    responses((status = OK, body = Sandbox), (status = NOT_FOUND, body = Problem, description = "`not_found`"))
+)]
+async fn get_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<Json<Sandbox>, ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    Ok(Json(sandbox_dto(state.sandboxes.get(&id, &client).await?)))
+}
+
+/// A sandbox's settings as they are to be.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditSandboxRequest {
+    pub name: String,
+    pub agent: SandboxAgent,
+    pub account: String,
+    pub folder: Option<SandboxFolder>,
+    pub resources: SandboxResources,
+    pub autostart: bool,
+}
+
+/// Changes a sandbox's settings: its name, agent, account and start with
+/// the NAS at any time (for its next start), its resources and folder only
+/// while it is stopped; disks only grow. Needs `sandboxes.manage`.
+#[utoipa::path(
+    put,
+    path = "/sandboxes/{id}",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    request_body = EditSandboxRequest,
+    responses(
+        (status = OK, body = Sandbox),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_running`: its resources or folder change while it runs; `sandbox_busy`; `name_taken`; `refused`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a disk shrunk, resources out of range; `sandbox_account_unknown`; `share_not_found`"),
+    )
+)]
+async fn edit_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<EditSandboxRequest>,
+) -> Result<Json<Sandbox>, ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let change = sandboxes::SandboxChange {
+        name: request.name,
+        agent: request.agent.into(),
+        account: request.account,
+        folder: folder(request.folder),
+        resources: request.resources.into(),
+        autostart: request.autostart,
+    };
+    Ok(Json(sandbox_dto(state.sandboxes.edit(&id, change, &auth.0.actor(), &client).await?)))
+}
+
+/// Starts a sandbox as a job (`sandboxes.start`): its folder pinned, its
+/// domain started, the relay told, its guest's ready waited for (three
+/// minutes at most; then the job fails with `sandbox_not_ready` and the
+/// sandbox runs on, its serial log to look at). Needs `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes/{id}/start",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    responses(
+        (status = ACCEPTED, body = Job),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_running`; `sandbox_busy`; `sandbox_relay_absent`: the relay is not running; `sandbox_memory`: it would leave the NAS too little memory (the detail says how much); `sandboxes_not_set_up`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`sandbox_account_unknown`, `share_not_found`: what it works for is gone"),
+    )
+)]
+async fn start_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let job = state.sandboxes.start(&id, &auth.0.actor(), &client).await?;
+    Ok((StatusCode::ACCEPTED, Json(job.into())))
+}
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopSandboxRequest {
+    /// Powered off at once rather than shut down.
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Stops a sandbox as a job (`sandboxes.stop`): its guest shut down, a
+/// minute at most (at once with `force`), its folder unpinned, the relay
+/// told. Needs `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes/{id}/stop",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    request_body = StopSandboxRequest,
+    responses(
+        (status = ACCEPTED, body = Job),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_busy`"),
+    )
+)]
+async fn stop_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<StopSandboxRequest>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let job = state.sandboxes.stop(&id, request.force, &auth.0.actor(), &client).await?;
+    Ok((StatusCode::ACCEPTED, Json(job.into())))
+}
+
+/// Stops and starts a sandbox again in one job (`sandboxes.restart`).
+/// Needs `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes/{id}/restart",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    responses(
+        (status = ACCEPTED, body = Job),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_busy`; `sandbox_relay_absent`"),
+    )
+)]
+async fn restart_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let job = state.sandboxes.restart(&id, &auth.0.actor(), &client).await?;
+    Ok((StatusCode::ACCEPTED, Json(job.into())))
+}
+
+/// Gives a stopped sandbox a new system disk from the newest base image, as
+/// a job (`sandboxes.reset`); its home disk and folder stay. Needs
+/// `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes/{id}/reset",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    responses(
+        (status = ACCEPTED, body = Job),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_running`; `sandbox_busy`; `sandbox_no_base`"),
+    )
+)]
+async fn reset_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let job = state.sandboxes.reset(&id, &auth.0.actor(), &client).await?;
+    Ok((StatusCode::ACCEPTED, Json(job.into())))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveSandboxRequest {
+    /// The sandbox's name, typed again.
+    pub confirm: String,
+}
+
+/// Removes a sandbox as a job (`sandboxes.remove`): powered off, its
+/// domain, disks, kernel, account and units gone; its folder stays in its
+/// share. Needs `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes/{id}/delete",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    request_body = RemoveSandboxRequest,
+    responses(
+        (status = ACCEPTED, body = Job),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_busy`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
+    )
+)]
+async fn remove_sandbox(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<RemoveSandboxRequest>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let job = state.sandboxes.remove(&id, &request.confirm, &auth.0.actor(), &client).await?;
+    Ok((StatusCode::ACCEPTED, Json(job.into())))
+}
+
+/// The end of a sandbox's serial console, from its last start.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SandboxSerialLog {
+    /// Printable, at most 64 KiB; empty while it is stopped.
+    pub text: String,
+}
+
+/// What a sandbox's serial console wrote since its last start: to look at
+/// when its guest did not come up. Needs `sandboxes.manage`.
+#[utoipa::path(
+    get,
+    path = "/sandboxes/{id}/serial-log",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    responses((status = OK, body = SandboxSerialLog), (status = NOT_FOUND, body = Problem, description = "`not_found`"))
+)]
+async fn sandbox_serial_log(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+) -> Result<Json<SandboxSerialLog>, ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    Ok(Json(SandboxSerialLog { text: state.sandboxes.serial_log(&id, &client).await? }))
 }

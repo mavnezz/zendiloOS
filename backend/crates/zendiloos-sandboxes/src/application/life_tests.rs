@@ -91,7 +91,8 @@ async fn what_a_sandbox_may_not_be_is_refused_before_anything_is_made() {
         change(&mut request);
         request
     };
-    let attempts: [(fn(&mut NewSandbox), &str); 6] = [
+    type Change = fn(&mut NewSandbox);
+    let attempts: [(Change, &str); 6] = [
         (|r| r.name = "Web Site".into(), "Invalid"),
         (|r| r.folder.as_mut().unwrap().path = "/".into(), "Invalid"),
         (|r| r.folder.as_mut().unwrap().share_id = 8, "ShareNotFound"),
@@ -140,7 +141,9 @@ async fn a_start_needs_the_relay_and_leaves_the_nas_its_memory() {
     // 16 GiB: 1 for ZFS, 2 for the NAS, 10 given to VMs: no 4 left.
     *fakes.runtime.others_given.lock().unwrap() = 10 << 30;
     match use_cases.start(&id, &alice(), &context()).await {
-        Err(SandboxesError::MemoryReserve(detail)) => assert!(detail.contains("4096 MiB asked, 3072 MiB free"), "{detail}"),
+        Err(SandboxesError::MemoryReserve(detail)) => {
+            assert!(detail.contains("4096 MiB asked, 3072 MiB free"), "{detail}")
+        }
         other => panic!("{other:?}"),
     }
     *fakes.runtime.others_given.lock().unwrap() = 9 << 30;
@@ -152,7 +155,10 @@ async fn a_start_needs_the_relay_and_leaves_the_nas_its_memory() {
     assert!(matches!(use_cases.start(&id, &alice(), &context()).await, Err(SandboxesError::Running)));
     let overview = use_cases.list(&context()).await.unwrap();
     assert_eq!((overview.running, overview.sandboxes_memory_bytes), (1, 4 << 30));
-    assert_eq!((overview.given_bytes, overview.host_memory_bytes, overview.reserve_bytes), (13 << 30, 16 << 30, 3 << 30));
+    assert_eq!(
+        (overview.given_bytes, overview.host_memory_bytes, overview.reserve_bytes),
+        (13 << 30, 16 << 30, 3 << 30)
+    );
     assert!(overview.relay);
 }
 
@@ -199,13 +205,16 @@ async fn a_stop_leaves_the_relays_set_and_ends_the_terminal() {
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     assert!(fakes.runtime.calls().contains(&format!("stop {id}")));
     assert_eq!(fakes.relay.last(), [(1001, other)]);
-    assert_eq!(*fakes.terminals.forgotten.lock().unwrap(), [id.clone()]);
+    assert_eq!(*fakes.terminals.forgotten.lock().unwrap(), std::slice::from_ref(&id));
     assert!(fakes.sandboxes.0.lock().unwrap()[&id].stopped_at.is_some());
     let actions = fakes.audit.actions();
     assert_eq!(actions.iter().filter(|action| **action == "sandboxes.stop").count(), 1);
     // A restart in one job: stopped and started again.
     let job = use_cases.restart(&id, &alice(), &context()).await.unwrap();
-    assert_eq!((job.kind.as_str(), finished(&fakes, &job).await.state), ("sandboxes.restart", JobState::Succeeded));
+    assert_eq!(
+        (job.kind.as_str(), finished(&fakes, &job).await.state),
+        ("sandboxes.restart", JobState::Succeeded)
+    );
     assert_eq!(fakes.relay.last().len(), 2);
 }
 
@@ -269,7 +278,10 @@ async fn resources_and_the_folder_change_only_while_stopped() {
     let mut bigger = sandbox.resources;
     bigger.home_gib = 16;
     let view = use_cases.edit(&id, change("website", bigger), &alice(), &context()).await.unwrap();
-    assert_eq!((view.sandbox.account.as_str(), view.sandbox.agent, view.sandbox.autostart), ("bob", AgentKind::Codex, true));
+    assert_eq!(
+        (view.sandbox.account.as_str(), view.sandbox.agent, view.sandbox.autostart),
+        ("bob", AgentKind::Codex, true)
+    );
     assert_eq!(view.sandbox.resources.home_gib, 16);
     assert!(fakes.runtime.calls().contains(&format!("define {id}")));
     // Disks never shrink.
@@ -280,12 +292,18 @@ async fn resources_and_the_folder_change_only_while_stopped() {
     assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Succeeded);
     let mut more = bigger;
     more.memory_mib = 8192;
-    assert!(matches!(use_cases.edit(&id, change("website", more), &alice(), &context()).await, Err(SandboxesError::Running)));
+    assert!(matches!(
+        use_cases.edit(&id, change("website", more), &alice(), &context()).await,
+        Err(SandboxesError::Running)
+    ));
     // Its name, while it runs: for the next start.
     let view = use_cases.edit(&id, change("site", bigger), &alice(), &context()).await.unwrap();
     assert_eq!(view.sandbox.name, "site");
     made(&fakes, &use_cases, "other").await;
-    assert!(matches!(use_cases.edit(&id, change("other", bigger), &alice(), &context()).await, Err(SandboxesError::NameTaken)));
+    assert!(matches!(
+        use_cases.edit(&id, change("other", bigger), &alice(), &context()).await,
+        Err(SandboxesError::NameTaken)
+    ));
     assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.edit").count(), 2);
 }
 
@@ -312,7 +330,10 @@ async fn one_job_at_a_time_works_on_a_sandbox() {
     let use_cases = sandboxes(&fakes);
     let id = made(&fakes, &use_cases, "website").await;
     let _busy = use_cases.take(&id, "starting").unwrap();
-    assert!(matches!(use_cases.start(&id, &alice(), &context()).await, Err(SandboxesError::Busy("starting"))));
+    assert!(matches!(
+        use_cases.start(&id, &alice(), &context()).await,
+        Err(SandboxesError::Busy("starting"))
+    ));
     assert_eq!(use_cases.get(&id, &context()).await.unwrap().busy, Some("starting"));
 }
 

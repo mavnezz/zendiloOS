@@ -10,9 +10,7 @@
 
 use std::os::fd::OwnedFd;
 
-use zendiloos_agent_proto::{
-    ARCHITECTURE, SANDBOX_NAS_RESERVE, SandboxId, SandboxSpec, SandboxStorage,
-};
+use zendiloos_agent_proto::{ARCHITECTURE, SANDBOX_NAS_RESERVE, SandboxId, SandboxSpec, SandboxStorage};
 
 use super::domain_xml::{Places, domain_xml, tools_of};
 use super::run::{FilesJob, PinJob, UpJob, run_directory};
@@ -216,7 +214,8 @@ impl Sandboxes {
     }
 
     async fn read_accounts(&self) -> Result<(String, String), OperationError> {
-        let read = |path: &Path| fs::read_to_string(path).map_err(|e| OperationError::Read(path.to_owned(), e));
+        let read =
+            |path: &Path| fs::read_to_string(path).map_err(|e| OperationError::Read(path.to_owned(), e));
         Ok((read(&self.accounts.passwd)?, read(&self.accounts.group)?))
     }
 
@@ -283,7 +282,13 @@ impl Sandboxes {
         let hex = encode(job);
         let mut args = vec!["--wait", "--pipe", "--collect", "--quiet", description.as_str()];
         args.extend(crate::volumes::SANDBOX);
-        args.extend([writable.as_str(), "--property=CapabilityBoundingSet=", agent.as_str(), "sandbox-files", &hex]);
+        args.extend([
+            writable.as_str(),
+            "--property=CapabilityBoundingSet=",
+            agent.as_str(),
+            "sandbox-files",
+            &hex,
+        ]);
         run(&self.tools.systemd_run, &args, SLOW).await
     }
 
@@ -356,7 +361,8 @@ impl Sandboxes {
     /// Removes `paths` below `root` with `rm` in a unit that may write only
     /// that folder.
     async fn remove_paths(&self, root: &Path, paths: &[PathBuf], what: &str) -> Result<(), OperationError> {
-        let paths: Vec<PathBuf> = paths.iter().filter(|path| fs::symlink_metadata(path).is_ok()).cloned().collect();
+        let paths: Vec<PathBuf> =
+            paths.iter().filter(|path| fs::symlink_metadata(path).is_ok()).cloned().collect();
         if paths.is_empty() {
             return Ok(());
         }
@@ -397,12 +403,14 @@ impl Sandboxes {
             architecture: ARCHITECTURE,
         };
         let xml = domain_xml(spec, &places);
-        fs::create_dir_all(&self.paths.domains).map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
+        fs::create_dir_all(&self.paths.domains)
+            .map_err(|e| OperationError::Write(self.paths.domains.clone(), e))?;
         let file = self.kept(&spec.id, "xml");
         let new = self.kept(&spec.id, "xml.new");
         crate::durable::replace(&new, xml.as_bytes())?;
         let path = new.to_string_lossy().into_owned();
-        if let Err(error) = run(&self.tools.run_virsh, &virsh(&["define", "--validate", &path]), QUICK).await {
+        if let Err(error) = run(&self.tools.run_virsh, &virsh(&["define", "--validate", &path]), QUICK).await
+        {
             let _ = fs::remove_file(&new);
             return Err(error);
         }
@@ -431,11 +439,8 @@ impl Sandboxes {
 
     /// The base is there to clone: its `@ready` and its kernel.
     async fn require_base(&self, spec: &SandboxSpec, root: &Path) -> Result<(), OperationError> {
-        let ready = self
-            .bases(&spec.storage)
-            .await?
-            .into_iter()
-            .any(|facts| facts.base == spec.base && facts.ready);
+        let ready =
+            self.bases(&spec.storage).await?.into_iter().any(|facts| facts.base == spec.base && facts.ready);
         if !ready || !root.join(spec.base.name()).join("vmlinuz").is_file() {
             return Err(refused(format!("the base image {} is not ready", spec.base.name())));
         }
@@ -455,7 +460,10 @@ impl Sandboxes {
         let dataset = Self::dataset(&spec.storage);
         let system = format!("{dataset}/{}", spec.id.system_disk());
         let home = format!("{dataset}/{}", spec.id.home_disk());
-        if self.domain_state(&spec.id).await?.is_some() || self.exists(&system).await? || self.exists(&home).await? {
+        if self.domain_state(&spec.id).await?.is_some()
+            || self.exists(&system).await?
+            || self.exists(&home).await?
+        {
             return Err(refused(format!("the sandbox {} is there already", spec.id.as_str())));
         }
         let made = async {
@@ -463,7 +471,16 @@ impl Sandboxes {
             self.clone_system(spec).await?;
             let size = format!("{}G", spec.home_gib);
             let args = [
-                "create", "-s", "-V", &size, "-o", "volblocksize=16k", "-o", "compression=lz4", "-o", "volmode=dev",
+                "create",
+                "-s",
+                "-V",
+                &size,
+                "-o",
+                "volblocksize=16k",
+                "-o",
+                "compression=lz4",
+                "-o",
+                "volmode=dev",
                 &home,
             ];
             run(&self.tools.zfs, &args, QUICK).await?;
@@ -511,7 +528,9 @@ impl Sandboxes {
         if !running {
             self.mounted_storage(&spec.storage)?;
             let dataset = Self::dataset(&spec.storage);
-            for (zvol, gib) in [(spec.id.system_disk(), spec.system_gib), (spec.id.home_disk(), spec.home_gib)] {
+            for (zvol, gib) in
+                [(spec.id.system_disk(), spec.system_gib), (spec.id.home_disk(), spec.home_gib)]
+            {
                 let zvol = format!("{dataset}/{zvol}");
                 let wanted = u64::from(gib) << 30;
                 match self.volsize(&zvol).await? {
@@ -533,7 +552,8 @@ impl Sandboxes {
 
     async fn volsize(&self, zvol: &str) -> Result<Option<u64>, OperationError> {
         let output =
-            zendiloos_exec::run(&self.tools.zfs, ["get", "-H", "-p", "-o", "value", "volsize", zvol], QUICK).await?;
+            zendiloos_exec::run(&self.tools.zfs, ["get", "-H", "-p", "-o", "value", "volsize", zvol], QUICK)
+                .await?;
         if !output.status.success() {
             return if self.exists(zvol).await? {
                 Err(OperationError::Failed(format!("zfs failed: {}", output.stderr.trim())))
@@ -591,7 +611,11 @@ impl Sandboxes {
         let files = passwd::group_id(&group_text, FILES_GROUP)
             .ok_or_else(|| OperationError::Setup(format!("group {FILES_GROUP} is missing")))?;
         let pin = spec.folder.as_ref().map(|folder| PinJob {
-            share: self.host.volumes.join(format!("volume{}", folder.volume.get())).join(folder.share.as_str()),
+            share: self
+                .host
+                .volumes
+                .join(format!("volume{}", folder.volume.get()))
+                .join(folder.share.as_str()),
             path: folder.path.clone(),
         });
         if let Some(pin) = &pin
@@ -618,7 +642,12 @@ impl Sandboxes {
         }
         self.stop_units(&spec.id).await;
         let started = async {
-            let job = UpJob { id: spec.id.clone(), run: self.paths.run.clone(), group: ids.group, folder: pin.clone() };
+            let job = UpJob {
+                id: spec.id.clone(),
+                run: self.paths.run.clone(),
+                group: ids.group,
+                folder: pin.clone(),
+            };
             let args = run_unit_args(spec.id.as_str(), &self.host.agent, &encode(&job));
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             run(&self.tools.systemd_run, &args, QUICK).await?;
@@ -711,9 +740,12 @@ impl Sandboxes {
         }
         let domain = id.domain();
         if !force {
-            let output =
-                zendiloos_exec::run(&self.tools.run_virsh, virsh(&["shutdown", "--mode", "acpi", &domain]), QUICK)
-                    .await?;
+            let output = zendiloos_exec::run(
+                &self.tools.run_virsh,
+                virsh(&["shutdown", "--mode", "acpi", &domain]),
+                QUICK,
+            )
+            .await?;
             if output.status.success() {
                 let until = Instant::now() + STOP_WAIT;
                 while Instant::now() < until {
@@ -722,7 +754,10 @@ impl Sandboxes {
                         return Ok(());
                     }
                 }
-                tracing::info!(sandbox = id.as_str(), "sandboxes: the guest did not shut down within a minute");
+                tracing::info!(
+                    sandbox = id.as_str(),
+                    "sandboxes: the guest did not shut down within a minute"
+                );
             }
         }
         let output = zendiloos_exec::run(&self.tools.run_virsh, virsh(&["destroy", &domain]), SLOW).await?;
@@ -822,7 +857,8 @@ impl Sandboxes {
         use rustix::fs::{FileType, Mode, OFlags};
 
         let path = run_directory(&self.paths.run, id).join("term.sock");
-        let opened = rustix::fs::open(&path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty());
+        let opened =
+            rustix::fs::open(&path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty());
         let handle = match opened {
             Ok(handle) => handle,
             Err(rustix::io::Errno::NOENT) => return Err(refused("the sandbox is not running")),
@@ -836,7 +872,9 @@ impl Sandboxes {
         let stream = tokio::time::timeout(Duration::from_secs(10), tokio::net::UnixStream::connect(&through))
             .await
             .map_err(|_| OperationError::Failed("the terminal's channel did not answer".into()))?
-            .map_err(|error| OperationError::Failed(format!("cannot reach the terminal's channel: {error}")))?;
+            .map_err(|error| {
+                OperationError::Failed(format!("cannot reach the terminal's channel: {error}"))
+            })?;
         let stream = stream.into_std().map_err(|e| OperationError::Failed(format!("the terminal: {e}")))?;
         stream.set_nonblocking(false).map_err(|e| OperationError::Failed(format!("the terminal: {e}")))?;
         Ok((Response::SandboxTerminal {}, OwnedFd::from(stream)))
@@ -875,7 +913,8 @@ impl Sandboxes {
     pub(crate) async fn start_with_machine(&self) {
         let Ok(boot) = fs::read_to_string(&self.paths.boot_id) else { return };
         let boot = boot.trim().to_owned();
-        let last: Option<Started> = fs::read(&self.paths.started).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        let last: Option<Started> =
+            fs::read(&self.paths.started).ok().and_then(|text| serde_json::from_slice(&text).ok());
         let mut started = match last {
             Some(started) if started.boot == boot => started,
             _ => {
@@ -889,14 +928,20 @@ impl Sandboxes {
         while let Some(id) = started.pending.first().cloned() {
             match self.kept_spec(&id) {
                 Some(spec) => match self.start_sandbox(&spec).await {
-                    Ok(_) => tracing::info!(sandbox = id.as_str(), "sandboxes: the sandbox started with the machine"),
+                    Ok(_) => tracing::info!(
+                        sandbox = id.as_str(),
+                        "sandboxes: the sandbox started with the machine"
+                    ),
                     Err(error) => tracing::error!(
                         %error,
                         sandbox = id.as_str(),
                         "sandboxes: a sandbox that starts with the machine did not start"
                     ),
                 },
-                None => tracing::error!(sandbox = id.as_str(), "sandboxes: its settings are not kept; it did not start"),
+                None => tracing::error!(
+                    sandbox = id.as_str(),
+                    "sandboxes: its settings are not kept; it did not start"
+                ),
             }
             started.pending.remove(0);
             if !self.record_started(&started) {
@@ -974,7 +1019,9 @@ mod tests {
                      Domain: 'someone-elses'\n  balloon.maximum=1048576\n";
         assert_eq!(given_bytes(stats), 7 << 30);
         let blocks = sandbox_blocks(stats);
-        assert!(blocks.contains("cpu.time=100") && !blocks.contains("2097152") && !blocks.contains("1048576"));
+        assert!(
+            blocks.contains("cpu.time=100") && !blocks.contains("2097152") && !blocks.contains("1048576")
+        );
     }
 
     #[test]

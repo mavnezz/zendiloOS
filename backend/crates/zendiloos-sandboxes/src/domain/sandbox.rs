@@ -146,9 +146,9 @@ pub fn check_folder(path: &str) -> Result<String, Invalid> {
         return invalid("a sandbox works on a folder in a share, never on the share's root");
     }
     let fits = path.len() <= MAX_FOLDER
-        && path
-            .split('/')
-            .all(|name| !name.is_empty() && name != "." && name != ".." && name.len() <= 255 && !name.contains('\0'));
+        && path.split('/').all(|name| {
+            !name.is_empty() && name != "." && name != ".." && name.len() <= 255 && !name.contains('\0')
+        });
     if fits { Ok(path.to_owned()) } else { invalid("not a folder in a share") }
 }
 
@@ -273,7 +273,8 @@ impl Counters {
             (Some(available), None, Some(unused)) => Some(available.saturating_sub(unused)),
             _ => None,
         };
-        let held = self.memory_rss_kib.map(|rss| self.memory_current_kib.map_or(rss, |current| rss.min(current)));
+        let held =
+            self.memory_rss_kib.map(|rss| self.memory_current_kib.map_or(rss, |current| rss.min(current)));
         guest.or(held).map(|kib| kib.saturating_mul(1024))
     }
 }
@@ -290,9 +291,10 @@ impl Load {
     /// From two looks `seconds` apart at a sandbox with `vcpus`.
     pub fn of(vcpus: u16, before: Option<&Counters>, now: &Counters, seconds: f64) -> Self {
         let cpu = match (before.and_then(|before| before.cpu_time_ns), now.cpu_time_ns) {
-            (Some(then), Some(now)) if now >= then && seconds > 0.0 => {
-                Some(((now - then) as f64 / 1e9 / seconds / f64::from(vcpus.max(1)) * 100.0).clamp(0.0, 100.0) as f32)
-            }
+            (Some(then), Some(now)) if now >= then && seconds > 0.0 => Some(
+                ((now - then) as f64 / 1e9 / seconds / f64::from(vcpus.max(1)) * 100.0).clamp(0.0, 100.0)
+                    as f32,
+            ),
             _ => None,
         };
         Self { cpu_percent: cpu, memory_used_bytes: now.memory_used_bytes() }
@@ -376,7 +378,11 @@ mod tests {
         assert_eq!(load.cpu_percent, Some(25.0));
         assert_eq!(load.memory_used_bytes, Some(1 << 30));
         assert_eq!(Load::of(2, None, &now, 0.0).cpu_percent, None);
-        let held = Counters { memory_rss_kib: Some(600 << 10), memory_current_kib: Some(512 << 10), ..Counters::default() };
+        let held = Counters {
+            memory_rss_kib: Some(600 << 10),
+            memory_current_kib: Some(512 << 10),
+            ..Counters::default()
+        };
         assert_eq!(held.memory_used_bytes(), Some(512 << 20));
         for kind in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Shell] {
             assert_eq!(AgentKind::parse(kind.as_str()), Some(kind));

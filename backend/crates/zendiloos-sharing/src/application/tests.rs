@@ -110,6 +110,7 @@ struct Setup {
     host: Arc<Host>,
     file_host: Arc<Files>,
     projects: Arc<Projects>,
+    sandboxes: Arc<crate::testing::Sandboxes>,
     removable: Arc<crate::testing::Removable>,
     jobs: Jobs,
     clock: Arc<Moving>,
@@ -128,12 +129,14 @@ fn setup_with(directory: Arc<dyn Directory>) -> Setup {
     let clock = Arc::new(Moving::default());
     let notices = Arc::new(MemoryNotifications::default());
     let projects = Arc::new(Projects::default());
+    let sandboxes = Arc::new(crate::testing::Sandboxes::default());
     let removable = Arc::new(crate::testing::Removable::default());
     let ports = SharingPorts {
         shares: shares.clone(),
         directory,
         volumes: Arc::new(Volumes),
         projects: projects.clone(),
+        sandboxes: sandboxes.clone(),
         host: host.clone(),
         files: file_host.clone(),
         removable: removable.clone(),
@@ -149,6 +152,7 @@ fn setup_with(directory: Arc<dyn Directory>) -> Setup {
         host,
         file_host,
         projects,
+        sandboxes,
         removable,
         jobs,
         clock,
@@ -776,6 +780,12 @@ async fn a_share_a_project_uses_stays() {
     let refused = s.sharing.delete(share.id, "photos", &alice(), &request).await;
     assert!(matches!(refused, Err(SharingError::UsedByProjects(ref p)) if p == "teslamate"), "{refused:?}");
     assert!(!s.host.calls().iter().any(|c| c.starts_with("destroy")));
+    // So does one a sandbox works in.
+    s.projects.0.lock().unwrap().clear();
+    s.sandboxes.0.lock().unwrap().push("website".into());
+    let refused = s.sharing.delete(share.id, "photos", &alice(), &request).await;
+    assert!(matches!(refused, Err(SharingError::UsedBySandboxes(ref p)) if p == "website"), "{refused:?}");
+    s.sandboxes.0.lock().unwrap().clear();
 
     // The agent knows of a project zendiloosd does not (one that mounts a
     // folder of it): refused there, the share is offered again at once.

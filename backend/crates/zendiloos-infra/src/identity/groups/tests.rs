@@ -91,6 +91,7 @@ fn world() -> World {
         directory: Arc::new(FromIdentity { accounts: accounts.clone(), groups: groups.clone() }),
         volumes: Arc::new(Volumes),
         projects: Arc::new(Projects::default()),
+        sandboxes: Arc::new(zendiloos_sharing::testing::Sandboxes::default()),
         host: host.clone(),
         files: Arc::new(Files::default()),
         removable: Arc::new(Removable::default()),

@@ -174,16 +174,16 @@ fn host() -> Host {
     script(&root, "udevadm", "");
     script(&root, "zpool", "");
     // The accounts, and the shadow tools on them.
-    fs::write(root.join("passwd"), "root:x:0:0::/root:/bin/bash\nalice:x:2001:989::/nonexistent:/usr/sbin/nologin\n")
+    fs::write(
+        root.join("passwd"),
+        "root:x:0:0::/root:/bin/bash\nalice:x:2001:989::/nonexistent:/usr/sbin/nologin\n",
+    )
+    .unwrap();
+    fs::write(root.join("group"), "root:x:0:\nkvm:x:992:\nzendiloos-files:x:990:\nzendiloos-users:x:989:\n")
         .unwrap();
-    fs::write(root.join("group"), "root:x:0:\nkvm:x:992:\nzendiloos-files:x:990:\nzendiloos-users:x:989:\n").unwrap();
     let (passwd, group) = (root.join("passwd"), root.join("group"));
     let (passwd, group) = (passwd.display(), group.display());
-    script(
-        &root,
-        "groupadd",
-        &format!("eval name=\\${{$#}}\necho \"$name:x:996:\" >> {group}"),
-    );
+    script(&root, "groupadd", &format!("eval name=\\${{$#}}\necho \"$name:x:996:\" >> {group}"));
     script(
         &root,
         "useradd",
@@ -810,23 +810,38 @@ async fn a_sandbox_is_made_with_its_account_disks_kernel_and_domain() {
     assert_eq!(made, Response::Done);
     let calls = host.calls();
     let has = |wanted: &str| calls.iter().any(|call| call.contains(wanted));
-    assert!(has("zfs clone -o volmode=dev -o compression=lz4 tank/zendiloos.sandboxes/base-1@ready tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"), "{calls:#?}");
+    assert!(
+        has(
+            "zfs clone -o volmode=dev -o compression=lz4 tank/zendiloos.sandboxes/base-1@ready tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"
+        ),
+        "{calls:#?}"
+    );
     assert!(has("zfs set volsize=32G tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"));
-    assert!(has("zfs create -s -V 8G -o volblocksize=16k -o compression=lz4 -o volmode=dev tank/zendiloos.sandboxes/0a1b2c3d4e5f-home"));
+    assert!(has(
+        "zfs create -s -V 8G -o volblocksize=16k -o compression=lz4 -o volmode=dev tank/zendiloos.sandboxes/0a1b2c3d4e5f-home"
+    ));
     let mkfs = calls.iter().find(|call| call.contains("mkfs.ext4 -q -F -L zendiloos-home")).unwrap();
-    assert!(mkfs.contains("root_owner=1000:1000") && mkfs.contains("--property=DeviceAllow=/zd16 rw"), "{mkfs}");
+    assert!(
+        mkfs.contains("root_owner=1000:1000") && mkfs.contains("--property=DeviceAllow=/zd16 rw"),
+        "{mkfs}"
+    );
     // Its QEMU's account, in kvm and its own group.
     let passwd = fs::read_to_string(host.path("passwd")).unwrap();
     assert!(passwd.contains("zdl-sbx-0a1b2c3d4e5f:x:995:992:"), "{passwd}");
     let group = fs::read_to_string(host.path("group")).unwrap();
     assert!(group.contains("zdl-sbx-0a1b2c3d4e5f:x:996:zdl-sbx-0a1b2c3d4e5f"), "{group}");
-    assert!(has("useradd --system") && has("--gid kvm --groups zdl-sbx-0a1b2c3d4e5f -- zdl-sbx-0a1b2c3d4e5f"));
+    assert!(
+        has("useradd --system") && has("--gid kvm --groups zdl-sbx-0a1b2c3d4e5f -- zdl-sbx-0a1b2c3d4e5f")
+    );
     // Its own copies of the base's kernel and initramfs.
     assert!(host.path("volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz").is_file());
     assert!(host.path("volume1/@sandboxes/0a1b2c3d4e5f/initrd.img").is_file());
     // The domain, defined and kept with its spec.
     let xml = fs::read_to_string(host.path("defined.zendiloos-sandbox-0a1b2c3d4e5f.xml")).unwrap();
-    assert!(xml.contains("<label>+995:+992</label>") && xml.contains("<cid auto='no' address='1000'/>"), "{xml}");
+    assert!(
+        xml.contains("<label>+995:+992</label>") && xml.contains("<cid auto='no' address='1000'/>"),
+        "{xml}"
+    );
     assert!(xml.contains("/volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz"));
     assert!(host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.json").is_file());
     assert!(!host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.autostart").exists());
@@ -865,7 +880,10 @@ async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_the
     assert_eq!(mode, 0o750);
     let calls = host.calls();
     assert!(calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f.service")));
-    assert!(!calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-folder")), "no virtiofsd");
+    assert!(
+        !calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-folder")),
+        "no virtiofsd"
+    );
     // Twice: refused.
     refused(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, "runs already");
     // Its serial log, printable.
@@ -907,7 +925,8 @@ async fn a_folder_is_served_by_virtiofsd_and_a_failed_start_leaves_no_units() {
     fs::write(host.path("no-pins"), "").unwrap();
     let with_folder = || {
         spec(ID, |json| {
-            json["folder"] = serde_json::json!({"volume": 1, "share": "projects", "path": "website", "read_only": true})
+            json["folder"] =
+                serde_json::json!({"volume": 1, "share": "projects", "path": "website", "read_only": true})
         })
     };
     assert_eq!(host.run(Request::CreateSandbox { spec: with_folder() }).await, Response::Done);
@@ -920,7 +939,10 @@ async fn a_folder_is_served_by_virtiofsd_and_a_failed_start_leaves_no_units() {
         .find(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-folder"))
         .unwrap_or_else(|| panic!("{started:?} {calls:#?}"));
     assert!(folder.contains("--property=User=alice") && folder.contains("--readonly"), "{folder}");
-    assert!(folder.contains("--translate-uid=map:1000:2001:1") && folder.contains("--translate-gid=map:1000:990:1"));
+    assert!(
+        folder.contains("--translate-uid=map:1000:2001:1")
+            && folder.contains("--translate-gid=map:1000:990:1")
+    );
     assert!(folder.contains("--socket-property=SocketUser=zdl-sbx-0a1b2c3d4e5f"));
     assert!(calls.iter().any(|call| call == "systemctl stop zendiloos-sandbox-0a1b2c3d4e5f-folder.socket"));
     assert!(!host.path(&format!("run/{ID}")).exists(), "nothing of the start is left");
@@ -960,12 +982,16 @@ async fn a_guest_that_does_not_shut_down_is_destroyed() {
 async fn editing_grows_disks_only_while_stopped_and_never_shrinks_them() {
     let host = life_host().await;
     assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
-    let bigger = || spec(ID, |json| {
-        json["home_gib"] = 16.into();
-        json["autostart"] = true.into();
-    });
+    let bigger = || {
+        spec(ID, |json| {
+            json["home_gib"] = 16.into();
+            json["autostart"] = true.into();
+        })
+    };
     assert_eq!(host.run(Request::DefineSandbox { spec: bigger() }).await, Response::Done);
-    assert!(host.calls().contains(&"zfs set volsize=16G tank/zendiloos.sandboxes/0a1b2c3d4e5f-home".to_owned()));
+    assert!(
+        host.calls().contains(&"zfs set volsize=16G tank/zendiloos.sandboxes/0a1b2c3d4e5f-home".to_owned())
+    );
     assert!(host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.autostart").exists());
     refused(host.run(Request::DefineSandbox { spec: spec(ID, |_| {}) }).await, "never shrinks");
     assert_eq!(host.run(Request::StartSandbox { spec: bigger() }).await, Response::Done);
@@ -991,7 +1017,10 @@ async fn a_reset_clones_the_system_disk_anew_and_keeps_the_home_disk() {
     let before = host.calls().len();
     assert_eq!(host.run(Request::ResetSandboxSystem { spec: spec(ID, |_| {}) }).await, Response::Done);
     let calls = host.calls()[before..].to_vec();
-    assert!(calls.contains(&"zfs destroy -r tank/zendiloos.sandboxes/0a1b2c3d4e5f-system".to_owned()), "{calls:#?}");
+    assert!(
+        calls.contains(&"zfs destroy -r tank/zendiloos.sandboxes/0a1b2c3d4e5f-system".to_owned()),
+        "{calls:#?}"
+    );
     assert!(calls.iter().any(|call| call.starts_with("zfs clone")));
     assert!(!calls.iter().any(|call| call.contains("0a1b2c3d4e5f-home")), "{calls:#?}");
 }

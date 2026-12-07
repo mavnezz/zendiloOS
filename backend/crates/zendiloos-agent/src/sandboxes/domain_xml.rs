@@ -10,9 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use zendiloos_agent_proto::{
-    SANDBOX_FOLDER_TAG, SANDBOXES_DATASET, SandboxSpec,
-};
+use zendiloos_agent_proto::{SANDBOX_FOLDER_TAG, SANDBOXES_DATASET, SandboxSpec};
 
 /// libvirt's `<shares>` and `<blkiotune><weight>`: half of the default
 /// (cgroup v2's `cpu.weight` and `io.weight` of 100), so Samba and the NAS

@@ -273,7 +273,8 @@ impl SandboxGuestConfig {
     pub const MAX_BYTES: usize = 64 * 1024;
 
     pub fn parse(text: &str) -> Result<Self, InvalidSandboxGuestConfig> {
-        let printable = text.bytes().all(|b| b == b'\n' || b == b'\t' || (b' '..=b'~').contains(&b) || b >= 0x80);
+        let printable =
+            text.bytes().all(|b| b == b'\n' || b == b'\t' || (b' '..=b'~').contains(&b) || b >= 0x80);
         let object = serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| value.is_object());
         if text.len() <= Self::MAX_BYTES && printable && object {
             Ok(Self(text.to_owned()))
@@ -518,7 +519,10 @@ mod tests {
     fn a_spec_is_read_only_whole_and_in_its_ranges() {
         let spec: SandboxSpec = serde_json::from_value(spec_json(|_| {})).unwrap();
         assert_eq!(spec.id.account(), "zdl-sbx-0a1b2c3d4e5f");
-        assert_eq!((spec.id.system_disk(), spec.id.home_disk()), ("0a1b2c3d4e5f-system".into(), "0a1b2c3d4e5f-home".into()));
+        assert_eq!(
+            (spec.id.system_disk(), spec.id.home_disk()),
+            ("0a1b2c3d4e5f-system".into(), "0a1b2c3d4e5f-home".into())
+        );
         assert_eq!(spec.cid.get(), 1000);
         let back = serde_json::to_value(&spec).unwrap();
         assert_eq!(back, spec_json(|_| {}));
@@ -539,7 +543,8 @@ mod tests {
             let json = spec_json(change);
             assert!(serde_json::from_value::<SandboxSpec>(json.clone()).is_err(), "{json}");
         }
-        let none: SandboxSpec = serde_json::from_value(spec_json(|json| json["folder"] = serde_json::Value::Null)).unwrap();
+        let none: SandboxSpec =
+            serde_json::from_value(spec_json(|json| json["folder"] = serde_json::Value::Null)).unwrap();
         assert!(none.folder.is_none());
     }
 

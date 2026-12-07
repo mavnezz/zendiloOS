@@ -156,6 +156,13 @@ async fn sharing_and_file_errors() {
     assert_maps(SharingError::UsedByApps("immich".into()), StatusCode::CONFLICT, "share_used_by_apps").await;
     assert_maps(SharingError::UsedByProjects("tesla".into()), StatusCode::CONFLICT, "share_used_by_projects")
         .await;
+    let detail = assert_maps(
+        SharingError::UsedBySandboxes("website".into()),
+        StatusCode::CONFLICT,
+        "share_used_by_sandboxes",
+    )
+    .await;
+    assert_eq!(detail.as_deref(), Some("website"));
     assert_maps(SharingError::SnapshotNotFound, StatusCode::NOT_FOUND, "not_found").await;
     assert_maps(SharingError::SnapshotTaken, StatusCode::CONFLICT, "snapshot_taken").await;
     assert_maps(SharingError::Port(port()), StatusCode::INTERNAL_SERVER_ERROR, "internal").await;
@@ -198,6 +205,24 @@ async fn update_network_channel_and_system_errors() {
     let port_in_use = assert_maps(SetSshError::PortInUse(2222), StatusCode::CONFLICT, "port_in_use").await;
     assert!(port_in_use.unwrap().contains("2222"));
     assert_maps(SetSshError::Port(port()), StatusCode::INTERNAL_SERVER_ERROR, "internal").await;
+}
+
+#[tokio::test]
+async fn sandbox_errors() {
+    use zendiloos_sandboxes::application::SandboxesError;
+    let (conflict, unprocessable) = (StatusCode::CONFLICT, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_maps(SandboxesError::NameTaken, conflict, "name_taken").await;
+    assert_maps(SandboxesError::Invalid("x".into()), unprocessable, "invalid_input").await;
+    assert_maps(SandboxesError::Running, conflict, "sandbox_running").await;
+    assert_maps(SandboxesError::NotRunning, conflict, "sandbox_not_running").await;
+    let busy = assert_maps(SandboxesError::Busy("starting"), conflict, "sandbox_busy").await;
+    assert_eq!(busy.as_deref(), Some("starting"));
+    assert_maps(SandboxesError::RelayAbsent, conflict, "sandbox_relay_absent").await;
+    assert_maps(SandboxesError::MemoryReserve("x".into()), conflict, "sandbox_memory").await;
+    assert_maps(SandboxesError::NoBase, conflict, "sandbox_no_base").await;
+    assert_maps(SandboxesError::ConfirmationMismatch, unprocessable, "confirmation_mismatch").await;
+    assert_maps(SandboxesError::AccountUnknown("x".into()), unprocessable, "sandbox_account_unknown").await;
+    assert_maps(SandboxesError::ShareNotFound, unprocessable, "share_not_found").await;
 }
 
 #[tokio::test]

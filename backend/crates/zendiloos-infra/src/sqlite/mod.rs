@@ -69,7 +69,7 @@ pub use occupants::Occupants;
 pub use preferences::SqlitePreferences;
 pub use projects::SqliteProjects;
 pub use removable::SqliteEjectedDrives;
-pub use sandboxes::{NoSandboxesYet, SqliteSandboxBases, SqliteSandboxSettings};
+pub use sandboxes::{SqliteSandboxBases, SqliteSandboxPlaces, SqliteSandboxSettings, SqliteSandboxes};
 pub use security::SqliteSecurity;
 pub use self_tests::SqliteSelfTestPlans;
 pub use sessions::SqliteSessions;

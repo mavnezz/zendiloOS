@@ -151,6 +151,7 @@ async fn creates_a_private_database_and_applies_all_migrations() {
             "sandbox_base_numbers",
             "sandbox_bases",
             "sandbox_settings",
+            "sandboxes",
             "security_settings",
             "self_test_plan_disks",
             "self_test_plans",

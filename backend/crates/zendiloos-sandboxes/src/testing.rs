@@ -9,10 +9,10 @@ use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
 use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext};
 
 use crate::application::{
-    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, HostError, HostFacts, Lines, NothingWithIt, RelayControl,
-    RelayError, RuntimeStats, SandboxAccounts, SandboxHost, SandboxIds, SandboxPool, SandboxRepository,
-    SandboxRuntime, SandboxShares, SandboxTerminals, Sandboxes, SandboxesPorts, SettingsRepository, ShareRef,
-    TerminalError, Window, WindowInput, WindowOutput,
+    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, HostError, HostFacts, Lines, NothingWithIt,
+    RelayControl, RelayError, RuntimeStats, SandboxAccounts, SandboxHost, SandboxIds, SandboxPool,
+    SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals, Sandboxes, SandboxesPorts,
+    SettingsRepository, ShareRef, TerminalError, Window, WindowInput, WindowOutput,
 };
 use crate::domain::{Base, Counters, Sandbox, Storage};
 
@@ -267,7 +267,9 @@ impl SandboxRepository for MemorySandboxes {
 
     async fn update(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
         let mut all = self.0.lock().unwrap();
-        if !all.contains_key(&sandbox.id) || all.values().any(|other| other.id != sandbox.id && other.name == sandbox.name) {
+        if !all.contains_key(&sandbox.id)
+            || all.values().any(|other| other.id != sandbox.id && other.name == sandbox.name)
+        {
             return Ok(false);
         }
         all.insert(sandbox.id.clone(), sandbox.clone());
@@ -368,7 +370,8 @@ impl SandboxRuntime for FakeRuntime {
     async fn stats(&self, _: &RequestContext) -> Result<RuntimeStats, PortError> {
         let states = self.states.lock().unwrap().clone();
         let cpu = *self.cpu_time_ns.lock().unwrap();
-        let running: Vec<&String> = states.iter().filter(|(_, state)| *state == "running").map(|(id, _)| id).collect();
+        let running: Vec<&String> =
+            states.iter().filter(|(_, state)| *state == "running").map(|(id, _)| id).collect();
         Ok(RuntimeStats {
             counters: running
                 .iter()
@@ -451,7 +454,13 @@ impl SandboxTerminals for FakeTerminals {
         }
     }
 
-    async fn open_window(&self, id: &str, columns: u16, rows: u16, session: &str) -> Result<Window, TerminalError> {
+    async fn open_window(
+        &self,
+        id: &str,
+        columns: u16,
+        rows: u16,
+        session: &str,
+    ) -> Result<Window, TerminalError> {
         self.opened.lock().unwrap().push((id.to_owned(), columns, rows, session.to_owned()));
         let (output, from_window) = tokio::sync::mpsc::channel(16);
         let (input, mut to_window) = tokio::sync::mpsc::channel(16);
@@ -459,7 +468,9 @@ impl SandboxTerminals for FakeTerminals {
             while let Some(typed) = to_window.recv().await {
                 let said = match typed {
                     WindowInput::Data(bytes) => WindowOutput::Data(bytes),
-                    WindowInput::Resize { columns, rows } => WindowOutput::Data(format!("{rows} {columns}").into_bytes()),
+                    WindowInput::Resize { columns, rows } => {
+                        WindowOutput::Data(format!("{rows} {columns}").into_bytes())
+                    }
                 };
                 if output.send(said).await.is_err() {
                     break;
@@ -474,23 +485,35 @@ impl SandboxTerminals for FakeTerminals {
     }
 }
 
-/// The share `projects` (id 7) on volume 1.
-pub struct FakeShares;
+/// The shares by id: `projects` (7) on volume 1 at first.
+pub struct FakeShares(pub Mutex<BTreeMap<i64, ShareRef>>);
+
+impl Default for FakeShares {
+    fn default() -> Self {
+        Self(Mutex::new([(7, ShareRef { name: "projects".into(), volume: 1 })].into()))
+    }
+}
 
 #[async_trait]
 impl SandboxShares for FakeShares {
     async fn locate(&self, share_id: i64) -> Result<Option<ShareRef>, PortError> {
-        Ok((share_id == 7).then(|| ShareRef { name: "projects".into(), volume: 1 }))
+        Ok(self.0.lock().unwrap().get(&share_id).cloned())
     }
 }
 
-/// The accounts `alice` and `bob`.
-pub struct FakeAccounts;
+/// The accounts zendiloOS manages: `alice`, `bob` and `admin` at first.
+pub struct FakeAccounts(pub Mutex<Vec<String>>);
+
+impl Default for FakeAccounts {
+    fn default() -> Self {
+        Self(Mutex::new(["alice", "bob", "admin"].map(str::to_owned).to_vec()))
+    }
+}
 
 #[async_trait]
 impl SandboxAccounts for FakeAccounts {
     async fn exists(&self, name: &str) -> Result<bool, PortError> {
-        Ok(["alice", "bob"].contains(&name))
+        Ok(self.0.lock().unwrap().iter().any(|account| account == name))
     }
 }
 
@@ -520,6 +543,8 @@ pub struct Fakes {
     pub runtime: Arc<FakeRuntime>,
     pub relay: Arc<FakeRelay>,
     pub terminals: Arc<FakeTerminals>,
+    pub shares: Arc<FakeShares>,
+    pub accounts: Arc<FakeAccounts>,
     pub ids: Arc<CountedIds>,
     pub jobs: Arc<MemoryJobs>,
     pub audit: Arc<MemoryAudit>,
@@ -536,8 +561,8 @@ pub fn sandboxes(fakes: &Fakes) -> Sandboxes {
         runtime: fakes.runtime.clone(),
         relay: fakes.relay.clone(),
         terminals: fakes.terminals.clone(),
-        shares: Arc::new(FakeShares),
-        accounts: Arc::new(FakeAccounts),
+        shares: fakes.shares.clone(),
+        accounts: fakes.accounts.clone(),
         ids: fakes.ids.clone(),
         removed: Arc::new(NothingWithIt),
         jobs: zendiloos_jobs::Jobs::new(fakes.jobs.clone(), Arc::new(FixedClock)),

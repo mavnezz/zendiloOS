@@ -27,8 +27,8 @@ use rustix::fs::{Dir, Mode, OFlags, openat};
 
 use serde::{Deserialize, Serialize};
 use zendiloos_agent_proto::{
-    SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_FOLDER_TAG, SANDBOX_GUEST_TOOLS,
-    SANDBOX_HOME_LABEL, SANDBOX_ROOT_LABEL, SANDBOX_TOOLS_LABEL,
+    SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_FOLDER_TAG, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL,
+    SANDBOX_ROOT_LABEL, SANDBOX_TOOLS_LABEL,
 };
 
 use crate::volume_archive::{UnitLine, decode};

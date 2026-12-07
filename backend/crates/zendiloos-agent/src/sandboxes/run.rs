@@ -186,7 +186,8 @@ fn is_mount_point(path: &Path) -> bool {
 /// missing; never through a link.
 fn own_folder(path: &Path, mode: u32) -> Result<(), String> {
     match fs::DirBuilder::new().mode(mode).create(path) {
-        Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| failed(path.display(), e))?,
+        Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| failed(path.display(), e))?,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(failed(path.display(), error)),
     }

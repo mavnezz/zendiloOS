@@ -457,7 +457,12 @@ fn qemu_package(architecture: &str) -> &'static str {
 }
 
 impl Sandboxes {
-    pub(crate) fn new(tools: SandboxTools, paths: SandboxPaths, host: HostPaths, accounts: AccountFiles) -> Self {
+    pub(crate) fn new(
+        tools: SandboxTools,
+        paths: SandboxPaths,
+        host: HostPaths,
+        accounts: AccountFiles,
+    ) -> Self {
         Self {
             tools,
             paths,

@@ -176,15 +176,10 @@ pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str) -> Vec<String> {
 /// `zendiloos-home`, its root `agent`'s (1000:1000), that one device its
 /// only one.
 pub(crate) fn home_mkfs_args(mkfs: &Path, device: &Path) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "--wait",
-        "--pipe",
-        "--collect",
-        "--quiet",
-        "--description=zendiloOS: the home disk of a sandbox",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    let mut args: Vec<String> =
+        ["--wait", "--pipe", "--collect", "--quiet", "--description=zendiloOS: the home disk of a sandbox"]
+            .map(str::to_owned)
+            .to_vec();
     args.extend(crate::volumes::SANDBOX.iter().map(|property| (*property).to_owned()));
     args.retain(|arg| arg != "--property=PrivateDevices=yes");
     args.extend([
@@ -313,9 +308,12 @@ mod tests {
     fn the_run_unit_stops_into_sandbox_down() {
         let args = run_unit_args("0a1b2c3d4e5f", Path::new("/usr/libexec/zendiloos/zendiloos-agent"), "7b7d");
         assert!(args.contains(&"--unit=zendiloos-sandbox-0a1b2c3d4e5f.service".to_owned()));
-        assert!(args.contains(
-            &"--property=ExecStop=/usr/libexec/zendiloos/zendiloos-agent sandbox-down 0a1b2c3d4e5f".to_owned()
-        ));
+        assert!(
+            args.contains(
+                &"--property=ExecStop=/usr/libexec/zendiloos/zendiloos-agent sandbox-down 0a1b2c3d4e5f"
+                    .to_owned()
+            )
+        );
         assert!(args.contains(&"--property=RemainAfterExit=yes".to_owned()));
         assert_eq!(args[args.len() - 2..], ["sandbox-up", "7b7d"]);
         let mkfs = home_mkfs_args(Path::new("/usr/sbin/mkfs.ext4"), Path::new("/dev/zd32"));

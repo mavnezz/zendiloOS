@@ -9,10 +9,10 @@ use tokio::signal::unix::{SignalKind, signal};
 use zendiloos_agent::config::Config;
 use zendiloos_agent::{
     HostPaths, Operations, Server, VmBackupWork, VolumeJob, choose_boot_kernel, docker_bridges,
-    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, run_backup_unit, run_base_job,
-    report_sandbox_unit, run_iso_job, run_packages, run_put_etc_file, run_put_files, run_upload_job,
-    run_vm_backup_job, run_volume_job, sandbox_down, sandbox_files, sandbox_up, serve, unpin_project,
-    unpin_shares,
+    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, report_sandbox_unit,
+    run_backup_unit, run_base_job, run_iso_job, run_packages, run_put_etc_file, run_put_files,
+    run_upload_job, run_vm_backup_job, run_volume_job, sandbox_down, sandbox_files, sandbox_up, serve,
+    unpin_project, unpin_shares,
 };
 use zendiloos_agent_proto::{AppName, DiskName, ProjectName, Role};
 

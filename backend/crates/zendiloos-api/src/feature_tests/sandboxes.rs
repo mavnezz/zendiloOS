@@ -1,14 +1,17 @@
 //! Sandboxes through the API: the plugin's hardware check, its packages
 //! installed in a job, its storage set up on a pool in a job and taken off
-//! it, base images built in a job with their log and removed; for
-//! administrators only.
+//! it, base images built in a job with their log and removed; sandboxes
+//! made, started, stopped, edited, reset and removed, and their terminal's
+//! windows; for administrators only.
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
 
 use super::vms::finished;
-use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
+use crate::tests::{
+    Harness, Reply, Session, assert_problem, changing, empty, get, json, socket_request, with_csrf,
+};
 
 async fn send(h: &Harness, session: &Session, method: Method, uri: &str, body: Value) -> Reply {
     let builder = with_csrf(changing(method, uri), session);
@@ -182,4 +185,235 @@ async fn base_images_are_built_with_their_log_and_removed_once_unused() {
     let gone = send(&h, &admin, Method::POST, "/api/v1/sandboxes/bases/1/delete", Value::Null).await;
     assert_problem(&gone, StatusCode::NOT_FOUND, "not_found");
     assert_eq!(plugin(&h, &admin).await.body["bases"], json!([]));
+}
+
+// The sandboxes themselves.
+
+/// Every route of the sandboxes themselves, with a body it takes.
+fn sandbox_routes() -> [(Method, &'static str, Value); 10] {
+    let edit = json!({ "name": "website", "agent": "shell", "account": "alice", "folder": null, "autostart": false,
+                       "resources": { "vcpus": 2, "memory_mib": 4096, "system_gib": 32, "home_gib": 8 } });
+    [
+        (Method::GET, "/api/v1/sandboxes", Value::Null),
+        (Method::POST, "/api/v1/sandboxes", json!({ "name": "website", "agent": "shell" })),
+        (Method::GET, "/api/v1/sandboxes/0a1b2c3d4e5f", Value::Null),
+        (Method::PUT, "/api/v1/sandboxes/0a1b2c3d4e5f", edit),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/start", Value::Null),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/stop", json!({ "force": true })),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/restart", Value::Null),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/reset", Value::Null),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/delete", json!({ "confirm": "website" })),
+        (Method::GET, "/api/v1/sandboxes/0a1b2c3d4e5f/serial-log", Value::Null),
+    ]
+}
+
+/// Installed, the storage on tank, base 1 ready.
+fn ready(h: &Harness) {
+    h.sandboxes.host.set_up();
+    h.sandboxes.host.facts.lock().unwrap().bases.push(zendiloos_sandboxes::application::BaseOnHost {
+        number: 1,
+        ready: true,
+        bytes: 1,
+        clones: 0,
+    });
+}
+
+async fn made(h: &Harness, admin: &Session, name: &str) -> String {
+    let body = json!({ "name": name, "agent": "claude-code",
+                       "folder": { "share_id": 7, "path": "website", "read_only": false } });
+    let created = send(h, admin, Method::POST, "/api/v1/sandboxes", body).await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{:?}", created.body);
+    assert_eq!(finished(h, &created.body["job"]).await.state, zendiloos_jobs::JobState::Succeeded);
+    created.body["sandbox"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn only_administrators_reach_the_sandboxes() {
+    let h = Harness::new();
+    ready(&h);
+    for role in [Role::User, Role::ReadOnly] {
+        let session = h.sign_in(&format!("{role:?}").to_lowercase(), role).await;
+        for (method, uri, body) in sandbox_routes() {
+            let refused = send(&h, &session, method, uri, body).await;
+            assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
+        }
+        let terminal = "/api/v1/sandboxes/0a1b2c3d4e5f/terminal";
+        assert_problem(
+            &h.send(empty(with_csrf(get(terminal), &session))).await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        );
+    }
+    assert!(h.sandboxes.sandboxes.0.lock().unwrap().is_empty());
+    assert!(h.sandboxes.runtime.calls().is_empty(), "nothing done");
+}
+
+#[tokio::test]
+async fn a_sandbox_is_made_started_edited_stopped_reset_and_removed() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let early =
+        send(&h, &admin, Method::POST, "/api/v1/sandboxes", json!({ "name": "website", "agent": "shell" }))
+            .await;
+    assert_problem(&early, StatusCode::CONFLICT, "sandboxes_not_installed");
+    ready(&h);
+    let odd =
+        send(&h, &admin, Method::POST, "/api/v1/sandboxes", json!({ "name": "Web Site", "agent": "shell" }))
+            .await;
+    assert_problem(&odd, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+    let nobody = json!({ "name": "website", "agent": "shell", "account": "mallory" });
+    assert_problem(
+        &send(&h, &admin, Method::POST, "/api/v1/sandboxes", nobody).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "sandbox_account_unknown",
+    );
+    let id = made(&h, &admin, "website").await;
+
+    let list = h.send(empty(with_csrf(get("/api/v1/sandboxes"), &admin))).await;
+    assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
+    let sandbox = &list.body["sandboxes"][0];
+    assert_eq!((sandbox["name"].as_str(), sandbox["power"].as_str()), (Some("website"), Some("stopped")));
+    assert_eq!((sandbox["share"].as_str(), sandbox["account"].as_str()), (Some("projects"), Some("alice")));
+    assert_eq!(
+        sandbox["resources"],
+        json!({ "vcpus": 2, "memory_mib": 4096, "system_gib": 32, "home_gib": 8 })
+    );
+    assert_eq!((list.body["running"].as_u64(), list.body["relay"].as_bool()), (Some(0), Some(true)));
+
+    // Without the relay none starts.
+    h.sandboxes.relay.absent.store(true, std::sync::atomic::Ordering::SeqCst);
+    let start_uri = format!("/api/v1/sandboxes/{id}/start");
+    let start = || send(&h, &admin, Method::POST, &start_uri, Value::Null);
+    assert_problem(&start().await, StatusCode::CONFLICT, "sandbox_relay_absent");
+    h.sandboxes.relay.absent.store(false, std::sync::atomic::Ordering::SeqCst);
+    let started = start().await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{:?}", started.body);
+    assert_eq!(started.body["kind"], "sandboxes.start");
+    assert_eq!(finished(&h, &started.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let one = h.send(empty(with_csrf(get(&format!("/api/v1/sandboxes/{id}")), &admin))).await;
+    assert_eq!(one.body["power"], "running");
+    assert_eq!(one.body["load"]["memory_used_bytes"], 1u64 << 30);
+
+    // Resources only while stopped; the name while it runs.
+    let edit = |name: &str, memory: u32| {
+        json!({ "name": name, "agent": "codex", "account": "bob", "folder": null, "autostart": true,
+                "resources": { "vcpus": 2, "memory_mib": memory, "system_gib": 32, "home_gib": 8 } })
+    };
+    let refused =
+        send(&h, &admin, Method::PUT, &format!("/api/v1/sandboxes/{id}"), edit("website", 8192)).await;
+    assert_problem(&refused, StatusCode::CONFLICT, "sandbox_running");
+    let stop =
+        send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/stop"), json!({ "force": true }))
+            .await;
+    assert_eq!(finished(&h, &stop.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let edited = send(&h, &admin, Method::PUT, &format!("/api/v1/sandboxes/{id}"), edit("site", 8192)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!((edited.body["name"].as_str(), edited.body["agent"].as_str()), (Some("site"), Some("codex")));
+    assert_eq!(edited.body["folder"], Value::Null);
+
+    let reset = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/reset"), Value::Null).await;
+    assert_eq!(finished(&h, &reset.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let log = h.send(empty(with_csrf(get(&format!("/api/v1/sandboxes/{id}/serial-log")), &admin))).await;
+    assert!(log.body["text"].as_str().unwrap().contains("multi-user"), "{:?}", log.body);
+
+    let wrong = send(
+        &h,
+        &admin,
+        Method::POST,
+        &format!("/api/v1/sandboxes/{id}/delete"),
+        json!({ "confirm": "website" }),
+    )
+    .await;
+    assert_problem(&wrong, StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch");
+    let removed = send(
+        &h,
+        &admin,
+        Method::POST,
+        &format!("/api/v1/sandboxes/{id}/delete"),
+        json!({ "confirm": "site" }),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::ACCEPTED, "{:?}", removed.body);
+    assert_eq!(finished(&h, &removed.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let gone = h.send(empty(with_csrf(get(&format!("/api/v1/sandboxes/{id}")), &admin))).await;
+    assert_problem(&gone, StatusCode::NOT_FOUND, "not_found");
+
+    let log = h.send(empty(with_csrf(get("/api/v1/logs/audit?prefix=sandboxes."), &admin))).await;
+    let actions: Vec<&str> =
+        log.body["entries"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    for action in [
+        "sandboxes.create",
+        "sandboxes.start",
+        "sandboxes.stop",
+        "sandboxes.edit",
+        "sandboxes.reset",
+        "sandboxes.remove",
+    ] {
+        assert!(actions.contains(&action), "{action}: {actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_start_that_would_leave_the_nas_too_little_memory_is_refused() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    ready(&h);
+    let id = made(&h, &admin, "website").await;
+    *h.sandboxes.runtime.others_given.lock().unwrap() = 12 << 30;
+    let refused = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/start"), Value::Null).await;
+    assert_problem(&refused, StatusCode::CONFLICT, "sandbox_memory");
+    assert!(refused.body["detail"].as_str().unwrap().contains("4096 MiB asked"), "{:?}", refused.body);
+}
+
+#[tokio::test]
+async fn a_sandboxs_terminal_runs_over_a_socket() {
+    use axum::http::header;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    ready(&h);
+    let id = made(&h, &admin, "website").await;
+    let terminal = format!("/api/v1/sandboxes/{id}/terminal");
+    let foreign = get(&terminal).header(header::ORIGIN, "https://evil.example");
+    assert_problem(&h.send(empty(with_csrf(foreign, &admin))).await, StatusCode::FORBIDDEN, "csrf_rejected");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, h.app.clone()).into_future());
+    let open = |query: &str| {
+        socket_request(
+            &format!("ws://{address}{terminal}{query}"),
+            &admin,
+            &format!("http://{address}"),
+            "zendiloos",
+        )
+    };
+    let next = async |socket: &mut tokio_tungstenite::WebSocketStream<_>| loop {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
+        match message.unwrap().unwrap().unwrap() {
+            Message::Ping(_) | Message::Pong(_) => {}
+            other => break other,
+        }
+    };
+    // Stopped: none.
+    let (mut stopped, _) = tokio_tungstenite::connect_async(open("")).await.unwrap();
+    let refused: Value = serde_json::from_str(next(&mut stopped).await.to_text().unwrap()).unwrap();
+    assert_eq!(refused["type"], "error");
+    assert!(refused["message"].as_str().unwrap().contains("not running"), "{refused}");
+
+    let started = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/start"), Value::Null).await;
+    finished(&h, &started.body).await;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(open("?columns=100&rows=30&session=work")).await.unwrap();
+    socket.send(Message::Binary(b"ls\r".to_vec().into())).await.unwrap();
+    assert_eq!(next(&mut socket).await, Message::Binary(b"ls\r".to_vec().into()));
+    socket.send(Message::Text(r#"{"type":"resize","columns":120,"rows":40}"#.into())).await.unwrap();
+    assert_eq!(next(&mut socket).await, Message::Binary(b"40 120".to_vec().into()));
+    assert_eq!(h.sandboxes.terminals.opened.lock().unwrap()[0], (id.clone(), 100, 30, "work".to_owned()));
+    let log = h.send(empty(with_csrf(get("/api/v1/logs/audit?prefix=sandboxes."), &admin))).await;
+    assert!(
+        log.body["entries"].as_array().unwrap().iter().any(|entry| entry["action"] == "sandboxes.terminal")
+    );
 }

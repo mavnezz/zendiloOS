@@ -52,6 +52,17 @@ impl ports::RemovableRoots for Removable {
 #[derive(Default)]
 pub struct Projects(pub Mutex<Vec<String>>);
 
+/// The sandboxes working on a folder of any share.
+#[derive(Default)]
+pub struct Sandboxes(pub Mutex<Vec<String>>);
+
+#[async_trait]
+impl ports::ShareSandboxes for Sandboxes {
+    async fn using(&self, _: ShareId) -> Result<Vec<String>, PortError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
 #[async_trait]
 impl ports::ShareProjects for Projects {
     async fn using(&self, _: ShareId, _: &str) -> Result<Vec<String>, PortError> {

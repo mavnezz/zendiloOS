@@ -1,7 +1,12 @@
 use async_trait::async_trait;
 use zendiloos_kernel::{PortError, Timestamp};
-use zendiloos_sandboxes::application::{BaseRepository, BaseUsers, SettingsRepository};
-use zendiloos_sandboxes::domain::{Base, BaseState, Storage};
+use zendiloos_sandboxes::application::{
+    BaseRepository, BaseUsers, SandboxAccounts, SandboxRepository, SandboxShares, SettingsRepository,
+    ShareRef,
+};
+use zendiloos_sandboxes::domain::{AgentKind, Base, BaseState, Folder, Record, Resources, Sandbox, Storage};
+use zendiloos_sharing::application::ports::ShareSandboxes;
+use zendiloos_sharing::domain::ShareId;
 
 use super::Database;
 
@@ -157,17 +162,299 @@ impl SettingsRepository for SqliteSandboxSettings {
     }
 }
 
-/// [`BaseUsers`]: the sandboxes whose system disks are clones of a base.
-/// There are none yet: sandboxes themselves come with a later part of the
-/// context, which answers from their records. The agent checks again by
-/// the zvol's clones before a base goes.
-#[derive(Debug, Clone, Default)]
-pub struct NoSandboxesYet;
+/// [`SandboxRepository`] on the `sandboxes` table, and [`BaseUsers`] from
+/// it: the sandboxes whose system disks are clones of a base. The agent
+/// checks again by the zvol's clones before a base goes.
+#[derive(Debug, Clone)]
+pub struct SqliteSandboxes {
+    db: Database,
+}
+
+impl SqliteSandboxes {
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    /// The names of the sandboxes whose folder is in the share `share`.
+    pub async fn using_share(&self, share: i64) -> Result<Vec<String>, PortError> {
+        sqlx::query_scalar!("SELECT name FROM sandboxes WHERE folder_share = ? ORDER BY name", share)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(db_error)
+    }
+}
+
+struct SandboxRow {
+    id: String,
+    name: String,
+    agent: String,
+    account: String,
+    folder_share: Option<i64>,
+    folder_path: Option<String>,
+    folder_read_only: i64,
+    vcpus: i64,
+    memory_mib: i64,
+    system_gib: i64,
+    home_gib: i64,
+    autostart: i64,
+    cid: i64,
+    uuid: String,
+    base: i64,
+    record: String,
+    created_at: i64,
+    started_at: Option<i64>,
+    stopped_at: Option<i64>,
+}
+
+impl SandboxRow {
+    fn sandbox(self) -> Result<Sandbox, PortError> {
+        let number = |value: i64, what: &str| {
+            u32::try_from(value).map_err(|_| stored(format!("{what} {value} of sandbox {}", self.id)))
+        };
+        let folder = match (self.folder_share, self.folder_path.clone()) {
+            (Some(share_id), Some(path)) => {
+                Some(Folder { share_id, path, read_only: self.folder_read_only != 0 })
+            }
+            _ => None,
+        };
+        Ok(Sandbox {
+            agent: AgentKind::parse(&self.agent)
+                .ok_or_else(|| stored(format!("agent {:?} of sandbox {}", self.agent, self.id)))?,
+            record: Record::parse(&self.record)
+                .ok_or_else(|| stored(format!("record {:?} of sandbox {}", self.record, self.id)))?,
+            resources: Resources {
+                vcpus: u16::try_from(self.vcpus)
+                    .map_err(|_| stored(format!("vcpus of sandbox {}", self.id)))?,
+                memory_mib: number(self.memory_mib, "memory")?,
+                system_gib: number(self.system_gib, "system disk")?,
+                home_gib: number(self.home_gib, "home disk")?,
+            },
+            cid: number(self.cid, "cid")?,
+            base: number(self.base, "base")?,
+            folder,
+            autostart: self.autostart != 0,
+            created_at: Timestamp::from_unix_seconds(self.created_at),
+            started_at: self.started_at.map(Timestamp::from_unix_seconds),
+            stopped_at: self.stopped_at.map(Timestamp::from_unix_seconds),
+            id: self.id,
+            name: self.name,
+            account: self.account,
+            uuid: self.uuid,
+        })
+    }
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(e) if e.is_unique_violation())
+}
 
 #[async_trait]
-impl BaseUsers for NoSandboxesYet {
-    async fn users(&self, _number: u32) -> Result<Vec<String>, PortError> {
-        Ok(Vec::new())
+impl SandboxRepository for SqliteSandboxes {
+    async fn list(&self) -> Result<Vec<Sandbox>, PortError> {
+        let rows = sqlx::query_as!(
+            SandboxRow,
+            "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
+                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at
+             FROM sandboxes ORDER BY name"
+        )
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        rows.into_iter().map(SandboxRow::sandbox).collect()
+    }
+
+    async fn find(&self, id: &str) -> Result<Option<Sandbox>, PortError> {
+        let row = sqlx::query_as!(
+            SandboxRow,
+            "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
+                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at
+             FROM sandboxes WHERE id = ?",
+            id
+        )
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        row.map(SandboxRow::sandbox).transpose()
+    }
+
+    async fn create(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        let row = Values::of(sandbox);
+        let done = sqlx::query!(
+            "INSERT INTO sandboxes (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,
+                 memory_mib, system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at,
+                 stopped_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            sandbox.id,
+            sandbox.name,
+            row.agent,
+            sandbox.account,
+            row.folder_share,
+            row.folder_path,
+            row.folder_read_only,
+            row.vcpus,
+            row.memory_mib,
+            row.system_gib,
+            row.home_gib,
+            row.autostart,
+            row.cid,
+            sandbox.uuid,
+            row.base,
+            row.record,
+            row.created_at,
+            row.started_at,
+            row.stopped_at
+        )
+        .execute(self.db.pool())
+        .await;
+        match done {
+            Ok(_) => Ok(true),
+            Err(error) if is_unique_violation(&error) => Ok(false),
+            Err(error) => Err(db_error(error)),
+        }
+    }
+
+    async fn update(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        let row = Values::of(sandbox);
+        let done = sqlx::query!(
+            "UPDATE sandboxes SET name = ?, agent = ?, account = ?, folder_share = ?, folder_path = ?,
+                 folder_read_only = ?, vcpus = ?, memory_mib = ?, system_gib = ?, home_gib = ?, autostart = ?,
+                 base = ?, record = ?, started_at = ?, stopped_at = ?
+             WHERE id = ?",
+            sandbox.name,
+            row.agent,
+            sandbox.account,
+            row.folder_share,
+            row.folder_path,
+            row.folder_read_only,
+            row.vcpus,
+            row.memory_mib,
+            row.system_gib,
+            row.home_gib,
+            row.autostart,
+            row.base,
+            row.record,
+            row.started_at,
+            row.stopped_at,
+            sandbox.id
+        )
+        .execute(self.db.pool())
+        .await;
+        match done {
+            Ok(done) => Ok(done.rows_affected() == 1),
+            Err(error) if is_unique_violation(&error) => Ok(false),
+            Err(error) => Err(db_error(error)),
+        }
+    }
+
+    async fn delete(&self, id: &str) -> Result<bool, PortError> {
+        let done = sqlx::query!("DELETE FROM sandboxes WHERE id = ?", id)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
+/// A sandbox's values as the table keeps them.
+struct Values<'a> {
+    agent: &'static str,
+    folder_share: Option<i64>,
+    folder_path: Option<&'a str>,
+    folder_read_only: i64,
+    vcpus: i64,
+    memory_mib: i64,
+    system_gib: i64,
+    home_gib: i64,
+    autostart: i64,
+    cid: i64,
+    base: i64,
+    record: &'static str,
+    created_at: i64,
+    started_at: Option<i64>,
+    stopped_at: Option<i64>,
+}
+
+impl<'a> Values<'a> {
+    fn of(sandbox: &'a Sandbox) -> Self {
+        Self {
+            agent: sandbox.agent.as_str(),
+            folder_share: sandbox.folder.as_ref().map(|folder| folder.share_id),
+            folder_path: sandbox.folder.as_ref().map(|folder| folder.path.as_str()),
+            folder_read_only: i64::from(sandbox.folder.as_ref().is_some_and(|folder| folder.read_only)),
+            vcpus: i64::from(sandbox.resources.vcpus),
+            memory_mib: i64::from(sandbox.resources.memory_mib),
+            system_gib: i64::from(sandbox.resources.system_gib),
+            home_gib: i64::from(sandbox.resources.home_gib),
+            autostart: i64::from(sandbox.autostart),
+            cid: i64::from(sandbox.cid),
+            base: i64::from(sandbox.base),
+            record: sandbox.record.as_str(),
+            created_at: sandbox.created_at.unix_seconds(),
+            started_at: sandbox.started_at.map(Timestamp::unix_seconds),
+            stopped_at: sandbox.stopped_at.map(Timestamp::unix_seconds),
+        }
+    }
+}
+
+#[async_trait]
+impl ShareSandboxes for SqliteSandboxes {
+    async fn using(&self, share: ShareId) -> Result<Vec<String>, PortError> {
+        self.using_share(share.get()).await
+    }
+}
+
+#[async_trait]
+impl BaseUsers for SqliteSandboxes {
+    async fn users(&self, number: u32) -> Result<Vec<String>, PortError> {
+        let number = i64::from(number);
+        sqlx::query_scalar!("SELECT name FROM sandboxes WHERE base = ? ORDER BY name", number)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(db_error)
+    }
+}
+
+/// Where a sandbox's folder and account are, from the tables of the
+/// Sharing and Identity contexts: a share by its id, and whether an account
+/// zendiloOS manages has its Linux account.
+#[derive(Debug, Clone)]
+pub struct SqliteSandboxPlaces {
+    db: Database,
+}
+
+impl SqliteSandboxPlaces {
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl SandboxShares for SqliteSandboxPlaces {
+    async fn locate(&self, share_id: i64) -> Result<Option<ShareRef>, PortError> {
+        let row = sqlx::query!("SELECT name, volume FROM shares WHERE id = ?", share_id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        row.map(|row| {
+            Ok(ShareRef {
+                name: row.name,
+                volume: u16::try_from(row.volume)
+                    .map_err(|_| stored(format!("volume of share {share_id}")))?,
+            })
+        })
+        .transpose()
+    }
+}
+
+#[async_trait]
+impl SandboxAccounts for SqliteSandboxPlaces {
+    async fn exists(&self, name: &str) -> Result<bool, PortError> {
+        let found =
+            sqlx::query_scalar!("SELECT id FROM accounts WHERE name = ? AND linux_uid IS NOT NULL", name)
+                .fetch_optional(self.db.pool())
+                .await
+                .map_err(db_error)?;
+        Ok(found.is_some())
     }
 }
 
@@ -242,6 +529,57 @@ mod tests {
         settings.clear_storage().await.unwrap();
         assert_eq!(settings.storage().await.unwrap(), None, "taken off its pool");
         settings.clear_storage().await.unwrap();
-        assert!(NoSandboxesYet.users(1).await.unwrap().is_empty());
+    }
+
+    fn sandbox(id: &str, name: &str, cid: u32) -> Sandbox {
+        Sandbox {
+            id: id.into(),
+            name: name.into(),
+            agent: AgentKind::ClaudeCode,
+            account: "alice".into(),
+            folder: Some(Folder { share_id: 7, path: "projects/website".into(), read_only: true }),
+            resources: Resources::default(),
+            autostart: false,
+            cid,
+            uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
+            base: 1,
+            record: Record::Creating,
+            created_at: Timestamp::from_unix_seconds(100),
+            started_at: None,
+            stopped_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn sandboxes_are_kept_whole_and_named_once() {
+        let (_dir, db) = temporary_database().await;
+        let sandboxes = SqliteSandboxes::new(db);
+        let website = sandbox("0a1b2c3d4e5f", "website", 1000);
+        assert!(sandboxes.create(&website).await.unwrap());
+        assert!(!sandboxes.create(&sandbox("0a1b2c3d4e60", "website", 1001)).await.unwrap(), "name taken");
+        assert!(!sandboxes.create(&sandbox("0a1b2c3d4e61", "other", 1000)).await.unwrap(), "CID taken");
+        assert_eq!(sandboxes.find("0a1b2c3d4e5f").await.unwrap(), Some(website.clone()));
+        let mut changed = website.clone();
+        changed.record = Record::Ready;
+        changed.folder = None;
+        changed.agent = AgentKind::Shell;
+        changed.autostart = true;
+        changed.base = 2;
+        changed.started_at = Some(Timestamp::from_unix_seconds(200));
+        assert!(sandboxes.update(&changed).await.unwrap());
+        assert_eq!(sandboxes.list().await.unwrap(), [changed.clone()]);
+        assert!(sandboxes.create(&sandbox("0a1b2c3d4e62", "abc", 1002)).await.unwrap());
+        let names: Vec<String> = sandboxes.list().await.unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["abc", "website"]);
+        let mut clash = changed.clone();
+        clash.name = "abc".into();
+        assert!(!sandboxes.update(&clash).await.unwrap());
+        // Who uses a base, a share.
+        assert_eq!(sandboxes.users(2).await.unwrap(), ["website"]);
+        assert_eq!(sandboxes.users(1).await.unwrap(), ["abc"]);
+        assert_eq!(sandboxes.using_share(7).await.unwrap(), ["abc"]);
+        assert!(sandboxes.delete("0a1b2c3d4e5f").await.unwrap());
+        assert!(!sandboxes.delete("0a1b2c3d4e5f").await.unwrap());
+        assert_eq!(sandboxes.find("0a1b2c3d4e5f").await.unwrap(), None);
     }
 }

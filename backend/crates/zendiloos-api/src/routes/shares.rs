@@ -69,6 +69,9 @@ impl From<SharingError> for ApiError {
             SharingError::UsedByProjects(projects) => {
                 rejected(StatusCode::CONFLICT, "share_used_by_projects", Some(projects))
             }
+            SharingError::UsedBySandboxes(sandboxes) => {
+                rejected(StatusCode::CONFLICT, "share_used_by_sandboxes", Some(sandboxes))
+            }
             SharingError::InvalidSettings(e) => ApiError::InvalidInput(e.to_string()),
             SharingError::InvalidSchedule(e) => ApiError::InvalidInput(e.to_string()),
             SharingError::InvalidNote(e) => ApiError::InvalidInput(e.to_string()),
@@ -487,7 +490,7 @@ pub struct DeleteShareRequest {
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
-        (status = CONFLICT, body = Problem, description = "`share_used_by_apps`, `share_used_by_projects`: the detail names them; `refused`: its one-time walk to share-level access is under way; `pool_not_imported`, `pool_not_the_configurations`: no pool of its pool's name is imported, or another than the configuration's, named in the detail; nothing was hidden"),
+        (status = CONFLICT, body = Problem, description = "`share_used_by_apps`, `share_used_by_projects`, `share_used_by_sandboxes`: the detail names them; `refused`: its one-time walk to share-level access is under way; `pool_not_imported`, `pool_not_the_configurations`: no pool of its pool's name is imported, or another than the configuration's, named in the detail; nothing was hidden"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]

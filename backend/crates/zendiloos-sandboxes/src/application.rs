@@ -677,7 +677,8 @@ impl Sandboxes {
         held.extend(facts.bases.iter().filter(|found| found.ready).map(|found| found.number));
         held.sort_unstable();
         held.dedup();
-        let mut names: Vec<String> = self.ports.sandboxes.list().await?.into_iter().map(|sandbox| sandbox.name).collect();
+        let mut names: Vec<String> =
+            self.ports.sandboxes.list().await?.into_iter().map(|sandbox| sandbox.name).collect();
         names.extend(held.into_iter().map(base_name));
         if !names.is_empty() {
             return Err(SandboxesError::StorageInUse(names));
