@@ -522,22 +522,6 @@ done
 [[ $(call GET "/sandboxes/connections?refused=true&limit=500" | jq '[.entries[] | select(.sandbox == $id)] | length' --arg id "$id") -ge 2 ]] \
     || fail "the refused aren't listed apart"
 note "the log has deb.debian.org, the gateway's 401 and $nas and 192.168.1.1 refused"
-# The key is nowhere but the NAS's database and the relay's memory: not in
-# the guest (looked for without typing it whole), not in any answer of the
-# API, not in the journal.
-in_sandbox "$id" "sudo grep -rIl -s -D skip --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev -e \"sk-ant-zendiloos-test-\"\"invalid\" / | sed 's/^/ZDL''FOUND: /'" 600 \
-    || fail "looking for the key in the guest: $(cat "$work/probe")"
-if grep -q 'ZDLFOUND: ' "$work/probe"; then fail "the key is in the guest: $(cat "$work/probe")"; fi
-answers=""
-for path in /sandboxes/keys "/sandboxes/$id" /sandboxes "/sandboxes/connections?limit=500" "/logs/audit?prefix=sandboxes."; do
-    answers+=$(call GET "$path")
-done
-if grep -q "$anthropic_secret" <<<"$answers"; then fail "an answer of the API holds the key"; fi
-[[ $(vm "sudo journalctl -b --no-pager | grep -c '$anthropic_secret' || true") == 0 ]] || fail "the journal holds the key"
-# A key a sandbox uses stays.
-code=$(status POST "/sandboxes/keys/$key/delete")
-[[ $code == 409 && $(jq -r .code "$work/last") == key_used_by_sandboxes ]] || fail "a used key was removed: $code $(cat "$work/last")"
-note "the key is in no file of the guest, no answer and no journal line, and stays while used"
 # The agent: Claude Code from its publisher, onto the home disk, as agent.
 installed=""
 for _ in $(seq 120); do
@@ -556,6 +540,25 @@ grep -Eq '^/home/agent/' "$work/probe" || fail "claude is not on the home disk: 
 grep -Eq '\(Claude Code\)' "$work/probe" || fail "claude --version: $(cat "$work/probe")"
 grep -Eq '^/home/agent[[:space:]]*$' "$work/probe" || fail "claude is not on the home disk's mount: $(cat "$work/probe")"
 note "Claude Code $(call GET "/sandboxes/$id" | jq -r .agent_status.detail) installed into the home disk, run as agent"
+# The key is nowhere but the NAS's database and the relay's memory: not in
+# the guest (looked for without typing it whole), not in any answer of the
+# API, not in the journal.
+# Where anything written at run time lands (the image's /usr is Debian's
+# packages); looked for once the agent is installed, so the guest is quiet.
+in_sandbox "$id" "sudo timeout 300 grep -rIl -s -D skip -e \"sk-ant-zendiloos-test-\"\"invalid\" /etc /home /root /run /tmp /var /workspace /opt /usr/local | sed 's/^/ZDL''FOUND: /'; echo ZDLSEARCHED=\${PIPESTATUS[0]}" 420 \
+    || fail "looking for the key in the guest: $(cat "$work/probe")"
+if grep -q 'ZDLFOUND: ' "$work/probe"; then fail "the key is in the guest: $(cat "$work/probe")"; fi
+grep -Eq 'ZDLSEARCHED=[12]' "$work/probe" || fail "the guest was not searched through: $(cat "$work/probe")"
+answers=""
+for path in /sandboxes/keys "/sandboxes/$id" /sandboxes "/sandboxes/connections?limit=500" "/logs/audit?prefix=sandboxes."; do
+    answers+=$(call GET "$path")
+done
+if grep -q "$anthropic_secret" <<<"$answers"; then fail "an answer of the API holds the key"; fi
+[[ $(vm "sudo journalctl -b --no-pager | grep -c '$anthropic_secret' || true") == 0 ]] || fail "the journal holds the key"
+# A key a sandbox uses stays.
+code=$(status POST "/sandboxes/keys/$key/delete")
+[[ $code == 409 && $(jq -r .code "$work/last") == key_used_by_sandboxes ]] || fail "a used key was removed: $code $(cat "$work/last")"
+note "the key is in no file of the guest, no answer and no journal line, and stays while used"
 
 # A second sandbox's QEMU account: never into the first's run directory.
 created=$(call POST /sandboxes '{"name":"zother","agent":"codex","resources":{"vcpus":1,"memory_mib":1024,"system_gib":8,"home_gib":1}}')
