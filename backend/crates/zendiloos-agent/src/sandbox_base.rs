@@ -363,10 +363,11 @@ pub(crate) fn guest_files() -> Vec<(&'static str, String, u32)> {
             format!(
                 "{WRITTEN}\n\
                  # The system disk (a clone of the base, grown at boot to the sandbox's size), the home\n\
-                 # disk, the guest tools' disk and the folder of a share.\n\
+                 # disk, the guest tools' disk and the folder of a share. Their devices are waited for\n\
+                 # two minutes: a slow boot (a busy NAS starting several sandboxes) takes its time.\n\
                  LABEL={SANDBOX_ROOT_LABEL}  /  ext4  rw,errors=remount-ro,x-systemd.growfs  0 1\n\
-                 LABEL={SANDBOX_HOME_LABEL}  /home/{SANDBOX_ACCOUNT}  ext4  rw,nofail,x-systemd.growfs,x-systemd.device-timeout=10s  0 2\n\
-                 LABEL={SANDBOX_TOOLS_LABEL}  {tools}  ext4  ro,nofail,x-systemd.device-timeout=10s  0 0\n\
+                 LABEL={SANDBOX_HOME_LABEL}  /home/{SANDBOX_ACCOUNT}  ext4  rw,nofail,x-systemd.growfs,x-systemd.device-timeout=120s  0 2\n\
+                 LABEL={SANDBOX_TOOLS_LABEL}  {tools}  ext4  ro,nofail,x-systemd.device-timeout=120s  0 0\n\
                  {SANDBOX_FOLDER_TAG}  /{SANDBOX_FOLDER_TAG}  virtiofs  rw,nofail  0 0\n"
             ),
             0o644,
@@ -652,6 +653,8 @@ mod tests {
             "{fstab}"
         );
         assert!(fstab.contains("LABEL=zendiloos-tools  /opt/zendiloos-guest  ext4  ro,nofail"), "{fstab}");
+        // Never ten seconds: a slow boot left the guest without its disks.
+        assert_eq!(fstab.matches("x-systemd.device-timeout=120s").count(), 2, "{fstab}");
         assert!(fstab.contains("workspace  /workspace  virtiofs"), "{fstab}");
         // The guest tools' three units, as part B ships them, started from
         // the tools disk; the single unit of earlier builds is gone.

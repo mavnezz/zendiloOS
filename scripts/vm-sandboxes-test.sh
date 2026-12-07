@@ -514,10 +514,11 @@ if ! in_sandbox "$id" "curl -sS -m 30 --retry 3 --retry-delay 2 --retry-all-erro
 fi
 nas=$(vm "ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
 for closed in "$nas" 192.168.1.1; do
-    if in_sandbox "$id" "curl -sS -m 10 -o /dev/null http://$closed/" 60; then
-        fail "$closed was reached from the sandbox: $(cat "$work/probe")"
-    fi
-    grep -qi 'refused\|Failed to connect\|reset' "$work/probe" || fail "$closed: $(cat "$work/probe")"
+    # curl's exit status behind a marker (tmux's status line can be drawn
+    # into its message): 7, not connected; 56, reset; 52, nothing came.
+    in_sandbox "$id" "curl -sS -m 10 -o /dev/null http://$closed/; echo ZDLCURL=\$?" 60 \
+        || fail "$closed: the probe: $(cat "$work/probe")"
+    grep -Eq 'ZDLCURL=(7|52|56)([^0-9]|$)' "$work/probe" || fail "$closed was not refused: $(cat "$work/probe")"
 done
 note "the share's file is $owner; a public host answered, $nas and 192.168.1.1 were refused"
 
