@@ -439,7 +439,9 @@ impl Sandboxes {
         let system = format!("{dataset}/{}", spec.id.system_disk());
         let args = ["clone", "-o", "volmode=dev", "-o", "compression=lz4", origin.as_str(), system.as_str()];
         run(&self.tools.zfs, &args, QUICK).await?;
-        run(&self.tools.zfs, &["set", &format!("volsize={}G", spec.system_gib), &system], QUICK).await
+        run(&self.tools.zfs, &["set", &format!("volsize={}G", spec.system_gib), &system], QUICK).await?;
+        // ZFS makes a zvol's device in the background; libvirt wants it there.
+        self.zvol_device(&system).await.map(drop)
     }
 
     /// The base is there to clone: its `@ready` and its kernel.
@@ -599,9 +601,13 @@ impl Sandboxes {
         }
         let dataset = Self::dataset(&spec.storage);
         for zvol in [spec.id.system_disk(), spec.id.home_disk()] {
-            if !self.exists(&format!("{dataset}/{zvol}")).await? {
-                return Err(refused(format!("its disk {dataset}/{zvol} is missing")));
+            let zvol = format!("{dataset}/{zvol}");
+            if !self.exists(&zvol).await? {
+                return Err(refused(format!("its disk {zvol} is missing")));
             }
+            // Its device, which ZFS makes in the background after a clone,
+            // a change of size or the pool's import.
+            self.zvol_device(&zvol).await?;
         }
         let own = self.own_folder(&spec.storage, &spec.id);
         if !own.join("vmlinuz").is_file() || !own.join("initrd.img").is_file() {
