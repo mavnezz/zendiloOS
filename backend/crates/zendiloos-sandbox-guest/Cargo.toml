@@ -17,6 +17,7 @@ zendiloos-sandbox-proto.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "system", "termios"] }
+serde_json.workspace = true
 socket2.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true

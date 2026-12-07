@@ -168,7 +168,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-certificates` | the ACME client plugin (acme.sh): accounts, challenges and certificates from Let's Encrypt, renewed daily; the web interface's ports and certificate, changed with confirmation (4.11) | kernel, jobs, notify |
 | `zendiloos-firewall` | the firewall: one ordered list of rules (interface, service or ports, source, allow or deny) and what happens when none matches, enforced by nftables for the NAS and the ports Docker publishes, changed with confirmation; services nobody reaches, told (4.12) | kernel, notify |
 | `zendiloos-vms` | virtual machines: the plugin (libvirt, QEMU and swtpm installed, their storage in locations on one or more pools, the hardware check), VMs from an OS preset with their disks (each on its location), network cards (through the NAS, on a host bridge, directly on a card, on an internal network), CD drives, a TPM, Secure Boot and the host's USB and PCI devices, made in a job and changed (hardware only while off), snapshots of their disks by hand and on schedules, backups into a share or onto a removable drive and restores, as jobs, the image library (ISOs copied from a share or uploaded), what running VMs use, their state from libvirt and their consoles (4.13) | kernel, jobs |
-| `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them; the sandboxes themselves (made, started, stopped, reset and removed in jobs, edited, on a folder of a share, their vsock address given once, the memory a start leaves the NAS, their use and their terminal's windows) and the relay told which run (4.17, 4.18) | kernel, jobs |
+| `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them; the sandboxes themselves (made, started, stopped, reset and removed in jobs, edited, on a folder of a share, their vsock address given once, the memory a start leaves the NAS, their use and their terminal's windows, their agent installed and where it stands, a command run at start), the keys the gateway adds (write-only, one per provider and sandbox), the relay told which run with their keys, and its connection log kept (4.17, 4.18) | kernel, jobs |
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
 | `zendiloos-ups` | the uninterruptible power supply: where it is (USB, SNMP, another device's NUT server), when the NAS shuts down on battery, whether the UPS cuts its output afterwards and whether other devices may follow it through the NAS; Network UPS Tools installed from Debian; its state read and a power cut, its end, a low battery, a battery to replace and a UPS gone silent told (4.16) | kernel, jobs, notify |
@@ -654,7 +654,7 @@ bundle permissions, so the model can change in one place.
 | `files.write` (change files in own shares) | ✓ | ✓ | |
 | `containers.manage` | ✓ | | |
 | `vms.manage` (virtual machines, their plugin and consoles) | ✓ | | |
-| `sandboxes.manage` (sandboxes, their plugin, storage and base images, their terminals) | ✓ | | |
+| `sandboxes.manage` (sandboxes, their plugin, storage and base images, their terminals, the gateway's keys, the connection log) | ✓ | | |
 | `backup.manage` (backup tasks, their plugin, log and restores) | ✓ | | |
 | `account.self` (own password, sessions, preferences) | ✓ | ✓ | ✓ |
 
@@ -4240,7 +4240,9 @@ timedated has them, SSH's settings, the oldest TLS version),
 `accounts.json` (the people's Linux users and groups with their UIDs,
 GIDs and members, as the account files have them: the database keeps no
 GIDs, and the files on the volumes carry the UIDs), `zendiloos.db` (a
-consistent copy, `VACUUM INTO`, never the live file) and below `files/`
+consistent copy, `VACUUM INTO`, never the live file, without the
+sandboxes' connection log, which is no configuration: a restore starts it
+empty) and below `files/`
 what zendiloOS wrote that its database does not say again, read by the
 agent (`ReadConfiguration`, each a place of its own named by what it is,
 never by a path, a plain file read without following a link): the
@@ -4827,8 +4829,8 @@ to the NAS itself or the LAN (4.18). This section covers the plugin (the
 hardware check, its packages, its storage and the base image every
 sandbox's system disk is cloned from) and the sandboxes themselves: their
 disks, accounts, domains, folders and life, and their app. Its context is
-`zendiloos-sandboxes` (migrations 0070 to 0072, and 0075 for how many
-checkpoints each keeps), administrators' alone (`sandboxes.manage`).
+`zendiloos-sandboxes` (migrations 0070 to 0075), administrators' alone
+(`sandboxes.manage`).
 
 **The hardware check.** The plugin's page (`GET /sandboxes/plugin`) says
 what the agent finds (`SandboxHost`): the architecture, whether `/dev/kvm`
@@ -5025,10 +5027,13 @@ read-only and libvirt never gives it to a sandbox's QEMU account
 root's, 0644, so no QEMU can change what the others boot). Those of older
 releases go at a start or stop once no running sandbox's domain names them.
 
-**A sandbox** is a record (`sandboxes`, migration 0072): twelve hex digits,
-a name that is its guest's host name (1 to 63 of `a-z`, `0-9`, `-`), the
-agent it is made for (Claude Code, Codex or a shell only: written into its
-guest's configuration; the agents' installers come later), the account
+**A sandbox** is a record (`sandboxes`, migrations 0072, 0073 and 0074): twelve
+hex digits, a name that is its guest's host name (1 to 63 of `a-z`, `0-9`,
+`-`), the agent it is made for (Claude Code, Codex, OpenCode or a shell
+only: written into its guest's configuration, whose guest tools install it,
+4.18), the key the gateway adds for it per provider (*Keys* below), a
+command run at its every start (one line of 1024 bytes at most, no control
+character) or none, the account
 zendiloOS manages it works for (by default the administrator who made it;
 such an account is not deleted while a sandbox works for it,
 `account_used_by_sandboxes` naming them: its folder is served as that
@@ -5197,7 +5202,10 @@ and reads the log as root; it has no supplementary group.
   unit and virtiofsd's socket unit, defines the domain anew from the spec
   (so the tools disk of this release and the NAS's time zone are in it)
   and starts it; a failure leaves no unit. Once its domain runs, the relay
-  is told the running set with its CID (4.18), and the guest's `Ready` on
+  is told the running set with its CID (4.18): where it refuses or is gone
+  the start fails as `sandbox_relay_absent`, where the sandboxes' keys
+  cannot be read here as `sandbox_keys_unreadable`, and the domain is
+  stopped again. Then the guest's `Ready` on
   the terminal's channel is waited for, five minutes at most: otherwise
   the job fails (`sandbox_not_ready`), the sandbox runs on and its page
   shows its serial log (`GET /sandboxes/{id}/serial-log`, the end of it,
@@ -5222,7 +5230,10 @@ and reads the log as root; it has no supplementary group.
 - *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
   account and start with the NAS at any time, for its next start; its
   resources and folder only while it is stopped (`sandbox_running`);
-  disks only grow. The domain is defined anew.
+  disks only grow. Its keys, command run at start and how many
+  checkpoints it keeps stay as they are where the request leaves them
+  out; `null` (or an empty command) takes keys and command away. The
+  domain is defined anew.
 - *Started with the NAS*: by the agent once a boot, as VMs are, never by
   libvirt's autostart: those marked (`.autostart` beside their kept spec)
   start as any start does, the memory reckoned and a read-write folder's
@@ -5391,23 +5402,102 @@ what the running sandboxes were given, what every running domain was
 given against the machine's memory, and the NAS's reserve. The page asks
 every few seconds while it is open.
 
+**Keys.** The gateway (4.18) adds a key to an agent's requests to its
+provider, so the key never enters a sandbox. A key is a row of
+`sandbox_keys` (migration 0074): a name (1 to 64 characters), its kind (an
+Anthropic API key, a Claude subscription token from `claude setup-token`,
+or an OpenAI API key; GitHub tokens are not there yet) and its secret, 1
+to 4096 visible ASCII characters, kept in its row as the Backup plugin
+keeps its tokens: only zendiloosd reads the database, and the encrypted
+configuration backup (4.15) carries it (not the connection log below,
+which is no configuration). The API takes a secret and gives
+none back (`GET/POST /sandboxes/keys`, `PUT /sandboxes/keys/{id}` with a
+name and, to replace it, a secret, `POST /sandboxes/keys/{id}/delete`):
+the Keys page shows a key's name, kind, the sandboxes that use it and when
+it was added, its secret only as set; no answer, error or log line holds
+one (a request's `Debug` leaves it out, the audit log names the key). Each
+is audited (`sandboxes.key_add`, `.key_rename`, `.key_replace`,
+`.key_remove`). A sandbox picks a key per provider (Anthropic, OpenAI), at
+making and in its settings, also while it runs; a key of the other
+provider is refused (`invalid_input`), one that is not there too
+(`sandbox_key_unknown`; also where it was removed between that check and
+the sandbox's record, which the database refuses: an edit then defines
+the domain as it was again), and a key a sandbox uses is not removed
+(`key_used_by_sandboxes`, naming them; the database refuses it besides).
+The keys reach the relay with the running set (4.18), as they are kept at
+the moment it is sent: at every start and stop, every half minute, after
+every reconnect, and at once when a running sandbox's key is replaced or
+another is chosen. The guest's configuration holds a placeholder of its
+Anthropic key's kind (a token's for a token, so Claude Code talks as a
+subscription's client), never a key. A login inside a sandbox (`/login`,
+`codex login`) works through the gateway too, but puts its token on the
+home disk, where the agent can read it; the sandbox's page says so.
+
+**The agent** is installed by the guest tools (4.18) on the sandbox's
+first start, from its publisher, as the account `agent`, onto the home
+disk (so *Reset system* keeps it), and brought up to date at every later
+start. Where it stands (installing, updating, installed with its version,
+failed and why) is said over the terminal's channel and shown on the
+sandbox's page while it runs (as the sandbox reports it: its guest's
+text, cleaned of control and format characters and cut to 200 characters
+here); *Start agent* opens the terminal on the tmux session `agent`,
+which runs the agent in the folder; the installer's output is the session
+`install`; the installer is asked for again (`POST
+/sandboxes/{id}/agent/install`, `sandboxes.agent_install`, refused for a
+shell only, `sandbox_no_agent`): after a failure, or over an agent that is
+there, to repair it; asked for while it runs, it is that run. An agent is
+installed only once its program says its version: a program there that
+does not is a failure. The command run at start runs in the session
+`run-at-start` once the installer or update is done, whatever came of it
+(it need not be the agent), once a boot.
+
+**The connection log.** What the relay says of each connection (4.18) is
+kept in `sandbox_connections` (migration 0075): its sandbox (by id; its
+entries stay after it is removed, until they are old enough), CID,
+service, when it began and how long it took, destination, name, the
+provider's status, bytes each way, the outcome and the relay's reason,
+and how many refusals like it the relay left out. zendiloosd gathers what
+comes for a second, or 512 entries, and writes them in one transaction,
+so a busy `npm install`'s thousands of connections cost a few writes;
+what it read too slowly, and what the relay says it lost (`lost`), is kept
+as an entry saying how many. A sandbox can make entries as fast as it
+likes (DNS queries in a loop, connections to the NAS again and again):
+the relay passes each sandbox's at a bounded rate (4.18), and zendiloosd,
+as a second line, keeps each sandbox's 2000 at once and then 40 a second;
+what goes beyond either is counted and kept as one entry a minute (ten
+seconds for the relay's) saying how many of that sandbox's were left out
+(`too_fast`). The log keeps 14 days, 100 000 entries at most and 25 000
+of one sandbox's, so one that makes many cannot push every other's out:
+the oldest go once 2000 entries were kept since they last did, and every
+ten minutes, in short transactions of 2000 rows each, so whatever else
+writes to the database waits a moment at most. `GET
+/sandboxes/connections` reads it newest first, across the sandboxes or one
+sandbox's (with its `too_fast` entries and those lost while the log was
+read too slowly, which may have been its), or the refused alone, in pages
+of at most 500. The configuration backup leaves the log out (4.15).
+
 **The app** *Sandboxes* appears on the desktop once the plugin is
 installed and its storage set up, for `sandboxes.manage`: the sandboxes
 (a summary line, a card each with its state, agent, folder, CPU and
-memory, Terminal, Start and Stop, and a menu; its page with an overview,
-its serial log after a start that failed, its checkpoints (each with
-when, why and how many files changed since, *Checkpoint now*, *Changes*
-and *Undo to…*, the last only while it is stopped) and its settings with
-the checkpoints it keeps, *Reset system* and *Remove*), *New sandbox*
-(name, agent, folder from the folder picker read and write, read only or
-none, account, and folded away the resources and the start with the
-NAS), and the log (the audit log's `sandboxes.` entries: checkpoints and
-undos among them). Its terminal opens in a window of its own (a
-hidden app `sandbox-terminal`), several windows per sandbox, each a tmux
-client (4.18).
+memory, Terminal, Start and Stop, and a menu; its page with an overview
+(its agent with where it stands, *Start agent*, the installer's output and
+*Install again*, its keys and command run at start, its serial log after a
+start that failed), its checkpoints (each with when, why and how many
+files changed since, *Checkpoint now*, *Changes* and *Undo to…*, the last
+only while it is stopped), its network (its recent connections, refused
+ones marked) and its settings with the checkpoints it keeps, *Reset
+system* and *Remove*), *New sandbox* (name, agent, keys, folder from the
+folder picker read and write, read only or none, account, and folded away
+the resources, the start with the NAS and the command run at start), the
+network (what sandboxes reach, said plainly: the internet, never the NAS
+or its LAN; the log across them, refused first, for one sandbox or every
+one), the keys, and the log (the audit log's `sandboxes.` entries:
+checkpoints, undos and key changes among them). Its terminal opens in a
+window of its own (a hidden app `sandbox-terminal`, opened on a sandbox or
+on one of its sessions, `<id>:<session>`), several windows per sandbox,
+each a tmux client (4.18).
 
-**Not there yet.** The agents' installers and keys, the network page and
-the connection log (the relay's events are received, not yet kept). The
+**Not there yet.** GitHub tokens through the gateway; usage per key. The
 base is built again by hand, not on a schedule (or by its job after a
 restore lacks it). The storage is taken off its pool only once empty (no
 base and no sandbox on it); it is not moved to another pool.
@@ -5462,7 +5552,11 @@ connections, 128 DNS streams and 64 gateway connections open at once
 (`too_many` beyond), so one sandbox never takes every descriptor. A
 sandbox's `too_many` and the gateway's refused methods and paths
 (`no_route`) are logged the same way, once a minute per CID, service and
-reason.
+reason. Every CID's entries besides pass a token bucket: 1000 at once,
+then 20 a second; what goes beyond (DNS queries in a loop, connections to
+a closed address or requests that are none, again and again) is counted
+and said as one `dropped` message per CID every ten seconds at most, so a
+sandbox floods neither the journal nor the clients nor what they keep.
 
 The CID is the sandbox's identity here, so the mapping is only as safe as
 the order in which zendiloosd changes it. **A requirement for the part
@@ -5565,6 +5659,7 @@ prototype saw the agents send theirs:
 |---|---|---|
 | Anthropic API key | `x-api-key` | Claude Code with `ANTHROPIC_API_KEY`: `x-api-key: <placeholder>` |
 | Claude subscription token | `Authorization: Bearer`, with `anthropic-beta: oauth-2025-04-20` kept (added where missing) | Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`: `Authorization: Bearer <placeholder>` and that beta |
+| (Anthropic API key, the guest holding a token's placeholder) | `x-api-key`, the beta `oauth-2025-04-20` taken out | a sandbox whose key changed from a token while it ran |
 | OpenAI API key | `Authorization: Bearer` | Codex through its `model_providers` entry: `authorization: Bearer <placeholder>` |
 
 A sandbox without a key for a provider passes the guest's own credential on
@@ -5605,6 +5700,7 @@ JSON object per line, each with the protocol's version `"v"` and a
 | `ok`, `error` | relay → | a request carried out, or refused and why |
 | `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a refusal logged once a minute (`unknown_peer`, `too_many`, `no_route`), how many like it were left out since its last entry (`suppressed`) |
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
+| `dropped` | relay → | entries of one CID left out since it last said so, as the CID made them faster than its bucket passes them: sandbox (none for a peer that is no running sandbox), CID, how many |
 
 Every client gets every entry (refused ones go to the journal too).
 `set_sandboxes` replaces the set: a sandbox not named is no running one
@@ -5615,17 +5711,20 @@ sandbox until zendiloosd names them again as it reconnects.
 **zendiloosd's side of the control socket** (`RelayClient` in
 `zendiloos-infra`) keeps one connection, made again whenever it ends (a
 second, then doubling to half a minute between tries), and reads the
-`hello` first. It sends the running set (CID and id; keys come with a
-later part: none yet) whenever a sandbox's domain started or stopped, every
+`hello` first. It sends the running set (CID, id and each sandbox's keys
+as they are kept at that moment, 4.17 *Keys*; a key only for its
+provider, a token only for Anthropic) whenever a sandbox's domain started
+or stopped, a running sandbox's key was replaced or another chosen, every
 half minute as the sandboxes are followed (4.17), and again at once after
 every reconnect, waiting for `ok` (ten seconds at most). The CIDs the relay
 may still hold are those of the last set it took and of the last one asked
 for: none of them is given to another sandbox. Without the connection a
 sandbox does not start (`sandbox_relay_absent`); one that runs keeps
 running, and is named again once the relay is back. What the relay says
-unasked (`connection`, `lost`) goes to whoever subscribes; keeping the
-connection log is a later part's. In the simulated agent's development
-mode a relay of its own takes every set.
+unasked (`connection`, `lost`, `dropped`) goes to whoever subscribes: zendiloosd
+keeps it as the connection log (4.17). The last set asked for, keys and
+all, is in zendiloosd's memory to be sent again; it shows in no log. In the
+simulated agent's development mode a relay of its own takes every set.
 
 **The guest tools** run as root in every sandbox, for amd64 and arm64. The
 package ships the program for its own architecture and its units in
@@ -5650,11 +5749,51 @@ input. One program, three units:
   hands the variables to each window besides), and for Codex, which reads
   no base URL from the environment, the gateway as
   `model_providers.zendiloos` in `~/.codex/config.toml` if it is not there
-  (its other settings kept, the owner's choice of provider too).
+  (its other settings kept, the owner's choice of provider too); for
+  OpenCode, which reads its providers' addresses from its settings, the
+  gateway's routes with `/v1` (as its clients want them) and the
+  placeholder as `provider.anthropic` and `provider.openai` in
+  `~/.config/opencode/opencode.json` where they name no address yet; for
+  Claude Code, which asks once whether to use a key it finds in the
+  environment, the placeholder said yes to in `~/.claude.json`
+  (`customApiKeyResponses.approved`). A file of the agent's that is not
+  JSON is left alone.
 - `zendiloos-sandbox-network.service` (`network`, `Type=notify`, before
   `network-online.target` and Docker): the network below, then readiness.
 - `zendiloos-sandbox-terminal.service` (`terminal`, `KillMode=process`, so
-  its restart ends windows, never the work in tmux): the terminal below.
+  its restart ends windows, never the work in tmux): the terminal below,
+  and beside it the agent's installer. Where the agent's program is not
+  in the home (`~/.local/bin/claude`, `~/.local/bin/codex`,
+  `~/.opencode/bin/opencode`), it is installed from its publisher once the
+  network unit is up (two minutes at most): Claude Code with its native
+  installer (`curl -fsSL https://claude.ai/install.sh | bash`), Codex with
+  npm into the home (`npm install --global --prefix ~/.local
+  @openai/codex@latest`), OpenCode with its installer
+  (`https://opencode.ai/install`), each by the account's login shell
+  (`bash -l`) in a transient unit of its own
+  (`systemd-run --uid=agent --pipe --wait --collect`,
+  `zendiloos-sandbox-agent-install.service`), half an hour at most: its
+  cgroup holds whatever the installer starts, also in sessions of its own,
+  so `systemctl stop` ends all of it, and the unit is stopped (and its
+  cgroup found empty) before every attempt and after it, so nothing of one
+  attempt runs beside the next, also after the guest tools restarted. One
+  that does nothing for five minutes (writes no line, and its processes
+  read and write nothing, none starting or ending: waiting on a
+  connection that went away, say; a slow download reads all along) is
+  ended and tried again, three times at most. Where the agent is, it is
+  brought up to date (`claude update`, npm again, `opencode upgrade`):
+  Claude Code updates itself only without
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which the gateway needs. Its
+  `--version` runs the same way (`zendiloos-sandbox-agent-version.service`,
+  a minute at most): installed means a program that says its version. What
+  the installer writes goes to `/var/log/zendiloos-sandbox/agent.log`
+  (root's, readable by the account), which the tmux session `install`
+  follows; a failed update keeps the agent there. Then, whatever came of
+  the installer, the command run at start, in the tmux session
+  `run-at-start` (`tmux new-session -d` as the account, the command quoted
+  for its shell), once a boot. The host's `Install` frame runs the
+  installer again, also over an agent that is there (a repair); one that
+  comes while it runs is that run.
 
 The configuration is one JSON document zendiloosd writes into the domain
 (`<sysinfo type='fwcfg'>`); it holds no secret. The tools disk and
@@ -5669,6 +5808,7 @@ refuses fields it does not know:
 | `account` | the agent's account, `agent` in the base image |
 | `agent` | `claude-code`, `codex`, `opencode` or `shell` |
 | `environment` | at most 64 variables: `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (or Claude Code calls api.anthropic.com and Datadog past the gateway), a placeholder key of the sandbox's kind (`zendiloos_sandbox_proto::config::gateway_environment`); values printable ASCII without space, quotes, backslash, `$` or backtick |
+| `run_at_start` | the command run at start, if there is one: one line of 1024 bytes at most, no control character |
 
 **The network inside the guest.** A dummy interface `sbx0` with
 `198.18.0.1/32` carries the default route: a `connect()` needs a route
@@ -5733,6 +5873,15 @@ byte), a session (four bytes) and a length (four bytes), then at most
 | 3 `Data` | both | what was typed, or what the program wrote |
 | 4 `Resize` | host → guest | columns, rows |
 | 5 `Close` | both | why, as text (the host's close needs none; the guest says when the program ended or could not start) |
+| 6 `Agent` | guest → host, after `Ready` and whenever it changes; session 0 | where the agent stands (one byte: 1 installing, 2 updating, 3 installed, 4 failed), then its version or why it failed (text); never for a shell only |
+| 7 `Install` | host → guest; session 0 | none: run the agent's installer again, also over an agent that is there (one that comes while it runs is that run) |
+
+Two tmux sessions mean more: `agent` runs the agent's program in the
+folder (`/workspace`), a login shell once it ends (or a line saying it is
+not installed yet), and `install` follows the installer's log. zendiloosd
+keeps the last `Agent` of each running sandbox while its connection lasts,
+and connects to a running sandbox's channel as it follows the sandboxes,
+so what its guest tools say arrives also after zendiloosd started again.
 
 Each window gets a pseudo terminal of its own with `setsid --ctty runuser
 -w <variables> -l <account> -c 'tmux new-session -A -s <name>'` on it

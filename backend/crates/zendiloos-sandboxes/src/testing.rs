@@ -6,16 +6,19 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
-use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext};
+use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext, Timestamp};
 
 use crate::application::{
-    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, CheckpointFound, CheckpointHost, DomainAgain,
-    FolderPlace, HostError, HostFacts, Lines, NothingWithIt, RelayControl, RelayError, RuntimeStats,
-    SandboxAccounts, SandboxHost, SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares,
-    SandboxTerminals, Sandboxes, SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window,
-    WindowInput, WindowOutput,
+    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, CheckpointFound, CheckpointHost, ConnectionLog,
+    DomainAgain, FolderPlace, HostError, HostFacts, KeyChange, KeyRemoval, KeyRepository, Lines,
+    NothingWithIt, RelayControl, RelayError, RunningSandbox, RuntimeStats, SandboxAccounts, SandboxHost,
+    SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals, Sandboxes,
+    SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window, WindowInput, WindowOutput,
 };
-use crate::domain::{Base, Change, ChangeKind, Changes, CheckpointWhy, Counters, Sandbox, Storage};
+use crate::domain::{
+    AgentStatus, Base, Change, ChangeKind, Changes, CheckpointWhy, Counters, GatewayKey, Key, KeyKind,
+    KeySecret, LogEntry, LogQuery, LogRetention, Logged, LostWhy, Outcome, Sandbox, Storage,
+};
 
 /// The bases kept, the highest number ever saved, and a hold the next
 /// listing waits for (taken by it), if one is there.
@@ -241,9 +244,24 @@ impl AuditLog for MemoryAudit {
     }
 }
 
-/// The sandboxes kept, by id.
+/// The sandboxes kept, by id; and, where set, the keys they may name: a
+/// write naming one that is not there fails, as the database's foreign key
+/// refuses it.
 #[derive(Default)]
-pub struct MemorySandboxes(pub Mutex<BTreeMap<String, Sandbox>>);
+pub struct MemorySandboxes(pub Mutex<BTreeMap<String, Sandbox>>, pub Mutex<Option<Arc<MemoryKeys>>>);
+
+impl MemorySandboxes {
+    /// The database's refusal of a key that is not there.
+    fn keys_there(&self, sandbox: &Sandbox) -> Result<(), PortError> {
+        let Some(keys) = self.1.lock().unwrap().clone() else { return Ok(()) };
+        let kept = keys.0.lock().unwrap();
+        if sandbox.keys.chosen().all(|(_, id)| kept.contains_key(&id)) {
+            Ok(())
+        } else {
+            Err(PortError::new("sandboxes", std::io::Error::other("FOREIGN KEY constraint failed")))
+        }
+    }
+}
 
 #[async_trait]
 impl SandboxRepository for MemorySandboxes {
@@ -258,6 +276,7 @@ impl SandboxRepository for MemorySandboxes {
     }
 
     async fn create(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        self.keys_there(sandbox)?;
         let mut all = self.0.lock().unwrap();
         if all.values().any(|other| other.name == sandbox.name) {
             return Ok(false);
@@ -267,6 +286,7 @@ impl SandboxRepository for MemorySandboxes {
     }
 
     async fn update(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        self.keys_there(sandbox)?;
         let mut all = self.0.lock().unwrap();
         if !all.contains_key(&sandbox.id)
             || all.values().any(|other| other.id != sandbox.id && other.name == sandbox.name)
@@ -301,6 +321,8 @@ pub struct FakeRuntime {
     pub checkpoints: Arc<FakeCheckpoints>,
     /// Sandboxes whose disks are not there to define them again.
     pub disks_gone: Mutex<BTreeSet<String>>,
+    /// The sandboxes as their domains were defined, in order.
+    pub defined: Mutex<Vec<Sandbox>>,
 }
 
 impl Default for FakeRuntime {
@@ -316,6 +338,7 @@ impl Default for FakeRuntime {
             log: "[  OK  ] Reached target multi-user.target\n".into(),
             checkpoints: Arc::default(),
             disks_gone: Mutex::default(),
+            defined: Mutex::default(),
         }
     }
 }
@@ -347,7 +370,9 @@ impl SandboxRuntime for FakeRuntime {
     }
 
     async fn define(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
-        self.called("define", &sandbox.id)
+        self.called("define", &sandbox.id)?;
+        self.defined.lock().unwrap().push(sandbox.clone());
+        Ok(())
     }
 
     async fn start(
@@ -560,13 +585,14 @@ impl CheckpointHost for FakeCheckpoints {
     }
 }
 
-/// The relay: connected or not, the sets it was told, refusing them while
-/// `refuses` holds a reason; the next set taken only after `slow_next`
-/// where it is set.
+/// The relay: connected or not, the sets it was told (`(cid, id)`, and
+/// whole with the keys in `told`), refusing them while `refuses` holds a
+/// reason; the next set taken only after `slow_next` where it is set.
 #[derive(Default)]
 pub struct FakeRelay {
     pub absent: std::sync::atomic::AtomicBool,
     pub sets: Mutex<Vec<Vec<(u32, String)>>>,
+    pub told: Mutex<Vec<Vec<RunningSandbox>>>,
     pub refuses: Mutex<Option<String>>,
     pub slow_next: Mutex<Option<std::time::Duration>>,
 }
@@ -574,6 +600,11 @@ pub struct FakeRelay {
 impl FakeRelay {
     pub fn last(&self) -> Vec<(u32, String)> {
         self.sets.lock().unwrap().last().cloned().unwrap_or_default()
+    }
+
+    /// The last set with its keys.
+    pub fn last_told(&self) -> Vec<RunningSandbox> {
+        self.told.lock().unwrap().last().cloned().unwrap_or_default()
     }
 }
 
@@ -583,7 +614,7 @@ impl RelayControl for FakeRelay {
         !self.absent.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    async fn set_running(&self, running: &[(u32, String)]) -> Result<(), RelayError> {
+    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
         let slow = self.slow_next.lock().unwrap().take();
         if let Some(slow) = slow {
             tokio::time::sleep(slow).await;
@@ -594,7 +625,11 @@ impl RelayControl for FakeRelay {
         if let Some(reason) = self.refuses.lock().unwrap().clone() {
             return Err(RelayError::Refused(reason));
         }
-        self.sets.lock().unwrap().push(running.to_vec());
+        self.sets
+            .lock()
+            .unwrap()
+            .push(running.iter().map(|sandbox| (sandbox.cid, sandbox.id.clone())).collect());
+        self.told.lock().unwrap().push(running.to_vec());
         Ok(())
     }
 
@@ -605,13 +640,17 @@ impl RelayControl for FakeRelay {
 
 /// The terminals: ready at once unless `not_ready` (or, with `slow`, after
 /// all the time waited, not); a window echoes what is typed and says its
-/// size on a resize.
+/// size on a resize. Where each sandbox's agent stands is `agents`'; the
+/// installers asked for again and the sandboxes followed are kept.
 #[derive(Default)]
 pub struct FakeTerminals {
     pub not_ready: std::sync::atomic::AtomicBool,
     pub slow: std::sync::atomic::AtomicBool,
     pub forgotten: Mutex<Vec<String>>,
     pub opened: Mutex<Vec<(String, u16, u16, String)>>,
+    pub agents: Mutex<BTreeMap<String, AgentStatus>>,
+    pub installs: Mutex<Vec<String>>,
+    pub followed: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -656,6 +695,199 @@ impl SandboxTerminals for FakeTerminals {
 
     fn forget(&self, id: &str) {
         self.forgotten.lock().unwrap().push(id.to_owned());
+    }
+
+    fn agent(&self, id: &str) -> Option<AgentStatus> {
+        self.agents.lock().unwrap().get(id).cloned()
+    }
+
+    async fn install_agent(&self, id: &str) -> Result<(), TerminalError> {
+        if self.not_ready.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(TerminalError::NotReady);
+        }
+        self.installs.lock().unwrap().push(id.to_owned());
+        Ok(())
+    }
+
+    async fn follow(&self, id: &str) {
+        self.followed.lock().unwrap().push(id.to_owned());
+    }
+}
+
+/// The keys kept, by id, with their secrets; ids counted up from 1. The
+/// key named second is removed right after it is next looked at (as
+/// another request would remove it between a check and a write), and the
+/// secrets cannot be read while the third is set.
+#[derive(Default)]
+pub struct MemoryKeys(
+    pub Mutex<BTreeMap<i64, (Key, KeySecret)>>,
+    pub Mutex<Option<i64>>,
+    pub std::sync::atomic::AtomicBool,
+);
+
+impl MemoryKeys {
+    /// A key added as the use case would, its id.
+    pub fn add_key(&self, name: &str, kind: KeyKind, secret: &str) -> i64 {
+        let mut keys = self.0.lock().unwrap();
+        let id = keys.keys().last().copied().unwrap_or(0) + 1;
+        let at = Timestamp::from_unix_seconds(1_765_000_000);
+        let key = Key { id, name: name.into(), kind, created_at: at, replaced_at: at };
+        keys.insert(id, (key, KeySecret::new(secret).unwrap()));
+        id
+    }
+}
+
+#[async_trait]
+impl KeyRepository for MemoryKeys {
+    async fn list(&self) -> Result<Vec<Key>, PortError> {
+        let mut all: Vec<Key> = self.0.lock().unwrap().values().map(|(key, _)| key.clone()).collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(all)
+    }
+
+    async fn find(&self, id: i64) -> Result<Option<Key>, PortError> {
+        let mut keys = self.0.lock().unwrap();
+        let found = keys.get(&id).map(|(key, _)| key.clone());
+        let mut vanishing = self.1.lock().unwrap();
+        if *vanishing == Some(id) {
+            *vanishing = None;
+            keys.remove(&id);
+        }
+        Ok(found)
+    }
+
+    async fn add(
+        &self,
+        name: &str,
+        kind: KeyKind,
+        secret: &KeySecret,
+        at: Timestamp,
+    ) -> Result<Option<i64>, PortError> {
+        let mut keys = self.0.lock().unwrap();
+        if keys.values().any(|(key, _)| key.name == name) {
+            return Ok(None);
+        }
+        let id = keys.keys().last().copied().unwrap_or(0) + 1;
+        let key = Key { id, name: name.into(), kind, created_at: at, replaced_at: at };
+        keys.insert(id, (key, secret.clone()));
+        Ok(Some(id))
+    }
+
+    async fn change(
+        &self,
+        id: i64,
+        name: &str,
+        secret: Option<&KeySecret>,
+        at: Timestamp,
+    ) -> Result<KeyChange, PortError> {
+        let mut keys = self.0.lock().unwrap();
+        if keys.iter().any(|(other, (key, _))| *other != id && key.name == name) {
+            return Ok(KeyChange::NameTaken);
+        }
+        let Some((key, kept)) = keys.get_mut(&id) else { return Ok(KeyChange::Gone) };
+        key.name = name.into();
+        if let Some(secret) = secret {
+            *kept = secret.clone();
+            key.replaced_at = at;
+        }
+        Ok(KeyChange::Changed)
+    }
+
+    async fn remove(&self, id: i64) -> Result<KeyRemoval, PortError> {
+        Ok(if self.0.lock().unwrap().remove(&id).is_some() { KeyRemoval::Removed } else { KeyRemoval::Gone })
+    }
+
+    async fn secrets(&self, ids: &[i64]) -> Result<BTreeMap<i64, GatewayKey>, PortError> {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PortError::new("keys", std::io::Error::other("database is locked")));
+        }
+        let keys = self.0.lock().unwrap();
+        Ok(ids
+            .iter()
+            .filter_map(|id| {
+                keys.get(id).map(|(key, secret)| (*id, GatewayKey { kind: key.kind, secret: secret.clone() }))
+            })
+            .collect())
+    }
+}
+
+/// The connection log: every entry in order (each with its id, counted
+/// up), and how it was pruned, as the database prunes it.
+#[derive(Default)]
+pub struct MemoryConnections {
+    pub entries: Mutex<Vec<(i64, LogEntry)>>,
+    pub prunes: Mutex<Vec<LogRetention>>,
+}
+
+impl MemoryConnections {
+    /// The entries kept, oldest first.
+    pub fn kept(&self) -> Vec<LogEntry> {
+        self.entries.lock().unwrap().iter().map(|(_, entry)| entry.clone()).collect()
+    }
+}
+
+/// When an entry began or was said, and whose it is.
+fn when_and_whose(entry: &LogEntry) -> (i64, Option<&String>) {
+    match entry {
+        LogEntry::Connection(connection) => (connection.started_ms, connection.sandbox.as_ref()),
+        LogEntry::Lost { at_ms, sandbox, .. } => (*at_ms, sandbox.as_ref()),
+    }
+}
+
+#[async_trait]
+impl ConnectionLog for MemoryConnections {
+    async fn append(&self, entries: &[LogEntry]) -> Result<(), PortError> {
+        let mut kept = self.entries.lock().unwrap();
+        let first = kept.last().map_or(1, |(id, _)| id + 1);
+        kept.extend((first..).zip(entries.iter().cloned()));
+        Ok(())
+    }
+
+    async fn list(&self, query: &LogQuery) -> Result<Vec<Logged>, PortError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .map(|(id, entry)| Logged { id: *id, entry: entry.clone() })
+            .rev()
+            .filter(|logged| query.before.is_none_or(|before| logged.id < before))
+            .filter(|logged| match &logged.entry {
+                LogEntry::Connection(connection) => {
+                    (!query.refused || connection.outcome == Outcome::Refused)
+                        && query.sandbox.as_ref().is_none_or(|id| connection.sandbox.as_ref() == Some(id))
+                }
+                LogEntry::Lost { sandbox, why, .. } => {
+                    !query.refused
+                        && query.sandbox.as_ref().is_none_or(|id| {
+                            sandbox.as_ref() == Some(id) || (sandbox.is_none() && *why == LostWhy::Lagged)
+                        })
+                }
+            })
+            .take(query.limit as usize)
+            .collect())
+    }
+
+    async fn prune(&self, retention: &LogRetention) -> Result<u64, PortError> {
+        self.prunes.lock().unwrap().push(*retention);
+        let mut entries = self.entries.lock().unwrap();
+        let before = entries.len();
+        entries.retain(|(_, entry)| when_and_whose(entry).0 >= retention.before_ms);
+        let mut newer: BTreeMap<String, usize> = BTreeMap::new();
+        let mut kept: Vec<(i64, LogEntry)> = Vec::new();
+        for (id, entry) in entries.iter().rev() {
+            if let Some(sandbox) = when_and_whose(entry).1 {
+                let seen = newer.entry(sandbox.clone()).or_default();
+                *seen += 1;
+                if *seen > retention.keep_each as usize {
+                    continue;
+                }
+            }
+            if kept.len() < retention.keep as usize {
+                kept.push((*id, entry.clone()));
+            }
+        }
+        kept.reverse();
+        *entries = kept;
+        Ok((before - entries.len()) as u64)
     }
 }
 
@@ -720,6 +952,8 @@ pub struct Fakes {
     pub shares: Arc<FakeShares>,
     pub accounts: Arc<FakeAccounts>,
     pub ids: Arc<CountedIds>,
+    pub keys: Arc<MemoryKeys>,
+    pub connections: Arc<MemoryConnections>,
     pub jobs: Arc<MemoryJobs>,
     pub audit: Arc<MemoryAudit>,
 }
@@ -739,6 +973,8 @@ pub fn sandboxes(fakes: &Fakes) -> Sandboxes {
         accounts: fakes.accounts.clone(),
         ids: fakes.ids.clone(),
         removed: Arc::new(NothingWithIt),
+        keys: fakes.keys.clone(),
+        connections: fakes.connections.clone(),
         checkpoints: fakes.runtime.checkpoints.clone(),
         jobs: zendiloos_jobs::Jobs::new(fakes.jobs.clone(), Arc::new(FixedClock)),
         audit: fakes.audit.clone(),

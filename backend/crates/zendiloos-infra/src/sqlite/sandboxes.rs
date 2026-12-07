@@ -5,7 +5,9 @@ use zendiloos_sandboxes::application::{
     BaseRepository, BaseUsers, SandboxAccounts, SandboxRepository, SandboxShares, SettingsRepository,
     ShareRef,
 };
-use zendiloos_sandboxes::domain::{AgentKind, Base, BaseState, Folder, Record, Resources, Sandbox, Storage};
+use zendiloos_sandboxes::domain::{
+    AgentKind, Base, BaseState, Folder, Record, Resources, Sandbox, SandboxKeys, Storage,
+};
 use zendiloos_sharing::application::ports::ShareSandboxes;
 use zendiloos_sharing::domain::ShareId;
 
@@ -206,6 +208,9 @@ struct SandboxRow {
     created_at: i64,
     started_at: Option<i64>,
     stopped_at: Option<i64>,
+    anthropic_key: Option<i64>,
+    openai_key: Option<i64>,
+    run_at_start: Option<String>,
 }
 
 impl SandboxRow {
@@ -235,6 +240,8 @@ impl SandboxRow {
             base: number(self.base, "base")?,
             folder,
             autostart: self.autostart != 0,
+            keys: SandboxKeys { anthropic: self.anthropic_key, openai: self.openai_key },
+            run_at_start: self.run_at_start,
             checkpoints_keep: number(self.checkpoints_keep, "checkpoints kept")?,
             created_at: Timestamp::from_unix_seconds(self.created_at),
             started_at: self.started_at.map(Timestamp::from_unix_seconds),
@@ -258,7 +265,7 @@ impl SandboxRepository for SqliteSandboxes {
             SandboxRow,
             "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
                     system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
-                    started_at, stopped_at
+                    started_at, stopped_at, anthropic_key, openai_key, run_at_start
              FROM sandboxes ORDER BY name"
         )
         .fetch_all(self.db.pool())
@@ -272,7 +279,7 @@ impl SandboxRepository for SqliteSandboxes {
             SandboxRow,
             "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
                     system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
-                    started_at, stopped_at
+                    started_at, stopped_at, anthropic_key, openai_key, run_at_start
              FROM sandboxes WHERE id = ?",
             id
         )
@@ -287,8 +294,8 @@ impl SandboxRepository for SqliteSandboxes {
         let done = sqlx::query!(
             "INSERT INTO sandboxes (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,
                  memory_mib, system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
-                 started_at, stopped_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 started_at, stopped_at, anthropic_key, openai_key, run_at_start)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             sandbox.id,
             sandbox.name,
             row.agent,
@@ -308,7 +315,10 @@ impl SandboxRepository for SqliteSandboxes {
             row.record,
             row.created_at,
             row.started_at,
-            row.stopped_at
+            row.stopped_at,
+            sandbox.keys.anthropic,
+            sandbox.keys.openai,
+            sandbox.run_at_start
         )
         .execute(self.db.pool())
         .await;
@@ -324,7 +334,8 @@ impl SandboxRepository for SqliteSandboxes {
         let done = sqlx::query!(
             "UPDATE sandboxes SET name = ?, agent = ?, account = ?, folder_share = ?, folder_path = ?,
                  folder_read_only = ?, vcpus = ?, memory_mib = ?, system_gib = ?, home_gib = ?, autostart = ?,
-                 checkpoints_keep = ?, base = ?, record = ?, started_at = ?, stopped_at = ?
+                 checkpoints_keep = ?, base = ?, record = ?, started_at = ?, stopped_at = ?, anthropic_key = ?,
+                 openai_key = ?, run_at_start = ?
              WHERE id = ?",
             sandbox.name,
             row.agent,
@@ -342,6 +353,9 @@ impl SandboxRepository for SqliteSandboxes {
             row.record,
             row.started_at,
             row.stopped_at,
+            sandbox.keys.anthropic,
+            sandbox.keys.openai,
+            sandbox.run_at_start,
             sandbox.id
         )
         .execute(self.db.pool())
@@ -560,6 +574,8 @@ mod tests {
             folder: Some(Folder { share_id: 7, path: "projects/website".into(), read_only: true }),
             resources: Resources::default(),
             autostart: false,
+            keys: SandboxKeys::default(),
+            run_at_start: None,
             checkpoints_keep: 10,
             cid,
             uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
@@ -583,8 +599,9 @@ mod tests {
         let mut changed = website.clone();
         changed.record = Record::Ready;
         changed.folder = None;
-        changed.agent = AgentKind::Shell;
+        changed.agent = AgentKind::Opencode;
         changed.autostart = true;
+        changed.run_at_start = Some("opencode run 'tidy up'".into());
         changed.base = 2;
         changed.checkpoints_keep = 25;
         changed.started_at = Some(Timestamp::from_unix_seconds(200));

@@ -22,6 +22,8 @@ pub const VERSION: u32 = 1;
 pub const MAX_DOCUMENT: usize = 64 * 1024;
 /// The most environment variables.
 pub const MAX_VARIABLES: usize = 64;
+/// The longest command run at every start.
+pub const MAX_RUN_AT_START: usize = 1024;
 /// The longest value of a variable.
 pub const MAX_VALUE: usize = 1024;
 
@@ -45,6 +47,13 @@ pub struct GuestConfig {
     /// to every window of the terminal.
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
+    /// A command the guest tools start in a tmux session of its own
+    /// (`run-at-start`) at every start, as the account, once the agent is
+    /// installed or brought up to date: for an agent meant to work
+    /// unattended. The administrator's own text, run by the account's
+    /// shell; printable, one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_at_start: Option<String>,
 }
 
 /// Which agent the sandbox was made for.
@@ -75,6 +84,10 @@ pub enum ConfigError {
     BadVariable(String),
     #[error("more than {MAX_VARIABLES} environment variables")]
     TooManyVariables,
+    #[error(
+        "the command run at start is empty, longer than {MAX_RUN_AT_START} bytes or not one printable line"
+    )]
+    BadRunAtStart,
 }
 
 impl GuestConfig {
@@ -128,8 +141,20 @@ impl GuestConfig {
                 return Err(ConfigError::BadVariable(crate::log_name(name.as_bytes())));
             }
         }
+        if self.run_at_start.as_deref().is_some_and(|command| !run_at_start(command)) {
+            return Err(ConfigError::BadRunAtStart);
+        }
         Ok(())
     }
+}
+
+/// A command run at start: 1 to [`MAX_RUN_AT_START`] bytes of one line,
+/// no control character (so it is typed into no shell as two commands by
+/// a line break, and shows as it is), not only spaces.
+pub fn run_at_start(command: &str) -> bool {
+    (1..=MAX_RUN_AT_START).contains(&command.len())
+        && !command.trim().is_empty()
+        && !command.chars().any(char::is_control)
 }
 
 /// A host name of one label: 1 to 63 lowercase letters, digits and `-`,
@@ -218,6 +243,7 @@ mod tests {
             account: "agent".to_owned(),
             agent: AgentKind::ClaudeCode,
             environment: gateway_environment(false),
+            run_at_start: None,
         }
     }
 
@@ -229,6 +255,12 @@ mod tests {
         let minimal = br#"{"version":1,"name":"a","time_zone":"UTC","account":"agent","agent":"shell"}"#;
         let config = GuestConfig::parse(minimal).unwrap();
         assert!(config.environment.is_empty());
+        assert_eq!(config.run_at_start, None);
+        assert!(!text.contains("run_at_start"), "said only when there is one: {text}");
+        let mut unattended = example();
+        unattended.run_at_start = Some("claude -p 'review the open pull requests' > ~/review.txt".to_owned());
+        let text = unattended.to_json().unwrap();
+        assert_eq!(GuestConfig::parse(text.as_bytes()), Ok(unattended));
         for (kind, text) in [
             (AgentKind::ClaudeCode, "claude-code"),
             (AgentKind::Codex, "codex"),
@@ -319,6 +351,12 @@ mod tests {
             c.environment = (0..=MAX_VARIABLES).map(|i| (format!("V{i}"), "1".to_owned())).collect();
         });
         assert_eq!(many, Err(ConfigError::TooManyVariables));
+        for command in ["", "   ", "a\nb", "a\rb", "a\u{7f}", &"x".repeat(MAX_RUN_AT_START + 1)] {
+            let result = with(&|c| c.run_at_start = Some(command.to_owned()));
+            assert_eq!(result, Err(ConfigError::BadRunAtStart), "{command:?}");
+        }
+        assert!(run_at_start("npm run dev -- --port 3000 && echo \"done\" ünd $HOME"));
+        assert!(run_at_start(&"x".repeat(MAX_RUN_AT_START)));
         // The same checks when the guest reads it.
         let bad = br#"{"version":1,"name":"A","time_zone":"UTC","account":"agent","agent":"shell"}"#;
         assert_eq!(GuestConfig::parse(bad), Err(ConfigError::BadName));

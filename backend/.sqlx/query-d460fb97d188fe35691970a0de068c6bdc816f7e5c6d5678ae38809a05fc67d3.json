@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sandboxes SET name = ?, agent = ?, account = ?, folder_share = ?, folder_path = ?,\n                 folder_read_only = ?, vcpus = ?, memory_mib = ?, system_gib = ?, home_gib = ?, autostart = ?,\n                 checkpoints_keep = ?, base = ?, record = ?, started_at = ?, stopped_at = ?, anthropic_key = ?,\n                 openai_key = ?, run_at_start = ?\n             WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 20
+    },
+    "nullable": []
+  },
+  "hash": "d460fb97d188fe35691970a0de068c6bdc816f7e5c6d5678ae38809a05fc67d3"
+}

@@ -3,11 +3,14 @@ import { computed } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
 import type {
+  AddSandboxKeyRequest,
+  ChangeSandboxKeyRequest,
   CreateSandboxRequest,
   CreatedSandbox,
   EditSandboxRequest,
   Job,
   Sandbox,
+  SandboxKey,
 } from '@/shared/api/types'
 import { useJobsStore } from '@/shared/jobs/store'
 
@@ -83,6 +86,40 @@ export function useCheckpointChanges(
   })
 }
 
+/** The keys the gateway adds, with the sandboxes that use each: never a secret. */
+export function useSandboxKeys(enabled: () => boolean = () => true) {
+  return useQuery({
+    queryKey: ['sandboxes', 'keys'],
+    queryFn: () => unwrap(api.GET('/api/v1/sandboxes/keys')),
+    enabled: computed(enabled),
+  })
+}
+
+/**
+ * The connection log, newest first: across the sandboxes or one's
+ * (`sandbox`), or the refused only; asked again every few seconds while
+ * it is looked at.
+ */
+export function useConnections(
+  filter: () => { sandbox?: string | null; refused?: boolean; limit?: number },
+  enabled: () => boolean = () => true,
+) {
+  return useQuery({
+    queryKey: computed(() => ['sandboxes', 'connections', filter()]),
+    queryFn: () => {
+      const { sandbox, refused, limit } = filter()
+      const query = {
+        ...(sandbox ? { sandbox } : {}),
+        ...(refused ? { refused: true } : {}),
+        ...(limit ? { limit } : {}),
+      }
+      return unwrap(api.GET('/api/v1/sandboxes/connections', { params: { query } }))
+    },
+    enabled: computed(enabled),
+    refetchInterval: 5000,
+  })
+}
+
 /** The accounts a sandbox can work for, by name; only for those who may list them. */
 export function useAccountNames(enabled: () => boolean = () => true) {
   return useQuery({
@@ -135,6 +172,18 @@ export function useSandboxActions() {
     reset: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/reset', id(sandbox)))),
     remove: (sandbox: string, confirm: string) =>
       job(unwrap(api.POST('/api/v1/sandboxes/{id}/delete', { ...id(sandbox), body: { confirm } }))),
+    installAgent: (sandbox: string): Promise<unknown> =>
+      refreshing(unwrap(api.POST('/api/v1/sandboxes/{id}/agent/install', id(sandbox)))),
+    addKey: (body: AddSandboxKeyRequest): Promise<SandboxKey> =>
+      refreshing(unwrap(api.POST('/api/v1/sandboxes/keys', { body }))),
+    changeKey: (key: number, body: ChangeSandboxKeyRequest): Promise<SandboxKey> =>
+      refreshing(
+        unwrap(api.PUT('/api/v1/sandboxes/keys/{id}', { params: { path: { id: key } }, body })),
+      ),
+    removeKey: (key: number): Promise<unknown> =>
+      refreshing(
+        unwrap(api.POST('/api/v1/sandboxes/keys/{id}/delete', { params: { path: { id: key } } })),
+      ),
     checkpoint: (sandbox: string) =>
       refreshing(unwrap(api.POST('/api/v1/sandboxes/{id}/checkpoints', id(sandbox)))),
     undo: (sandbox: string, label: string, confirm: string) =>

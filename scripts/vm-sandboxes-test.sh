@@ -36,7 +36,16 @@
 #      public host is reached, the NAS's address and one of the LAN's are
 #      refused; neither the sandbox's own account nor a second sandbox's
 #      nor libvirt-qemu connects to its terminal's socket, and only its own
-#      to its folder's; the base is not removed while the sandbox uses it; stopped,
+#      to its folder's; given an invalid Anthropic key while it runs, a
+#      request through the gateway with no credential of the guest's gets
+#      Anthropic's 401 for an invalid x-api-key (the stored key put in by
+#      the relay), also after the relay started again; the relay refuses
+#      the NAS's address and a LAN address asked for straight over vsock;
+#      the connection log shows deb.debian.org, the gateway's request and
+#      the refusals; the key is in no file of the guest, no answer of the
+#      API and no line of the journal, and stays while the sandbox uses it;
+#      Claude Code installed from its publisher on the first start onto the
+#      home disk, its version said as agent; the base is not removed while the sandbox uses it; stopped,
 #      its run directory, pin and units gone; reset, its home disk kept and
 #      its system disk new; removed, nothing of it left (account, zvols,
 #      kernel, run directory, units, domain)
@@ -160,6 +169,10 @@ clean() {
         [[ $job =~ ^[0-9]+$ ]] && job_end "$job" 300 >/dev/null
     done
     sandboxes=()
+    local key
+    for key in $(call GET /sandboxes/keys | jq -r '.[]? | select(.name | startswith("zdl-test")) | .id'); do
+        status POST "/sandboxes/keys/$key/delete" >/dev/null || true
+    done
     if [[ -n $share_id ]]; then
         job=$(call POST "/shares/$share_id/delete" '{"confirm":"zsandbox"}' | jq -r '.id // empty')
         [[ $job =~ ^[0-9]+$ ]] && job_end "$job" 300 >/dev/null
@@ -365,9 +378,9 @@ vm "sudo install -d -m 2770 -o root -g zendiloos-files $share_root/website $shar
 vm "echo then | sudo tee $share_root/website/index.html >/dev/null; echo mine | sudo tee $share_root/other/notes.txt >/dev/null
     sudo chown $user:zendiloos-files $share_root/website/index.html $share_root/other/notes.txt
     sudo chmod 0660 $share_root/website/index.html $share_root/other/notes.txt"
-body=$(jq -nc --argjson s "$share_id" '{name: "ztest", agent: "shell",
+body=$(jq -nc --argjson s "$share_id" '{name: "ztest", agent: "claude-code",
     folder: {share_id: $s, path: "website", read_only: false},
-    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 1}}')
+    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 4}}')
 created=$(call POST /sandboxes "$body")
 id=$(jq -r '.sandbox.id // empty' <<<"$created")
 [[ $id =~ ^[0-9a-f]{12}$ ]] || fail "no sandbox: $created"
@@ -465,13 +478,15 @@ in_sandbox() {
     NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-sandbox-terminal-probe.mjs" "$wss" "$session_cookie" \
         "$base" "$(cat "$work/admin.csrf")" "$2" "${3:-120}" >"$work/probe" 2>&1
 }
-in_sandbox "$id" 'id -un; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
+# Values behind markers: tmux may draw its status line onto the same line.
+in_sandbox "$id" 'echo "ZDLUSER=$(id -un)"; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
     || fail "the terminal: $(cat "$work/probe")"
-grep -Eq '^agent[[:space:]]*$' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
+grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
 owner=$(vm "sudo stat -c '%U:%G %a' $share_root/website/from-guest.txt" || true)
 [[ $owner == "$user:zendiloos-files 660" ]] || fail "the guest's file in the share: $owner"
 [[ $(vm "sudo cat $share_root/website/from-guest.txt") == from-the-guest ]] || fail "the guest's file holds something else"
-in_sandbox "$id" "curl -sS -m 30 -o /dev/null -w 'ZDLCODE=%{http_code}\\n' https://deb.debian.org/debian/" 90 \
+# Retried: a DNS answer of the nested runner's now and then does not come.
+in_sandbox "$id" "curl -sS -m 30 --retry 3 --retry-delay 2 --retry-all-errors -o /dev/null -w 'ZDLCODE=%{http_code}\\n' https://deb.debian.org/debian/" 150 \
     || fail "a public host is not reached: $(cat "$work/probe")"
 grep -q 'ZDLCODE=200' "$work/probe" || fail "a public host: $(cat "$work/probe")"
 nas=$(vm "ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
@@ -483,14 +498,131 @@ for closed in "$nas" 192.168.1.1; do
 done
 note "the share's file is $owner; a public host answered, $nas and 192.168.1.1 were refused"
 
+say "4b. Keys through the gateway, the connection log and the agent"
+# Deliberately invalid keys: the provider refuses them, and how it refuses
+# says which credential reached it.
+anthropic_secret=sk-ant-zendiloos-test-invalid
+key=$(call POST /sandboxes/keys "$(jq -nc --arg s "$anthropic_secret" \
+    '{name: "zdl-test-anthropic", kind: "anthropic_api_key", secret: $s}')" | jq -r '.id // empty')
+[[ $key =~ ^[0-9]+$ ]] || fail "no key added"
+# Given to the sandbox while it runs: the relay takes it at once.
+given=$(call GET "/sandboxes/$id" | jq -c --argjson k "$key" \
+    '{name, agent, account, folder, resources, autostart, run_at_start, keys: {anthropic: $k, openai: null}}')
+code=$(status PUT "/sandboxes/$id" "$given")
+[[ $code == 200 ]] || fail "the key was not given: $code $(cat "$work/last")"
+[[ $(jq -r .keys.anthropic.name "$work/last") == zdl-test-anthropic ]] || fail "the sandbox names no key: $(cat "$work/last")"
+# From inside the guest, through the gateway, with no credential of the
+# guest's: Anthropic answers 401 for an invalid x-api-key (without one it
+# says "x-api-key header is required"), so the stored key reached it, put
+# in by the relay; the guest never had it.
+gateway_probe=$(cat <<'EOF'
+curl -sS -m 30 -o ~/gateway.json -w 'ZDLCODE=%{http_code}\n' -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' --data '{"model":"claude-haiku-4-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}' http://127.0.0.1:3129/anthropic/v1/messages; tr -d '\n' < ~/gateway.json; echo
+EOF
+)
+gateway_answers() {
+    in_sandbox "$id" "$gateway_probe" 90 || fail "the gateway: $(cat "$work/probe")"
+    grep -q 'ZDLCODE=401' "$work/probe" || fail "the gateway did not answer 401: $(cat "$work/probe")"
+    grep -qi 'invalid x-api-key' "$work/probe" || fail "not the stored key that reached Anthropic: $(cat "$work/probe")"
+}
+gateway_answers
+# The agent: Claude Code from its publisher, onto the home disk, as agent.
+# An installer that writes nothing for three minutes is ended and tried
+# again, three times at most: twenty minutes in all.
+installed=""
+for _ in $(seq 240); do
+    installed=$(call GET "/sandboxes/$id" | jq -r '.agent_status.state // empty')
+    [[ $installed == installed || $installed == failed ]] && break
+    sleep 5
+done
+if [[ $installed != installed ]]; then
+    in_sandbox "$id" 'tail -n 60 /var/log/zendiloos-sandbox/agent.log; ps -o pid,etime,args -u agent; sudo ss -tnp' 60 || true
+    fail "Claude Code was not installed ($installed: $(call GET "/sandboxes/$id" | jq -c .agent_status)): $(cat "$work/probe")"
+fi
+in_sandbox "$id" 'echo "ZDLSTUCK=$(grep -c "was ended; trying again" /var/log/zendiloos-sandbox/agent.log)"' 60 || true
+stuck=$(grep -Eo 'ZDLSTUCK=[0-9]+' "$work/probe" | tail -n 1 | cut -d= -f2)
+note "Claude Code's installer was tried again ${stuck:-?} time(s) after getting stuck"
+# Each value behind a marker of its own: tmux may draw its status line
+# onto the same line of the probe's output.
+in_sandbox "$id" 'program=$(readlink -f ~/.local/bin/claude); echo "ZDLUSER=$(id -un)"; echo "ZDLPATH=$program"; echo "ZDLVERSION=$(~/.local/bin/claude --version)"; echo "ZDLMOUNT=$(findmnt -n -o TARGET --target "$program")"' 120 \
+    || fail "claude --version: $(cat "$work/probe")"
+grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "claude ran as someone else: $(cat "$work/probe")"
+grep -Eq 'ZDLPATH=/home/agent/' "$work/probe" || fail "claude is not on the home disk: $(cat "$work/probe")"
+grep -Eq 'ZDLVERSION=[0-9][0-9.]* \(Claude Code\)' "$work/probe" || fail "claude --version: $(cat "$work/probe")"
+grep -Eq 'ZDLMOUNT=/home/agent([^/a-zA-Z0-9]|$)' "$work/probe" || fail "claude is not on the home disk's mount: $(cat "$work/probe")"
+note "Claude Code $(call GET "/sandboxes/$id" | jq -r .agent_status.detail) installed into the home disk, run as agent"
+# The relay restarted (once the agent is installed: a restart cuts what
+# goes through it, its installer's downloads too): zendiloosd names the
+# running set again, keys and all, as it reconnects.
+vm "sudo systemctl restart zendiloos-sandbox-relay.service"
+sleep 5
+again=0
+for _ in $(seq 20); do
+    if in_sandbox "$id" "$gateway_probe" 60 && grep -qi 'invalid x-api-key' "$work/probe"; then again=1; break; fi
+    sleep 3
+done
+[[ $again == 1 ]] || fail "after the relay's restart the key did not reach Anthropic: $(cat "$work/probe")"
+note "the gateway put the stored key in, also after the relay started again"
+# A guest that goes around its own rules straight to the relay is refused
+# there, and logged.
+for closed in "$nas" 192.168.1.1; do
+    in_sandbox "$id" "sudo python3 -c 'import socket; s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); s.connect((2, 1080)); s.sendall(b\"C $closed 80\\n\"); print(\"ZDLRELAY\", s.recv(64))'" 60 \
+        || fail "the relay probe for $closed: $(cat "$work/probe")"
+    grep -q "ZDLRELAY b'ERR" "$work/probe" || fail "the relay let $closed through: $(cat "$work/probe")"
+done
+# The connection log: the public host reached, the gateway's request, the
+# closed addresses refused.
+log_has() {
+    local filter=$1
+    for _ in $(seq 30); do
+        if call GET "/sandboxes/connections?sandbox=$id&limit=500" | jq -e "[.entries[] | $filter] | length > 0" >/dev/null; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+log_has 'select(.outcome == "ok" and .name == "deb.debian.org")' \
+    || fail "the log shows no connection to deb.debian.org: $(call GET "/sandboxes/connections?sandbox=$id" | jq -c '.entries[:20]')"
+log_has 'select(.service == "gateway" and .destination == "api.anthropic.com:443" and .status == 401)' \
+    || fail "the log shows no gateway request: $(call GET "/sandboxes/connections?sandbox=$id" | jq -c '.entries[:20]')"
+for closed in "$nas" 192.168.1.1; do
+    log_has "select(.outcome == \"refused\" and .destination == \"$closed:80\")" \
+        || fail "the log shows no refusal of $closed: $(call GET "/sandboxes/connections?refused=true" | jq -c '.entries[:20]')"
+done
+[[ $(call GET "/sandboxes/connections?refused=true&limit=500" | jq '[.entries[] | select(.sandbox == $id)] | length' --arg id "$id") -ge 2 ]] \
+    || fail "the refused aren't listed apart"
+note "the log has deb.debian.org, the gateway's 401 and $nas and 192.168.1.1 refused"
+# The key is nowhere but the NAS's database and the relay's memory: not in
+# the guest (looked for without typing it whole), not in any answer of the
+# API, not in the journal.
+# Where anything written at run time lands (the image's /usr is Debian's
+# packages); looked for once the agent is installed, so the guest is quiet.
+in_sandbox "$id" "sudo timeout 300 grep -rIl -s -D skip -e \"sk-ant-zendiloos-test-\"\"invalid\" /etc /home /root /run /tmp /var /workspace /opt /usr/local | sed 's/^/ZDL''FOUND: /'; echo ZDLSEARCHED=\${PIPESTATUS[0]}" 420 \
+    || fail "looking for the key in the guest: $(cat "$work/probe")"
+if grep -q 'ZDLFOUND: ' "$work/probe"; then fail "the key is in the guest: $(cat "$work/probe")"; fi
+grep -Eq 'ZDLSEARCHED=[12]' "$work/probe" || fail "the guest was not searched through: $(cat "$work/probe")"
+answers=""
+for path in /sandboxes/keys "/sandboxes/$id" /sandboxes "/sandboxes/connections?limit=500" "/logs/audit?prefix=sandboxes."; do
+    answers+=$(call GET "$path")
+done
+if grep -q "$anthropic_secret" <<<"$answers"; then fail "an answer of the API holds the key"; fi
+[[ $(vm "sudo journalctl -b --no-pager | grep -c '$anthropic_secret' || true") == 0 ]] || fail "the journal holds the key"
+# A key a sandbox uses stays.
+code=$(status POST "/sandboxes/keys/$key/delete")
+[[ $code == 409 && $(jq -r .code "$work/last") == key_used_by_sandboxes ]] || fail "a used key was removed: $code $(cat "$work/last")"
+note "the key is in no file of the guest, no answer and no journal line, and stays while used"
 say "4c. Through the relay: git over SSH and docker pull"
 in_sandbox "$id" "GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=30' \
     git ls-remote git@github.com:octocat/Hello-World.git 2>&1; echo ZDLGIT=\$?" 120 || true
 git_said=$(cat "$work/probe")
 [[ $git_said == *'Permission denied (publickey)'* ]] \
     || fail "git over SSH did not reach github.com: $git_said"
-in_sandbox "$id" 'docker pull hello-world 2>&1 || docker pull public.ecr.aws/docker/library/hello-world:latest 2>&1; docker images --format "ZDLIMAGE={{.Repository}}"' 420 \
-    || fail "docker pull: $(cat "$work/probe")"
+if ! in_sandbox "$id" 'docker pull hello-world 2>&1 || docker pull public.ecr.aws/docker/library/hello-world:latest 2>&1; docker images --format "ZDLIMAGE={{.Repository}}"' 420; then
+    pulled=$(cat "$work/probe")
+    in_sandbox "$id" 'systemctl status --no-pager docker.socket docker.service containerd.service 2>&1 | tail -n 40; sudo journalctl -b --no-pager -u docker -u containerd -u docker.socket | tail -n 60; free -m; df -h / /home/agent' 90 || true
+    fail "docker pull: $pulled
+$(cat "$work/probe")"
+fi
 pulled=$(cat "$work/probe")
 [[ $pulled == *'ZDLIMAGE='*hello-world* ]] || fail "docker pull: $pulled"
 note "github.com refused our key over SSH (so it was reached); Docker pulled hello-world"
@@ -584,11 +716,15 @@ own=$(call POST "/shares/$share_id/snapshots" '{"note":"the share'"'"'s own"}' |
 [[ -n $own ]] || fail "no snapshot of the share's own"
 foreign=$pool/zsandbox@zdl-2001-01-01_00.00.00
 vm "sudo zfs snapshot -o zendiloos:sandbox=0a1b2c3d4e6f -o zendiloos:checkpoint=hand -o 'zendiloos:note=sandbox elsewhere' $foreign"
-settings=$(jq -nc --argjson s "$share_id" --arg a "$user" '{name: "ztest", agent: "shell", account: $a,
-    folder: {share_id: $s, path: "website", read_only: false}, autostart: false, checkpoints_keep: 1,
-    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 1}}')
+# Its settings as they are (its agent and disks among them; its keys and
+# command run at start left out, which keeps them), keeping one.
+kept_keys=$(call GET "/sandboxes/$id" | jq -c '[.keys, .run_at_start]')
+settings=$(call GET "/sandboxes/$id" | jq -c '{name, agent, account, folder, resources, autostart: false,
+    checkpoints_keep: 1}')
 code=$(status PUT "/sandboxes/$id" "$settings")
 [[ $code == 200 && $(jq -r .checkpoints_keep "$work/last") == 1 ]] || fail "keeping one: $code $(cat "$work/last")"
+[[ $(jq -c '[.keys, .run_at_start]' "$work/last") == "$kept_keys" ]] \
+    || fail "its keys or command run at start changed though left out: $kept_keys, now $(cat "$work/last")"
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
 [[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == undo ]] || fail "kept: $checkpoints"
 if vm "sudo zfs list -H $pool/zsandbox@$at_start" >/dev/null 2>&1; then fail "the oldest checkpoint stayed"; fi
@@ -677,9 +813,9 @@ job=$(call POST "/sandboxes/$id/reset" | jq -r .id)
 job_succeeded "$job" 300
 job=$(call POST "/sandboxes/$id/start" | jq -r .id)
 [[ $(job_end "$job" 900) == succeeded* ]] || fail "no start after the reset: $(call GET "/sandboxes/$id/serial-log" | jq -r .text | tail -n 30)"
-in_sandbox "$id" 'cat ~/kept.txt; test -e /etc/zdl-system-marker && echo "ZDL""STAYED"; true' \
+in_sandbox "$id" 'echo "ZDLKEPT=$(cat ~/kept.txt)"; test -e /etc/zdl-system-marker && echo "ZDL""STAYED"; true' \
     || fail "after the reset: $(cat "$work/probe")"
-grep -Eq '^kept[[:space:]]*$' "$work/probe" || fail "the home disk was not kept: $(cat "$work/probe")"
+grep -Eq 'ZDLKEPT=kept([^a-z]|$)' "$work/probe" || fail "the home disk was not kept: $(cat "$work/probe")"
 if grep -q 'ZDLSTAYED' "$work/probe"; then fail "the system disk is not new"; fi
 note "reset: the home disk kept, the system disk new"
 

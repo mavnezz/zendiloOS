@@ -94,6 +94,67 @@ async fn a_backup_is_restored_on_another_installation_with_its_database_staged()
     );
 }
 
+/// The sandboxes' connection log is no configuration: the backup leaves
+/// its rows out (the keys stay), and the restored database takes new ones.
+#[tokio::test]
+async fn the_connection_log_is_left_out_of_a_backup_and_a_restore_starts_it_empty() {
+    use zendiloos_sandboxes::application::ConnectionLog;
+    use zendiloos_sandboxes::domain::{LogEntry, LogQuery};
+
+    let (_dir, db) = temporary_database().await;
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO sandbox_connections (at_ms, sandbox, cid, service, destination, outcome)
+         SELECT i, '0a1b2c3d4e5f', 1000, 'tcp', '140.82.121.4:443', 'ok' FROM n",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sandbox_keys (name, kind, secret, created_at, replaced_at)
+         VALUES ('team', 'anthropic_api_key', 'sk-ant-kept', 1, 1)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let agent: Arc<dyn AgentTransport> = Arc::new(SimulatedAgent::new());
+    let snapshots = ConfigurationSnapshots::new(
+        db.clone(),
+        agent.clone(),
+        state.path().to_owned(),
+        "0.1.0",
+        Arc::new(SystemClock),
+    );
+    let archive = snapshots.create(&passphrase(), &RequestContext::default()).await.unwrap();
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sandbox_connections").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(rows, 5000, "the live log is left as it is");
+
+    let fresh = tempfile::tempdir().unwrap();
+    ConfigurationRestorer::new(agent, fresh.path().to_owned())
+        .restore(archive.bytes, &passphrase(), audit(), &RequestContext::default())
+        .await
+        .unwrap();
+    let live = fresh.path().join("zendiloos.db");
+    stage_restored_database(fresh.path(), &live, &fresh.path().join("backup")).unwrap();
+    let (restored, _) = Database::open(&live, &fresh.path().join("backup")).await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM sandbox_connections")
+        .fetch_one(restored.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    let secret: String = sqlx::query_scalar("SELECT secret FROM sandbox_keys WHERE name = 'team'")
+        .fetch_one(restored.pool())
+        .await
+        .unwrap();
+    assert_eq!(secret, "sk-ant-kept", "the keys are configuration");
+    let log = crate::sqlite::SqliteSandboxConnections::new(restored);
+    log.append(&[LogEntry::lagged(1, 2)]).await.unwrap();
+    let kept = log.list(&LogQuery { sandbox: None, refused: false, before: None, limit: 10 }).await.unwrap();
+    assert_eq!((kept.len(), kept[0].id), (1, 1));
+}
+
 #[tokio::test]
 async fn a_database_newer_than_this_release_is_refused_and_nothing_is_staged() {
     let (_dir, db) = temporary_database().await;

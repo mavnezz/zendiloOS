@@ -8,7 +8,9 @@
 //!   nftables' redirect, and every TCP connection, DNS query and gateway
 //!   request over vsock to the relay on the host;
 //! - [`terminal`]: the windows of the terminal channel, each a tmux
-//!   session's client as the agent's account.
+//!   session's client as the agent's account;
+//! - [`agent`]: the sandbox's agent installed from its publisher, brought
+//!   up to date, and the command run at start.
 //!
 //! Nothing in the guest is a boundary: the guest is the agent's, root
 //! included. The relay decides; the guest tools only must not break on
@@ -19,6 +21,7 @@ use std::path::Path;
 use anyhow::bail;
 use zendiloos_exec::Program;
 
+pub mod agent;
 pub mod config;
 pub mod files;
 pub mod forward;

@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 
 use zendiloos_kernel::Timestamp;
 
+use super::SandboxKeys;
+
 /// The lowest vsock address (CID) a sandbox is given: libvirt counts its
 /// automatic ones up from 3, so the two never meet.
 pub const FIRST_CID: u32 = 1000;
@@ -49,11 +51,13 @@ pub fn check_name(name: &str) -> Result<String, Invalid> {
 }
 
 /// Which agent a sandbox is made for: written into its guest's
-/// configuration (installing it comes later).
+/// configuration, whose guest tools install it from its publisher on its
+/// first start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentKind {
     ClaudeCode,
     Codex,
+    Opencode,
     Shell,
 }
 
@@ -62,6 +66,7 @@ impl AgentKind {
         match self {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
+            Self::Opencode => "opencode",
             Self::Shell => "shell",
         }
     }
@@ -70,10 +75,28 @@ impl AgentKind {
         match text {
             "claude-code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
+            "opencode" => Some(Self::Opencode),
             "shell" => Some(Self::Shell),
             _ => None,
         }
     }
+}
+
+/// The longest command run at start.
+pub const MAX_RUN_AT_START: usize = 1024;
+
+/// A command run at every start in a tmux session of its own, for an agent
+/// meant to work unattended: spaces around it dropped, none when empty;
+/// one line of at most [`MAX_RUN_AT_START`] bytes, no control character.
+pub fn check_run_at_start(command: &str) -> Result<Option<String>, Invalid> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Ok(None);
+    }
+    if command.len() > MAX_RUN_AT_START || command.chars().any(char::is_control) {
+        return invalid("the command run at start is one line of 1024 bytes at most");
+    }
+    Ok(Some(command.to_owned()))
 }
 
 /// What a sandbox is given.
@@ -190,6 +213,10 @@ pub struct Sandbox {
     pub resources: Resources,
     /// Started by the agent as the NAS starts.
     pub autostart: bool,
+    /// The key the gateway adds for it, per provider.
+    pub keys: SandboxKeys,
+    /// Started in a tmux session of its own at every start.
+    pub run_at_start: Option<String>,
     /// How many of its checkpoints it keeps.
     pub checkpoints_keep: u32,
     /// Its vsock address, fixed in its domain.
@@ -347,6 +374,15 @@ mod tests {
     }
 
     #[test]
+    fn a_command_run_at_start_is_one_line() {
+        assert_eq!(check_run_at_start("  ").unwrap(), None);
+        assert_eq!(check_run_at_start(" claude -p 'go on' ").unwrap().as_deref(), Some("claude -p 'go on'"));
+        for bad in ["a\nb", "a\tb", "a\u{1b}[2J", &"x".repeat(MAX_RUN_AT_START + 1)] {
+            assert!(check_run_at_start(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn cids_are_given_from_1000_up_never_twice() {
         assert_eq!(next_cid(&BTreeSet::new()), 1000);
         assert_eq!(next_cid(&[1000, 1001, 1003].into()), 1002);
@@ -386,10 +422,10 @@ mod tests {
             ..Counters::default()
         };
         assert_eq!(held.memory_used_bytes(), Some(512 << 20));
-        for kind in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Shell] {
+        for kind in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Opencode, AgentKind::Shell] {
             assert_eq!(AgentKind::parse(kind.as_str()), Some(kind));
         }
-        assert_eq!(AgentKind::parse("opencode"), None);
+        assert_eq!(AgentKind::parse("aider"), None);
         assert_eq!(Record::parse(Record::Creating.as_str()), Some(Record::Creating));
     }
 }

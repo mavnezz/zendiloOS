@@ -3333,6 +3333,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sandboxes/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The connection log, newest first: across the sandboxes, or one's, or
+         *     the refused only. Kept 14 days and 100 000 entries at most. Needs
+         *     `sandboxes.manage`.
+         */
+        get: operations["sandbox_connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys, by name, with the sandboxes that use each; never a secret.
+         *     Needs `sandboxes.manage`.
+         */
+        get: operations["list_sandbox_keys"];
+        put?: never;
+        /**
+         * Adds a key (`sandboxes.key_add`, its name in the audit log, never its
+         *     secret). Needs `sandboxes.manage`.
+         */
+        post: operations["add_sandbox_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Renames a key and, where a secret is given, replaces it
+         *     (`sandboxes.key_replace`; a rename alone `sandboxes.key_rename`): the
+         *     running sandboxes that use it get the new one at once. Needs
+         *     `sandboxes.manage`.
+         */
+        put: operations["change_sandbox_key"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/keys/{id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Removes a key no sandbox uses (`sandboxes.key_remove`). Needs
+         *     `sandboxes.manage`.
+         */
+        post: operations["remove_sandbox_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sandboxes/plugin": {
         parameters: {
             query?: never;
@@ -3426,12 +3513,37 @@ export interface paths {
         /** One sandbox. Needs `sandboxes.manage`. */
         get: operations["get_sandbox"];
         /**
-         * Changes a sandbox's settings: its name, agent, account and start with
-         *     the NAS at any time (for its next start), its resources and folder only
-         *     while it is stopped; disks only grow. Needs `sandboxes.manage`.
+         * Changes a sandbox's settings: its name, agent, account, command run at
+         *     start and start with the NAS at any time (for its next start), its keys
+         *     at any time (the relay takes them at once), its resources and folder
+         *     only while it is stopped; disks only grow. Its keys, command run at
+         *     start and how many checkpoints it keeps stay as they are where left
+         *     out. Needs `sandboxes.manage`.
          */
         put: operations["edit_sandbox"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/{id}/agent/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks a running sandbox's guest tools to run its agent's installer again
+         *     (after a failure, or over one that is there to repair it;
+         *     `sandboxes.agent_install`); its output shows in the tmux session
+         *     `install`. Asked while it runs, it is that run. Needs `sandboxes.manage`.
+         */
+        post: operations["install_sandbox_agent"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5634,6 +5746,14 @@ export interface components {
             last_seen_at: number;
             user_agent?: string | null;
         };
+        /** @description A key to add. Its `Debug` shows nothing of the secret. */
+        AddSandboxKeyRequest: {
+            kind: components["schemas"]["SandboxKeyKind"];
+            /** @description 1 to 64 characters. */
+            name: string;
+            /** @description 1 to 4096 visible characters; spaces around it are dropped. */
+            secret: string;
+        };
         AddSourceRequest: {
             /**
              * @description A GitHub repository (`github.com/owner/repository`) or the https
@@ -6447,6 +6567,15 @@ export interface components {
             /** Format: password */
             new_password: string;
         };
+        /**
+         * @description A key's change: its name, and a new secret where one is given. Its
+         *     `Debug` shows nothing of the secret.
+         */
+        ChangeSandboxKeyRequest: {
+            name: string;
+            /** @description Replaces the secret; left out or empty, it stays. */
+            secret?: string | null;
+        };
         ChannelInput: {
             language: components["schemas"]["ChannelLanguage"];
             name: string;
@@ -6645,6 +6774,16 @@ export interface components {
             /** @enum {string} */
             kind: "drive";
         };
+        /**
+         * @description How a connection ended.
+         * @enum {string}
+         */
+        ConnectionOutcome: "ok" | "refused" | "failed" | "lost";
+        /**
+         * @description The relay's service a connection used.
+         * @enum {string}
+         */
+        ConnectionService: "tcp" | "dns" | "gateway" | "lost";
         ContainerHealthcheck: {
             /** Format: int64 */
             interval_seconds?: number | null;
@@ -6771,8 +6910,15 @@ export interface components {
             agent: components["schemas"]["SandboxAgent"];
             autostart?: boolean;
             folder?: components["schemas"]["SandboxFolder"] | null;
+            /** @description The key the gateway adds per provider. */
+            keys?: components["schemas"]["SandboxKeyChoice"];
             name: string;
             resources?: components["schemas"]["SandboxResources"] | null;
+            /**
+             * @description Started in a tmux session of its own at every start: one line of
+             *     1024 bytes at most; empty or left out for none.
+             */
+            run_at_start?: string | null;
         };
         CreateShareRequest: {
             access?: components["schemas"]["ShareRule"][];
@@ -7225,8 +7371,14 @@ export interface components {
              */
             checkpoints_keep?: number | null;
             folder?: components["schemas"]["SandboxFolder"] | null;
+            keys?: components["schemas"]["SandboxKeyChoice"] | null;
             name: string;
             resources: components["schemas"]["SandboxResources"];
+            /**
+             * @description The command run at start: as it is if left out; `null` or empty for
+             *     none.
+             */
+            run_at_start?: string | null;
         };
         EjectRemovable: {
             /**
@@ -9212,6 +9364,7 @@ export interface components {
             /** @description The account its folder's files belong to. */
             account: string;
             agent: components["schemas"]["SandboxAgent"];
+            agent_status?: components["schemas"]["SandboxAgentStatus"] | null;
             /** @description Started by the NAS as it starts. */
             autostart: boolean;
             /**
@@ -9237,6 +9390,8 @@ export interface components {
             created_at: number;
             folder?: components["schemas"]["SandboxFolder"] | null;
             id: string;
+            /** @description The keys the gateway adds for it. */
+            keys: components["schemas"]["SandboxKeys"];
             load?: components["schemas"]["SandboxLoad"] | null;
             missing?: components["schemas"]["SandboxMissing"] | null;
             /** @description Also its guest's host name. */
@@ -9248,6 +9403,8 @@ export interface components {
              */
             problem?: string | null;
             resources: components["schemas"]["SandboxResources"];
+            /** @description Started in the tmux session `run-at-start` at every start. */
+            run_at_start?: string | null;
             /** @description The share of its folder, by name, and its volume. */
             share?: string | null;
             /** Format: int64 */
@@ -9261,7 +9418,17 @@ export interface components {
          * @description Which agent a sandbox is made for.
          * @enum {string}
          */
-        SandboxAgent: "claude-code" | "codex" | "shell";
+        SandboxAgent: "claude-code" | "codex" | "opencode" | "shell";
+        /**
+         * @description Where a sandbox's agent stands, as its guest tools said it last.
+         * @enum {string}
+         */
+        SandboxAgentState: "installing" | "updating" | "installed" | "failed";
+        SandboxAgentStatus: {
+            /** @description Its version once installed, or why its installer failed. */
+            detail: string;
+            state: components["schemas"]["SandboxAgentState"];
+        };
         /** @description A base image: Debian built on the NAS from Debian's signed archives. */
         SandboxBase: {
             /** Format: int64 */
@@ -9366,6 +9533,70 @@ export interface components {
              */
             share?: string | null;
         };
+        /** @description An entry of the connection log. */
+        SandboxConnection: {
+            /**
+             * Format: int64
+             * @description When it began, in milliseconds since 1970 (UTC).
+             */
+            at_ms: number;
+            /** Format: int32 */
+            cid: number;
+            /**
+             * Format: int64
+             * @description Refusals like it left out since its last entry; for a lost entry,
+             *     how many were lost.
+             */
+            count: number;
+            /** @description `address:port`, the provider's host and port for the gateway. */
+            destination?: string | null;
+            /** Format: int64 */
+            down: number;
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int64 */
+            id: number;
+            /**
+             * @description The TLS server name or HTTP `Host`, the DNS question and its type,
+             *     the gateway's method and path.
+             */
+            name?: string | null;
+            outcome: components["schemas"]["ConnectionOutcome"];
+            /**
+             * @description The relay's word for a refusal or failure: `closed_address`,
+             *     `host_address`, `unknown_peer`, `too_many`, `timeout`, …; for a lost
+             *     entry `too_fast` where one peer made them faster than the log takes
+             *     them (none: the log was read too slowly).
+             */
+            reason?: string | null;
+            /**
+             * @description The sandbox's id; none for a peer that was no running sandbox, and
+             *     for entries lost while the log was read too slowly.
+             */
+            sandbox?: string | null;
+            /** @description Its name, while it is there. */
+            sandbox_name?: string | null;
+            service: components["schemas"]["ConnectionService"];
+            /**
+             * Format: int32
+             * @description The provider's HTTP status (gateway).
+             */
+            status?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes from the sandbox, and to it.
+             */
+            up: number;
+        };
+        SandboxConnections: {
+            /** @description Newest first. */
+            entries: components["schemas"]["SandboxConnection"][];
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next, older page; absent at the end.
+             */
+            older?: number | null;
+        };
         /** @description The folder a sandbox works on: a folder of a share, never its root. */
         SandboxFolder: {
             /** @description In the share: names separated by `/`. */
@@ -9407,6 +9638,57 @@ export interface components {
              *     only way out, the relay on the NAS.
              */
             vsock: boolean;
+        };
+        /** @description A key: its secret is set (there is no key without one) and never shown. */
+        SandboxKey: {
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            created_at: number;
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["SandboxKeyKind"];
+            name: string;
+            provider: components["schemas"]["SandboxProvider"];
+            /**
+             * Format: int64
+             * @description When its secret was last replaced (or it was added), Unix seconds.
+             */
+            replaced_at: number;
+            /**
+             * @description The sandboxes that use it, by name: it is not removed while any
+             *     does.
+             */
+            used_by: string[];
+        };
+        /**
+         * @description The key a sandbox is to use per provider, by id; none: the guest's own
+         *     credentials pass unchanged (a login inside the sandbox).
+         */
+        SandboxKeyChoice: {
+            /** Format: int64 */
+            anthropic?: number | null;
+            /** Format: int64 */
+            openai?: number | null;
+        };
+        /**
+         * @description What a key is: its provider, and the header the gateway puts it in.
+         * @enum {string}
+         */
+        SandboxKeyKind: "anthropic_api_key" | "claude_token" | "openai_api_key";
+        /** @description A key as a sandbox names it: never its secret. */
+        SandboxKeyRef: {
+            /** Format: int64 */
+            id: number;
+            kind: components["schemas"]["SandboxKeyKind"];
+            name: string;
+            provider: components["schemas"]["SandboxProvider"];
+        };
+        /** @description The keys a sandbox uses, per provider. */
+        SandboxKeys: {
+            anthropic?: components["schemas"]["SandboxKeyRef"] | null;
+            openai?: components["schemas"]["SandboxKeyRef"] | null;
         };
         /** @description What a running sandbox uses. */
         SandboxLoad: {
@@ -9500,6 +9782,11 @@ export interface components {
          * @enum {string}
          */
         SandboxPower: "creating" | "running" | "stopped" | "missing" | "unknown";
+        /**
+         * @description A provider the gateway has a route for.
+         * @enum {string}
+         */
+        SandboxProvider: "anthropic" | "openai";
         /** @description What a sandbox is given. Disks only grow. */
         SandboxResources: {
             /**
@@ -19089,7 +19376,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `invalid_input`: a name that is no host name, resources out of range, a share's root; `sandbox_account_unknown`; `share_not_found` */
+            /** @description `invalid_input`: a name that is no host name, resources out of range, a share's root, a key of the other provider, a command run at start of more than one line; `sandbox_account_unknown`; `share_not_found`; `sandbox_key_unknown` */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -19155,6 +19442,204 @@ export interface operations {
                 };
             };
             /** @description `sandbox_base_in_use`: sandboxes use it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk cloned from it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sandbox_connections: {
+        parameters: {
+            query?: {
+                /**
+                 * @description One sandbox's, by id (and the entries lost while the log was read too
+                 *     slowly, which may have been its).
+                 */
+                sandbox?: string;
+                /** @description The refused only. */
+                refused?: boolean;
+                /** @description `older` of the previous page. */
+                before?: number;
+                /** @description 1 to 500; 200 if absent. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxConnections"];
+                };
+            };
+            /** @description `not_found`: no such sandbox */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_sandbox_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxKey"][];
+                };
+            };
+            /** @description `forbidden` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_sandbox_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSandboxKeyRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxKey"];
+                };
+            };
+            /** @description `name_taken` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `invalid_input`: a name or secret out of range */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    change_sandbox_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeSandboxKeyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxKey"];
+                };
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_taken` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `invalid_input` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_sandbox_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `key_used_by_sandboxes`: sandboxes use it (the detail names them) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -19350,8 +19835,45 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `invalid_input`: a disk shrunk, resources out of range; `sandbox_account_unknown`; `share_not_found` */
+            /** @description `invalid_input`: a disk shrunk, resources out of range, a key of the other provider; `sandbox_account_unknown`; `share_not_found`; `sandbox_key_unknown` */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    install_sandbox_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_not_running`; `sandbox_busy`; `sandbox_no_agent`: a shell only; `refused`: its guest tools are not there */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

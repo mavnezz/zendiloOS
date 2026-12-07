@@ -1,8 +1,8 @@
 //! Use cases: the plugin installed in a job, its storage set up on a pool
 //! in a job and taken off it once empty, base images built in a job with
 //! their log, listed and removed once no sandbox uses them; the sandboxes
-//! themselves. All for administrators (`sandboxes.manage`); the
-//! caller checks that.
+//! themselves; the keys the gateway adds; the connection log. All for
+//! administrators (`sandboxes.manage`); the caller checks that.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,10 +13,14 @@ use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, R
 use crate::domain::{ARCHITECTURES, Base, BaseState, MEMORY_RECOMMENDED, Storage, base_name, next_number};
 
 mod checkpoints;
+mod keys;
 mod life;
+mod network;
 
 pub use checkpoints::*;
+pub use keys::*;
 pub use life::*;
+pub use network::*;
 
 /// The base images as zendiloosd keeps them.
 #[async_trait]
@@ -195,6 +199,8 @@ pub struct SandboxesPorts {
     pub accounts: Arc<dyn SandboxAccounts>,
     pub ids: Arc<dyn SandboxIds>,
     pub removed: Arc<dyn SandboxRemoved>,
+    pub keys: Arc<dyn KeyRepository>,
+    pub connections: Arc<dyn ConnectionLog>,
     pub checkpoints: Arc<dyn CheckpointHost>,
     pub jobs: Jobs,
     pub audit: Arc<dyn AuditLog>,
@@ -257,6 +263,17 @@ pub enum SandboxesError {
     AccountUnknown(String),
     #[error("there is no such share")]
     ShareNotFound,
+    #[error("a key of that name is there already")]
+    KeyNameTaken,
+    /// The sandboxes that use the key, by name.
+    #[error("the key is used by {}", .0.join(", "))]
+    KeyInUse(Vec<String>),
+    /// A sandbox was given a key that is not there.
+    #[error("there is no key {0}")]
+    KeyUnknown(i64),
+    /// The agent's installer can be asked for only for an agent.
+    #[error("the sandbox has no agent to install")]
+    NoAgent,
     /// It works on no folder: it has no checkpoints.
     #[error("the sandbox works on no folder")]
     NoFolder,

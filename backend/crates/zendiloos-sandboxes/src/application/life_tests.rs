@@ -42,6 +42,8 @@ fn new_sandbox(name: &str) -> NewSandbox {
         folder: Some(Folder { share_id: 7, path: "/website/".into(), read_only: false }),
         resources: Resources::default(),
         autostart: false,
+        keys: Default::default(),
+        run_at_start: String::new(),
     }
 }
 
@@ -334,7 +336,9 @@ async fn resources_and_the_folder_change_only_while_stopped() {
         folder: sandbox.folder.clone(),
         resources,
         autostart: true,
-        checkpoints_keep: 10,
+        keys: None,
+        run_at_start: None,
+        checkpoints_keep: None,
     };
     let mut bigger = sandbox.resources;
     bigger.home_gib = 16;
@@ -493,7 +497,9 @@ async fn a_start_takes_a_checkpoint_of_a_read_write_folder_and_keeps_the_newest(
         folder: sandbox.folder.clone(),
         resources: sandbox.resources,
         autostart: false,
-        checkpoints_keep: 3,
+        keys: Some(Default::default()),
+        run_at_start: Some(String::new()),
+        checkpoints_keep: Some(3),
     };
     use_cases.edit(&id, change.clone(), &alice(), &context()).await.unwrap();
     let first = fakes.runtime.checkpoints.labels(&id)[0].clone();
@@ -506,12 +512,14 @@ async fn a_start_takes_a_checkpoint_of_a_read_write_folder_and_keeps_the_newest(
     assert!(fakes.runtime.checkpoints.labels("0a1b2c3d4e6f").contains(&other), "never another's");
     // Fewer kept: the oldest go at once.
     use_cases
-        .edit(&id, SandboxChange { checkpoints_keep: 1, ..change.clone() }, &alice(), &context())
+        .edit(&id, SandboxChange { checkpoints_keep: Some(1), ..change.clone() }, &alice(), &context())
         .await
         .unwrap();
     assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 1);
     assert!(matches!(
-        use_cases.edit(&id, SandboxChange { checkpoints_keep: 0, ..change }, &alice(), &context()).await,
+        use_cases
+            .edit(&id, SandboxChange { checkpoints_keep: Some(0), ..change }, &alice(), &context())
+            .await,
         Err(SandboxesError::Invalid(_))
     ));
 }

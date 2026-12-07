@@ -2,8 +2,10 @@
 //! with its hardware check, its packages, its storage on a pool (set up,
 //! and taken off once empty) and the base images every sandbox's system
 //! disk is cloned from; the sandboxes themselves, made, started, stopped,
-//! reset, edited and removed, with their use and their serial log. Their
-//! terminal is a WebSocket of its own (`sandbox_terminal`).
+//! reset, edited and removed, with their use, their serial log, their
+//! keys and their agent. Their terminal is a WebSocket of its own
+//! (`sandbox_terminal`); the keys (`sandbox_keys`) and the connection log
+//! (`sandbox_network`) have routes of their own.
 
 use axum::Json;
 use axum::extract::State;
@@ -14,12 +16,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
 use zendiloos_sandboxes::application::{self as sandboxes, SandboxesError};
-use zendiloos_sandboxes::domain::{self as domain, BaseState, Power};
+use zendiloos_sandboxes::domain::{self as domain, AgentState, BaseState, Power, Provider};
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
 use crate::extract::{ApiJson, ApiPath as Path, Client};
 use crate::routes::jobs::Job;
+use crate::routes::sandbox_keys::{SandboxKeyRef, key_ref};
 use crate::state::ApiState;
 
 pub(super) fn routes() -> OpenApiRouter<ApiState> {
@@ -89,6 +92,14 @@ impl From<SandboxesError> for ApiError {
             SandboxesError::HostFailed(detail) => {
                 rejected(StatusCode::BAD_GATEWAY, "agent_failed", Some(detail))
             }
+            SandboxesError::KeyNameTaken => ApiError::NameTaken,
+            SandboxesError::KeyInUse(users) => {
+                rejected(StatusCode::CONFLICT, "key_used_by_sandboxes", Some(users.join(", ")))
+            }
+            SandboxesError::KeyUnknown(id) => {
+                rejected(StatusCode::UNPROCESSABLE_ENTITY, "sandbox_key_unknown", Some(id.to_string()))
+            }
+            SandboxesError::NoAgent => rejected(StatusCode::CONFLICT, "sandbox_no_agent", None),
             SandboxesError::Port(e) => ApiError::internal(e),
         }
     }
@@ -411,6 +422,7 @@ async fn remove_sandbox_base(
 pub enum SandboxAgent {
     ClaudeCode,
     Codex,
+    Opencode,
     /// No agent: a shell only.
     Shell,
 }
@@ -420,6 +432,7 @@ impl From<SandboxAgent> for domain::AgentKind {
         match agent {
             SandboxAgent::ClaudeCode => Self::ClaudeCode,
             SandboxAgent::Codex => Self::Codex,
+            SandboxAgent::Opencode => Self::Opencode,
             SandboxAgent::Shell => Self::Shell,
         }
     }
@@ -430,9 +443,55 @@ impl From<domain::AgentKind> for SandboxAgent {
         match agent {
             domain::AgentKind::ClaudeCode => Self::ClaudeCode,
             domain::AgentKind::Codex => Self::Codex,
+            domain::AgentKind::Opencode => Self::Opencode,
             domain::AgentKind::Shell => Self::Shell,
         }
     }
+}
+
+/// The key a sandbox is to use per provider, by id; none: the guest's own
+/// credentials pass unchanged (a login inside the sandbox).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxKeyChoice {
+    #[serde(default)]
+    pub anthropic: Option<i64>,
+    #[serde(default)]
+    pub openai: Option<i64>,
+}
+
+impl From<SandboxKeyChoice> for domain::SandboxKeys {
+    fn from(choice: SandboxKeyChoice) -> Self {
+        Self { anthropic: choice.anthropic, openai: choice.openai }
+    }
+}
+
+/// The keys a sandbox uses, per provider.
+#[derive(Debug, Default, Serialize, ToSchema)]
+pub struct SandboxKeys {
+    pub anthropic: Option<SandboxKeyRef>,
+    pub openai: Option<SandboxKeyRef>,
+}
+
+/// Where a sandbox's agent stands, as its guest tools said it last.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxAgentState {
+    /// Its installer runs (the first start, or again after a failure); the
+    /// tmux session `install` shows it.
+    Installing,
+    /// It is there and brought up to date, at every start.
+    Updating,
+    Installed,
+    /// Its installer failed: it can be asked for again.
+    Failed,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SandboxAgentStatus {
+    pub state: SandboxAgentState,
+    /// Its version once installed, or why its installer failed.
+    pub detail: String,
 }
 
 /// What a sandbox does, as libvirt says it.
@@ -519,6 +578,13 @@ pub struct Sandbox {
     /// Why its last start did not come to a ready guest: its serial log
     /// tells more.
     pub problem: Option<String>,
+    /// The keys the gateway adds for it.
+    pub keys: SandboxKeys,
+    /// Started in the tmux session `run-at-start` at every start.
+    pub run_at_start: Option<String>,
+    /// Where its agent stands while it runs; none for a shell only, while
+    /// it is stopped and before its guest tools said anything.
+    pub agent_status: Option<SandboxAgentStatus>,
     /// Why libvirt has no domain for it after a configuration was restored
     /// onto a NAS installed afresh; none where it has one.
     pub missing: Option<SandboxMissing>,
@@ -554,7 +620,20 @@ fn missing_dto(missing: sandboxes::DomainMissing) -> SandboxMissing {
 
 fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
     let sandbox = view.sandbox;
+    let of = |provider: Provider| view.keys.iter().find(|key| key.kind.provider() == provider).map(key_ref);
+    let keys = SandboxKeys { anthropic: of(Provider::Anthropic), openai: of(Provider::Openai) };
     Sandbox {
+        keys,
+        run_at_start: sandbox.run_at_start,
+        agent_status: view.agent.map(|status| SandboxAgentStatus {
+            state: match status.state {
+                AgentState::Installing => SandboxAgentState::Installing,
+                AgentState::Updating => SandboxAgentState::Updating,
+                AgentState::Installed => SandboxAgentState::Installed,
+                AgentState::Failed => SandboxAgentState::Failed,
+            },
+            detail: status.detail,
+        }),
         missing: view.missing.map(missing_dto),
         checkpoints_keep: sandbox.checkpoints_keep,
         power: match view.power {
@@ -643,6 +722,13 @@ pub struct CreateSandboxRequest {
     pub resources: Option<SandboxResources>,
     #[serde(default)]
     pub autostart: bool,
+    /// The key the gateway adds per provider.
+    #[serde(default)]
+    pub keys: SandboxKeyChoice,
+    /// Started in a tmux session of its own at every start: one line of
+    /// 1024 bytes at most; empty or left out for none.
+    #[serde(default)]
+    pub run_at_start: Option<String>,
 }
 
 /// A sandbox being made, and the job making it.
@@ -671,7 +757,7 @@ fn folder(folder: Option<SandboxFolder>) -> Option<domain::Folder> {
     responses(
         (status = ACCEPTED, body = CreatedSandbox),
         (status = CONFLICT, body = Problem, description = "`sandboxes_not_installed`, `sandboxes_not_set_up`; `sandbox_no_base`: no base image is ready; `name_taken`"),
-        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a name that is no host name, resources out of range, a share's root; `sandbox_account_unknown`; `share_not_found`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a name that is no host name, resources out of range, a share's root, a key of the other provider, a command run at start of more than one line; `sandbox_account_unknown`; `share_not_found`; `sandbox_key_unknown`"),
     )
 )]
 async fn create_sandbox(
@@ -688,6 +774,8 @@ async fn create_sandbox(
         folder: folder(request.folder),
         resources: request.resources.map(Into::into).unwrap_or_default(),
         autostart: request.autostart,
+        keys: request.keys.into(),
+        run_at_start: request.run_at_start.unwrap_or_default(),
     };
     let (view, job) = state.sandboxes.create(new, &auth.0.actor(), &client).await?;
     Ok((StatusCode::ACCEPTED, Json(CreatedSandbox { sandbox: sandbox_dto(view), job: job.into() })))
@@ -722,15 +810,39 @@ pub struct EditSandboxRequest {
     pub folder: Option<SandboxFolder>,
     pub resources: SandboxResources,
     pub autostart: bool,
+    /// The key the gateway adds per provider, taken at once while it runs:
+    /// as they are if left out; `null`, or a provider left out or `null` in
+    /// it, for none.
+    #[serde(default, deserialize_with = "given")]
+    #[schema(value_type = Option<SandboxKeyChoice>)]
+    pub keys: Option<Option<SandboxKeyChoice>>,
+    /// The command run at start: as it is if left out; `null` or empty for
+    /// none.
+    #[serde(default, deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    pub run_at_start: Option<Option<String>>,
     /// How many of its checkpoints it keeps, 1 to 100; as it is if left
     /// out.
     #[serde(default)]
     pub checkpoints_keep: Option<u32>,
 }
 
-/// Changes a sandbox's settings: its name, agent, account and start with
-/// the NAS at any time (for its next start), its resources and folder only
-/// while it is stopped; disks only grow. Needs `sandboxes.manage`.
+/// A field that is there, `null` too: `Some`, so one left out (`None`, by
+/// `#[serde(default)]`) is told from one set to nothing.
+fn given<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Changes a sandbox's settings: its name, agent, account, command run at
+/// start and start with the NAS at any time (for its next start), its keys
+/// at any time (the relay takes them at once), its resources and folder
+/// only while it is stopped; disks only grow. Its keys, command run at
+/// start and how many checkpoints it keeps stay as they are where left
+/// out. Needs `sandboxes.manage`.
 #[utoipa::path(
     put,
     path = "/sandboxes/{id}",
@@ -742,7 +854,7 @@ pub struct EditSandboxRequest {
         (status = OK, body = Sandbox),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
         (status = CONFLICT, body = Problem, description = "`sandbox_running`: its resources or folder change while it runs; `sandbox_busy`; `name_taken`; `refused`"),
-        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a disk shrunk, resources out of range; `sandbox_account_unknown`; `share_not_found`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: a disk shrunk, resources out of range, a key of the other provider; `sandbox_account_unknown`; `share_not_found`; `sandbox_key_unknown`"),
     )
 )]
 async fn edit_sandbox(
@@ -753,10 +865,6 @@ async fn edit_sandbox(
     ApiJson(request): ApiJson<EditSandboxRequest>,
 ) -> Result<Json<Sandbox>, ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let checkpoints_keep = match request.checkpoints_keep {
-        Some(keep) => keep,
-        None => state.sandboxes.get(&id, &client).await?.sandbox.checkpoints_keep,
-    };
     let change = sandboxes::SandboxChange {
         name: request.name,
         agent: request.agent.into(),
@@ -764,7 +872,9 @@ async fn edit_sandbox(
         folder: folder(request.folder),
         resources: request.resources.into(),
         autostart: request.autostart,
-        checkpoints_keep,
+        keys: request.keys.map(|keys| keys.map(Into::into).unwrap_or_default()),
+        run_at_start: request.run_at_start.map(Option::unwrap_or_default),
+        checkpoints_keep: request.checkpoints_keep,
     };
     Ok(Json(sandbox_dto(state.sandboxes.edit(&id, change, &auth.0.actor(), &client).await?)))
 }

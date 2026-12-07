@@ -232,6 +232,8 @@ describe('a sandbox’s page', () => {
       folder: { share_id: 4, path: 'api', read_only: true },
       resources: { vcpus: 2, memory_mib: 8192, system_gib: 32, home_gib: 20 },
       autostart: false,
+      keys: { anthropic: null, openai: null },
+      run_at_start: null,
       checkpoints_keep: 10,
     })
     expect(page()).toContain(t('sandboxes.page.saved'))
@@ -458,5 +460,152 @@ describe('a sandbox’s checkpoints', () => {
     running.wrapper.unmount()
     await mountPage({ ...STOPPED, folder: null, share: null }, 'checkpoints')
     expect(page()).toContain(t('sandboxes.checkpoints.noFolder'))
+  })
+})
+
+describe('a sandbox’s agent, keys and network', () => {
+  const KEYS = [
+    {
+      id: 1,
+      name: 'Team',
+      kind: 'anthropic_api_key' as const,
+      provider: 'anthropic' as const,
+      used_by: [],
+      created_at: 1_790_000_000,
+      replaced_at: 1_790_000_000,
+    },
+    {
+      id: 2,
+      name: 'Codex',
+      kind: 'openai_api_key' as const,
+      provider: 'openai' as const,
+      used_by: [],
+      created_at: 1_790_000_000,
+      replaced_at: 1_790_000_000,
+    },
+  ]
+
+  beforeEach(() => on('GET', '/api/v1/sandboxes/keys', KEYS))
+
+  function agentCard(): string {
+    return document.querySelector('[data-testid="sandbox-agent"]')?.textContent ?? ''
+  }
+
+  it('starts its agent in its tmux session and says a login inside puts a token on its disk', async () => {
+    const { wrapper } = await mountPage({
+      ...RUNNING,
+      agent_status: { state: 'installed', detail: '2.1.400 (Claude Code)' },
+    })
+    expect(agentCard()).toContain(t('sandboxes.agentState.installed'))
+    // Its version as the sandbox reports it, not as zendiloOS's own words.
+    expect(document.querySelector('[data-testid="sandbox-agent-version"]')?.textContent).toBe(
+      t('sandboxes.page.reported', { detail: '2.1.400 (Claude Code)' }),
+    )
+    // Installed, it can be installed again over itself (a repair).
+    expect(document.querySelector('[data-testid="sandbox-agent-again"]')?.textContent?.trim()).toBe(
+      t('sandboxes.page.installAgain'),
+    )
+    expect(agentCard()).toContain(t('sandboxes.page.loginNote'))
+    document.querySelector<HTMLButtonElement>('[data-testid="sandbox-agent-start"]')!.click()
+    await settle()
+    expect(wrapper.emitted('terminal')?.at(-1)).toEqual(['agent'])
+    document.querySelector<HTMLButtonElement>('[data-testid="sandbox-agent-watch"]')!.click()
+    await settle()
+    expect(wrapper.emitted('terminal')?.at(-1)).toEqual(['install'])
+  })
+
+  it('says why its installer failed and asks for it again', async () => {
+    on('POST', '/api/v1/sandboxes/sb-web/agent/install', null)
+    await mountPage({
+      ...RUNNING,
+      agent: 'codex',
+      agent_status: { state: 'failed', detail: 'npm error network ETIMEDOUT' },
+    })
+    expect(document.querySelector('[data-testid="sandbox-agent-failure"]')?.textContent).toContain(
+      t('sandboxes.page.installFailed', { detail: 'npm error network ETIMEDOUT' }),
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="sandbox-agent-again"]')!.click()
+    await settle()
+    expect(called('POST', '/api/v1/sandboxes/sb-web/agent/install')).toHaveLength(1)
+  })
+
+  it('has no agent card for a shell, and cannot start an agent while stopped', async () => {
+    const shell = await mountPage({ ...STOPPED, agent: 'shell' })
+    expect(document.querySelector('[data-testid="sandbox-agent"]')).toBeNull()
+    shell.wrapper.unmount()
+    await mountPage(STOPPED)
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="sandbox-agent-start"]')!.disabled,
+    ).toBe(true)
+    expect(agentCard()).toContain(t('sandboxes.page.agentHint'))
+  })
+
+  it('names its keys and its command run at start', async () => {
+    await mountPage({
+      ...STOPPED,
+      keys: {
+        anthropic: { id: 1, name: 'Team', kind: 'anthropic_api_key', provider: 'anthropic' },
+      },
+      run_at_start: 'claude -p "go on"',
+    })
+    const listed = facts()
+    expect(listed).toContain(`Team · ${t('sandboxes.keys.kinds.anthropic_api_key')}`)
+    expect(listed).toContain(t('sandboxes.page.noKey'))
+    expect(listed).toContain('claude -p "go on"')
+  })
+
+  it('gives a running one another key, its provider’s only, and a command run at start', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-web', RUNNING)
+    await mountPage(RUNNING, 'settings')
+    const anthropic = document.querySelector<HTMLSelectElement>('#sandbox-settings-key-anthropic')!
+    const options = [...anthropic.options].map((option) => option.textContent?.trim())
+    expect(options).toEqual([
+      t('sandboxes.form.noKey'),
+      `Team · ${t('sandboxes.keys.kinds.anthropic_api_key')}`,
+    ])
+    anthropic.value = '1'
+    anthropic.dispatchEvent(new Event('change'))
+    await settle()
+    await type('#sandbox-settings-run-at-start', 'claude -p "go on"')
+    await submit('#sandbox-settings')
+    expect(called('PUT', '/api/v1/sandboxes/sb-web')[0]?.body).toMatchObject({
+      keys: { anthropic: 1, openai: null },
+      run_at_start: 'claude -p "go on"',
+    })
+  })
+
+  it('shows its connections, refused ones marked', async () => {
+    on('GET', '/api/v1/sandboxes/connections', {
+      entries: [
+        {
+          id: 2,
+          at_ms: 1_790_000_000_000,
+          sandbox: 'sb-web',
+          sandbox_name: 'web',
+          cid: 1000,
+          service: 'tcp',
+          duration_ms: 3,
+          destination: '192.168.1.20:445',
+          name: null,
+          status: null,
+          up: 0,
+          down: 0,
+          outcome: 'refused',
+          reason: 'host_address',
+          count: 0,
+        },
+      ],
+      older: null,
+    })
+    await mountPage(RUNNING, 'network')
+    expect(page()).toContain(t('sandboxes.network.summary'))
+    const list = document.querySelector('[data-testid="sandbox-page-connections"]')!
+    expect(list.querySelector('[data-outcome="refused"]')?.textContent).toContain(
+      '192.168.1.20:445',
+    )
+    expect(called('GET', '/api/v1/sandboxes/connections')[0]?.query).toEqual({
+      sandbox: 'sb-web',
+      limit: '100',
+    })
   })
 })

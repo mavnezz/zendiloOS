@@ -133,7 +133,14 @@ impl Relay {
     /// The control socket's clients: zendiloosd, and root. Runs as long as
     /// the listener does.
     pub async fn serve_control(self: Arc<Self>, listener: tokio::net::UnixListener) {
+        // What the connection log left out of a peer that made too much is
+        // said as long as there are clients to hear it.
+        let saying = {
+            let relay = Arc::clone(&self);
+            tokio::spawn(async move { relay.log.say_dropped_for_good().await })
+        };
         control::serve(self, listener).await;
+        saying.abort();
     }
 }
 

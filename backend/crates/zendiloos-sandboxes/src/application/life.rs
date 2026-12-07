@@ -1,6 +1,7 @@
 //! Use cases of the sandboxes themselves (docs/architecture.md, 4.17):
 //! made, started and stopped in jobs, edited, reset and removed; their use;
-//! their terminal's windows; the relay told which run.
+//! their terminal's windows and their agent's installer; the relay told
+//! which run, with their keys.
 //!
 //! The relay knows a sandbox by its vsock address (CID), which the guest
 //! cannot forge (4.18). A CID is given once, kept for the sandbox's life,
@@ -18,8 +19,9 @@ use zendiloos_kernel::{Actor, Outcome, PortError, RequestContext};
 use super::checkpoints::DomainMissing;
 use super::{HostError, Sandboxes, SandboxesError, job_error, outcome};
 use crate::domain::{
-    AgentKind, Counters, DEFAULT_KEEP, Folder, Load, NAS_RESERVE, Power, Record, Resources, Sandbox, Storage,
-    check_folder, check_keep, check_name, memory_fits, next_cid,
+    AgentKind, AgentStatus, Counters, DEFAULT_KEEP, Folder, GatewayKey, Key, Load, NAS_RESERVE, Power,
+    Record, Resources, Sandbox, SandboxKeys, Storage, check_folder, check_keep, check_name,
+    check_run_at_start, memory_fits, next_cid,
 };
 
 /// How long a start waits for the guest tools' `Ready` on the terminal's
@@ -130,13 +132,33 @@ pub enum RelayError {
     Refused(String),
 }
 
+/// Why the relay was not told the running set.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum TellError {
+    /// The sandboxes or their keys could not be read here.
+    #[error("the sandboxes' keys cannot be read: {0}")]
+    Keys(PortError),
+    #[error(transparent)]
+    Relay(#[from] RelayError),
+}
+
+/// A running sandbox as the relay is told it: its CID, its id, and the
+/// keys the gateway adds for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningSandbox {
+    pub cid: u32,
+    pub id: String,
+    pub anthropic: Option<GatewayKey>,
+    pub openai: Option<GatewayKey>,
+}
+
 /// The relay's control socket (4.18).
 #[async_trait]
 pub trait RelayControl: Send + Sync {
     /// zendiloosd is connected to it.
     fn connected(&self) -> bool;
-    /// The whole set of running sandboxes, `(cid, id)`, answered `ok`.
-    async fn set_running(&self, running: &[(u32, String)]) -> Result<(), RelayError>;
+    /// The whole set of running sandboxes with their keys, answered `ok`.
+    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError>;
     /// The CIDs the relay may still hold: those of its last set, as long as
     /// it may have it.
     fn held_cids(&self) -> BTreeSet<u32>;
@@ -192,6 +214,15 @@ pub trait SandboxTerminals: Send + Sync {
     ) -> Result<Window, TerminalError>;
     /// Its connection goes, and its windows close: it stopped.
     fn forget(&self, id: &str);
+    /// Where its agent stands, as its guest tools said it last; none before
+    /// they said anything, and for a shell only.
+    fn agent(&self, id: &str) -> Option<AgentStatus>;
+    /// Asks its guest tools to install its agent again, or bring it up to
+    /// date.
+    async fn install_agent(&self, id: &str) -> Result<(), TerminalError>;
+    /// Connects to it where nothing is, so what its guest tools say (where
+    /// its agent stands) arrives; waits for nothing.
+    async fn follow(&self, id: &str);
 }
 
 /// What [`SandboxRuntime::define_again`] found or did.
@@ -257,6 +288,9 @@ pub struct NewSandbox {
     pub folder: Option<Folder>,
     pub resources: Resources,
     pub autostart: bool,
+    pub keys: SandboxKeys,
+    /// As typed: empty for none.
+    pub run_at_start: String,
 }
 
 /// A sandbox's settings as they are to be.
@@ -268,8 +302,12 @@ pub struct SandboxChange {
     pub folder: Option<Folder>,
     pub resources: Resources,
     pub autostart: bool,
-    /// How many of its checkpoints it keeps.
-    pub checkpoints_keep: u32,
+    /// Its keys; as they are where `None`.
+    pub keys: Option<SandboxKeys>,
+    /// As typed: empty for none; as it is where `None`.
+    pub run_at_start: Option<String>,
+    /// How many of its checkpoints it keeps; as it is where `None`.
+    pub checkpoints_keep: Option<u32>,
 }
 
 /// A sandbox as the app shows it.
@@ -286,6 +324,10 @@ pub struct SandboxView {
     pub share: Option<ShareRef>,
     /// Why its last start did not come to a ready guest.
     pub problem: Option<String>,
+    /// The keys it uses (each kind names its provider).
+    pub keys: Vec<Key>,
+    /// Where its agent stands while it runs, as its guest tools said it.
+    pub agent: Option<AgentStatus>,
     /// Why libvirt has no domain for it after a configuration was
     /// restored: its disks are gone (it can only be removed), its storage's
     /// pool is not there, or libvirt refused.
@@ -331,6 +373,9 @@ pub(super) struct LifeState {
     booting: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
     /// Told whenever a job lets go of a sandbox.
     released: Arc<tokio::sync::Notify>,
+    /// The connection log's intake: each sandbox's bounds, and when its
+    /// oldest entries were last forgotten.
+    pub(super) log: Mutex<super::network::LogIntake>,
     /// Sandboxes whose domain could not be defined again, and why.
     pub(super) missing: Mutex<BTreeMap<String, DomainMissing>>,
 }
@@ -439,11 +484,12 @@ impl Sandboxes {
         self.audit(action, outcome, &sandbox.name, actor, context).await;
     }
 
-    /// The view of `sandbox` with what libvirt says.
+    /// The view of `sandbox` with what libvirt says, among `keys`.
     async fn view(
         &self,
         sandbox: Sandbox,
         stats: Option<&RuntimeStats>,
+        keys: &[Key],
     ) -> Result<SandboxView, SandboxesError> {
         let power = match (sandbox.record, stats) {
             (Record::Creating, _) => Power::Creating,
@@ -475,6 +521,12 @@ impl Sandboxes {
             Some(folder) => self.ports.shares.locate(folder.share_id).await?,
             None => None,
         };
+        let used = keys.iter().filter(|key| sandbox.keys.uses(key.id)).cloned().collect();
+        let agent = match (power, sandbox.agent) {
+            (_, AgentKind::Shell) => None,
+            (Power::Running, _) => self.ports.terminals.agent(&sandbox.id),
+            _ => None,
+        };
         Ok(SandboxView {
             busy: self.busy_with(&sandbox.id),
             problem: lock(&self.life().problems).get(&sandbox.id).cloned(),
@@ -483,6 +535,8 @@ impl Sandboxes {
             power,
             load,
             share,
+            keys: used,
+            agent,
         })
     }
 
@@ -490,9 +544,10 @@ impl Sandboxes {
     /// machine.
     pub async fn list(&self, context: &RequestContext) -> Result<SandboxesOverview, SandboxesError> {
         let stats = self.stats(context).await;
+        let keys = self.ports.keys.list().await?;
         let mut views = Vec::new();
         for sandbox in self.ports.sandboxes.list().await? {
-            views.push(self.view(sandbox, stats.as_ref()).await?);
+            views.push(self.view(sandbox, stats.as_ref(), &keys).await?);
         }
         let running: Vec<&SandboxView> = views.iter().filter(|view| view.power == Power::Running).collect();
         let stats = stats.unwrap_or_default();
@@ -510,7 +565,8 @@ impl Sandboxes {
     pub async fn get(&self, id: &str, context: &RequestContext) -> Result<SandboxView, SandboxesError> {
         let sandbox = self.find(id).await?;
         let stats = self.stats(context).await;
-        self.view(sandbox, stats.as_ref()).await
+        let keys = self.ports.keys.list().await?;
+        self.view(sandbox, stats.as_ref(), &keys).await
     }
 
     /// The share and folder are there, and the account is one zendiloOS
@@ -567,6 +623,9 @@ impl Sandboxes {
             folder.path = check_folder(&folder.path).map_err(|e| SandboxesError::Invalid(e.0))?;
         }
         self.check_places(&account, folder.as_ref()).await?;
+        let run_at_start =
+            check_run_at_start(&request.run_at_start).map_err(|e| SandboxesError::Invalid(e.0))?;
+        self.check_keys(&request.keys).await?;
         let cids = self.life().cids.lock().await;
         let sandbox = Sandbox {
             id: self.ports.ids.new_id(),
@@ -576,6 +635,8 @@ impl Sandboxes {
             folder,
             resources: request.resources,
             autostart: request.autostart,
+            keys: request.keys,
+            run_at_start,
             checkpoints_keep: DEFAULT_KEEP,
             cid: next_cid(&self.taken_cids().await?),
             uuid: self.ports.ids.new_uuid(),
@@ -585,8 +646,14 @@ impl Sandboxes {
             started_at: None,
             stopped_at: None,
         };
-        if !self.ports.sandboxes.create(&sandbox).await? {
-            return Err(SandboxesError::NameTaken);
+        match self.ports.sandboxes.create(&sandbox).await {
+            Ok(true) => {}
+            Ok(false) => return Err(SandboxesError::NameTaken),
+            // A key removed since it was checked: the database refused it.
+            Err(error) => {
+                self.check_keys(&sandbox.keys).await?;
+                return Err(error.into());
+            }
         }
         drop(cids);
         let busy = self.take(&sandbox.id, "creating")?;
@@ -612,7 +679,10 @@ impl Sandboxes {
             })
             .await;
         match started {
-            Ok(job) => Ok((self.view(sandbox, None).await?, job)),
+            Ok(job) => {
+                let keys = self.ports.keys.list().await?;
+                Ok((self.view(sandbox, None, &keys).await?, job))
+            }
             Err(error) => {
                 let _ = self.ports.sandboxes.delete(&sandbox.id).await;
                 Err(error.into())
@@ -643,14 +713,30 @@ impl Sandboxes {
         Ok((stats.power(id), stats))
     }
 
-    /// Tells the relay the set of running sandboxes as it is now: taken and
-    /// told by one caller at a time, so a set taken later is never sent
-    /// before one taken earlier.
-    async fn tell_relay(&self) -> Result<(), RelayError> {
+    /// Tells the relay the set of running sandboxes as it is now, each with
+    /// the keys it is given as they are kept now: taken and told by one
+    /// caller at a time, so a set taken later is never sent before one
+    /// taken earlier.
+    pub(super) async fn tell_relay(&self) -> Result<(), TellError> {
         let _told = self.life().told.lock().await;
-        let running: Vec<(u32, String)> =
-            lock(&self.life().running).iter().map(|(id, cid)| (*cid, id.clone())).collect();
-        self.ports.relay.set_running(&running).await
+        let running: Vec<(String, u32)> =
+            lock(&self.life().running).iter().map(|(id, cid)| (id.clone(), *cid)).collect();
+        let unreadable = TellError::Keys;
+        let records = self.ports.sandboxes.list().await.map_err(unreadable)?;
+        let chosen: BTreeMap<String, SandboxKeys> = records
+            .into_iter()
+            .filter(|sandbox| running.iter().any(|(id, _)| *id == sandbox.id))
+            .map(|sandbox| (sandbox.id, sandbox.keys))
+            .collect();
+        let mut keys = self.gateway_keys(&chosen).await.map_err(unreadable)?;
+        let set: Vec<RunningSandbox> = running
+            .into_iter()
+            .map(|(id, cid)| {
+                let (anthropic, openai) = keys.remove(&id).unwrap_or_default();
+                RunningSandbox { cid, id, anthropic, openai }
+            })
+            .collect();
+        Ok(self.ports.relay.set_running(&set).await?)
     }
 
     /// Starts a sandbox in a job (`sandboxes.start`): its domain started,
@@ -733,7 +819,11 @@ impl Sandboxes {
             if let Err(again) = self.ports.runtime.stop(&sandbox.id, true, context).await {
                 tracing::warn!(%again, sandbox = %sandbox.id, "sandboxes: a sandbox the relay does not know runs on");
             }
-            return Err(JobError::new("sandbox_relay_absent", Some(error.to_string())));
+            let code = match error {
+                TellError::Keys(_) => "sandbox_keys_unreadable",
+                TellError::Relay(_) => "sandbox_relay_absent",
+            };
+            return Err(JobError::new(code, Some(error.to_string())));
         }
         let mut started = sandbox.clone();
         started.started_at = Some(self.ports.clock.now());
@@ -979,7 +1069,10 @@ impl Sandboxes {
         let before = self.ready(id).await?;
         self.not_missing(id)?;
         let name = check_name(&change.name).map_err(|e| SandboxesError::Invalid(e.0))?;
-        let keep = check_keep(change.checkpoints_keep).map_err(|e| SandboxesError::Invalid(e.0))?;
+        let keep = match change.checkpoints_keep {
+            Some(keep) => check_keep(keep).map_err(|e| SandboxesError::Invalid(e.0))?,
+            None => before.checkpoints_keep,
+        };
         let storage = self.storage_now(context).await?;
         let facts = self.ports.host.facts(context).await?;
         change.resources.check(facts.cores, facts.memory_bytes).map_err(|e| SandboxesError::Invalid(e.0))?;
@@ -995,6 +1088,12 @@ impl Sandboxes {
         if power == Power::Running && (change.resources != before.resources || folder != before.folder) {
             return Err(SandboxesError::Running);
         }
+        let run_at_start = match &change.run_at_start {
+            Some(text) => check_run_at_start(text).map_err(|e| SandboxesError::Invalid(e.0))?,
+            None => before.run_at_start.clone(),
+        };
+        let keys = change.keys.unwrap_or(before.keys);
+        self.check_keys(&keys).await?;
         let busy = self.take(id, "changing")?;
         let after = Sandbox {
             name,
@@ -1003,6 +1102,8 @@ impl Sandboxes {
             folder,
             resources: change.resources,
             autostart: change.autostart,
+            keys,
+            run_at_start,
             checkpoints_keep: keep,
             ..before.clone()
         };
@@ -1017,17 +1118,79 @@ impl Sandboxes {
         {
             return Err(SandboxesError::NameTaken);
         }
-        let done = self.ports.runtime.define(&after, &storage, context).await;
+        let done = match self.ports.runtime.define(&after, &storage, context).await {
+            Err(error) => Err(error.into()),
+            Ok(()) => self.keep_edit(&before, &after, &storage, context).await,
+        };
         self.audit_sandbox("sandboxes.edit", outcome(&done), &after, actor, context).await;
         done?;
-        if !self.ports.sandboxes.update(&after).await? {
-            return Err(SandboxesError::NameTaken);
-        }
         drop(busy);
+        // Its keys reach the relay at once while it runs; the rest counts
+        // from its next start.
+        if after.keys != before.keys
+            && lock(&self.life().running).contains_key(id)
+            && let Err(error) = self.tell_relay().await
+        {
+            tracing::warn!(%error, "sandboxes: the relay gets the sandbox's keys when it is back");
+        }
         if after.checkpoints_keep < before.checkpoints_keep {
             self.prune(&after, context).await;
         }
         self.get(id, context).await
+    }
+
+    /// Keeps an edited sandbox's record, its domain already defined anew;
+    /// refused (its name taken meanwhile, or a key it names removed since
+    /// it was checked, which the database refuses), the domain is defined
+    /// as it was and the refusal answered as the checks answer it.
+    async fn keep_edit(
+        &self,
+        before: &Sandbox,
+        after: &Sandbox,
+        storage: &Storage,
+        context: &RequestContext,
+    ) -> Result<(), SandboxesError> {
+        let kept = self.ports.sandboxes.update(after).await;
+        if matches!(kept, Ok(true)) {
+            return Ok(());
+        }
+        if let Err(again) = self.ports.runtime.define(before, storage, context).await {
+            tracing::warn!(%again, sandbox = %after.id, "sandboxes: a sandbox's domain stays as it was edited");
+        }
+        match kept {
+            Ok(_) => Err(SandboxesError::NameTaken),
+            Err(error) => {
+                self.check_keys(&after.keys).await?;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Asks a running sandbox's guest tools to run its agent's installer
+    /// again: after a failure, or over one that is there to repair it
+    /// (`sandboxes.agent_install`).
+    pub async fn install_agent(
+        &self,
+        id: &str,
+        actor: &Actor,
+        context: &RequestContext,
+    ) -> Result<(), SandboxesError> {
+        let sandbox = self.find(id).await?;
+        if sandbox.agent == AgentKind::Shell {
+            return Err(SandboxesError::NoAgent);
+        }
+        if self.power(id, context).await?.0 != Power::Running {
+            return Err(SandboxesError::NotRunning);
+        }
+        if let Some(doing) = self.busy_with(id) {
+            return Err(SandboxesError::Busy(doing));
+        }
+        let asked = self.ports.terminals.install_agent(id).await;
+        self.audit_sandbox("sandboxes.agent_install", outcome(&asked), &sandbox, actor, context).await;
+        asked.map_err(|error| match error {
+            TerminalError::Port(error) => SandboxesError::Port(error),
+            other => SandboxesError::Refused(other.to_string()),
+        })
     }
 
     /// The end of a sandbox's serial log, from its last start.
@@ -1103,6 +1266,14 @@ impl Sandboxes {
         }
         if let Err(error) = self.tell_relay().await {
             tracing::debug!(%error, "sandboxes: the relay is told the running set when it is back");
+        }
+        // What the guest tools of those that run say (where their agent
+        // stands) arrives also after zendiloosd started again.
+        let followed: Vec<String> = lock(&self.life().running).keys().cloned().collect();
+        for id in followed {
+            if self.busy_with(&id).is_none() {
+                self.ports.terminals.follow(&id).await;
+            }
         }
         // Started without a job (with the NAS, by the agent, which took its
         // checkpoint): that checkpoint is audited and its retention follows.

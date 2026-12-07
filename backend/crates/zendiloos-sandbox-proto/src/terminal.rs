@@ -13,6 +13,8 @@
 //! | 3 `Data` | both | open | what was typed, or what the program wrote |
 //! | 4 `Resize` | host → guest | open | columns (u16), rows (u16) |
 //! | 5 `Close` | both | open | why, as text (may be empty) |
+//! | 6 `Agent` | guest → host, after `Ready` and whenever it changes | 0 | the agent's state (one byte: 1 installing, 2 updating, 3 installed, 4 failed), then its version or why it failed (text) |
+//! | 7 `Install` | host → guest | 0 | none: run the agent's installer again (a repair where it is there) |
 //!
 //! The host closes a window with `Close`; the guest says `Close` when the
 //! window's program ended or could not start. Closing the window ends the
@@ -36,14 +38,81 @@ const OPEN: u8 = 2;
 const DATA: u8 = 3;
 const RESIZE: u8 = 4;
 const CLOSE: u8 = 5;
+const AGENT: u8 = 6;
+const INSTALL: u8 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
-    Ready { version: u16, tools: String },
-    Open { session: u32, size: Size, name: String },
-    Data { session: u32, bytes: Vec<u8> },
-    Resize { session: u32, size: Size },
-    Close { session: u32, reason: String },
+    Ready {
+        version: u16,
+        tools: String,
+    },
+    Open {
+        session: u32,
+        size: Size,
+        name: String,
+    },
+    Data {
+        session: u32,
+        bytes: Vec<u8>,
+    },
+    Resize {
+        session: u32,
+        size: Size,
+    },
+    Close {
+        session: u32,
+        reason: String,
+    },
+    /// Where the sandbox's agent stands: said after `Ready` and whenever it
+    /// changes; never for a sandbox of a shell only.
+    Agent {
+        state: AgentState,
+        detail: String,
+    },
+    /// The host asks for the agent's installation again (after a failure),
+    /// or for an update.
+    Install,
+}
+
+/// Where a sandbox's agent stands, as the guest tools say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Its installer runs (the first start, or again after a failure).
+    Installing,
+    /// It is there and brought up to date.
+    Updating,
+    /// It is there; the detail is its version as it says it.
+    Installed,
+    /// Its installer failed; the detail says why.
+    Failed,
+}
+
+impl AgentState {
+    fn byte(self) -> u8 {
+        match self {
+            Self::Installing => 1,
+            Self::Updating => 2,
+            Self::Installed => 3,
+            Self::Failed => 4,
+        }
+    }
+
+    fn of(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Installing),
+            2 => Some(Self::Updating),
+            3 => Some(Self::Installed),
+            4 => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Whether frames of `kind` are the sandbox's rather than a window's: they
+/// have session 0, the others never.
+fn sandbox_wide(kind: u8) -> bool {
+    matches!(kind, READY | AGENT | INSTALL)
 }
 
 /// A window's size in characters, each 1 to [`MAX_SIZE`].
@@ -87,7 +156,7 @@ pub enum FrameError {
     TooLong,
     #[error("a payload that does not fit its kind")]
     BadPayload,
-    #[error("session 0 for a window, or another for Ready")]
+    #[error("session 0 for a window, or another for Ready, Agent or Install")]
     BadSession,
     #[error("a window size of 0 or more than {MAX_SIZE}")]
     BadSize,
@@ -131,11 +200,20 @@ impl Frame {
                 }
                 (CLOSE, *session, reason.as_bytes().to_vec())
             }
+            Self::Agent { state, detail } => {
+                if detail.len() > MAX_TEXT {
+                    return Err(FrameError::BadPayload);
+                }
+                let mut payload = vec![state.byte()];
+                payload.extend_from_slice(detail.as_bytes());
+                (AGENT, 0, payload)
+            }
+            Self::Install => (INSTALL, 0, Vec::new()),
         };
         if payload.len() > MAX_PAYLOAD {
             return Err(FrameError::TooLong);
         }
-        if (kind == READY) != (session == 0) {
+        if sandbox_wide(kind) != (session == 0) {
             return Err(FrameError::BadSession);
         }
         let length = u32::try_from(payload.len()).map_err(|_| FrameError::TooLong)?;
@@ -148,7 +226,7 @@ impl Frame {
     }
 
     fn decode(kind: u8, session: u32, payload: &[u8]) -> Result<Self, FrameError> {
-        if (kind == READY) != (session == 0) && (READY..=CLOSE).contains(&kind) {
+        if sandbox_wide(kind) != (session == 0) && (READY..=INSTALL).contains(&kind) {
             return Err(FrameError::BadSession);
         }
         let text = |bytes: &[u8]| {
@@ -177,6 +255,13 @@ impl Frame {
             RESIZE if payload.len() == 4 => Ok(Self::Resize { session, size: Size::read(payload)? }),
             RESIZE => Err(FrameError::BadPayload),
             CLOSE => Ok(Self::Close { session, reason: text(payload)? }),
+            AGENT => {
+                let (&state, detail) = payload.split_first().ok_or(FrameError::BadPayload)?;
+                let state = AgentState::of(state).ok_or(FrameError::BadPayload)?;
+                Ok(Self::Agent { state, detail: text(detail)? })
+            }
+            INSTALL if payload.is_empty() => Ok(Self::Install),
+            INSTALL => Err(FrameError::BadPayload),
             _ => Err(FrameError::UnknownKind),
         }
     }
@@ -228,7 +313,7 @@ impl Decoder {
         let kind = header[0];
         let session = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
         let length = u32::from_be_bytes([header[5], header[6], header[7], header[8]]) as usize;
-        let checked = if !(READY..=CLOSE).contains(&kind) {
+        let checked = if !(READY..=INSTALL).contains(&kind) {
             Err(FrameError::UnknownKind)
         } else if length > MAX_PAYLOAD {
             Err(FrameError::TooLong)
@@ -275,6 +360,11 @@ mod tests {
             Frame::Resize { session: 1, size: size(MAX_SIZE, 1) },
             Frame::Close { session: 1, reason: String::new() },
             Frame::Close { session: 2, reason: "the program ended".to_owned() },
+            Frame::Agent { state: AgentState::Installing, detail: String::new() },
+            Frame::Agent { state: AgentState::Installed, detail: "2.1.337 (Claude Code)".to_owned() },
+            Frame::Agent { state: AgentState::Failed, detail: "curl: (6) Could not resolve host".to_owned() },
+            Frame::Agent { state: AgentState::Updating, detail: String::new() },
+            Frame::Install,
         ]
     }
 
@@ -320,6 +410,16 @@ mod tests {
             Err(FrameError::TooLong)
         );
         assert_eq!(Frame::Data { session: 0, bytes: vec![] }.encode(), Err(FrameError::BadSession));
+        let long = "x".repeat(MAX_TEXT + 1);
+        assert_eq!(
+            Frame::Agent { state: AgentState::Failed, detail: long }.encode(),
+            Err(FrameError::BadPayload)
+        );
+        assert_eq!(Frame::Install.encode().unwrap(), [7, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            Frame::Agent { state: AgentState::Installed, detail: "1".to_owned() }.encode().unwrap(),
+            [6, 0, 0, 0, 0, 0, 0, 0, 2, 3, b'1']
+        );
         for name in ["", "a b", "x;reboot", "ä", &"n".repeat(MAX_NAME + 1)] {
             let open = Frame::Open { session: 1, size: size(1, 1), name: name.to_owned() };
             assert_eq!(open.encode(), Err(FrameError::BadName), "{name:?}");
@@ -338,9 +438,14 @@ mod tests {
 
     #[test]
     fn bad_frames_are_refused_and_end_the_stream() {
-        let cases: [(&[u8], FrameError); 10] = [
+        let cases: [(&[u8], FrameError); 15] = [
             (&[0, 0, 0, 0, 1, 0, 0, 0, 0], FrameError::UnknownKind),
             (&[9, 0, 0, 0, 1, 0, 0, 0, 0], FrameError::UnknownKind),
+            (&[8, 0, 0, 0, 0, 0, 0, 0, 0], FrameError::UnknownKind),
+            (&[6, 0, 0, 0, 1, 0, 0, 0, 1, 3], FrameError::BadSession),
+            (&[6, 0, 0, 0, 0, 0, 0, 0, 1, 9], FrameError::BadPayload),
+            (&[6, 0, 0, 0, 0, 0, 0, 0, 0], FrameError::BadPayload),
+            (&[7, 0, 0, 0, 0, 0, 0, 0, 1, 0], FrameError::BadPayload),
             (&[3, 0, 0, 0, 1, 0, 1, 0, 1], FrameError::TooLong),
             (&[3, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff], FrameError::TooLong),
             (&[1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1], FrameError::BadSession),

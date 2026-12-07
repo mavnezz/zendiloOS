@@ -170,7 +170,7 @@ impl Control {
         loop {
             match self.message().await {
                 Message::Ok => return,
-                Message::Connection(_) | Message::Lost { .. } => continue,
+                Message::Connection(_) | Message::Lost { .. } | Message::Dropped { .. } => continue,
                 other => panic!("not ok: {other:?}"),
             }
         }

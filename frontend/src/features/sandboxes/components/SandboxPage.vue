@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import {
   ArrowLeft,
+  Download,
   LoaderCircle,
   Play,
   RotateCcw,
   RotateCw,
+  ScrollText,
   Square,
   SquareTerminal,
   Trash2,
@@ -30,8 +32,11 @@ import { Meter } from '@/shared/ui/meter'
 import { PageTabs } from '@/shared/ui/page'
 import { SplitButton } from '@/shared/ui/split-button'
 
-import { useSandboxActions, useSerialLog } from '../api'
+import { useConnections, useSandboxActions, useSerialLog } from '../api'
 import {
+  AGENT_SESSION,
+  INSTALL_SESSION,
+  agentActions,
   allowed,
   editRequest,
   formatMemory,
@@ -47,6 +52,7 @@ import {
 import { MAX_KEEP } from '../lib/checkpoints'
 import AgentIcon from './AgentIcon.vue'
 import CheckpointsSection from './CheckpointsSection.vue'
+import ConnectionList from './ConnectionList.vue'
 import MissingNotice from './MissingNotice.vue'
 import RemoveSandboxDialog from './RemoveSandboxDialog.vue'
 import SandboxFields from './SandboxFields.vue'
@@ -62,7 +68,8 @@ const props = defineProps<{
   plugin: SandboxPlugin
 }>()
 const tab = defineModel<string>('tab', { default: 'overview' })
-const emit = defineEmits<{ back: []; terminal: []; removed: [] }>()
+/** `terminal`: its terminal, on a tmux session of its own where one is named (the agent's, its installer's). */
+const emit = defineEmits<{ back: []; terminal: [session?: string]; removed: [] }>()
 
 const { t } = useI18n()
 const actions = useSandboxActions()
@@ -79,8 +86,30 @@ const forcing = ref(false)
 const tabs = computed(() => [
   { id: 'overview', label: t('sandboxes.page.tabs.overview') },
   { id: 'checkpoints', label: t('sandboxes.page.tabs.checkpoints') },
+  { id: 'network', label: t('sandboxes.page.tabs.network') },
   { id: 'settings', label: t('sandboxes.page.tabs.settings') },
 ])
+
+// Its agent: where it stands, started in its tmux session, its installer
+// watched and asked for again.
+const agent = computed(() => agentActions(props.sandbox))
+const agentState = computed(() => props.sandbox.agent_status?.state ?? null)
+const agentVariant = computed(() => {
+  switch (agentState.value) {
+    case 'installed':
+      return 'success'
+    case 'failed':
+      return 'destructive'
+    default:
+      return 'secondary'
+  }
+})
+
+// Its connections, while the tab shows them.
+const { data: connections, error: connectionsError } = useConnections(
+  () => ({ sandbox: props.sandbox.id, limit: 100 }),
+  () => tab.value === 'network',
+)
 
 /** Runs a change, saying why it was refused. */
 async function act(change: (id: string) => Promise<unknown>): Promise<boolean> {
@@ -142,6 +171,20 @@ const facts = computed<InfoItem[]>(() => {
   } else {
     items.push({ label: t('sandboxes.page.folder'), value: t('sandboxes.folder.none') })
   }
+  for (const provider of ['anthropic', 'openai'] as const) {
+    const key = sandbox.keys[provider]
+    items.push({
+      label: t('sandboxes.page.key', { provider: t(`sandboxes.providers.${provider}`) }),
+      value: key
+        ? `${key.name} · ${t(`sandboxes.keys.kinds.${key.kind}`)}`
+        : t('sandboxes.page.noKey'),
+    })
+  }
+  items.push({
+    label: t('sandboxes.page.runAtStart'),
+    value: sandbox.run_at_start ?? t('sandboxes.page.none'),
+    mono: Boolean(sandbox.run_at_start),
+  })
   items.push(
     { label: t('sandboxes.load.cpu'), value: t('sandboxes.vcpus', sandbox.resources.vcpus) },
     { label: t('sandboxes.load.memory'), value: formatMemory(sandbox.resources.memory_mib) },
@@ -327,7 +370,91 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
         </div>
       </dl>
 
+      <section
+        v-if="sandbox.agent !== 'shell'"
+        class="grid gap-3 rounded-xl border bg-card p-4 text-sm"
+        data-testid="sandbox-agent"
+      >
+        <div class="flex flex-wrap items-center gap-3">
+          <AgentIcon :agent="sandbox.agent" class="size-4 text-muted-foreground" />
+          <span class="font-medium">{{ t(`sandboxes.agents.${sandbox.agent}`) }}</span>
+          <Badge v-if="agentState" :variant="agentVariant" data-testid="sandbox-agent-state">
+            <LoaderCircle
+              v-if="agentState === 'installing' || agentState === 'updating'"
+              class="animate-spin"
+            />
+            {{ t(`sandboxes.agentState.${agentState}`) }}
+          </Badge>
+          <span
+            v-if="agentState === 'installed' && sandbox.agent_status?.detail"
+            class="text-xs text-muted-foreground"
+            data-testid="sandbox-agent-version"
+            >{{ t('sandboxes.page.reported', { detail: sandbox.agent_status.detail }) }}</span
+          >
+          <span class="flex-1" />
+          <Button
+            v-if="agent.watch"
+            size="sm"
+            variant="ghost"
+            data-testid="sandbox-agent-watch"
+            @click="emit('terminal', INSTALL_SESSION)"
+          >
+            <ScrollText />
+            {{ t('sandboxes.page.watchInstaller') }}
+          </Button>
+          <Button
+            v-if="agent.again"
+            size="sm"
+            variant="outline"
+            :disabled="pending"
+            :title="t('sandboxes.page.installAgainHint')"
+            data-testid="sandbox-agent-again"
+            @click="act(actions.installAgent)"
+          >
+            <Download />
+            {{ t('sandboxes.page.installAgain') }}
+          </Button>
+          <Button
+            size="sm"
+            :disabled="!agent.start"
+            data-testid="sandbox-agent-start"
+            @click="emit('terminal', AGENT_SESSION)"
+          >
+            <Play />
+            {{ t('sandboxes.page.startAgent') }}
+          </Button>
+        </div>
+        <p
+          v-if="agentState === 'failed'"
+          class="flex gap-2 text-xs text-destructive"
+          data-testid="sandbox-agent-failure"
+        >
+          <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
+          {{ t('sandboxes.page.installFailed', { detail: sandbox.agent_status?.detail ?? '' }) }}
+        </p>
+        <p v-else-if="!running" class="text-xs text-muted-foreground">
+          {{ t('sandboxes.page.agentHint') }}
+        </p>
+        <p class="text-xs text-muted-foreground" data-testid="sandbox-login-note">
+          {{ t('sandboxes.page.loginNote') }}
+        </p>
+      </section>
+
       <InfoList :items="facts" data-testid="sandbox-facts" />
+    </template>
+
+    <template v-else-if="tab === 'network'">
+      <p class="text-sm" data-testid="sandbox-network-summary">
+        {{ t('sandboxes.network.summary') }}
+      </p>
+      <Alert v-if="connectionsError" variant="destructive">{{
+        problemMessage(connectionsError)
+      }}</Alert>
+      <ConnectionList
+        :entries="connections?.entries ?? []"
+        :empty="t('sandboxes.network.noneOfIts')"
+        data-testid="sandbox-page-connections"
+      />
     </template>
 
     <template v-else>

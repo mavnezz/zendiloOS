@@ -1,10 +1,11 @@
 //! Adapters of the Sandboxes context besides the agent's and the
 //! database's: the relay's control connection ([`RelayClient`]; in the
-//! simulation [`SimulatedRelay`]), the terminals' channels
-//! ([`TerminalHub`]), new ids, and, for the Storage context, the sandboxes
-//! defined again once a volume's mounts came back
+//! simulation [`SimulatedRelay`]), its connection log kept ([`log`]), the
+//! terminals' channels ([`TerminalHub`]), new ids, and, for the Storage
+//! context, the sandboxes defined again once a volume's mounts came back
 //! ([`SandboxesFollowVolumes`]).
 
+pub mod log;
 mod relay;
 mod terminals;
 
@@ -15,7 +16,7 @@ use async_trait::async_trait;
 pub use relay::{CONTROL_SOCKET, RelayClient};
 pub use terminals::TerminalHub;
 use zendiloos_kernel::RequestContext;
-use zendiloos_sandboxes::application::{RelayControl, RelayError, SandboxIds, Sandboxes};
+use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes};
 use zendiloos_storage::application::ports::VolumeObserver;
 use zendiloos_storage::domain::VolumeNumber;
 
@@ -75,9 +76,9 @@ impl RelayControl for SimulatedRelay {
         true
     }
 
-    async fn set_running(&self, running: &[(u32, String)]) -> Result<(), RelayError> {
+    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-            running.iter().map(|(cid, _)| *cid).collect();
+            running.iter().map(|sandbox| sandbox.cid).collect();
         Ok(())
     }
 

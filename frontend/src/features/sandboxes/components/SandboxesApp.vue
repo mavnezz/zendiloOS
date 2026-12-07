@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ScrollText, SquareTerminal } from 'lucide-vue-next'
+import { ArrowLeftRight, KeyRound, ScrollText, SquareTerminal } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -10,10 +10,12 @@ import { Button } from '@/shared/ui/button'
 import { AppFrame, type NavGroup } from '@/shared/ui/frame'
 
 import { useSandboxes, useSandboxPlugin } from '../api'
+import KeysSection from './KeysSection.vue'
 import LogSection from './LogSection.vue'
+import NetworkSection from './NetworkSection.vue'
 import SandboxesSection from './SandboxesSection.vue'
 
-const SECTIONS = ['sandboxes', 'log'] as const
+const SECTIONS = ['sandboxes', 'network', 'keys', 'log'] as const
 
 const { t } = useI18n()
 const openApp = useOpenApp()
@@ -32,13 +34,15 @@ const groups = computed<NavGroup[]>(() => [
         icon: SquareTerminal,
         count: overview.value?.sandboxes.length,
       },
+      { id: 'network', label: t('sandboxes.sections.network'), icon: ArrowLeftRight },
+      { id: 'keys', label: t('sandboxes.sections.keys'), icon: KeyRound },
       { id: 'log', label: t('sandboxes.sections.log'), icon: ScrollText },
     ],
   },
 ])
 </script>
 
-<!-- Sandboxes: small VMs a coding agent works in, and what was done with them. -->
+<!-- Sandboxes: small VMs a coding agent works in, what they reach, their keys, and what was done with them. -->
 <template>
   <AppFrame v-model:section="section" :groups="ready ? groups : undefined">
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
@@ -55,6 +59,8 @@ const groups = computed<NavGroup[]>(() => [
     </div>
     <template v-else-if="plugin">
       <LogSection v-if="section === 'log'" />
+      <NetworkSection v-else-if="section === 'network'" />
+      <KeysSection v-else-if="section === 'keys'" />
       <SandboxesSection v-else :plugin="plugin" />
     </template>
   </AppFrame>
