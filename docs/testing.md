@@ -13,7 +13,7 @@ the [issues](https://github.com/mavnezz/zendiloOS/issues).
 | API tests | endpoints, authentication, permissions | `zendiloosd` in-process with a temporary SQLite database and `zendiloos-sim`; `just check` |
 | Frontend tests | components and pages | Vitest with the API answered in the test; `just check` |
 | Architecture tests | module boundaries | `zendiloos-architecture`; `just check` |
-| Sandbox tests | the sandboxes' relay, guest tools and protocol | the relay's services over Unix sockets standing in for vsock, against a stand-in resolver and stand-in providers (plain and TLS); the guest tools against a stand-in relay, with fake `ip` and `nft` and windows on real pseudo terminals; every decoder fed 20 000 random and mutated inputs (architecture.md, 4.18); `just check` |
+| Sandbox tests | the sandboxes' relay, guest tools and protocol; zendiloosd's side of the relay's control socket and of the terminal's channel | the relay's services over Unix sockets standing in for vsock, against a stand-in resolver and stand-in providers (plain and TLS); the guest tools against a stand-in relay, with fake `ip` and `nft` and windows on real pseudo terminals; every decoder fed 20 000 random and mutated inputs (architecture.md, 4.18); zendiloosd's control client against a stand-in relay on a Unix socket, its terminal connections against socket pairs standing in for the agent's hand-over; `just check` |
 | Development on a workstation | interface and API without root | `just dev` with the simulated agent: fake disks, arrays, users |
 | Debian 13 test VMs | the real agent, real tools, destructive operations | QEMU/KVM with Debian's cloud image, 4 SATA and 1 NVMe disk; `just vm-*-test` below |
 | Installation ISO | the installer and the first setup | a fresh QEMU machine installed from the ISO, unattended (`just iso-test`, for arm64 `just iso-test arm64`; on GitHub the workflow *ISO test*, by hand) |
@@ -64,7 +64,7 @@ checks and how to run it.
 | `vm-docker-volumes-test` | Docker's volumes backed up, kept and restored |
 | `vm-app-center-test` | an app from the catalog becoming an administrator's own project |
 | `vm-vms-test` | virtual machines: the plugin, VMs with several disks and cards, editing, the image library, the console, live load |
-| `vm-sandboxes-test` | sandboxes: the plugin's hardware check and packages (no network of libvirt's, QEMU's folder 0751, the SSH generator masked, the relay enabled where the package brings it, each step seen by the page), its storage on a pool with libvirt not bound to it, a second pool's dataset of the sandboxes' left unmounted and named, a base image built with mmdebstrap and its log (the zvol with `@ready`, the kernel and initramfs, the image's account, umask, units and fstab read with debugfs), removed only once no zvol is cloned from it; builds cut off by the agent's restart and by the agent killed leave nothing; the storage taken off its pool once empty and set up again |
+| `vm-sandboxes-test` | sandboxes: the plugin's hardware check and packages (no network of libvirt's, QEMU's folder 0751, the SSH generator masked, the relay enabled where the package brings it, each step seen by the page), its storage on a pool with libvirt not bound to it, a second pool's dataset of the sandboxes' left unmounted and named, a base image built with mmdebstrap and its log (the zvol with `@ready`, the kernel and initramfs, the image's account, umask, the guest tools' three units and fstab read with debugfs); a sandbox on a folder of a share made from it and started in the nested VM (its QEMU account, zvols, kernel and domain; its run directory, QEMU and virtiofsd as their accounts), reached through its terminal's WebSocket (`scripts/vm-sandbox-terminal-probe.mjs`): a file written in `/workspace` belongs to the account and `zendiloos-files` with 0660, a public host answers, the NAS's address and a LAN address are refused; a second sandbox's QEMU account and `libvirt-qemu` cannot open the first's sockets; stopped, reset with its home disk kept, removed without a trace; the base removed only once no zvol is cloned from it; builds cut off by the agent's restart and by the agent killed leave nothing; the storage taken off its pool once empty and set up again |
 | `vm-vm-backup-test` | VMs' snapshots of all disks at once, rolled back and compared by checksum, backups into a share restored as a new VM and over the old one, a backup canceled; a TPM and Secure Boot with Microsoft's keys, those of 2023 among them (a boot loader signed only with one of 2023 is refused with Debian's UEFI variables and starts with zendiloOS's); the IOMMU reported, USB passthrough where the test VM has USB (PCI passthrough skipped: the test VM has no IOMMU) |
 | `vm-backup-test` | backup tasks: the plugin, mirrors and versions between pools, a USB drive when plugged in, an rsync daemon and SSH with a pinned host key, a pull, restores, an encrypted backup with rclone |
 | `vm-update-test` | updates of Debian and zendiloOS through the interface, signed releases, refusals, a newer kernel without its ZFS module never started |
@@ -122,7 +122,7 @@ shell has no pipefail. `just check` refuses such pipes
 | security | set up only | security, ssh, hostname, web-server, ups | 20 min |
 | docker | the pool apps (NVMe), Docker on it, Uptime Kuma from the App Center as a project | docker-install, docker, app-center, project-pins, docker-volumes, firewall | 19 min |
 | vms | the pools apps and tank; Debian's kernel instead of the cloud one, for a USB controller | network, vms, vm-backup | 15 min |
-| sandboxes | the pools apps (NVMe) and tank | sandboxes | 10 min |
+| sandboxes | the pools apps (NVMe) and tank; 8 GiB and 4 CPUs (`ZENDILOOS_VM_MEMORY`, `ZENDILOOS_VM_CPUS`), for a sandbox of 2 GiB beside the NAS's reserve | sandboxes | 20 min |
 | network | two spare cards | network-takeover, network-bridge | 12 min |
 | restore | a second VM, installed and never set up; the first with tank and a share | config-backup | 12 min |
 | pool-import | one VM (3), installed and never set up | pool-import | 14 min |
@@ -201,10 +201,11 @@ arm64 release first).
   no Windows or macOS machine has used a share yet.
 - **The bay order of the built-in NAS models** (the UGREEN DXP4800 Plus
   first) has not been confirmed on the real machine.
-- **The sandboxes' relay and guest tools in a real sandbox.** vsock, the
-  terminal's virtio-serial port and the guest's nftables were tried by hand
-  in the phase 0 prototype only; the VM test group `sandboxes` comes with
-  the plugin.
+- **Sandboxes on a NAS rather than nested.** The VM test group runs a
+  sandbox inside a test VM, itself under KVM: boot times, the folder's
+  speed and the memory a sandbox holds are those of nested virtualisation.
+  arm64 sandboxes have not run under KVM (the base image's approach was
+  booted under emulation in the prototype only).
 - **Backups to Google Drive and OneDrive.** Their sign-in and rclone's
   backends are tested against fakes only; no backup has gone to a real
   account yet.
