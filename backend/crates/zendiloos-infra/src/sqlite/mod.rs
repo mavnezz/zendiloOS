@@ -191,11 +191,16 @@ impl Database {
 
     /// Writes a consistent copy of the database to `path`, a new file
     /// readable by the owner alone (`VACUUM INTO`, never a copy of the live
-    /// file); its schema, the newest migration applied.
+    /// file), without what a configuration backup leaves out
+    /// ([`NOT_BACKED_UP`]); its schema, the newest migration applied.
     pub(crate) async fn copy_to(&self, path: &Path) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
         OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
         let target = path.to_str().ok_or("the copy's path is not valid UTF-8")?;
         if let Err(error) = sqlx::query("VACUUM INTO ?").bind(target).execute(&self.pool).await {
+            let _ = std::fs::remove_file(path);
+            return Err(error.into());
+        }
+        if let Err(error) = leave_out(path).await {
             let _ = std::fs::remove_file(path);
             return Err(error.into());
         }
@@ -211,6 +216,24 @@ impl Database {
     pub async fn close(self) {
         self.pool.close().await;
     }
+}
+
+/// What a configuration backup leaves out: the sandboxes' connection log
+/// (up to 100 000 rows of what the sandboxes reached, no configuration). A
+/// restore finds its table empty.
+const NOT_BACKED_UP: [&str; 1] = ["DELETE FROM sandbox_connections"];
+
+/// Leaves [`NOT_BACKED_UP`] out of the copy at `path`, and gives the space
+/// back, so neither the rows nor their pages are in the archive.
+async fn leave_out(path: &Path) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let options = SqliteConnectOptions::new().filename(path).foreign_keys(false);
+    let mut copy = sqlx::SqliteConnection::connect_with(&options).await?;
+    for statement in NOT_BACKED_UP {
+        sqlx::query(statement).execute(&mut copy).await?;
+    }
+    sqlx::query("VACUUM").execute(&mut copy).await?;
+    copy.close().await
 }
 
 /// Creates `path` readable only by its owner, since the database holds

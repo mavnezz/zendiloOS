@@ -4240,7 +4240,9 @@ timedated has them, SSH's settings, the oldest TLS version),
 `accounts.json` (the people's Linux users and groups with their UIDs,
 GIDs and members, as the account files have them: the database keeps no
 GIDs, and the files on the volumes carry the UIDs), `zendiloos.db` (a
-consistent copy, `VACUUM INTO`, never the live file) and below `files/`
+consistent copy, `VACUUM INTO`, never the live file, without the
+sandboxes' connection log, which is no configuration: a restore starts it
+empty) and below `files/`
 what zendiloOS wrote that its database does not say again, read by the
 agent (`ReadConfiguration`, each a place of its own named by what it is,
 never by a path, a plain file read without following a link): the
@@ -5401,7 +5403,8 @@ Anthropic API key, a Claude subscription token from `claude setup-token`,
 or an OpenAI API key; GitHub tokens are not there yet) and its secret, 1
 to 4096 visible ASCII characters, kept in its row as the Backup plugin
 keeps its tokens: only zendiloosd reads the database, and the encrypted
-configuration backup (4.15) carries it. The API takes a secret and gives
+configuration backup (4.15) carries it (not the connection log below,
+which is no configuration). The API takes a secret and gives
 none back (`GET/POST /sandboxes/keys`, `PUT /sandboxes/keys/{id}` with a
 name and, to replace it, a secret, `POST /sandboxes/keys/{id}/delete`):
 the Keys page shows a key's name, kind, the sandboxes that use it and when
