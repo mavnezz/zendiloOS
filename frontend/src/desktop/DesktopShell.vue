@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
 import { forgetAccount } from '@/shared/lib/forget'
+import { useSandboxPlugin } from '@/features/apps/sandboxes'
 import { useSessionStore } from '@/features/auth/store'
 import { api, unwrap } from '@/shared/api/client'
 import { live } from '@/shared/api/live'
@@ -55,6 +56,8 @@ const vms = useQuery({
   queryFn: () => unwrap(api.GET('/api/v1/vms/plugin')),
   enabled: computed(() => session.can('vms.manage')),
 })
+/** Whether sandboxes can be kept: the plugin installed and its storage set up. */
+const sandboxes = useSandboxPlugin(() => session.can('sandboxes.manage'))
 /** Whether backup tasks can run: rsync installed. */
 const backup = useQuery({
   queryKey: ['backup', 'plugin'],
@@ -65,6 +68,8 @@ const backup = useQuery({
 function present(app: AppDefinition): boolean {
   if (app.requires === 'docker') return Boolean(docker.data.value?.installed)
   if (app.requires === 'vms') return Boolean(vms.data.value?.installed && vms.data.value.storage)
+  if (app.requires === 'sandboxes')
+    return Boolean(sandboxes.data.value?.installed && sandboxes.data.value.storage)
   if (app.requires === 'backup') return Boolean(backup.data.value?.installed)
   return true
 }
@@ -72,7 +77,7 @@ function present(app: AppDefinition): boolean {
 function usable(app: AppDefinition): boolean {
   return session.can(app.permission) && present(app)
 }
-/** What the desktop lists: a VM's console opens from its app only. */
+/** What the desktop lists: a VM's console and a sandbox's terminal open from their apps only. */
 const apps = computed(() => APPS.filter((app) => usable(app) && !app.hidden))
 
 const openWindows = computed(() =>

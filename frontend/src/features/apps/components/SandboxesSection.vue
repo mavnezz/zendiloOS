@@ -16,6 +16,7 @@ import type { Job, SandboxBase } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
 import { formatBytes, formatDateTime } from '@/shared/lib/format'
+import { useOpenApp } from '@/shared/lib/window-section'
 import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
@@ -37,6 +38,7 @@ import {
 const { t } = useI18n()
 const client = useQueryClient()
 const jobs = useJobsStore()
+const openApp = useOpenApp()
 const { data: plugin, error } = useSandboxPlugin()
 
 const stage = computed(() => sandboxesStage(plugin.value))
@@ -305,6 +307,15 @@ const select =
         :disabled="busy"
         @click="build"
         >{{ t('appStore.sandboxes.build') }}</Button
+      >
+      <Button
+        v-else-if="stage === 'ready' && openApp"
+        size="lg"
+        variant="outline"
+        class="rounded-full px-6"
+        data-testid="sandboxes-open"
+        @click="openApp('sandboxes')"
+        >{{ t('appStore.sandboxes.toApp') }}</Button
       >
     </header>
 
