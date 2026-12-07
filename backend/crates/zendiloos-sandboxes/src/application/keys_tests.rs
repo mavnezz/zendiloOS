@@ -285,6 +285,54 @@ async fn the_connection_log_is_kept_and_its_oldest_forgotten_now_and_then() {
     assert_eq!(fakes.connections.kept().len(), 2, "the two young ones");
 }
 
+/// A key removed by another request after it was checked and before the
+/// sandbox naming it was kept: the database refuses the write, and the
+/// answer is the check's (the key is not there), not an internal error; an
+/// edited sandbox's domain is defined as it was again.
+#[tokio::test]
+async fn a_key_removed_between_its_check_and_the_write_is_answered_as_unknown() {
+    let fakes = ready();
+    *fakes.sandboxes.1.lock().unwrap() = Some(fakes.keys.clone());
+    let use_cases = sandboxes(&fakes);
+    let id = made(&fakes, &use_cases, "website", SandboxKeys::default()).await;
+    let before = fakes.sandboxes.0.lock().unwrap()[&id].clone();
+    let key = fakes.keys.add_key("Max", KeyKind::ClaudeToken, "sk-ant-oat01-SECRET");
+    *fakes.keys.1.lock().unwrap() = Some(key);
+    let wanted = SandboxKeys { anthropic: Some(key), openai: None };
+    let renamed = SandboxChange { name: "website2".into(), ..change(&before, wanted) };
+    let refused = use_cases.edit(&id, renamed, &alice(), &context()).await;
+    assert!(matches!(refused, Err(SandboxesError::KeyUnknown(gone)) if gone == key), "{refused:?}");
+    assert_eq!(fakes.sandboxes.0.lock().unwrap()[&id], before, "the record as it was");
+    let defined = fakes.runtime.defined.lock().unwrap().clone();
+    assert_eq!(defined.last(), Some(&before), "its domain as it was");
+    assert_eq!(defined[defined.len() - 2].name, "website2", "after it was defined edited");
+    assert_eq!(fakes.audit.0.lock().unwrap().last().unwrap().outcome, zendiloos_kernel::Outcome::Failure);
+    // Made with one: refused the same way, nothing kept.
+    let other = fakes.keys.add_key("Max again", KeyKind::ClaudeToken, "sk-ant-oat01-SECRET");
+    *fakes.keys.1.lock().unwrap() = Some(other);
+    let keys = SandboxKeys { anthropic: Some(other), openai: None };
+    let refused = use_cases.create(new_sandbox("docs", keys), &alice(), &context()).await;
+    assert!(matches!(refused, Err(SandboxesError::KeyUnknown(gone)) if gone == other), "{refused:?}");
+    assert_eq!(fakes.sandboxes.0.lock().unwrap().len(), 1);
+}
+
+/// Keys that cannot be read at a start end it with their own cause, not as
+/// a relay that is not there; the sandbox is stopped again.
+#[tokio::test]
+async fn a_start_whose_keys_cannot_be_read_says_so() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let key = fakes.keys.add_key("Max", KeyKind::ClaudeToken, "sk-ant-oat01-SECRET");
+    let id = made(&fakes, &use_cases, "website", SandboxKeys { anthropic: Some(key), openai: None }).await;
+    fakes.keys.2.store(true, std::sync::atomic::Ordering::SeqCst);
+    let job = use_cases.start(&id, &alice(), &context()).await.unwrap();
+    let job = finished(&fakes, &job).await;
+    let error = job.error.unwrap();
+    assert_eq!(error.code, "sandbox_keys_unreadable");
+    assert!(error.detail.unwrap().starts_with("the sandboxes' keys cannot be read"));
+    assert_eq!(fakes.runtime.state(&id).as_deref(), Some("shut off"));
+}
+
 /// A sandbox that makes entries as fast as it can (the relay's bounds
 /// gone, say): its burst is kept, the rest counted as lost once a minute,
 /// another's entries kept, and the oldest forgotten as the entries come.

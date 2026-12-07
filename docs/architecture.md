@@ -5202,7 +5202,10 @@ and reads the log as root; it has no supplementary group.
   unit and virtiofsd's socket unit, defines the domain anew from the spec
   (so the tools disk of this release and the NAS's time zone are in it)
   and starts it; a failure leaves no unit. Once its domain runs, the relay
-  is told the running set with its CID (4.18), and the guest's `Ready` on
+  is told the running set with its CID (4.18): where it refuses or is gone
+  the start fails as `sandbox_relay_absent`, where the sandboxes' keys
+  cannot be read here as `sandbox_keys_unreadable`, and the domain is
+  stopped again. Then the guest's `Ready` on
   the terminal's channel is waited for, five minutes at most: otherwise
   the job fails (`sandbox_not_ready`), the sandbox runs on and its page
   shows its serial log (`GET /sandboxes/{id}/serial-log`, the end of it,
@@ -5414,7 +5417,9 @@ is audited (`sandboxes.key_add`, `.key_rename`, `.key_replace`,
 `.key_remove`). A sandbox picks a key per provider (Anthropic, OpenAI), at
 making and in its settings, also while it runs; a key of the other
 provider is refused (`invalid_input`), one that is not there too
-(`sandbox_key_unknown`), and a key a sandbox uses is not removed
+(`sandbox_key_unknown`; also where it was removed between that check and
+the sandbox's record, which the database refuses: an edit then defines
+the domain as it was again), and a key a sandbox uses is not removed
 (`key_used_by_sandboxes`, naming them; the database refuses it besides).
 The keys reach the relay with the running set (4.18), as they are kept at
 the moment it is sent: at every start and stop, every half minute, after

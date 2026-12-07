@@ -132,6 +132,16 @@ pub enum RelayError {
     Refused(String),
 }
 
+/// Why the relay was not told the running set.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum TellError {
+    /// The sandboxes or their keys could not be read here.
+    #[error("the sandboxes' keys cannot be read: {0}")]
+    Keys(PortError),
+    #[error(transparent)]
+    Relay(#[from] RelayError),
+}
+
 /// A running sandbox as the relay is told it: its CID, its id, and the
 /// keys the gateway adds for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,8 +645,14 @@ impl Sandboxes {
             started_at: None,
             stopped_at: None,
         };
-        if !self.ports.sandboxes.create(&sandbox).await? {
-            return Err(SandboxesError::NameTaken);
+        match self.ports.sandboxes.create(&sandbox).await {
+            Ok(true) => {}
+            Ok(false) => return Err(SandboxesError::NameTaken),
+            // A key removed since it was checked: the database refused it.
+            Err(error) => {
+                self.check_keys(&sandbox.keys).await?;
+                return Err(error.into());
+            }
         }
         drop(cids);
         let busy = self.take(&sandbox.id, "creating")?;
@@ -700,12 +716,11 @@ impl Sandboxes {
     /// the keys it is given as they are kept now: taken and told by one
     /// caller at a time, so a set taken later is never sent before one
     /// taken earlier.
-    pub(super) async fn tell_relay(&self) -> Result<(), RelayError> {
+    pub(super) async fn tell_relay(&self) -> Result<(), TellError> {
         let _told = self.life().told.lock().await;
         let running: Vec<(String, u32)> =
             lock(&self.life().running).iter().map(|(id, cid)| (id.clone(), *cid)).collect();
-        let unreadable =
-            |error: PortError| RelayError::Refused(format!("the sandboxes' keys cannot be read: {error}"));
+        let unreadable = TellError::Keys;
         let records = self.ports.sandboxes.list().await.map_err(unreadable)?;
         let chosen: BTreeMap<String, SandboxKeys> = records
             .into_iter()
@@ -720,7 +735,7 @@ impl Sandboxes {
                 RunningSandbox { cid, id, anthropic, openai }
             })
             .collect();
-        self.ports.relay.set_running(&set).await
+        Ok(self.ports.relay.set_running(&set).await?)
     }
 
     /// Starts a sandbox in a job (`sandboxes.start`): its domain started,
@@ -803,7 +818,11 @@ impl Sandboxes {
             if let Err(again) = self.ports.runtime.stop(&sandbox.id, true, context).await {
                 tracing::warn!(%again, sandbox = %sandbox.id, "sandboxes: a sandbox the relay does not know runs on");
             }
-            return Err(JobError::new("sandbox_relay_absent", Some(error.to_string())));
+            let code = match error {
+                TellError::Keys(_) => "sandbox_keys_unreadable",
+                TellError::Relay(_) => "sandbox_relay_absent",
+            };
+            return Err(JobError::new(code, Some(error.to_string())));
         }
         let mut started = sandbox.clone();
         started.started_at = Some(self.ports.clock.now());
@@ -1092,12 +1111,12 @@ impl Sandboxes {
         {
             return Err(SandboxesError::NameTaken);
         }
-        let done = self.ports.runtime.define(&after, &storage, context).await;
+        let done = match self.ports.runtime.define(&after, &storage, context).await {
+            Err(error) => Err(error.into()),
+            Ok(()) => self.keep_edit(&before, &after, &storage, context).await,
+        };
         self.audit_sandbox("sandboxes.edit", outcome(&done), &after, actor, context).await;
         done?;
-        if !self.ports.sandboxes.update(&after).await? {
-            return Err(SandboxesError::NameTaken);
-        }
         drop(busy);
         // Its keys reach the relay at once while it runs; the rest counts
         // from its next start.
@@ -1111,6 +1130,33 @@ impl Sandboxes {
             self.prune(&after, context).await;
         }
         self.get(id, context).await
+    }
+
+    /// Keeps an edited sandbox's record, its domain already defined anew;
+    /// refused (its name taken meanwhile, or a key it names removed since
+    /// it was checked, which the database refuses), the domain is defined
+    /// as it was and the refusal answered as the checks answer it.
+    async fn keep_edit(
+        &self,
+        before: &Sandbox,
+        after: &Sandbox,
+        storage: &Storage,
+        context: &RequestContext,
+    ) -> Result<(), SandboxesError> {
+        let kept = self.ports.sandboxes.update(after).await;
+        if matches!(kept, Ok(true)) {
+            return Ok(());
+        }
+        if let Err(again) = self.ports.runtime.define(before, storage, context).await {
+            tracing::warn!(%again, sandbox = %after.id, "sandboxes: a sandbox's domain stays as it was edited");
+        }
+        match kept {
+            Ok(_) => Err(SandboxesError::NameTaken),
+            Err(error) => {
+                self.check_keys(&after.keys).await?;
+                Err(error.into())
+            }
+        }
     }
 
     /// Asks a running sandbox's guest tools to run its agent's installer

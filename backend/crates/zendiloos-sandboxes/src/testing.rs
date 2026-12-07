@@ -244,9 +244,24 @@ impl AuditLog for MemoryAudit {
     }
 }
 
-/// The sandboxes kept, by id.
+/// The sandboxes kept, by id; and, where set, the keys they may name: a
+/// write naming one that is not there fails, as the database's foreign key
+/// refuses it.
 #[derive(Default)]
-pub struct MemorySandboxes(pub Mutex<BTreeMap<String, Sandbox>>);
+pub struct MemorySandboxes(pub Mutex<BTreeMap<String, Sandbox>>, pub Mutex<Option<Arc<MemoryKeys>>>);
+
+impl MemorySandboxes {
+    /// The database's refusal of a key that is not there.
+    fn keys_there(&self, sandbox: &Sandbox) -> Result<(), PortError> {
+        let Some(keys) = self.1.lock().unwrap().clone() else { return Ok(()) };
+        let kept = keys.0.lock().unwrap();
+        if sandbox.keys.chosen().all(|(_, id)| kept.contains_key(&id)) {
+            Ok(())
+        } else {
+            Err(PortError::new("sandboxes", std::io::Error::other("FOREIGN KEY constraint failed")))
+        }
+    }
+}
 
 #[async_trait]
 impl SandboxRepository for MemorySandboxes {
@@ -261,6 +276,7 @@ impl SandboxRepository for MemorySandboxes {
     }
 
     async fn create(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        self.keys_there(sandbox)?;
         let mut all = self.0.lock().unwrap();
         if all.values().any(|other| other.name == sandbox.name) {
             return Ok(false);
@@ -270,6 +286,7 @@ impl SandboxRepository for MemorySandboxes {
     }
 
     async fn update(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        self.keys_there(sandbox)?;
         let mut all = self.0.lock().unwrap();
         if !all.contains_key(&sandbox.id)
             || all.values().any(|other| other.id != sandbox.id && other.name == sandbox.name)
@@ -304,6 +321,8 @@ pub struct FakeRuntime {
     pub checkpoints: Arc<FakeCheckpoints>,
     /// Sandboxes whose disks are not there to define them again.
     pub disks_gone: Mutex<BTreeSet<String>>,
+    /// The sandboxes as their domains were defined, in order.
+    pub defined: Mutex<Vec<Sandbox>>,
 }
 
 impl Default for FakeRuntime {
@@ -319,6 +338,7 @@ impl Default for FakeRuntime {
             log: "[  OK  ] Reached target multi-user.target\n".into(),
             checkpoints: Arc::default(),
             disks_gone: Mutex::default(),
+            defined: Mutex::default(),
         }
     }
 }
@@ -350,7 +370,9 @@ impl SandboxRuntime for FakeRuntime {
     }
 
     async fn define(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
-        self.called("define", &sandbox.id)
+        self.called("define", &sandbox.id)?;
+        self.defined.lock().unwrap().push(sandbox.clone());
+        Ok(())
     }
 
     async fn start(
@@ -692,9 +714,16 @@ impl SandboxTerminals for FakeTerminals {
     }
 }
 
-/// The keys kept, by id, with their secrets; ids counted up from 1.
+/// The keys kept, by id, with their secrets; ids counted up from 1. The
+/// key named second is removed right after it is next looked at (as
+/// another request would remove it between a check and a write), and the
+/// secrets cannot be read while the third is set.
 #[derive(Default)]
-pub struct MemoryKeys(pub Mutex<BTreeMap<i64, (Key, KeySecret)>>);
+pub struct MemoryKeys(
+    pub Mutex<BTreeMap<i64, (Key, KeySecret)>>,
+    pub Mutex<Option<i64>>,
+    pub std::sync::atomic::AtomicBool,
+);
 
 impl MemoryKeys {
     /// A key added as the use case would, its id.
@@ -717,7 +746,14 @@ impl KeyRepository for MemoryKeys {
     }
 
     async fn find(&self, id: i64) -> Result<Option<Key>, PortError> {
-        Ok(self.0.lock().unwrap().get(&id).map(|(key, _)| key.clone()))
+        let mut keys = self.0.lock().unwrap();
+        let found = keys.get(&id).map(|(key, _)| key.clone());
+        let mut vanishing = self.1.lock().unwrap();
+        if *vanishing == Some(id) {
+            *vanishing = None;
+            keys.remove(&id);
+        }
+        Ok(found)
     }
 
     async fn add(
@@ -762,6 +798,9 @@ impl KeyRepository for MemoryKeys {
     }
 
     async fn secrets(&self, ids: &[i64]) -> Result<BTreeMap<i64, GatewayKey>, PortError> {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PortError::new("keys", std::io::Error::other("database is locked")));
+        }
         let keys = self.0.lock().unwrap();
         Ok(ids
             .iter()
