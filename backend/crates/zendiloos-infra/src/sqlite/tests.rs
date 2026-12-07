@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 71,
-            applied: (1..=71).collect(),
+            schema_after: 72,
+            applied: (1..=72).collect(),
             backup: None
         }
     );
@@ -190,8 +190,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(71),
-            schema_after: 71,
+            schema_before: Some(72),
+            schema_after: 72,
             applied: vec![],
             backup: None
         }
@@ -508,10 +508,11 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // host devices, snapshot schedules and backups, the settings a
     // restored backup brought after it, the UPS's, the pools' GUIDs, the
     // configuration backups written, the shares' datasets, the sessions'
-    // link tokens, HSTS and since when it is off, and the VMs' UUIDs.
+    // link tokens, HSTS and since when it is off, the VMs' UUIDs, and the
+    // sandboxes' storage, bases and sandboxes.
     assert_eq!(
         report.applied,
-        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71]
+        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72]
     );
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
