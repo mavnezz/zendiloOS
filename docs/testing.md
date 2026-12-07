@@ -121,7 +121,7 @@ shell has no pipefail. `just check` refuses such pipes
 | security | set up only | security, ssh, hostname, web-server, ups | 20 min |
 | docker | the pool apps (NVMe), Docker on it, Uptime Kuma from the App Center as a project | docker-install, docker, app-center, project-pins, docker-volumes, firewall | 19 min |
 | vms | the pools apps and tank; Debian's kernel instead of the cloud one, for a USB controller | network, vms, vm-backup | 15 min |
-| sandboxes | the pools apps (NVMe) and tank | sandboxes | 8 min |
+| sandboxes | the pools apps (NVMe) and tank | sandboxes | 10 min |
 | network | two spare cards | network-takeover, network-bridge | 12 min |
 | restore | a second VM, installed and never set up; the first with tank and a share | config-backup | 12 min |
 | pool-import | one VM (3), installed and never set up | pool-import | 14 min |
