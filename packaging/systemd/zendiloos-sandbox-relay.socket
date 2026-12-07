@@ -1,0 +1,15 @@
+[Unit]
+Description=zendiloOS sandbox relay: control socket
+Documentation=https://github.com/mavnezz/zendiloOS
+
+[Socket]
+ListenStream=/run/zendiloos-sandbox-relay/control.sock
+# zendiloosd (its group) is the only client besides root; the relay checks
+# the peer again.
+SocketUser=zendiloos-sandbox-relay
+SocketGroup=zendiloos
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

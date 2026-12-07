@@ -176,6 +176,11 @@ case "$1" in
         ;;
 esac
 
+# The sandbox relay's units are installed but not enabled (debian/rules).
+# debhelper's part restarts them on an update once the Sandboxes plugin
+# enabled them (deb-systemd-invoke leaves a disabled unit that does not run
+# alone), so the relay runs the new program; zendiloosd names the running
+# sandboxes to it again as it reconnects.
 #DEBHELPER#
 
 exit 0

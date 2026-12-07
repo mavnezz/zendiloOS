@@ -59,7 +59,7 @@ coverage: coverage-backend coverage-web
 coverage-backend:
     mkdir -p ../dev/coverage
     cargo llvm-cov --workspace --locked --json --summary-only \
-        --ignore-filename-regex '(zendiloos-agent|zendiloosd)/src/main\.rs' \
+        --ignore-filename-regex '(zendiloos-agent|zendiloosd|zendiloos-sandbox-relay|zendiloos-sandbox-guest)/src/main\.rs' \
         --output-path ../dev/coverage/backend.json
     ../scripts/coverage-check.sh ../dev/coverage/backend.json
 
