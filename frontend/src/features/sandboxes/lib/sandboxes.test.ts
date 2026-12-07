@@ -47,6 +47,9 @@ function sandbox(extra: Partial<Sandbox> = {}): Sandbox {
     busy: null,
     load: null,
     problem: null,
+    keys: { anthropic: null, openai: null },
+    run_at_start: null,
+    agent_status: null,
     base: 2,
     created_at: 1_790_000_000,
     started_at: null,
@@ -216,6 +219,9 @@ describe('the form', () => {
       systemGib: 32,
       homeGib: 8,
       autostart: false,
+      anthropicKey: null,
+      openaiKey: null,
+      runAtStart: '',
     })
     expect(problems(form, context)).toEqual(['name', 'folder'])
     expect(problems({ ...form, name: 'api', mode: 'none' }, context)).toEqual(['nameTaken'])
@@ -247,6 +253,8 @@ describe('the form', () => {
       folder: { share_id: 3, path: 'web/app', read_only: true },
       resources: { vcpus: 2, memory_mib: 4096, system_gib: 32, home_gib: 8 },
       autostart: false,
+      keys: { anthropic: null, openai: null },
+      run_at_start: null,
     })
     expect(createRequest({ ...form, account: 'bob', mode: 'none' }, context)).toMatchObject({
       account: 'bob',
@@ -272,6 +280,8 @@ describe('the form', () => {
       folder: { share_id: 3, path: 'web/app', read_only: false },
       resources: { vcpus: 2, memory_mib: 4096, system_gib: 32, home_gib: 8 },
       autostart: true,
+      keys: { anthropic: null, openai: null },
+      run_at_start: null,
     })
     expect(fromSandbox(sandbox({ folder: null })).mode).toBe('none')
     expect(fromSandbox(sandbox({ folder: { share_id: 3, path: 'a', read_only: true } })).mode).toBe(
@@ -309,5 +319,75 @@ describe('the terminal’s windows', () => {
     expect(nextSession(['main', 'w2', 'w3'])).toBe('w4')
     expect(nextSession(['w2'])).toBe('main')
     expect(nextSession(['main', 'w3'])).toBe('w2')
+  })
+})
+
+describe('keys, the agent and its terminal', () => {
+  it('offers each provider its keys and checks what is typed', async () => {
+    const { keysFor, keyNameValid, runAtStartValid, secretValid, providerOf } =
+      await import('./sandboxes')
+    const key = (
+      id: number,
+      name: string,
+      kind: 'anthropic_api_key' | 'claude_token' | 'openai_api_key',
+    ) => ({
+      id,
+      name,
+      kind,
+      provider: providerOf(kind),
+      used_by: [],
+      created_at: 0,
+      replaced_at: 0,
+    })
+    const keys = [
+      key(1, 'Zed', 'claude_token'),
+      key(2, 'Codex', 'openai_api_key'),
+      key(3, 'Alpha', 'anthropic_api_key'),
+    ]
+    expect(keysFor('anthropic', keys).map((one) => one.name)).toEqual(['Alpha', 'Zed'])
+    expect(keysFor('openai', keys).map((one) => one.name)).toEqual(['Codex'])
+    expect(keysFor('openai', undefined)).toEqual([])
+    expect(secretValid(' sk-ant-api03-x ')).toBe(true)
+    for (const bad of ['', '   ', 'sk with space', 'sk-ä', 'k'.repeat(4097)])
+      expect(secretValid(bad)).toBe(false)
+    expect(keyNameValid('Team key')).toBe(true)
+    expect(keyNameValid(' ')).toBe(false)
+    expect(keyNameValid('n'.repeat(65))).toBe(false)
+    expect(runAtStartValid('')).toBe(true)
+    expect(runAtStartValid('claude -p "go on" && echo ü')).toBe(true)
+    expect(runAtStartValid('a\nb')).toBe(false)
+    expect(runAtStartValid('x'.repeat(1025))).toBe(false)
+  })
+
+  it('names a terminal’s session in the window’s page, and what the agent allows', async () => {
+    const { agentActions, parseTerminalSection, terminalSection } = await import('./sandboxes')
+    expect(terminalSection('sb-1')).toBe('sb-1')
+    expect(terminalSection('sb-1', 'agent')).toBe('sb-1:agent')
+    expect(parseTerminalSection('sb-1:agent')).toEqual({ sandbox: 'sb-1', session: 'agent' })
+    expect(parseTerminalSection('sb-1')).toEqual({ sandbox: 'sb-1' })
+    expect(agentActions(sandbox())).toEqual({ start: false, watch: false, again: false })
+    const running = sandbox({ power: 'running', agent_status: { state: 'failed', detail: 'x' } })
+    expect(agentActions(running)).toEqual({ start: true, watch: true, again: true })
+    expect(agentActions({ ...running, agent_status: { state: 'installing', detail: '' } })).toEqual(
+      {
+        start: true,
+        watch: true,
+        again: false,
+      },
+    )
+    expect(agentActions({ ...running, agent: 'shell' }).start).toBe(false)
+    const form = fromSandbox(
+      sandbox({
+        run_at_start: 'npm run dev',
+        keys: {
+          anthropic: null,
+          openai: { id: 2, name: 'Codex', kind: 'openai_api_key', provider: 'openai' },
+        },
+      }),
+    )
+    expect(form).toMatchObject({ anthropicKey: null, openaiKey: 2, runAtStart: 'npm run dev' })
+    expect(problems({ ...form, runAtStart: 'a\nb' }, { taken: [], shares: SHARES })).toContain(
+      'runAtStart',
+    )
   })
 })

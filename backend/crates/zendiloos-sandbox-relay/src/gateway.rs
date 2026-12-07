@@ -424,16 +424,20 @@ fn upstream_headers(
     };
     value.set_sensitive(true);
     headers.insert(name, value);
-    if (provider, key.kind) == (Provider::Anthropic, KeyKind::Token) {
-        with_oauth_beta(&mut headers);
+    match (provider, key.kind) {
+        (Provider::Anthropic, KeyKind::Token) => with_oauth_beta(&mut headers, true),
+        (Provider::Anthropic, KeyKind::ApiKey) => with_oauth_beta(&mut headers, false),
+        (Provider::Openai, _) => {}
     }
     Some(headers)
 }
 
 /// A subscription token works only with the beta `oauth-2025-04-20`, which
-/// Claude Code sends with its own token; added where it is missing (an
-/// agent holding an API key placeholder).
-fn with_oauth_beta(headers: &mut HeaderMap) {
+/// Claude Code sends with its own token: added where it is missing (an
+/// agent holding an API key's placeholder). An API key goes without it: an
+/// agent that still holds a token's placeholder (its key changed while it
+/// ran) sends it, and the API would take the request for a token's.
+fn with_oauth_beta(headers: &mut HeaderMap, wanted: bool) {
     let beta = HeaderName::from_static("anthropic-beta");
     let betas: Vec<String> = headers
         .get_all(&beta)
@@ -443,11 +447,17 @@ fn with_oauth_beta(headers: &mut HeaderMap) {
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .collect();
-    if betas.iter().any(|name| name == OAUTH_BETA) {
+    if betas.iter().any(|name| name == OAUTH_BETA) == wanted {
         return;
     }
-    let joined = betas.into_iter().chain([OAUTH_BETA.to_owned()]).collect::<Vec<_>>().join(",");
-    if let Ok(value) = HeaderValue::from_str(&joined) {
+    let kept: Vec<String> = if wanted {
+        betas.into_iter().chain([OAUTH_BETA.to_owned()]).collect()
+    } else {
+        betas.into_iter().filter(|name| name != OAUTH_BETA).collect()
+    };
+    if kept.is_empty() {
+        headers.remove(&beta);
+    } else if let Ok(value) = HeaderValue::from_str(&kept.join(",")) {
         headers.insert(beta, value);
     }
 }
@@ -715,6 +725,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(headers["anthropic-beta"], "oauth-2025-04-20");
+    }
+
+    /// A token's placeholder (the sandbox started with a token, then was
+    /// given an API key): the key goes as `x-api-key`, without the beta.
+    #[test]
+    fn an_api_key_goes_without_the_tokens_beta() {
+        let sent = guest(&[
+            ("authorization", "Bearer placeholder"),
+            ("anthropic-beta", "claude-code-20250219, oauth-2025-04-20"),
+        ]);
+        let headers =
+            upstream_headers(&sent, Provider::Anthropic, Some(&key(KeyKind::ApiKey)), &anthropic()).unwrap();
+        assert_eq!(headers["x-api-key"], "REAL-KEY");
+        assert!(headers.get("authorization").is_none());
+        assert_eq!(headers["anthropic-beta"], "claude-code-20250219");
+        let sent = guest(&[("authorization", "Bearer placeholder"), ("anthropic-beta", "oauth-2025-04-20")]);
+        let headers =
+            upstream_headers(&sent, Provider::Anthropic, Some(&key(KeyKind::ApiKey)), &anthropic()).unwrap();
+        assert!(headers.get("anthropic-beta").is_none());
+        // Without a key of the sandbox's, what the guest sent stays as it is.
+        let headers = upstream_headers(&sent, Provider::Anthropic, None, &anthropic()).unwrap();
+        assert_eq!(headers["anthropic-beta"], "oauth-2025-04-20");
+        assert_eq!(headers["authorization"], "Bearer placeholder");
     }
 
     #[test]

@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 72,
-            applied: (1..=72).collect(),
+            schema_after: 74,
+            applied: (1..=74).collect(),
             backup: None
         }
     );
@@ -150,6 +150,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
             "removable_ejected",
             "sandbox_base_numbers",
             "sandbox_bases",
+            "sandbox_connections",
+            "sandbox_keys",
             "sandbox_settings",
             "sandboxes",
             "security_settings",
@@ -190,8 +192,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(72),
-            schema_after: 72,
+            schema_before: Some(74),
+            schema_after: 74,
             applied: vec![],
             backup: None
         }
@@ -509,10 +511,10 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // restored backup brought after it, the UPS's, the pools' GUIDs, the
     // configuration backups written, the shares' datasets, the sessions'
     // link tokens, HSTS and since when it is off, the VMs' UUIDs, and the
-    // sandboxes' storage, bases and sandboxes.
+    // sandboxes' storage, bases, sandboxes, keys and connection log.
     assert_eq!(
         report.applied,
-        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72]
+        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74]
     );
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
@@ -530,4 +532,42 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
         vms.iter().all(|vm| vm.uuid.is_none() && vm.defined_again_at.is_none()),
         "learnt of libvirt later"
     );
+}
+
+/// The sandboxes of part one: kept whole when their table is made anew
+/// for OpenCode, with no key and no command run at start.
+#[tokio::test]
+async fn the_sandboxes_of_before_keep_everything_and_get_no_keys() {
+    use zendiloos_sandboxes::application::SandboxRepository;
+    use zendiloos_sandboxes::domain::{AgentKind, Record, SandboxKeys};
+
+    let env = Env::new();
+    let before = migrations_up_to(72);
+    let pairs: Vec<(&str, &str)> = before.iter().map(|(name, sql)| (name.as_str(), sql.as_str())).collect();
+    let v72 = env.migrator("v72", &pairs).await;
+    let (db, _) = Database::open_with(&env.db(), &env.backups(), &v72, SystemTime::now()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO sandboxes (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,
+             memory_mib, system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at)
+         VALUES ('0a1b2c3d4e5f', 'website', 'codex', 'alice', 7, 'projects/website', 1, 2, 4096, 32, 8, 1, 1000,
+             '8b45cec4-586f-4885-973a-9e24c63b82fe', 3, 'ready', 100, 200)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.close().await;
+
+    let (db, report) = open(&env).await;
+    assert_eq!(report.applied, [73, 74]);
+    let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
+    assert_eq!(kept.len(), 1);
+    let website = &kept[0];
+    assert_eq!(
+        (website.name.as_str(), website.agent, website.cid, website.base),
+        ("website", AgentKind::Codex, 1000, 3)
+    );
+    assert_eq!(website.folder.as_ref().map(|folder| (folder.share_id, folder.read_only)), Some((7, true)));
+    assert!(website.autostart && website.record == Record::Ready);
+    assert_eq!(website.started_at.map(|at| at.unix_seconds()), Some(200));
+    assert_eq!((website.keys, website.run_at_start.as_deref()), (SandboxKeys::default(), None));
 }

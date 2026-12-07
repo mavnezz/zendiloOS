@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,\n                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at\n             FROM sandboxes ORDER BY name",
+  "query": "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,\n                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at,\n                    anthropic_key, openai_key, run_at_start\n             FROM sandboxes ORDER BY name",
   "describe": {
     "columns": [
       {
@@ -211,6 +211,39 @@
             "name": "stopped_at"
           }
         }
+      },
+      {
+        "name": "anthropic_key",
+        "ordinal": 19,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "anthropic_key"
+          }
+        }
+      },
+      {
+        "name": "openai_key",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "openai_key"
+          }
+        }
+      },
+      {
+        "name": "run_at_start",
+        "ordinal": 21,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "run_at_start"
+          }
+        }
       }
     ],
     "parameters": {
@@ -235,8 +268,11 @@
       false,
       false,
       true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "eba85ef026a6007cb0c157a6edb2527382d3be7663ea17375ed88f4533198886"
+  "hash": "0d4595fce0f369eddbe30eafe79ae5ebfe25b5da74a29a87024d4d1903543e12"
 }

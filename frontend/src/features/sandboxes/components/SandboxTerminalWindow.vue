@@ -9,14 +9,15 @@ import { WINDOW_SECTION } from '@/shared/lib/window-section'
 import { Button } from '@/shared/ui/button'
 
 import { useSandboxes } from '../api'
-import { nextSession } from '../lib/sandboxes'
+import { nextSession, parseTerminalSection } from '../lib/sandboxes'
 import SandboxTerminal from './SandboxTerminal.vue'
 
 /**
  * The terminal window: windows (tabs) into sandboxes, each its own
  * WebSocket and tmux session (`main`, then `w2`, `w3`, …). The window's
  * page is the sandbox of the tab shown; a sandbox opened here gets a tab,
- * or its tab is shown again.
+ * or its tab is shown again. A page `<id>:<session>` asks for the tab of
+ * one session (the agent's, its installer's), opened if there is none.
  */
 const { t } = useI18n()
 const { data: overview } = useSandboxes()
@@ -47,12 +48,12 @@ const mixed = computed(() => new Set(tabs.value.map((tab) => tab.sandbox)).size 
  */
 const reachable = (id: string) => find(id)?.power === 'running'
 
-function add(sandbox: string): void {
+function add(sandbox: string, session?: string): void {
   const taken = tabs.value.filter((tab) => tab.sandbox === sandbox).map((tab) => tab.session)
   const tab: Tab = {
     key: next++,
     sandbox,
-    session: nextSession(taken),
+    session: session ?? nextSession(taken),
     state: 'connecting',
     round: 0,
   }
@@ -98,10 +99,23 @@ function again(tab: Tab): void {
   tab.round++
 }
 
+/** One session's tab shown, or opened; the page then names the sandbox alone. */
+function showSession(sandbox: string, session: string): void {
+  const tab = tabs.value.find(
+    (candidate) => candidate.sandbox === sandbox && candidate.session === session,
+  )
+  if (tab) active.value = tab.key
+  else add(sandbox, session)
+  frame?.navigate(sandbox)
+}
+
 watch(
   () => frame?.section.value,
-  (id) => {
-    if (id) show(id)
+  (section) => {
+    if (!section) return
+    const { sandbox, session } = parseTerminalSection(section)
+    if (session) showSession(sandbox, session)
+    else show(sandbox)
   },
   { immediate: true },
 )

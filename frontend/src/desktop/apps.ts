@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowLeftRight,
   BatteryCharging,
   ArchiveRestore,
   Bell,
@@ -16,6 +17,7 @@ import {
   HardDrive,
   HardDriveDownload,
   Info,
+  KeyRound,
   Languages,
   Layers,
   LayoutDashboard,
@@ -309,6 +311,18 @@ export const APPS: AppDefinition[] = [
         label: 'sandboxes.sections.sandboxes',
         icon: SquareTerminal,
         keywords: 'sandboxes.keywords.sandboxes',
+      },
+      {
+        id: 'network',
+        label: 'sandboxes.sections.network',
+        icon: ArrowLeftRight,
+        keywords: 'sandboxes.keywords.network',
+      },
+      {
+        id: 'keys',
+        label: 'sandboxes.sections.keys',
+        icon: KeyRound,
+        keywords: 'sandboxes.keywords.keys',
       },
       {
         id: 'log',

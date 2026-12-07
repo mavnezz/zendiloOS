@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, ChevronDown, FolderOpen, Info } from 'lucide-vue-next'
+import { Check, ChevronDown, FolderOpen, Info, KeyRound } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -13,13 +13,16 @@ import { Label } from '@/shared/ui/label'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { Switch } from '@/shared/ui/switch'
 
-import { useAccountNames } from '../api'
+import { useAccountNames, useSandboxKeys } from '../api'
 import {
   AGENTS,
   FOLDER_MODES,
+  MAX_RUN_AT_START,
   MEMORY_STEP_GIB,
   MIN_HOME_GIB,
   MIN_SYSTEM_GIB,
+  PROVIDERS,
+  keysFor,
   type FormProblem,
   type SandboxForm,
 } from '../lib/sandboxes'
@@ -47,6 +50,19 @@ const CHOSEN = 'border-primary bg-primary/5 dark:bg-primary/10'
 
 const { t } = useI18n()
 const { data: accounts, isError: noAccounts } = useAccountNames()
+const { data: keys } = useSandboxKeys()
+
+/** The form's key of `provider`, as the select holds it: '' for none. */
+function keyOf(provider: 'anthropic' | 'openai'): string {
+  const id = provider === 'anthropic' ? form.value.anthropicKey : form.value.openaiKey
+  return id === null ? '' : String(id)
+}
+
+function chooseKey(provider: 'anthropic' | 'openai', value: string): void {
+  const id = value === '' ? null : Number(value)
+  if (provider === 'anthropic') form.value.anthropicKey = id
+  else form.value.openaiKey = id
+}
 const browsing = ref(false)
 const unfolded = ref(false)
 const showResources = computed(() => !props.folded || unfolded.value)
@@ -75,7 +91,7 @@ const leastSystem = computed(() =>
 const leastHome = computed(() => Math.max(MIN_HOME_GIB, props.before?.resources.home_gib ?? 0))
 </script>
 
-<!-- A sandbox's name, agent, folder, account, resources and start with the NAS. -->
+<!-- A sandbox's name, agent, keys, folder, account, resources, command run at start and start with the NAS. -->
 <template>
   <div class="grid gap-6">
     <Alert v-if="fixed" :data-testid="id('running')">
@@ -104,7 +120,7 @@ const leastHome = computed(() => Math.max(MIN_HOME_GIB, props.before?.resources.
 
     <fieldset class="grid gap-2">
       <legend class="mb-2 text-sm font-medium">{{ t('sandboxes.form.agent') }}</legend>
-      <div role="radiogroup" class="grid gap-2 sm:grid-cols-3">
+      <div role="radiogroup" class="grid gap-2 sm:grid-cols-2 @3xl:grid-cols-4">
         <label
           v-for="agent in AGENTS"
           :key="agent"
@@ -140,6 +156,29 @@ const leastHome = computed(() => Math.max(MIN_HOME_GIB, props.before?.resources.
           }}</span>
         </label>
       </div>
+    </fieldset>
+
+    <fieldset class="grid gap-3" :data-testid="id('keys')">
+      <legend class="mb-1 flex items-center gap-2 text-sm font-medium">
+        <KeyRound class="size-4 text-muted-foreground" />
+        {{ t('sandboxes.form.keys') }}
+      </legend>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div v-for="provider in PROVIDERS" :key="provider" class="grid content-start gap-2">
+          <Label :for="id(`key-${provider}`)">{{ t(`sandboxes.providers.${provider}`) }}</Label>
+          <NativeSelect
+            :id="id(`key-${provider}`)"
+            :model-value="keyOf(provider)"
+            @update:model-value="(value) => chooseKey(provider, String(value ?? ''))"
+          >
+            <option value="">{{ t('sandboxes.form.noKey') }}</option>
+            <option v-for="key in keysFor(provider, keys)" :key="key.id" :value="String(key.id)">
+              {{ key.name }} · {{ t(`sandboxes.keys.kinds.${key.kind}`) }}
+            </option>
+          </NativeSelect>
+        </div>
+      </div>
+      <p class="text-xs text-muted-foreground">{{ t('sandboxes.form.keysHint') }}</p>
     </fieldset>
 
     <fieldset class="grid gap-2" :disabled="fixed">
@@ -316,6 +355,28 @@ const leastHome = computed(() => Math.max(MIN_HOME_GIB, props.before?.resources.
         <Label :for="id('autostart')" class="font-normal">{{
           t('sandboxes.form.autostart')
         }}</Label>
+      </div>
+      <div class="grid gap-2">
+        <Label :for="id('run-at-start')">{{ t('sandboxes.form.runAtStart') }}</Label>
+        <Input
+          :id="id('run-at-start')"
+          v-model="form.runAtStart"
+          class="font-mono"
+          autocomplete="off"
+          spellcheck="false"
+          :maxlength="MAX_RUN_AT_START"
+          :placeholder="t('sandboxes.form.runAtStartPlaceholder')"
+          :aria-invalid="has('runAtStart')"
+        />
+        <p
+          :class="has('runAtStart') ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'"
+        >
+          {{
+            has('runAtStart')
+              ? t('sandboxes.form.invalid.runAtStart')
+              : t('sandboxes.form.runAtStartHint')
+          }}
+        </p>
       </div>
     </section>
 

@@ -3987,12 +3987,16 @@ const en = {
   sandboxes: {
     sections: {
       sandboxes: 'Sandboxes',
+      network: 'Network',
+      keys: 'Keys',
       log: 'Log',
     },
     // What a search finds each page by, besides its name.
     keywords: {
       sandboxes:
-        'coding agent AI Claude Code Codex shell terminal tmux virtual machine VM development project folder',
+        'coding agent AI Claude Code Codex OpenCode shell terminal tmux virtual machine VM development project folder',
+      network: 'connections internet relay refused LAN firewall log traffic',
+      keys: 'API key token Anthropic OpenAI Claude subscription secret gateway',
       log: 'audit history who changes',
     },
     notReady: 'Install the Sandboxes plugin in the App Center and choose its storage first.',
@@ -4007,7 +4011,14 @@ const en = {
     empty: 'No sandbox yet.',
     emptyHint:
       'A sandbox is a small virtual machine in which a coding agent works on one folder of a share, apart from the rest of the NAS.',
-    agents: { 'claude-code': 'Claude Code', codex: 'Codex', shell: 'Shell' },
+    agents: { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', shell: 'Shell' },
+    providers: { anthropic: 'Anthropic', openai: 'OpenAI' },
+    agentState: {
+      installing: 'Being installed',
+      updating: 'Being updated',
+      installed: 'Installed',
+      failed: 'Not installed',
+    },
     power: {
       creating: 'Being created',
       running: 'Running',
@@ -4060,8 +4071,17 @@ const en = {
       agentHints: {
         'claude-code': 'Anthropic’s coding agent',
         codex: 'OpenAI’s coding agent',
+        opencode: 'An open-source coding agent',
         shell: 'No agent, just a shell',
       },
+      keys: 'Keys',
+      keysHint:
+        'The gateway on the NAS adds the key to the agent’s requests to its provider: the key never enters the sandbox. It can be changed while the sandbox runs.',
+      noKey: 'None: a login inside the sandbox',
+      runAtStart: 'Run at start',
+      runAtStartPlaceholder: 'claude -p "work through TODO.md"',
+      runAtStartHint:
+        'Started in a tmux window of its own (run-at-start) at every start, once the agent is installed: for agents meant to work unattended.',
       folder: 'Folder',
       modes: { read_write: 'Read and write', read_only: 'Read only', none: 'No folder' },
       modeHints: {
@@ -4096,13 +4116,27 @@ const en = {
         memory: 'At least 1 GiB, and no more than the NAS has.',
         disk: 'At least {min} GiB: a disk only grows.',
         account: 'Name the account the folder’s files belong to.',
+        runAtStart: 'One line of 1024 characters at most.',
       },
       submit: 'Create',
       creating: 'Creating …',
     },
     page: {
       back: 'Back to the sandboxes',
-      tabs: { overview: 'Overview', settings: 'Settings' },
+      tabs: { overview: 'Overview', network: 'Network', settings: 'Settings' },
+      key: 'Key for {provider}',
+      noKey: 'None',
+      runAtStart: 'Run at start',
+      none: 'None',
+      startAgent: 'Start agent',
+      watchInstaller: 'Installer’s output',
+      installAgain: 'Install again',
+      updateAgent: 'Update',
+      installFailed: 'Its installer failed: {detail}',
+      agentHint:
+        'Installed from its publisher on the first start, onto the home disk (a reset of the system keeps it), and brought up to date at every start.',
+      loginNote:
+        'A login inside the sandbox (/login in Claude Code, codex login) also works, but puts its token on the sandbox’s home disk, where the agent and everything it runs can read it. A key chosen here stays on the NAS.',
       since: 'since {at}',
       agent: 'Agent',
       account: 'Account',
@@ -4160,6 +4194,102 @@ const en = {
         reset: 'System reset',
         remove: 'Removed',
         terminal: 'Terminal opened',
+        key_add: 'Key added',
+        key_rename: 'Key renamed',
+        key_replace: 'Key replaced',
+        key_remove: 'Key removed',
+        agent_install: 'Agent installed again',
+      },
+    },
+    keys: {
+      description:
+        'The keys the gateway adds to the agents’ requests: each only to its provider (api.anthropic.com, api.openai.com) and only for the sandboxes given it. A key goes in once and is never shown again.',
+      add: 'Add key',
+      addTitle: 'Add a key',
+      replaceTitle: 'Change {name}',
+      dialogDescription:
+        'The key is kept on the NAS and handed to the relay only for the running sandboxes that use it; nothing shows it again.',
+      name: 'Name',
+      namePlaceholder: 'Team key',
+      kind: 'Kind',
+      kinds: {
+        anthropic_api_key: 'Anthropic API key',
+        claude_token: 'Claude subscription token',
+        openai_api_key: 'OpenAI API key',
+      },
+      kindHints: {
+        anthropic_api_key: 'From the Claude Console; sent as x-api-key.',
+        claude_token: 'From claude setup-token (valid a year); for Claude Code.',
+        openai_api_key: 'From the OpenAI platform; for Codex and OpenCode.',
+      },
+      secret: 'Key',
+      newSecret: 'New key',
+      keepSecret: 'Left empty, the key stays',
+      invalidSecret: 'A key is 1 to 4096 visible characters, without spaces.',
+      secretHint: 'Pasted once; it is never shown again.',
+      save: 'Save',
+      empty: 'No key yet.',
+      emptyHint:
+        'Without a key, an agent logs in inside its sandbox, where its token lies on the home disk. Add a key to keep it on the NAS.',
+      usedBy: 'Used by',
+      added: 'Added',
+      set: 'Set',
+      unused: 'No sandbox',
+      replace: 'Change {name}',
+      remove: 'Remove {name}',
+      inUse: 'Sandboxes use this key: {names}. Choose another for them first.',
+      removeTitle: 'Remove {name}?',
+      removeDescription: 'The key is deleted from the NAS.',
+      removeConfirm: 'Remove',
+      howTheyGo:
+        'The agent in a sandbox holds a placeholder; the relay on the NAS puts the key in its place on the way to the provider, over HTTPS. A changed key reaches running sandboxes at once.',
+    },
+    network: {
+      description:
+        'Every connection a sandbox makes goes through the relay on the NAS, which decides where it may go.',
+      reach: {
+        internet: {
+          title: 'The internet',
+          text: 'Any public address: package mirrors, git hosts, the agents’ providers.',
+        },
+        nas: {
+          title: 'This NAS',
+          text: 'Its web interface, shares, SSH and every other service: never reached from a sandbox.',
+        },
+        lan: {
+          title: 'The local network',
+          text: 'Devices in the NAS’s networks and those it has routes to: never reached from a sandbox.',
+        },
+      },
+      open: 'Open',
+      closed: 'Closed',
+      logged:
+        'Each connection is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries.',
+      filter: 'Sandbox',
+      everySandbox: 'Every sandbox',
+      refusedTitle: 'Refused',
+      allTitle: 'All connections',
+      noneRefused: 'Nothing was refused.',
+      none: 'No connection yet.',
+      noneOfIts: 'This sandbox has made no connection yet.',
+      summary: 'The internet is open; this NAS and the local network are closed.',
+      services: { tcp: 'TCP', dns: 'DNS', gateway: 'Gateway' },
+      refused: 'Refused',
+      failed: 'Failed',
+      lost: '{count} entry was not logged: the log was read too slowly. | {count} entries were not logged: the log was read too slowly.',
+      suppressed: '{count} more like it | {count} more like it',
+      noSandbox: 'Not a running sandbox (CID {cid})',
+      reasons: {
+        closed_address: 'Not a public address: a private network, loopback or reserved',
+        host_address: 'This NAS, or a network it is on or routes to',
+        not_ready: 'The relay did not know the NAS’s networks yet',
+        bad_port: 'Port 0',
+        unknown_peer: 'Not a running sandbox',
+        bad_request: 'Not understood',
+        unreachable: 'The destination could not be reached',
+        timeout: 'The destination did not answer in time',
+        no_route: 'Not a request the gateway passes on',
+        too_many: 'Too many connections at once',
       },
     },
     terminalWindow: {
@@ -5049,6 +5179,9 @@ const en = {
     share_not_found: 'The share is not there any more.',
     share_used_by_sandboxes:
       'Sandboxes work on folders of this share; remove them or change their folders first',
+    key_used_by_sandboxes: 'Sandboxes use this key; choose another for them first',
+    sandbox_key_unknown: 'That key is not there any more',
+    sandbox_no_agent: 'This sandbox has no agent: it is a shell only.',
     account_used_by_sandboxes:
       'Sandboxes work for this account; remove them or have them work for another account first',
     vm_creating: 'The virtual machine is still being created.',

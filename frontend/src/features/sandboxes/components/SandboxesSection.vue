@@ -12,7 +12,7 @@ import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 
 import { useSandboxActions, useSandboxes } from '../api'
-import { type CardAction, fitsInMemory, summary } from '../lib/sandboxes'
+import { type CardAction, fitsInMemory, summary, terminalSection } from '../lib/sandboxes'
 import NewSandboxDialog from './NewSandboxDialog.vue'
 import RemoveSandboxDialog from './RemoveSandboxDialog.vue'
 import SandboxCard from './SandboxCard.vue'
@@ -93,7 +93,9 @@ function reset(): void {
     :taken="taken.filter((name) => name !== shown?.name)"
     :plugin="plugin"
     @back="opened = null"
-    @terminal="openApp?.('sandbox-terminal', shown.id)"
+    @terminal="
+      (session?: string) => openApp?.('sandbox-terminal', terminalSection(shown!.id, session))
+    "
     @removed="opened = null"
   />
   <div v-else class="grid content-start gap-6">

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,10 +22,12 @@ use rustix::fs::{Mode, OFlags};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::unix::pipe;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use zendiloos_exec::{OnTerminal, Program, Surroundings};
 use zendiloos_sandbox_proto::PACKAGE_VERSION;
 use zendiloos_sandbox_proto::terminal::{Decoder, Frame, MAX_TEXT, Size, VERSION};
+
+use crate::agent::Status;
 
 /// The port in the guest.
 pub const PORT: &str = "/dev/virtio-ports/org.zendiloos.terminal";
@@ -54,14 +56,24 @@ pub trait Spawner: Send + Sync + 'static {
 /// through the login's fresh environment): Debian's `runuser -l` reads no
 /// `/etc/environment`, and a tmux server started here hands them to every
 /// shell in it, whose login also reads them from `/etc/profile.d`.
+///
+/// Two sessions mean more ([`crate::agent`]): `agent` runs the sandbox's
+/// agent in the folder (a shell once it ends), `install` shows what its
+/// installer wrote.
 #[derive(Debug, Clone)]
 pub struct Tmux {
     setsid: Program,
     runuser: Program,
+    /// Arguments before runuser's own: none but in tests.
+    prefix: Vec<String>,
     account: String,
     variables: Vec<(String, String)>,
     /// The command the login runs: `tmux`, as the account's `PATH` finds it.
     tmux: String,
+    /// The agent's program, for the session `agent`.
+    agent: Option<PathBuf>,
+    /// Where the agent works: the folder, where the sandbox has one.
+    workspace: PathBuf,
 }
 
 impl Tmux {
@@ -69,18 +81,64 @@ impl Tmux {
         Ok(Self {
             setsid: crate::program("setsid")?,
             runuser: crate::program("runuser")?,
+            prefix: Vec::new(),
             account: account.to_owned(),
             variables: variables.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
             tmux: "tmux".to_owned(),
+            agent: None,
+            workspace: PathBuf::from("/workspace"),
         })
+    }
+
+    /// The agent's program the session `agent` runs.
+    pub fn with_agent(self, program: Option<PathBuf>) -> Self {
+        Self { agent: program, ..self }
+    }
+
+    /// `program` with `prefix` in runuser's place, for tests.
+    #[cfg(test)]
+    pub(crate) fn stand_in(&mut self, program: Program, prefix: Vec<String>) {
+        self.runuser = program;
+        self.prefix = prefix;
+    }
+
+    /// What the session `name` runs when it is made: the agent for
+    /// `agent` (in the folder; a login shell once it ends), the installer's
+    /// output for `install`, else the account's shell.
+    fn session(&self, name: &str) -> String {
+        match (name, &self.agent) {
+            (crate::agent::AGENT_SESSION, Some(program)) => {
+                let program = crate::agent::quote(&program.to_string_lossy());
+                let script = format!(
+                    "if [ -x {program} ]; then {program}; else echo 'The agent is not installed yet: \
+                     the window install shows its installer.'; fi; exec \"${{SHELL:-/bin/sh}}\" -l"
+                );
+                let folder = if self.workspace.is_dir() {
+                    format!(" -c {}", crate::agent::quote(&self.workspace.to_string_lossy()))
+                } else {
+                    String::new()
+                };
+                format!("{} new-session -A -s {name}{folder} {}", self.tmux, crate::agent::quote(&script))
+            }
+            (crate::agent::INSTALL_SESSION, _) => {
+                let script = format!("tail -n +1 -F {}", crate::agent::LOG);
+                format!("{} new-session -A -s {name} {}", self.tmux, crate::agent::quote(&script))
+            }
+            _ => format!("{} new-session -A -s {name}", self.tmux),
+        }
     }
 
     /// The arguments to runuser for the window `name`.
     fn arguments(&self, name: &str) -> Vec<String> {
         // The protocol lets a name be letters, digits, `-` and `_` only, so
         // it is safe in the command line runuser hands to the shell.
-        let command = format!("{} new-session -A -s {name}", self.tmux);
-        let mut args = Vec::new();
+        self.login(self.session(name))
+    }
+
+    /// runuser's arguments for `command`, run by the account's login with
+    /// the sandbox's variables.
+    fn login(&self, command: String) -> Vec<String> {
+        let mut args = self.prefix.clone();
         if !self.variables.is_empty() {
             let names: Vec<&str> = self.variables.iter().map(|(name, _)| name.as_str()).collect();
             args.extend(["-w".to_owned(), names.join(",")]);
@@ -88,13 +146,29 @@ impl Tmux {
         args.extend(["-l".to_owned(), self.account.clone(), "-c".to_owned(), command]);
         args
     }
+
+    fn surroundings(&self) -> Surroundings<'static> {
+        let mut variables = vec![("TERM".to_owned(), "xterm-256color".to_owned())];
+        variables.extend(self.variables.iter().cloned());
+        Surroundings { variables, directory: None }
+    }
+
+    /// Starts `command` in the detached tmux session `name`, as the account
+    /// with the sandbox's variables: the command run at start.
+    pub async fn start_detached(&self, name: &str, command: &str) -> anyhow::Result<()> {
+        let line = format!("{} new-session -d -s {name} {}", self.tmux, crate::agent::quote(command));
+        let limits = zendiloos_exec::Limits { timeout: Duration::from_secs(30), max_stdout: 64 * 1024 };
+        let output =
+            zendiloos_exec::run_with(&self.runuser, self.login(line), None, &self.surroundings(), limits)
+                .await?;
+        output.success(&self.runuser)?;
+        Ok(())
+    }
 }
 
 impl Spawner for Tmux {
     async fn spawn(&self, name: &str, size: Size) -> io::Result<OnTerminal> {
-        let mut variables = vec![("TERM".to_owned(), "xterm-256color".to_owned())];
-        variables.extend(self.variables.iter().cloned());
-        let surroundings = Surroundings { variables, directory: None };
+        let surroundings = self.surroundings();
         zendiloos_exec::start_on_terminal(
             &self.setsid,
             &self.runuser,
@@ -108,11 +182,24 @@ impl Spawner for Tmux {
     }
 }
 
+/// What the terminal's connections share with the agent's installer
+/// ([`crate::agent::Installer`]): where the agent stands, said to the host,
+/// and the host's asking for its installer again.
+#[derive(Clone)]
+pub struct AgentLink {
+    pub status: watch::Receiver<Option<Status>>,
+    pub again: mpsc::Sender<()>,
+}
+
 /// Serves the port at `path` for good: waits for it to appear, then for
 /// each host connection in turn.
-pub async fn serve_port<S: Spawner>(path: &Path, spawner: Arc<S>) -> io::Result<()> {
+pub async fn serve_port<S: Spawner>(
+    path: &Path,
+    spawner: Arc<S>,
+    agent: Option<AgentLink>,
+) -> io::Result<()> {
     let port = open_port(path).await?;
-    serve_device(port, spawner).await
+    serve_device(port, spawner, agent).await
 }
 
 /// The port, once it is there.
@@ -128,13 +215,17 @@ async fn open_port(path: &Path) -> io::Result<OwnedFd> {
 }
 
 /// Each host connection on `port` in turn.
-async fn serve_device<S: Spawner>(port: OwnedFd, spawner: Arc<S>) -> io::Result<()> {
+async fn serve_device<S: Spawner>(
+    port: OwnedFd,
+    spawner: Arc<S>,
+    agent: Option<AgentLink>,
+) -> io::Result<()> {
     loop {
         wait_for_host(&port).await?;
         tracing::info!("terminal: the host connected");
         let read = pipe::Receiver::from_owned_fd_unchecked(port.try_clone()?)?;
         let write = pipe::Sender::from_owned_fd_unchecked(port.try_clone()?)?;
-        serve_connection(read, write, Arc::clone(&spawner)).await;
+        serve_connection(read, write, Arc::clone(&spawner), agent.clone()).await;
         tracing::info!("terminal: the host left");
     }
 }
@@ -165,10 +256,31 @@ struct Window {
     _open: oneshot::Sender<()>,
 }
 
-/// One host connection: `Ready` first, then the windows the host opens,
-/// until it goes. Its windows close with it; their tmux sessions stay.
-pub async fn serve_connection<R, W, S>(mut reader: R, writer: W, spawner: Arc<S>)
-where
+/// The frame that says `status`.
+fn agent_frame(status: &Status) -> Frame {
+    Frame::Agent { state: status.state, detail: status.detail.clone() }
+}
+
+/// The next change of where the agent stands; never for a sandbox without
+/// an agent, or once its installer is gone.
+async fn agent_changed(agent: &mut Option<AgentLink>) -> Option<Status> {
+    let Some(link) = agent else { return std::future::pending().await };
+    if link.status.changed().await.is_err() {
+        *agent = None;
+        return std::future::pending().await;
+    }
+    link.status.borrow_and_update().clone()
+}
+
+/// One host connection: `Ready` first, then where the agent stands (and
+/// whenever that changes), then the windows the host opens, until it goes.
+/// Its windows close with it; their tmux sessions stay.
+pub async fn serve_connection<R, W, S>(
+    mut reader: R,
+    writer: W,
+    spawner: Arc<S>,
+    mut agent: Option<AgentLink>,
+) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
     S: Spawner,
@@ -176,6 +288,10 @@ where
     let (out, frames) = mpsc::channel::<Frame>(64);
     let writing = tokio::spawn(write_frames(writer, frames));
     let _ = out.send(Frame::Ready { version: VERSION, tools: PACKAGE_VERSION.to_owned() }).await;
+    let said = agent.as_mut().and_then(|link| link.status.borrow_and_update().clone());
+    if let Some(status) = said {
+        let _ = out.send(agent_frame(&status)).await;
+    }
     let (ended, mut endings) = mpsc::channel::<(u32, u64)>(MAX_WINDOWS);
     let mut windows: HashMap<u32, Window> = HashMap::new();
     let mut serials = 0u64;
@@ -239,10 +355,19 @@ where
                         Frame::Close { session, .. } => {
                             windows.remove(&session);
                         }
+                        Frame::Install => {
+                            if let Some(link) = &agent {
+                                // One asked for is enough while it runs.
+                                let _ = link.again.try_send(());
+                            }
+                        }
                         // Said by the guest only.
-                        Frame::Ready { .. } => {}
+                        Frame::Ready { .. } | Frame::Agent { .. } => {}
                     }
                 }
+            }
+            Some(status) = agent_changed(&mut agent) => {
+                let _ = out.send(agent_frame(&status)).await;
             }
             Some((session, serial)) = endings.recv() => {
                 if windows.get(&session).is_some_and(|window| window.serial == serial) {
@@ -479,6 +604,8 @@ fn parse_stat(stat: &str) -> Option<Process> {
 
 #[cfg(test)]
 mod tests {
+    use zendiloos_sandbox_proto::terminal::AgentState;
+
     use super::*;
 
     #[tokio::test]
@@ -520,7 +647,7 @@ mod tests {
         // device: open, a host is there; closed, it hangs up for good.
         let (host, guest) = std::os::unix::net::UnixStream::pair().unwrap();
         guest.set_nonblocking(true).unwrap();
-        let serving = tokio::spawn(serve_device(OwnedFd::from(guest), Arc::new(Never)));
+        let serving = tokio::spawn(serve_device(OwnedFd::from(guest), Arc::new(Never), None));
         host.set_nonblocking(true).unwrap();
         let mut host = tokio::net::UnixStream::from_std(host).unwrap();
         let mut decoder = Decoder::new();
@@ -551,6 +678,104 @@ mod tests {
         let tmux = Tmux::new("agent", &BTreeMap::new()).unwrap();
         assert_eq!(tmux.account, "agent");
         assert_eq!(tmux.arguments("main"), ["-l", "agent", "-c", "tmux new-session -A -s main"]);
+        // Without an agent, its session is a shell like any other.
+        assert_eq!(tmux.arguments("agent")[3], "tmux new-session -A -s agent");
+    }
+
+    /// The session `agent` runs the agent in the folder, a login shell once
+    /// it ends; `install` shows the installer's log. Each line is run by
+    /// the account's shell, so what it runs is quoted for it.
+    #[test]
+    fn the_agent_and_its_installer_have_sessions_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tmux = Tmux::new("agent", &BTreeMap::new())
+            .unwrap()
+            .with_agent(Some(PathBuf::from("/home/agent/.local/bin/claude")));
+        tmux.workspace = dir.path().to_path_buf();
+        let line = tmux.arguments("agent")[3].clone();
+        assert!(
+            line.starts_with(&format!(
+                "tmux new-session -A -s agent -c '{}' 'if [ -x ",
+                dir.path().display()
+            )),
+            "{line}"
+        );
+        // Read as the account's shell reads it: the script tmux is given.
+        let words = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(line.replacen("tmux new-session -A -s agent", "printf '%s\\n'", 1))
+            .output()
+            .unwrap();
+        let words = String::from_utf8(words.stdout).unwrap();
+        let script = words.lines().last().unwrap();
+        assert_eq!(
+            script,
+            "if [ -x '/home/agent/.local/bin/claude' ]; then '/home/agent/.local/bin/claude'; else echo \
+             'The agent is not installed yet: the window install shows its installer.'; fi; \
+             exec \"${SHELL:-/bin/sh}\" -l"
+        );
+        tmux.workspace = dir.path().join("none");
+        assert!(!tmux.arguments("agent")[3].contains(" -c "), "no folder, no -c");
+        assert_eq!(
+            tmux.arguments("install")[3],
+            "tmux new-session -A -s install 'tail -n +1 -F /var/log/zendiloos-sandbox/agent.log'"
+        );
+    }
+
+    fn agent_state(state: AgentState, detail: &str) -> Status {
+        Status { state, detail: detail.to_owned() }
+    }
+
+    /// The agent's state reaches the host after `Ready` and whenever it
+    /// changes; the host's `Install` asks for the installer again.
+    #[tokio::test]
+    async fn the_host_hears_where_the_agent_stands_and_asks_for_it_again() {
+        let (host, guest) = tokio::net::UnixStream::pair().unwrap();
+        let (reader, writer) = guest.into_split();
+        let (status, statuses) = watch::channel(Some(agent_state(AgentState::Installing, "")));
+        let (again, mut asked) = mpsc::channel(1);
+        let link = AgentLink { status: statuses, again };
+        let serving = tokio::spawn(serve_connection(reader, writer, Arc::new(Never), Some(link)));
+        let (mut host_reader, mut host_writer) = host.into_split();
+        let mut decoder = Decoder::new();
+        let mut frames = Vec::new();
+        let mut buffer = [0u8; 512];
+        while frames.len() < 2 {
+            let read = tokio::time::timeout(Duration::from_secs(10), host_reader.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            decoder.push(&buffer[..read]);
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                frames.push(frame);
+            }
+        }
+        assert!(matches!(frames[0], Frame::Ready { .. }));
+        assert_eq!(frames[1], agent_frame(&agent_state(AgentState::Installing, "")));
+        status.send_replace(Some(agent_state(AgentState::Failed, "curl: (7) Failed to connect")));
+        while frames.len() < 3 {
+            let read = tokio::time::timeout(Duration::from_secs(10), host_reader.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            decoder.push(&buffer[..read]);
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                frames.push(frame);
+            }
+        }
+        assert_eq!(
+            frames[2],
+            Frame::Agent { state: AgentState::Failed, detail: "curl: (7) Failed to connect".into() }
+        );
+        host_writer.write_all(&Frame::Install.encode().unwrap()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.unwrap().unwrap();
+        // The installer gone: the connection goes on without it, until the
+        // host leaves.
+        drop(status);
+        host_writer.write_all(&Frame::Install.encode().unwrap()).await.unwrap();
+        drop(host_writer);
+        drop(host_reader);
+        tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap().unwrap();
     }
 
     /// The window's real way in, with a stand-in for runuser that writes
@@ -565,9 +790,8 @@ mod tests {
             dir.path().display()
         );
         std::fs::write(&runuser, script).unwrap();
-        std::fs::set_permissions(&runuser, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let mut tmux = Tmux::new("agent", &variables()).unwrap();
-        tmux.runuser = Program::new(&runuser).unwrap();
+        tmux.stand_in(Program::new("/bin/sh").unwrap(), vec![runuser.display().to_string()]);
         let mut started = tmux.spawn("main", Size::new(80, 24).unwrap()).await.unwrap();
         let status =
             tokio::time::timeout(Duration::from_secs(10), started.child.wait()).await.unwrap().unwrap();

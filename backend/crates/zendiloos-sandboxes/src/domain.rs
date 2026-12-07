@@ -4,8 +4,12 @@
 
 use zendiloos_kernel::Timestamp;
 
+mod keys;
+mod network;
 mod sandbox;
 
+pub use keys::*;
+pub use network::*;
 pub use sandbox::*;
 
 /// The architectures sandboxes are offered on: a sandbox is QEMU's `q35`

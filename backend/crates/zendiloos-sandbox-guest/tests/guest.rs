@@ -477,7 +477,7 @@ impl Host {
         };
         let (host, guest) = UnixStream::pair().unwrap();
         let (read, write) = guest.into_split();
-        let serving = tokio::spawn(terminal::serve_connection(read, write, Arc::new(shell)));
+        let serving = tokio::spawn(terminal::serve_connection(read, write, Arc::new(shell), None));
         let (reader, writer) = host.into_split();
         let mut host = Self {
             reader,

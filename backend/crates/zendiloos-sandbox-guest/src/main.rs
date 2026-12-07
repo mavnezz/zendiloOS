@@ -10,11 +10,12 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
+use zendiloos_sandbox_guest::agent::{self, Agent};
 use zendiloos_sandbox_guest::config::{self, Root};
 use zendiloos_sandbox_guest::forward::{self, TRANSPARENT_PORT};
 use zendiloos_sandbox_guest::network::{self, Programs};
 use zendiloos_sandbox_guest::stream::Vsock;
-use zendiloos_sandbox_guest::terminal::{self, Tmux};
+use zendiloos_sandbox_guest::terminal::{self, AgentLink, Tmux};
 use zendiloos_sandbox_guest::{program, systemd};
 use zendiloos_sandbox_proto::{DNS_PORT, GATEWAY_PORT};
 
@@ -35,7 +36,9 @@ enum Command {
     },
     /// Set up the network and carry it over vsock to the relay
     Network,
-    /// Serve the terminal channel: a tmux client per window
+    /// Serve the terminal channel: a tmux client per window; install the
+    /// sandbox's agent or bring it up to date, and start the command run at
+    /// start
     Terminal {
         #[arg(long, default_value = terminal::PORT)]
         port: PathBuf,
@@ -91,15 +94,33 @@ async fn network() -> anyhow::Result<()> {
 }
 
 async fn terminal(port: &Path) -> anyhow::Result<()> {
-    // The account and variables the configuration names; the account
-    // `agent` and none if there is none.
-    let (account, variables) = match config::read(None, Path::new(config::FW_CFG)).await {
-        Ok(config) => (config.account, config.environment),
+    // The account, variables and agent the configuration names; the
+    // account `agent`, no variables and no agent if there is none.
+    let config = match config::read(None, Path::new(config::FW_CFG)).await {
+        Ok(config) => Some(config),
         Err(error) => {
             tracing::warn!(%error, "no configuration: the terminal is the account agent's");
-            ("agent".to_owned(), BTreeMap::new())
+            None
         }
     };
-    terminal::serve_port(port, Arc::new(Tmux::new(&account, &variables)?)).await?;
+    let (account, variables) = match &config {
+        Some(config) => (config.account.clone(), config.environment.clone()),
+        None => ("agent".to_owned(), BTreeMap::new()),
+    };
+    let home = std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|passwd| agent::home_of(&passwd, &account))
+        .unwrap_or_else(|| PathBuf::from("/home").join(&account));
+    let installed = config.as_ref().and_then(|config| Agent::of(config.agent));
+    let tmux = Tmux::new(&account, &variables)?.with_agent(installed.map(|agent| home.join(agent.program())));
+    // The agent installed or brought up to date, and the command run at
+    // start, beside the channel: its windows open meanwhile.
+    let (status, statuses) = tokio::sync::watch::channel(None);
+    let (again, asked) = tokio::sync::mpsc::channel(1);
+    let run_at_start = config.as_ref().and_then(|config| config.run_at_start.clone());
+    let installer = agent::Installer::new(installed, &account, home, tmux.clone(), run_at_start)?;
+    tokio::spawn(installer.run(status, asked));
+    let link = AgentLink { status: statuses, again };
+    terminal::serve_port(port, Arc::new(tmux), Some(link)).await?;
     Ok(())
 }

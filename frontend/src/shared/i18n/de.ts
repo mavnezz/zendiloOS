@@ -4065,11 +4065,15 @@ const de: Messages = {
   sandboxes: {
     sections: {
       sandboxes: 'Sandboxen',
+      network: 'Netzwerk',
+      keys: 'Schlüssel',
       log: 'Protokoll',
     },
     keywords: {
       sandboxes:
-        'Coding-Agent KI AI Claude Code Codex Shell Terminal tmux virtuelle Maschine VM Entwicklung Projekt Ordner',
+        'Coding-Agent KI AI Claude Code Codex OpenCode Shell Terminal tmux virtuelle Maschine VM Entwicklung Projekt Ordner',
+      network: 'Verbindungen Internet Relay abgewiesen LAN Firewall Protokoll Datenverkehr',
+      keys: 'API-Schlüssel Token Anthropic OpenAI Claude Abo Geheimnis Gateway',
       log: 'Audit Verlauf wer Änderungen',
     },
     notReady:
@@ -4087,7 +4091,14 @@ const de: Messages = {
     empty: 'Noch keine Sandbox.',
     emptyHint:
       'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent an einem Ordner einer Freigabe arbeitet, getrennt vom übrigen NAS.',
-    agents: { 'claude-code': 'Claude Code', codex: 'Codex', shell: 'Shell' },
+    agents: { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', shell: 'Shell' },
+    providers: { anthropic: 'Anthropic', openai: 'OpenAI' },
+    agentState: {
+      installing: 'Wird installiert',
+      updating: 'Wird aktualisiert',
+      installed: 'Installiert',
+      failed: 'Nicht installiert',
+    },
     power: {
       creating: 'Wird angelegt',
       running: 'Läuft',
@@ -4140,8 +4151,17 @@ const de: Messages = {
       agentHints: {
         'claude-code': 'Der Coding-Agent von Anthropic',
         codex: 'Der Coding-Agent von OpenAI',
+        opencode: 'Ein quelloffener Coding-Agent',
         shell: 'Kein Agent, nur eine Shell',
       },
+      keys: 'Schlüssel',
+      keysHint:
+        'Das Gateway auf dem NAS fügt den Schlüssel in die Anfragen des Agenten an seinen Anbieter ein: Der Schlüssel gelangt nie in die Sandbox. Er lässt sich ändern, während die Sandbox läuft.',
+      noKey: 'Keiner: eine Anmeldung in der Sandbox',
+      runAtStart: 'Beim Start ausführen',
+      runAtStartPlaceholder: 'claude -p "arbeite TODO.md ab"',
+      runAtStartHint:
+        'Wird bei jedem Start in einem eigenen tmux-Fenster (run-at-start) gestartet, sobald der Agent installiert ist: für Agenten, die unbeaufsichtigt arbeiten sollen.',
       folder: 'Ordner',
       modes: { read_write: 'Lesen und Schreiben', read_only: 'Nur Lesen', none: 'Kein Ordner' },
       modeHints: {
@@ -4180,13 +4200,27 @@ const de: Messages = {
         memory: 'Mindestens 1 GiB und nicht mehr, als das NAS hat.',
         disk: 'Mindestens {min} GiB: Eine Festplatte wächst nur.',
         account: 'Nennen Sie das Konto, dem die Dateien des Ordners gehören.',
+        runAtStart: 'Eine Zeile mit höchstens 1024 Zeichen.',
       },
       submit: 'Anlegen',
       creating: 'Wird angelegt …',
     },
     page: {
       back: 'Zurück zu den Sandboxen',
-      tabs: { overview: 'Übersicht', settings: 'Einstellungen' },
+      tabs: { overview: 'Übersicht', network: 'Netzwerk', settings: 'Einstellungen' },
+      key: 'Schlüssel für {provider}',
+      noKey: 'Keiner',
+      runAtStart: 'Beim Start ausführen',
+      none: 'Nichts',
+      startAgent: 'Agent starten',
+      watchInstaller: 'Ausgabe des Installers',
+      installAgain: 'Erneut installieren',
+      updateAgent: 'Aktualisieren',
+      installFailed: 'Sein Installer ist gescheitert: {detail}',
+      agentHint:
+        'Wird beim ersten Start von seinem Herausgeber auf die Home-Festplatte installiert (ein Zurücksetzen des Systems behält ihn) und bei jedem Start aktualisiert.',
+      loginNote:
+        'Eine Anmeldung in der Sandbox (/login in Claude Code, codex login) funktioniert auch, legt ihr Token aber auf die Home-Festplatte der Sandbox, wo der Agent und alles, was er ausführt, es lesen können. Ein hier gewählter Schlüssel bleibt auf dem NAS.',
       since: 'seit {at}',
       agent: 'Agent',
       account: 'Konto',
@@ -4245,6 +4279,103 @@ const de: Messages = {
         reset: 'System zurückgesetzt',
         remove: 'Entfernt',
         terminal: 'Terminal geöffnet',
+        key_add: 'Schlüssel hinzugefügt',
+        key_rename: 'Schlüssel umbenannt',
+        key_replace: 'Schlüssel ersetzt',
+        key_remove: 'Schlüssel entfernt',
+        agent_install: 'Agent erneut installiert',
+      },
+    },
+    keys: {
+      description:
+        'Die Schlüssel, die das Gateway in die Anfragen der Agenten einfügt: jeden nur für seinen Anbieter (api.anthropic.com, api.openai.com) und nur für die Sandboxen, denen er gegeben ist. Ein Schlüssel wird einmal eingegeben und nie wieder angezeigt.',
+      add: 'Schlüssel hinzufügen',
+      addTitle: 'Einen Schlüssel hinzufügen',
+      replaceTitle: '{name} ändern',
+      dialogDescription:
+        'Der Schlüssel bleibt auf dem NAS und geht nur für die laufenden Sandboxen, die ihn benutzen, an das Relay; nichts zeigt ihn wieder an.',
+      name: 'Name',
+      namePlaceholder: 'Team-Schlüssel',
+      kind: 'Art',
+      kinds: {
+        anthropic_api_key: 'Anthropic-API-Schlüssel',
+        claude_token: 'Claude-Abo-Token',
+        openai_api_key: 'OpenAI-API-Schlüssel',
+      },
+      kindHints: {
+        anthropic_api_key: 'Aus der Claude Console; gesendet als x-api-key.',
+        claude_token: 'Aus claude setup-token (ein Jahr gültig); für Claude Code.',
+        openai_api_key: 'Von der OpenAI-Plattform; für Codex und OpenCode.',
+      },
+      secret: 'Schlüssel',
+      newSecret: 'Neuer Schlüssel',
+      keepSecret: 'Leer gelassen, bleibt der Schlüssel',
+      invalidSecret: 'Ein Schlüssel hat 1 bis 4096 sichtbare Zeichen, ohne Leerzeichen.',
+      secretHint: 'Einmal eingefügt; er wird nie wieder angezeigt.',
+      save: 'Speichern',
+      empty: 'Noch kein Schlüssel.',
+      emptyHint:
+        'Ohne Schlüssel meldet sich ein Agent in seiner Sandbox an, wo sein Token auf der Home-Festplatte liegt. Fügen Sie einen Schlüssel hinzu, damit er auf dem NAS bleibt.',
+      usedBy: 'Benutzt von',
+      added: 'Hinzugefügt',
+      set: 'Gesetzt',
+      unused: 'Keiner Sandbox',
+      replace: '{name} ändern',
+      remove: '{name} entfernen',
+      inUse:
+        'Sandboxen benutzen diesen Schlüssel: {names}. Wählen Sie für sie zuerst einen anderen.',
+      removeTitle: '{name} entfernen?',
+      removeDescription: 'Der Schlüssel wird vom NAS gelöscht.',
+      removeConfirm: 'Entfernen',
+      howTheyGo:
+        'Der Agent in einer Sandbox hat nur einen Platzhalter; das Relay auf dem NAS setzt auf dem Weg zum Anbieter den Schlüssel an seine Stelle, über HTTPS. Ein geänderter Schlüssel erreicht laufende Sandboxen sofort.',
+    },
+    network: {
+      description:
+        'Jede Verbindung einer Sandbox geht über das Relay auf dem NAS, das entscheidet, wohin sie darf.',
+      reach: {
+        internet: {
+          title: 'Das Internet',
+          text: 'Jede öffentliche Adresse: Paketquellen, Git-Hosts, die Anbieter der Agenten.',
+        },
+        nas: {
+          title: 'Dieses NAS',
+          text: 'Seine Weboberfläche, Freigaben, SSH und jeder andere Dienst: von einer Sandbox nie erreicht.',
+        },
+        lan: {
+          title: 'Das lokale Netzwerk',
+          text: 'Geräte in den Netzen des NAS und in denen, zu denen es Routen hat: von einer Sandbox nie erreicht.',
+        },
+      },
+      open: 'Offen',
+      closed: 'Gesperrt',
+      logged:
+        'Jede Verbindung wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge.',
+      filter: 'Sandbox',
+      everySandbox: 'Jede Sandbox',
+      refusedTitle: 'Abgewiesen',
+      allTitle: 'Alle Verbindungen',
+      noneRefused: 'Nichts wurde abgewiesen.',
+      none: 'Noch keine Verbindung.',
+      noneOfIts: 'Diese Sandbox hat noch keine Verbindung aufgebaut.',
+      summary: 'Das Internet ist offen; dieses NAS und das lokale Netzwerk sind gesperrt.',
+      services: { tcp: 'TCP', dns: 'DNS', gateway: 'Gateway' },
+      refused: 'Abgewiesen',
+      failed: 'Gescheitert',
+      lost: '{count} Eintrag wurde nicht protokolliert: Das Protokoll wurde zu langsam gelesen. | {count} Einträge wurden nicht protokolliert: Das Protokoll wurde zu langsam gelesen.',
+      suppressed: '{count} weitere dieser Art | {count} weitere dieser Art',
+      noSandbox: 'Keine laufende Sandbox (CID {cid})',
+      reasons: {
+        closed_address: 'Keine öffentliche Adresse: ein privates Netz, Loopback oder reserviert',
+        host_address: 'Dieses NAS oder ein Netz, in dem es ist oder zu dem es routet',
+        not_ready: 'Das Relay kannte die Netze des NAS noch nicht',
+        bad_port: 'Port 0',
+        unknown_peer: 'Keine laufende Sandbox',
+        bad_request: 'Nicht verstanden',
+        unreachable: 'Das Ziel war nicht erreichbar',
+        timeout: 'Das Ziel antwortete nicht rechtzeitig',
+        no_route: 'Keine Anfrage, die das Gateway weitergibt',
+        too_many: 'Zu viele Verbindungen auf einmal',
       },
     },
     terminalWindow: {
@@ -5158,6 +5289,10 @@ const de: Messages = {
     share_not_found: 'Die Freigabe gibt es nicht mehr.',
     share_used_by_sandboxes:
       'Sandboxen arbeiten an Ordnern dieser Freigabe; entfernen Sie sie oder ändern Sie zuerst ihre Ordner',
+    key_used_by_sandboxes:
+      'Sandboxen benutzen diesen Schlüssel; wählen Sie für sie zuerst einen anderen',
+    sandbox_key_unknown: 'Diesen Schlüssel gibt es nicht mehr',
+    sandbox_no_agent: 'Diese Sandbox hat keinen Agenten: Sie ist nur eine Shell.',
     account_used_by_sandboxes:
       'Sandboxen arbeiten für dieses Konto; entfernen Sie sie oder lassen Sie sie zuerst für ein anderes Konto arbeiten',
     vm_creating: 'Die virtuelle Maschine wird noch angelegt.',

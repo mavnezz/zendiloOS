@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sandbox_keys SET name = ?1, secret = coalesce(?2, secret),\n                 replaced_at = CASE WHEN ?2 IS NULL THEN replaced_at ELSE ?3 END\n             WHERE id = ?4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "42529f3d7fe5be985a5dcd82eed4d98ce7b0ce4226687b6c52a3500e7780b067"
+}

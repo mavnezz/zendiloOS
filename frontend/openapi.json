@@ -10893,7 +10893,7 @@
             }
           },
           "422": {
-            "description": "`invalid_input`: a name that is no host name, resources out of range, a share's root; `sandbox_account_unknown`; `share_not_found`",
+            "description": "`invalid_input`: a name that is no host name, resources out of range, a share's root, a key of the other provider, a command run at start of more than one line; `sandbox_account_unknown`; `share_not_found`; `sandbox_key_unknown`",
             "content": {
               "application/json": {
                 "schema": {
@@ -10978,6 +10978,297 @@
           },
           "409": {
             "description": "`sandbox_base_in_use`: sandboxes use it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk cloned from it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/connections": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "The connection log, newest first: across the sandboxes, or one's, or\nthe refused only. Kept 14 days and 100 000 entries at most. Needs\n`sandboxes.manage`.",
+        "operationId": "sandbox_connections",
+        "parameters": [
+          {
+            "name": "sandbox",
+            "in": "query",
+            "description": "One sandbox's, by id (and the entries lost, which may have been its).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "refused",
+            "in": "query",
+            "description": "The refused only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "`older` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 500; 200 if absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxConnections"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such sandbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/keys": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "The keys, by name, with the sandboxes that use each; never a secret.\nNeeds `sandboxes.manage`.",
+        "operationId": "list_sandbox_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SandboxKey"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Adds a key (`sandboxes.key_add`, its name in the audit log, never its\nsecret). Needs `sandboxes.manage`.",
+        "operationId": "add_sandbox_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSandboxKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxKey"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_taken`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_input`: a name or secret out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/keys/{id}": {
+      "put": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Renames a key and, where a secret is given, replaces it\n(`sandboxes.key_replace`; a rename alone `sandboxes.key_rename`): the\nrunning sandboxes that use it get the new one at once. Needs\n`sandboxes.manage`.",
+        "operationId": "change_sandbox_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSandboxKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxKey"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_taken`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_input`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/keys/{id}/delete": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Removes a key no sandbox uses (`sandboxes.key_remove`). Needs\n`sandboxes.manage`.",
+        "operationId": "remove_sandbox_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`key_used_by_sandboxes`: sandboxes use it (the detail names them)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11184,7 +11475,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Changes a sandbox's settings: its name, agent, account and start with\nthe NAS at any time (for its next start), its resources and folder only\nwhile it is stopped; disks only grow. Needs `sandboxes.manage`.",
+        "summary": "Changes a sandbox's settings: its name, agent, account, command run at\nstart and start with the NAS at any time (for its next start), its keys\nat any time (the relay takes them at once), its resources and folder\nonly while it is stopped; disks only grow. Needs `sandboxes.manage`.",
         "operationId": "edit_sandbox",
         "parameters": [
           {
@@ -11237,7 +11528,54 @@
             }
           },
           "422": {
-            "description": "`invalid_input`: a disk shrunk, resources out of range; `sandbox_account_unknown`; `share_not_found`",
+            "description": "`invalid_input`: a disk shrunk, resources out of range, a key of the other provider; `sandbox_account_unknown`; `share_not_found`; `sandbox_key_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/agent/install": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Asks a running sandbox's guest tools to install its agent again (after a\nfailure), or bring it up to date (`sandboxes.agent_install`); its output\nshows in the tmux session `install`. Needs `sandboxes.manage`.",
+        "operationId": "install_sandbox_agent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {},
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_not_running`; `sandbox_busy`; `sandbox_no_agent`: a shell only; `refused`: its guest tools are not there",
             "content": {
               "application/json": {
                 "schema": {
@@ -17580,6 +17918,29 @@
           }
         }
       },
+      "AddSandboxKeyRequest": {
+        "type": "object",
+        "description": "A key to add. Its `Debug` shows nothing of the secret.",
+        "required": [
+          "name",
+          "kind",
+          "secret"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SandboxKeyKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters."
+          },
+          "secret": {
+            "type": "string",
+            "description": "1 to 4096 visible characters; spaces around it are dropped."
+          }
+        },
+        "additionalProperties": false
+      },
       "AddSourceRequest": {
         "type": "object",
         "required": [
@@ -19884,6 +20245,26 @@
         },
         "additionalProperties": false
       },
+      "ChangeSandboxKeyRequest": {
+        "type": "object",
+        "description": "A key's change: its name, and a new secret where one is given. Its\n`Debug` shows nothing of the secret.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Replaces the secret; left out or empty, it stays."
+          }
+        },
+        "additionalProperties": false
+      },
       "ChannelInput": {
         "type": "object",
         "required": [
@@ -20427,6 +20808,26 @@
         ],
         "description": "Where the backups go."
       },
+      "ConnectionOutcome": {
+        "type": "string",
+        "description": "How a connection ended.",
+        "enum": [
+          "ok",
+          "refused",
+          "failed",
+          "lost"
+        ]
+      },
+      "ConnectionService": {
+        "type": "string",
+        "description": "The relay's service a connection used.",
+        "enum": [
+          "tcp",
+          "dns",
+          "gateway",
+          "lost"
+        ]
+      },
       "ContainerHealthcheck": {
         "type": "object",
         "required": [
@@ -20824,6 +21225,10 @@
               }
             ]
           },
+          "keys": {
+            "$ref": "#/components/schemas/SandboxKeyChoice",
+            "description": "The key the gateway adds per provider."
+          },
           "name": {
             "type": "string"
           },
@@ -20837,6 +21242,13 @@
                 "type": "null"
               }
             ]
+          },
+          "run_at_start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Started in a tmux session of its own at every start: one line of\n1024 bytes at most; empty or left out for none."
           }
         },
         "additionalProperties": false
@@ -22332,11 +22744,22 @@
               }
             ]
           },
+          "keys": {
+            "$ref": "#/components/schemas/SandboxKeyChoice",
+            "description": "The key the gateway adds per provider: taken at once while it runs."
+          },
           "name": {
             "type": "string"
           },
           "resources": {
             "$ref": "#/components/schemas/SandboxResources"
+          },
+          "run_at_start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Empty or left out for none."
           }
         },
         "additionalProperties": false
@@ -27871,6 +28294,7 @@
           "resources",
           "autostart",
           "power",
+          "keys",
           "base",
           "created_at"
         ],
@@ -27881,6 +28305,17 @@
           },
           "agent": {
             "$ref": "#/components/schemas/SandboxAgent"
+          },
+          "agent_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxAgentStatus",
+                "description": "Where its agent stands while it runs; none for a shell only, while\nit is stopped and before its guest tools said anything."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "autostart": {
             "type": "boolean",
@@ -27917,6 +28352,10 @@
           "id": {
             "type": "string"
           },
+          "keys": {
+            "$ref": "#/components/schemas/SandboxKeys",
+            "description": "The keys the gateway adds for it."
+          },
           "load": {
             "oneOf": [
               {
@@ -27943,6 +28382,13 @@
           },
           "resources": {
             "$ref": "#/components/schemas/SandboxResources"
+          },
+          "run_at_start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Started in the tmux session `run-at-start` at every start."
           },
           "share": {
             "type": [
@@ -27981,8 +28427,35 @@
         "enum": [
           "claude-code",
           "codex",
+          "opencode",
           "shell"
         ]
+      },
+      "SandboxAgentState": {
+        "type": "string",
+        "description": "Where a sandbox's agent stands, as its guest tools said it last.",
+        "enum": [
+          "installing",
+          "updating",
+          "installed",
+          "failed"
+        ]
+      },
+      "SandboxAgentStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Its version once installed, or why its installer failed."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SandboxAgentState"
+          }
+        }
       },
       "SandboxBase": {
         "type": "object",
@@ -28059,6 +28532,132 @@
           "ready"
         ]
       },
+      "SandboxConnection": {
+        "type": "object",
+        "description": "An entry of the connection log.",
+        "required": [
+          "id",
+          "at_ms",
+          "cid",
+          "service",
+          "duration_ms",
+          "up",
+          "down",
+          "outcome",
+          "count"
+        ],
+        "properties": {
+          "at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it began, in milliseconds since 1970 (UTC)."
+          },
+          "cid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Refusals like it left out since its last entry; for a lost entry,\nhow many were lost.",
+            "minimum": 0
+          },
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`address:port`, the provider's host and port for the gateway."
+          },
+          "down": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The TLS server name or HTTP `Host`, the DNS question and its type,\nthe gateway's method and path."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ConnectionOutcome"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The relay's word for a refusal or failure: `closed_address`,\n`host_address`, `unknown_peer`, `too_many`, `timeout`, …"
+          },
+          "sandbox": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sandbox's id; none for a peer that was no running sandbox, and\nfor a lost entry."
+          },
+          "sandbox_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name, while it is there."
+          },
+          "service": {
+            "$ref": "#/components/schemas/ConnectionService"
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The provider's HTTP status (gateway).",
+            "minimum": 0
+          },
+          "up": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes from the sandbox, and to it.",
+            "minimum": 0
+          }
+        }
+      },
+      "SandboxConnections": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SandboxConnection"
+            },
+            "description": "Newest first."
+          },
+          "older": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pass as `before` for the next, older page; absent at the end."
+          }
+        }
+      },
       "SandboxFolder": {
         "type": "object",
         "description": "The folder a sandbox works on: a folder of a share, never its root.",
@@ -28131,6 +28730,132 @@
           "vsock": {
             "type": "boolean",
             "description": "The kernel brings `vhost_vsock`, over which a sandbox reaches its\nonly way out, the relay on the NAS."
+          }
+        }
+      },
+      "SandboxKey": {
+        "type": "object",
+        "description": "A key: its secret is set (there is no key without one) and never shown.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "provider",
+          "used_by",
+          "created_at",
+          "replaced_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SandboxKeyKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SandboxProvider"
+          },
+          "replaced_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When its secret was last replaced (or it was added), Unix seconds."
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The sandboxes that use it, by name: it is not removed while any\ndoes."
+          }
+        }
+      },
+      "SandboxKeyChoice": {
+        "type": "object",
+        "description": "The key a sandbox is to use per provider, by id; none: the guest's own\ncredentials pass unchanged (a login inside the sandbox).",
+        "properties": {
+          "anthropic": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "openai": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SandboxKeyKind": {
+        "type": "string",
+        "description": "What a key is: its provider, and the header the gateway puts it in.",
+        "enum": [
+          "anthropic_api_key",
+          "claude_token",
+          "openai_api_key"
+        ]
+      },
+      "SandboxKeyRef": {
+        "type": "object",
+        "description": "A key as a sandbox names it: never its secret.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "provider"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SandboxKeyKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SandboxProvider"
+          }
+        }
+      },
+      "SandboxKeys": {
+        "type": "object",
+        "description": "The keys a sandbox uses, per provider.",
+        "properties": {
+          "anthropic": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxKeyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "openai": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxKeyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -28291,6 +29016,14 @@
           "stopped",
           "missing",
           "unknown"
+        ]
+      },
+      "SandboxProvider": {
+        "type": "string",
+        "description": "A provider the gateway has a route for.",
+        "enum": [
+          "anthropic",
+          "openai"
         ]
       },
       "SandboxResources": {

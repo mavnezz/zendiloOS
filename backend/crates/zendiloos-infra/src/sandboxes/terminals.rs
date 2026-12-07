@@ -11,6 +11,10 @@
 //! Reading and writing go apart, so a guest that reads slowly never keeps
 //! another window's output from coming; a window that takes nothing while
 //! more comes is closed, never the others.
+//!
+//! The guest also says where its agent stands (`Agent`, after `Ready` and
+//! whenever it changes), which is kept here while it runs; `Install` asks
+//! it for the agent's installer again.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,8 +25,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use zendiloos_agent_proto::{AgentTransport, Request, RequestId, Response, SandboxId};
 use zendiloos_kernel::{PortError, RequestContext};
-use zendiloos_sandbox_proto::terminal::{Decoder, Frame, MAX_PAYLOAD, Size, valid_name};
+use zendiloos_sandbox_proto::terminal::{self, Decoder, Frame, MAX_PAYLOAD, Size, valid_name};
 use zendiloos_sandboxes::application::{SandboxTerminals, TerminalError, Window, WindowInput, WindowOutput};
+use zendiloos_sandboxes::domain::{AgentState, AgentStatus};
 
 const WHAT: &str = "a sandbox's terminal";
 /// Frames waiting for the channel, and output waiting for a window.
@@ -56,6 +61,8 @@ pub struct TerminalHub {
     /// Held by whoever opens a sandbox's connection, so two windows opened
     /// at once never make two.
     opening: Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Where each running sandbox's agent stands, as its guest said last.
+    agents: Arc<Mutex<BTreeMap<String, AgentStatus>>>,
 }
 
 fn windows_of(
@@ -74,7 +81,11 @@ fn close_all(windows: &Mutex<BTreeMap<u32, mpsc::Sender<WindowOutput>>>, why: &s
 
 impl TerminalHub {
     pub fn new(transport: Arc<dyn AgentTransport>) -> Self {
-        Self { transport, connections: Arc::default(), opening: Arc::default() }
+        Self { transport, connections: Arc::default(), opening: Arc::default(), agents: Arc::default() }
+    }
+
+    fn agents(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, AgentStatus>> {
+        self.agents.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn connections(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Connection>>> {
@@ -194,8 +205,17 @@ impl TerminalHub {
                                 let _ = window.try_send(WindowOutput::Closed(reason));
                             }
                         }
-                        // Only the host opens and resizes.
-                        Ok(Some(Frame::Open { .. } | Frame::Resize { .. })) => {}
+                        Ok(Some(Frame::Agent { state, detail })) => {
+                            let state = match state {
+                                terminal::AgentState::Installing => AgentState::Installing,
+                                terminal::AgentState::Updating => AgentState::Updating,
+                                terminal::AgentState::Installed => AgentState::Installed,
+                                terminal::AgentState::Failed => AgentState::Failed,
+                            };
+                            hub.agents().insert(sandbox.clone(), AgentStatus { state, detail });
+                        }
+                        // Only the host opens, resizes and asks for the installer.
+                        Ok(Some(Frame::Open { .. } | Frame::Resize { .. } | Frame::Install)) => {}
                         Ok(None) => break,
                         Err(error) => {
                             tracing::warn!(%error, sandbox, "sandboxes: the terminal's channel cannot be read");
@@ -314,9 +334,32 @@ impl SandboxTerminals for TerminalHub {
             opening.remove(id);
         }
         drop(opening);
+        self.agents().remove(id);
         if let Some(connection) = self.connections().remove(id) {
             connection.ended.send_replace(true);
             close_all(&connection.windows, "the sandbox stopped");
+        }
+    }
+
+    fn agent(&self, id: &str) -> Option<AgentStatus> {
+        self.agents().get(id).cloned()
+    }
+
+    async fn install_agent(&self, id: &str) -> Result<(), TerminalError> {
+        let connection = self.connection(id).await?;
+        if !Self::ready(&connection, OPEN_WITHIN).await {
+            return Err(TerminalError::NotReady);
+        }
+        connection
+            .frames
+            .send(Frame::Install)
+            .await
+            .map_err(|_| TerminalError::Refused("the sandbox stopped".into()))
+    }
+
+    async fn follow(&self, id: &str) {
+        if let Err(error) = self.connection(id).await {
+            tracing::debug!(%error, sandbox = id, "sandboxes: the terminal's channel is not there yet");
         }
     }
 }
@@ -485,6 +528,51 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the connection stayed");
+    }
+
+    /// Where the agent stands is kept from what the guest says, the
+    /// installer asked for goes to it, and a stop forgets both.
+    #[tokio::test]
+    async fn the_guest_says_where_its_agent_stands_and_is_asked_for_its_installer() {
+        let channels = Arc::new(Channels::default());
+        let hub = TerminalHub::new(channels.clone());
+        let following = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.follow(ID).await })
+        };
+        let mut guest = connected_guest(&channels).await;
+        following.await.unwrap();
+        assert_eq!(hub.agent(ID), None);
+        ready(&mut guest).await;
+        let said = Frame::Agent { state: terminal::AgentState::Failed, detail: "curl: (6) no host".into() };
+        guest.write_all(&said.encode().unwrap()).await.unwrap();
+        for _ in 0..200 {
+            if hub.agent(ID).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            hub.agent(ID),
+            Some(AgentStatus { state: AgentState::Failed, detail: "curl: (6) no host".into() })
+        );
+        hub.install_agent(ID).await.unwrap();
+        let mut decoder = Decoder::new();
+        assert_eq!(read_frame(&mut guest, &mut decoder).await, Frame::Install);
+        // Followed again: the one connection stays.
+        hub.follow(ID).await;
+        assert!(channels.guests.lock().unwrap().is_empty());
+        let installed = Frame::Agent { state: terminal::AgentState::Installed, detail: "2.1.400".into() };
+        guest.write_all(&installed.encode().unwrap()).await.unwrap();
+        for _ in 0..200 {
+            if hub.agent(ID).is_some_and(|status| status.state == AgentState::Installed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(hub.agent(ID).unwrap().detail, "2.1.400");
+        hub.forget(ID);
+        assert_eq!(hub.agent(ID), None);
     }
 
     /// An agent that connects to a channel as QEMU has it: a listening

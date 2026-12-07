@@ -1,8 +1,9 @@
 //! [`SandboxRuntime`] through the system agent: each sandbox becomes a
 //! checked [`SandboxSpec`], with the guest's configuration made here from
 //! `zendiloos-sandbox-proto`'s document (its name, the NAS's time zone, its
-//! agent and the gateway's environment) and its folder's share located by
-//! id. libvirt's answers are read back here.
+//! agent, the gateway's environment with a placeholder of its Anthropic
+//! key's kind, and the command run at start) and its folder's share
+//! located by id. libvirt's answers are read back here.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,7 +17,9 @@ use zendiloos_agent_proto::{
 };
 use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_sandbox_proto::config::{self, GuestConfig};
-use zendiloos_sandboxes::application::{HostError, RuntimeStats, SandboxRuntime, SandboxShares};
+use zendiloos_sandboxes::application::{
+    HostError, KeyRepository, RuntimeStats, SandboxRuntime, SandboxShares,
+};
 use zendiloos_sandboxes::domain::{AgentKind, Counters, Sandbox, Storage};
 
 use super::{WHAT, agent_error, call, call_raw, refusal, unexpected};
@@ -27,16 +30,24 @@ const GUEST_ACCOUNT: &str = "agent";
 pub struct AgentSandboxRuntime {
     transport: Arc<dyn AgentTransport>,
     shares: Arc<dyn SandboxShares>,
+    /// What kind of key the sandbox's Anthropic key is: its placeholder is
+    /// of the same kind.
+    keys: Arc<dyn KeyRepository>,
     /// Its link names the NAS's time zone; `/etc/timezone` beside it.
     localtime: PathBuf,
     timezone: PathBuf,
 }
 
 impl AgentSandboxRuntime {
-    pub fn new(transport: Arc<dyn AgentTransport>, shares: Arc<dyn SandboxShares>) -> Self {
+    pub fn new(
+        transport: Arc<dyn AgentTransport>,
+        shares: Arc<dyn SandboxShares>,
+        keys: Arc<dyn KeyRepository>,
+    ) -> Self {
         Self {
             transport,
             shares,
+            keys,
             localtime: PathBuf::from("/etc/localtime"),
             timezone: PathBuf::from("/etc/timezone"),
         }
@@ -66,8 +77,15 @@ impl AgentSandboxRuntime {
             .unwrap_or_else(|| "UTC".to_owned())
     }
 
-    /// The guest's configuration document of `sandbox`.
-    fn guest(&self, sandbox: &Sandbox) -> Result<SandboxGuestConfig, HostError> {
+    /// The guest's configuration document of `sandbox`. The gateway puts
+    /// the sandbox's key in place of the placeholder whatever its kind,
+    /// but Claude Code holds a token's placeholder only where its key is a
+    /// token: it then talks as a subscription's client.
+    async fn guest(&self, sandbox: &Sandbox) -> Result<SandboxGuestConfig, HostError> {
+        let token = match sandbox.keys.anthropic {
+            Some(id) => self.keys.find(id).await?.is_some_and(|key| key.kind.token()),
+            None => false,
+        };
         let document = GuestConfig {
             version: config::VERSION,
             name: sandbox.name.clone(),
@@ -76,11 +94,11 @@ impl AgentSandboxRuntime {
             agent: match sandbox.agent {
                 AgentKind::ClaudeCode => config::AgentKind::ClaudeCode,
                 AgentKind::Codex => config::AgentKind::Codex,
+                AgentKind::Opencode => config::AgentKind::Opencode,
                 AgentKind::Shell => config::AgentKind::Shell,
             },
-            // Its keys come with the relay's gateway: a placeholder of an
-            // API key's kind until a sandbox is given one.
-            environment: config::gateway_environment(false),
+            environment: config::gateway_environment(token),
+            run_at_start: sandbox.run_at_start.clone(),
         };
         let text = document.to_json().map_err(|e| invalid(&format!("guest configuration ({e})")))?;
         SandboxGuestConfig::parse(&text).map_err(|_| invalid("guest configuration"))
@@ -116,7 +134,7 @@ impl AgentSandboxRuntime {
             account: UserName::parse(&sandbox.account).map_err(|_| invalid("account"))?,
             folder,
             autostart: sandbox.autostart,
-            guest: self.guest(sandbox)?,
+            guest: self.guest(sandbox).await?,
         };
         SandboxSpec::new(fields).map_err(|e| invalid(&e.to_string()))
     }
@@ -277,6 +295,9 @@ mod tests {
     use zendiloos_sandboxes::domain::{Folder, Record, Resources};
     use zendiloos_sim::SimulatedAgent;
 
+    use zendiloos_sandboxes::domain::{KeyKind, SandboxKeys};
+    use zendiloos_sandboxes::testing::MemoryKeys;
+
     use super::*;
     use crate::agent::scripted::Scripted;
 
@@ -298,6 +319,8 @@ mod tests {
             folder: Some(Folder { share_id: 7, path: "web/site".into(), read_only: false }),
             resources: Resources::default(),
             autostart: true,
+            keys: SandboxKeys::default(),
+            run_at_start: None,
             cid: 1000,
             uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
             base: 1,
@@ -318,8 +341,9 @@ mod tests {
         std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Berlin", dir.path().join("localtime"))
             .unwrap();
         let agent = Arc::new(Scripted::answering([Response::Done]));
-        let runtime = AgentSandboxRuntime::new(agent.clone(), Arc::new(Projects))
-            .time_zone_at(dir.path().join("localtime"), dir.path().join("timezone"));
+        let runtime =
+            AgentSandboxRuntime::new(agent.clone(), Arc::new(Projects), Arc::new(MemoryKeys::default()))
+                .time_zone_at(dir.path().join("localtime"), dir.path().join("timezone"));
         runtime.start(&sandbox(), &tank(), &RequestContext::default()).await.unwrap();
         let Request::StartSandbox { spec } = agent.only() else { panic!("not a start") };
         assert_eq!((spec.cid.get(), spec.base.get(), spec.vcpus, spec.memory_mib), (1000, 1, 2, 4096));
@@ -336,6 +360,8 @@ mod tests {
         assert_eq!(guest.agent, config::AgentKind::ClaudeCode);
         assert_eq!(guest.environment["ANTHROPIC_BASE_URL"], "http://127.0.0.1:3129/anthropic");
         assert_eq!(guest.environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
+        assert_eq!(guest.environment["ANTHROPIC_API_KEY"], "zendiloos-gateway");
+        assert_eq!(guest.run_at_start, None);
         // No link: /etc/timezone, then UTC.
         std::fs::remove_file(dir.path().join("localtime")).unwrap();
         std::fs::write(dir.path().join("timezone"), "America/New_York\n").unwrap();
@@ -349,6 +375,28 @@ mod tests {
             runtime.start(&lost, &tank(), &RequestContext::default()).await,
             Err(HostError::Refused(_))
         ));
+    }
+
+    /// A sandbox given a subscription token: Claude Code holds a token's
+    /// placeholder; OpenCode and the command run at start reach the guest.
+    #[tokio::test]
+    async fn the_guest_holds_a_placeholder_of_its_keys_kind() {
+        let keys = Arc::new(MemoryKeys::default());
+        let token = keys.add_key("Max", KeyKind::ClaudeToken, "sk-ant-oat01-SECRET");
+        let agent = Arc::new(Scripted::answering([Response::Done, Response::Done]));
+        let runtime = AgentSandboxRuntime::new(agent.clone(), Arc::new(Projects), keys.clone());
+        let mut given = sandbox();
+        given.agent = AgentKind::Opencode;
+        given.keys.anthropic = Some(token);
+        given.run_at_start = Some("opencode run 'tidy up'".into());
+        runtime.define(&given, &tank(), &RequestContext::default()).await.unwrap();
+        let Request::DefineSandbox { spec } = agent.only() else { panic!("not a definition") };
+        let guest = GuestConfig::parse(spec.guest.as_str().as_bytes()).unwrap();
+        assert_eq!(guest.agent, config::AgentKind::Opencode);
+        assert_eq!(guest.environment["CLAUDE_CODE_OAUTH_TOKEN"], "zendiloos-gateway");
+        assert!(!guest.environment.contains_key("ANTHROPIC_API_KEY"));
+        assert_eq!(guest.run_at_start.as_deref(), Some("opencode run 'tidy up'"));
+        assert!(!spec.guest.as_str().contains("SECRET"), "never a key in the guest's configuration");
     }
 
     #[test]
@@ -380,7 +428,8 @@ mod tests {
         let storage = host.pools(&context).await.unwrap()[0].storage.clone();
         host.set_up_storage(&storage, &context).await.unwrap();
         host.build_base(&storage, 1, &Quiet, &context).await.unwrap();
-        let runtime = AgentSandboxRuntime::new(sim.clone(), Arc::new(Projects));
+        let runtime =
+            AgentSandboxRuntime::new(sim.clone(), Arc::new(Projects), Arc::new(MemoryKeys::default()));
         let mut box_ = sandbox();
         box_.folder = None;
         runtime.create(&box_, &storage, &context).await.unwrap();

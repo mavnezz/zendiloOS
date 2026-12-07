@@ -1,6 +1,9 @@
 //! The guest's configuration ([`zendiloos_sandbox_proto::config`]): read
 //! from fw_cfg as the guest starts and applied: the host name, the time
-//! zone, the variables, and for Codex the gateway as its model provider.
+//! zone, the variables, and the agent's settings for the gateway: Codex's
+//! and OpenCode's model providers, which they read from their settings
+//! rather than the environment, and Claude Code's consent to the
+//! placeholder key.
 //!
 //! The variables go to `/etc/environment`, which PAM's `pam_env` reads
 //! (sshd, login, sudo), and to `/etc/profile.d/zendiloos-sandbox.sh`, which
@@ -14,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use zendiloos_exec::{Limits, Program};
-use zendiloos_sandbox_proto::config::{AgentKind, GuestConfig, MAX_DOCUMENT, gateway_url};
+use zendiloos_sandbox_proto::config::{AgentKind, GuestConfig, MAX_DOCUMENT, PLACEHOLDER_KEY, gateway_url};
 
 use crate::files;
 
@@ -90,8 +93,11 @@ pub fn apply(
         files::replace(&profile, profile_script(&config.environment).as_bytes(), 0o644)?;
     }
 
-    if config.agent == AgentKind::Codex {
-        codex(root, &config.account)?;
+    match config.agent {
+        AgentKind::Codex => codex(root, &config.account)?,
+        AgentKind::Opencode => opencode(root, &config.account)?,
+        AgentKind::ClaudeCode => claude_code(root, &config.account)?,
+        AgentKind::Shell => {}
     }
     Ok(())
 }
@@ -177,26 +183,117 @@ fn profile_script(variables: &std::collections::BTreeMap<String, String>) -> Str
 /// names the gateway as its model provider. Written if it does not say so
 /// yet; the agent's own settings there stay.
 fn codex(root: &Root, account: &str) -> anyhow::Result<()> {
+    in_home(root, account, ".codex/config.toml", "Codex", codex_config)
+}
+
+/// OpenCode reads its providers' addresses from its settings,
+/// `~/.config/opencode/opencode.json`: Anthropic's and OpenAI's are the
+/// gateway's routes (with `/v1`, as its clients want them), each with the
+/// placeholder key. Written where a provider names no address yet; the
+/// agent's own settings stay, and a file that is not JSON is left alone.
+fn opencode(root: &Root, account: &str) -> anyhow::Result<()> {
+    in_home(root, account, ".config/opencode/opencode.json", "OpenCode", opencode_config)
+}
+
+/// Claude Code asks once whether to use a key it finds in the environment
+/// (`ANTHROPIC_API_KEY`, the placeholder): its answer is kept in
+/// `~/.claude.json` by the key's last 20 characters, which the placeholder
+/// is whole. Said yes to where it was not asked yet; the rest of the file
+/// stays, and one that is not JSON is left alone.
+fn claude_code(root: &Root, account: &str) -> anyhow::Result<()> {
+    in_home(root, account, ".claude.json", "Claude Code", claude_config)
+}
+
+/// Writes the file `relative` below the account's home as `change` makes
+/// it of what is there (nothing where it says `None`), as the account's,
+/// 0600, with the folders it needs.
+fn in_home(
+    root: &Root,
+    account: &str,
+    relative: &str,
+    agent: &str,
+    change: fn(Option<&str>) -> Option<String>,
+) -> anyhow::Result<()> {
     let passwd = files::read(&root.at("/etc/passwd"))?.unwrap_or_default();
     let Some((uid, gid, home)) = passwd_entry(&passwd, account) else {
-        tracing::warn!(account, "no such account: Codex is not pointed at the gateway");
+        tracing::warn!(account, agent, "no such account: the agent is not pointed at the gateway");
         return Ok(());
     };
     let home = root.at(&home);
     if !home.is_dir() {
-        tracing::warn!(home = %home.display(), "no home folder: Codex is not pointed at the gateway");
+        tracing::warn!(home = %home.display(), agent, "no home folder: the agent is not pointed at the gateway");
         return Ok(());
     }
-    let folder = home.join(".codex");
-    let path = folder.join("config.toml");
-    let Some(config) = codex_config(files::read(&path)?.as_deref()) else { return Ok(()) };
-    if !folder.is_dir() {
-        std::fs::create_dir(&folder)?;
-        std::os::unix::fs::chown(&folder, Some(uid), Some(gid))?;
+    let path = home.join(relative);
+    let Some(config) = change(files::read(&path)?.as_deref()) else { return Ok(()) };
+    let mut folder = home.clone();
+    for name in Path::new(relative).parent().into_iter().flat_map(Path::components) {
+        folder.push(name);
+        if !folder.is_dir() {
+            std::fs::create_dir(&folder)?;
+            std::os::unix::fs::chown(&folder, Some(uid), Some(gid))?;
+        }
     }
     files::replace(&path, config.as_bytes(), 0o600)?;
     std::os::unix::fs::chown(&path, Some(uid), Some(gid))?;
     Ok(())
+}
+
+/// OpenCode's settings with the gateway as Anthropic's and OpenAI's
+/// address, `None` if both name one already or the file is no JSON object.
+fn opencode_config(existing: Option<&str>) -> Option<String> {
+    use serde_json::{Map, Value, json};
+    let mut settings = match existing {
+        None => json!({ "$schema": "https://opencode.ai/config.json" }),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(value @ Value::Object(_)) => value,
+            _ => {
+                tracing::warn!("OpenCode's settings are not JSON: left as they are");
+                return None;
+            }
+        },
+    };
+    let mut changed = existing.is_none();
+    let object = settings.as_object_mut()?;
+    let providers = object.entry("provider").or_insert_with(|| Value::Object(Map::new())).as_object_mut()?;
+    for (provider, route) in [("anthropic", "anthropic"), ("openai", "openai")] {
+        let entry = providers.entry(provider).or_insert_with(|| Value::Object(Map::new())).as_object_mut()?;
+        let options = entry.entry("options").or_insert_with(|| Value::Object(Map::new())).as_object_mut()?;
+        if !options.contains_key("baseURL") {
+            options.insert("baseURL".into(), Value::String(format!("{}/v1", gateway_url(route))));
+            options.entry("apiKey").or_insert_with(|| Value::String(PLACEHOLDER_KEY.to_owned()));
+            changed = true;
+        }
+    }
+    let text = serde_json::to_string_pretty(&settings).ok()?;
+    changed.then(|| format!("{text}\n"))
+}
+
+/// Claude Code's state with the placeholder key's use said yes to, `None`
+/// if it was already, or the file is no JSON object.
+fn claude_config(existing: Option<&str>) -> Option<String> {
+    use serde_json::{Map, Value};
+    let mut state = match existing {
+        None => Value::Object(Map::new()),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(value @ Value::Object(_)) => value,
+            _ => {
+                tracing::warn!("Claude Code's state is not JSON: left as it is");
+                return None;
+            }
+        },
+    };
+    let responses = state
+        .as_object_mut()?
+        .entry("customApiKeyResponses")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()?;
+    let approved = responses.entry("approved").or_insert_with(|| Value::Array(Vec::new())).as_array_mut()?;
+    if approved.iter().any(|key| key.as_str() == Some(PLACEHOLDER_KEY)) {
+        return None;
+    }
+    approved.push(Value::String(PLACEHOLDER_KEY.to_owned()));
+    serde_json::to_string_pretty(&state).ok().map(|text| format!("{text}\n"))
 }
 
 /// An account's UID, GID and home folder in `/etc/passwd`.
@@ -261,6 +358,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect(),
+            run_at_start: None,
         }
     }
 
@@ -329,11 +427,13 @@ mod tests {
     #[test]
     fn an_unknown_time_zone_and_other_agents_change_less() {
         let (_dir, root) = tree();
-        let mut config = config(AgentKind::ClaudeCode);
+        let mut config = config(AgentKind::Shell);
         config.time_zone = "Mars/Olympus".to_owned();
         apply(&config, &root, &|_| Ok(())).unwrap();
         assert!(!root.at("/etc/localtime").exists());
         assert!(!root.at("/home/agent/.codex").exists());
+        assert!(!root.at("/home/agent/.claude.json").exists());
+        assert!(!root.at("/home/agent/.config").exists());
         let failed = apply(&config, &root, &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
         assert!(failed.is_err());
     }
@@ -347,6 +447,62 @@ mod tests {
         std::fs::remove_dir(root.at("/home/agent")).unwrap();
         apply(&config(AgentKind::Codex), &root, &|_| Ok(())).unwrap();
         assert!(!root.at("/home/agent").exists());
+    }
+
+    /// Claude Code: the placeholder said yes to; OpenCode: the gateway as
+    /// both providers' address, its folders made for the account.
+    #[test]
+    fn claude_code_and_opencode_are_pointed_at_the_gateway() {
+        let (_dir, root) = tree();
+        apply(&config(AgentKind::ClaudeCode), &root, &|_| Ok(())).unwrap();
+        let state = std::fs::read_to_string(root.at("/home/agent/.claude.json")).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+        assert_eq!(state["customApiKeyResponses"]["approved"], serde_json::json!(["zendiloos-gateway"]));
+        apply(&config(AgentKind::Opencode), &root, &|_| Ok(())).unwrap();
+        let path = root.at("/home/agent/.config/opencode/opencode.json");
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            settings["provider"]["anthropic"]["options"]["baseURL"],
+            "http://127.0.0.1:3129/anthropic/v1"
+        );
+        assert_eq!(settings["provider"]["openai"]["options"]["baseURL"], "http://127.0.0.1:3129/openai/v1");
+        assert_eq!(settings["provider"]["openai"]["options"]["apiKey"], "zendiloos-gateway");
+        let me = rustix::process::getuid().as_raw();
+        for made in ["/home/agent/.config", "/home/agent/.config/opencode"] {
+            assert_eq!(std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(root.at(made)).unwrap()), me);
+        }
+        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn the_agents_own_settings_stay() {
+        // Claude Code's state: the rest kept, said yes to once.
+        let own = r#"{"theme":"dark","customApiKeyResponses":{"approved":["abc"],"rejected":[]}}"#;
+        let merged = claude_config(Some(own)).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(state["theme"], "dark");
+        assert_eq!(
+            state["customApiKeyResponses"]["approved"],
+            serde_json::json!(["abc", "zendiloos-gateway"])
+        );
+        assert_eq!(claude_config(Some(&merged)), None);
+        assert_eq!(claude_config(Some("not json")), None);
+        assert_eq!(claude_config(Some("[1]")), None);
+        // OpenCode: an address the owner set stays, the other provider gets
+        // the gateway; written once.
+        let own = r#"{"model":"anthropic/claude-sonnet-4","provider":{"anthropic":{"options":{"baseURL":"https://example.com/v1"}}}}"#;
+        let merged = opencode_config(Some(own)).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(settings["model"], "anthropic/claude-sonnet-4");
+        assert_eq!(settings["provider"]["anthropic"]["options"]["baseURL"], "https://example.com/v1");
+        assert!(settings["provider"]["anthropic"]["options"].get("apiKey").is_none());
+        assert_eq!(settings["provider"]["openai"]["options"]["baseURL"], "http://127.0.0.1:3129/openai/v1");
+        assert_eq!(opencode_config(Some(&merged)), None);
+        assert_eq!(opencode_config(Some("{")), None);
+        let fresh = opencode_config(None).unwrap();
+        assert!(fresh.contains("\"$schema\": \"https://opencode.ai/config.json\""), "{fresh}");
     }
 
     #[test]

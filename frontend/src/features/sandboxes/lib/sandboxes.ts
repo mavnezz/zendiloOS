@@ -9,11 +9,56 @@ import type {
   Sandbox,
   SandboxAgent,
   SandboxFolder,
+  SandboxKey,
+  SandboxKeyKind,
+  SandboxProvider,
   SandboxResources,
   SandboxesOverview,
 } from '@/shared/api/types'
 
-export const AGENTS: SandboxAgent[] = ['claude-code', 'codex', 'shell']
+export const AGENTS: SandboxAgent[] = ['claude-code', 'codex', 'opencode', 'shell']
+
+/** The kinds of key the gateway adds, and the provider each is for. */
+export const KEY_KINDS: SandboxKeyKind[] = ['anthropic_api_key', 'claude_token', 'openai_api_key']
+export const PROVIDERS: SandboxProvider[] = ['anthropic', 'openai']
+
+export function providerOf(kind: SandboxKeyKind): SandboxProvider {
+  return kind === 'openai_api_key' ? 'openai' : 'anthropic'
+}
+
+/** The keys that can be chosen for `provider`, by name. */
+export function keysFor(
+  provider: SandboxProvider,
+  keys: readonly SandboxKey[] | undefined,
+): SandboxKey[] {
+  return (keys ?? [])
+    .filter((key) => providerOf(key.kind) === provider)
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** A key's secret as the server takes it: 1 to 4096 visible characters, no spaces inside. */
+export function secretValid(secret: string): boolean {
+  const trimmed = secret.trim()
+  return trimmed.length > 0 && trimmed.length <= 4096 && /^[\x21-\x7e]+$/.test(trimmed)
+}
+
+/** A key's name: 1 to 64 characters, no control characters. */
+export function keyNameValid(name: string): boolean {
+  const trimmed = name.trim()
+  return trimmed.length > 0 && [...trimmed].length <= 64 && !/[\u0000-\u001f\u007f]/.test(trimmed)
+}
+
+/** The longest command run at start, in bytes. */
+export const MAX_RUN_AT_START = 1024
+
+/** A command run at start: one line of 1024 bytes at most (empty for none). */
+export function runAtStartValid(command: string): boolean {
+  const trimmed = command.trim()
+  return (
+    new TextEncoder().encode(trimmed).length <= MAX_RUN_AT_START &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(trimmed)
+  )
+}
 
 /** What a new sandbox is given unless told otherwise; the same as the server's. */
 export const DEFAULT_RESOURCES: SandboxResources = {
@@ -211,6 +256,11 @@ export interface SandboxForm {
   systemGib: number
   homeGib: number
   autostart: boolean
+  /** The key the gateway adds per provider; null: none. */
+  anthropicKey: number | null
+  openaiKey: number | null
+  /** Started in its own tmux session at every start; empty for none. */
+  runAtStart: string
 }
 
 export function newForm(): SandboxForm {
@@ -225,6 +275,9 @@ export function newForm(): SandboxForm {
     systemGib: DEFAULT_RESOURCES.system_gib,
     homeGib: DEFAULT_RESOURCES.home_gib,
     autostart: false,
+    anthropicKey: null,
+    openaiKey: null,
+    runAtStart: '',
   }
 }
 
@@ -241,11 +294,22 @@ export function fromSandbox(sandbox: Sandbox): SandboxForm {
     systemGib: sandbox.resources.system_gib,
     homeGib: sandbox.resources.home_gib,
     autostart: sandbox.autostart,
+    anthropicKey: sandbox.keys.anthropic?.id ?? null,
+    openaiKey: sandbox.keys.openai?.id ?? null,
+    runAtStart: sandbox.run_at_start ?? '',
   }
 }
 
 export type FormProblem =
-  'name' | 'nameTaken' | 'folder' | 'vcpus' | 'memory' | 'system' | 'home' | 'account'
+  | 'name'
+  | 'nameTaken'
+  | 'folder'
+  | 'vcpus'
+  | 'memory'
+  | 'system'
+  | 'home'
+  | 'account'
+  | 'runAtStart'
 
 /** What the machine allows a sandbox: its threads (64 at most) and all its memory. */
 export function limits(cores: number | undefined, memoryBytes: number | undefined) {
@@ -315,7 +379,13 @@ export function problems(form: SandboxForm, context: Context): FormProblem[] {
   if (!whole(form.homeGib, Math.max(MIN_HOME_GIB, before?.home_gib ?? 0), MAX_DISK_GIB))
     found.push('home')
   if (context.before && !form.account.trim()) found.push('account')
+  if (!runAtStartValid(form.runAtStart)) found.push('runAtStart')
   return found
+}
+
+/** The keys the form asks for. */
+function keyChoice(form: SandboxForm) {
+  return { anthropic: form.anthropicKey, openai: form.openaiKey }
 }
 
 /** What the server is asked for to make a sandbox. */
@@ -328,6 +398,8 @@ export function createRequest(form: SandboxForm, context: Context): CreateSandbo
     folder: folder(form, context) ?? null,
     resources: resources(form),
     autostart: form.autostart,
+    keys: keyChoice(form),
+    run_at_start: form.runAtStart.trim() || null,
   }
 }
 
@@ -340,6 +412,8 @@ export function editRequest(form: SandboxForm, context: Context): EditSandboxReq
     folder: folder(form, context) ?? null,
     resources: resources(form),
     autostart: form.autostart,
+    keys: keyChoice(form),
+    run_at_start: form.runAtStart.trim() || null,
   }
 }
 
@@ -355,6 +429,35 @@ export function hardwareChanged(form: SandboxForm, sandbox: Sandbox): boolean {
     form.systemGib !== was.systemGib ||
     form.homeGib !== was.homeGib
   )
+}
+
+/** The tmux sessions the guest gives a meaning: the agent, and its installer's output. */
+export const AGENT_SESSION = 'agent'
+export const INSTALL_SESSION = 'install'
+
+/**
+ * The terminal window's page for a sandbox, and for one of its tmux
+ * sessions: `<id>` or `<id>:<session>`.
+ */
+export function terminalSection(id: string, session?: string): string {
+  return session ? `${id}:${session}` : id
+}
+
+export function parseTerminalSection(section: string): { sandbox: string; session?: string } {
+  const [sandbox = '', session] = section.split(':', 2)
+  return session ? { sandbox, session } : { sandbox }
+}
+
+/** Whether a sandbox's agent can be started, watched and installed again. */
+export function agentActions(sandbox: Sandbox): { start: boolean; watch: boolean; again: boolean } {
+  const running = sandbox.power === 'running' && !sandbox.busy
+  const state = sandbox.agent_status?.state
+  const agent = sandbox.agent !== 'shell'
+  return {
+    start: running && agent,
+    watch: running && agent && state !== undefined,
+    again: running && agent && (state === 'failed' || state === 'installed'),
+  }
 }
 
 /**

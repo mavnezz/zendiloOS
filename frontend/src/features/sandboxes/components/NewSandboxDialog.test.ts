@@ -72,6 +72,8 @@ describe('making a sandbox', () => {
       folder: { share_id: 3, path: 'web/src', read_only: false },
       resources: { vcpus: 2, memory_mib: 4096, system_gib: 32, home_gib: 8 },
       autostart: false,
+      keys: { anthropic: null, openai: null },
+      run_at_start: null,
     })
     expect(useJobsStore().list[0]?.kind).toBe('sandboxes.create')
     expect(wrapper.emitted('created')).toHaveLength(1)
@@ -112,6 +114,8 @@ describe('making a sandbox', () => {
       folder: { share_id: 4, path: 'notes', read_only: true },
       resources: { vcpus: 4, memory_mib: 2560, system_gib: 64, home_gib: 16 },
       autostart: true,
+      keys: { anthropic: null, openai: null },
+      run_at_start: null,
     })
   })
 

@@ -142,6 +142,20 @@ describe('the sandbox terminal window', () => {
     expect(socket.binaryType).toBe('arraybuffer')
   })
 
+  it('opens the agent’s session when asked for it, and shows its tab again after', async () => {
+    await mountWindow('sb-web:agent')
+    expect(tabs()).toEqual(['agent'])
+    expect(sessionOf(FakeSocket.made[0]!)).toBe('agent')
+    expect(section.value).toBe('sb-web')
+    section.value = 'sb-web:install'
+    await settle()
+    expect(tabs()).toEqual(['agent', 'install'])
+    section.value = 'sb-web:agent'
+    await settle()
+    expect(tabs()).toEqual(['agent', 'install'])
+    expect(FakeSocket.made).toHaveLength(2)
+  })
+
   it('passes what is typed, what is written and the size both ways', async () => {
     await mountWindow()
     const socket = FakeSocket.made[0]!

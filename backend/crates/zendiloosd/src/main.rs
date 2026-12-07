@@ -58,10 +58,10 @@ use zendiloos_infra::sqlite::{
     SqliteChannels, SqliteConfigurationPlans, SqliteDiskInventory, SqliteEjectedDrives, SqliteEnclosure,
     SqliteFirewall, SqliteGroups, SqliteInstalledApps, SqliteJobs, SqliteNetworkSettings,
     SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSandboxBases,
-    SqliteSandboxPlaces, SqliteSandboxSettings, SqliteSandboxes, SqliteSecurity, SqliteSelfTestPlans,
-    SqliteSessions, SqliteShareProjects, SqliteShares, SqliteSystemUpdates, SqliteTwoFactor,
-    SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups, SqliteVmImages, SqliteVmLocations,
-    SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
+    SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces, SqliteSandboxSettings, SqliteSandboxes,
+    SqliteSecurity, SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects, SqliteShares,
+    SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups,
+    SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
@@ -472,9 +472,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // by the agent and kept here, one per running sandbox.
     let sandbox_records = Arc::new(SqliteSandboxes::new(database.clone()));
     let sandbox_places = Arc::new(SqliteSandboxPlaces::new(database.clone()));
-    let relay: Arc<dyn RelayControl> = match config.agent.transport {
-        AgentTransportKind::Unix => Arc::new(RelayClient::start(SANDBOX_RELAY_CONTROL)),
-        AgentTransportKind::Simulated => Arc::new(SimulatedRelay::default()),
+    let sandbox_keys = Arc::new(SqliteSandboxKeys::new(database.clone()));
+    // The relay's connection log kept as it comes (the simulated relay
+    // says none).
+    let (relay, relay_log): (Arc<dyn RelayControl>, _) = match config.agent.transport {
+        AgentTransportKind::Unix => {
+            let client = RelayClient::start(SANDBOX_RELAY_CONTROL);
+            let log = client.subscribe();
+            (Arc::new(client), Some(log))
+        }
+        AgentTransportKind::Simulated => (Arc::new(SimulatedRelay::default()), None),
     };
     let sandboxes = Sandboxes::new(SandboxesPorts {
         bases: Arc::new(SqliteSandboxBases::new(database.clone())),
@@ -482,13 +489,19 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         users: sandbox_records.clone(),
         host: Arc::new(AgentSandboxes::new(agent.clone())),
         sandboxes: sandbox_records,
-        runtime: Arc::new(AgentSandboxRuntime::new(agent.clone(), sandbox_places.clone())),
+        runtime: Arc::new(AgentSandboxRuntime::new(
+            agent.clone(),
+            sandbox_places.clone(),
+            sandbox_keys.clone(),
+        )),
         relay,
         terminals: Arc::new(TerminalHub::new(agent.clone())),
         shares: sandbox_places.clone(),
         accounts: sandbox_places,
         ids: Arc::new(RandomSandboxIds),
         removed: Arc::new(NothingWithIt),
+        keys: sandbox_keys,
+        connections: Arc::new(SqliteSandboxConnections::new(database.clone())),
         jobs: jobs.clone(),
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
@@ -497,6 +510,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // stopped by themselves tidied up after.
     let following = sandboxes.clone();
     tokio::spawn(async move { following.follow().await });
+    if let Some(relay_log) = relay_log {
+        let keeping = sandboxes.clone();
+        tokio::spawn(zendiloos_infra::sandboxes::log::follow(relay_log, move |batch| {
+            let keeping = keeping.clone();
+            async move {
+                if let Err(error) = keeping.record_connections(&batch).await {
+                    tracing::warn!(%error, entries = batch.len(), "sandboxes: the connection log is not kept");
+                }
+            }
+        }));
+    }
     drive_users.follow_vms(vms.clone());
     vms_followed.follow(vms.clone());
     // VMs libvirt has no domain for (a restore onto a system disk installed

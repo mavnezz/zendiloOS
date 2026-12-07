@@ -1,8 +1,9 @@
 //! Adapters of the Sandboxes context besides the agent's and the
 //! database's: the relay's control connection ([`RelayClient`]; in the
-//! simulation [`SimulatedRelay`]), the terminals' channels
-//! ([`TerminalHub`]) and new ids.
+//! simulation [`SimulatedRelay`]), its connection log kept ([`log`]), the
+//! terminals' channels ([`TerminalHub`]) and new ids.
 
+pub mod log;
 mod relay;
 mod terminals;
 
@@ -12,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 pub use relay::{CONTROL_SOCKET, RelayClient};
 pub use terminals::TerminalHub;
-use zendiloos_sandboxes::application::{RelayControl, RelayError, SandboxIds};
+use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox, SandboxIds};
 
 /// The relay of the simulated agent's NAS, for development: always
 /// there, taking every set.
@@ -25,9 +26,9 @@ impl RelayControl for SimulatedRelay {
         true
     }
 
-    async fn set_running(&self, running: &[(u32, String)]) -> Result<(), RelayError> {
+    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-            running.iter().map(|(cid, _)| *cid).collect();
+            running.iter().map(|sandbox| sandbox.cid).collect();
         Ok(())
     }
 

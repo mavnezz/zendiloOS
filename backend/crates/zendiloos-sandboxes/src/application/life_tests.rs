@@ -42,6 +42,8 @@ fn new_sandbox(name: &str) -> NewSandbox {
         folder: Some(Folder { share_id: 7, path: "/website/".into(), read_only: false }),
         resources: Resources::default(),
         autostart: false,
+        keys: Default::default(),
+        run_at_start: String::new(),
     }
 }
 
@@ -334,6 +336,8 @@ async fn resources_and_the_folder_change_only_while_stopped() {
         folder: sandbox.folder.clone(),
         resources,
         autostart: true,
+        keys: Default::default(),
+        run_at_start: String::new(),
     };
     let mut bigger = sandbox.resources;
     bigger.home_gib = 16;
