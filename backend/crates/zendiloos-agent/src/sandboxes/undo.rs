@@ -6,8 +6,13 @@
 //! nothing else of the machine reachable. Never `zfs rollback`: the
 //! share's other folders and its later snapshots stay as they are.
 //!
-//! The checkpoint is the share's snapshot, read at
-//! `<share>/.zfs/snapshot/<label>/<folder>` (opening it has ZFS mount it).
+//! The checkpoint is the share's snapshot, which the unit mounts read-only
+//! in its own mount namespace (`CAP_SYS_ADMIN`, given up on the thread that
+//! copies once it is mounted), not through `<share>/.zfs/snapshot`: ZFS
+//! mounts a snapshot entered there in the host's namespace, which a unit's
+//! namespace sees only where the share's mount propagates into it (not on a
+//! NAS whose mounts are private, where the kernel tried 40 times and left
+//! as many mounts behind). Nothing of the mount outlives the unit.
 //! Both trees are walked name by name from directory descriptors, without
 //! following a link and without leaving their file system. Per folder a
 //! plan ([`plan`]) says what goes: what the checkpoint lacks is removed, an
@@ -39,11 +44,14 @@ const MAX_DEPTH: u32 = 256;
 /// What a copy back writes beside before renaming into place.
 const TEMPORARY: &str = ".zendiloos-undo-";
 /// What the unit may do besides what any root process may on its own
-/// files: read every entry of the checkpoint and the folder, write them,
-/// and give them back their owners, groups, modes (with a folder's
-/// set-group-ID bit) and times.
+/// files: mount the checkpoint in its own namespace (given up once it is),
+/// read every entry of the checkpoint and the folder, write them, and give
+/// them back their owners, groups, modes (with a folder's set-group-ID bit)
+/// and times.
 pub(crate) const UNDO_CAPABILITIES: &str =
-    "CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID";
+    "CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID";
+/// Where the unit mounts the checkpoint: in its private `/tmp`.
+const CHECKPOINT_MOUNT: &str = "/tmp/zendiloos-checkpoint";
 
 /// What `sandbox-undo` copies back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,8 +62,12 @@ pub(crate) struct UndoJob {
     pub label: SnapshotLabel,
     pub folder: AppFolder,
     /// The share and its snapshot are file systems of their own (only
-    /// tests, whose shares are plain folders, say otherwise).
+    /// tests, whose shares are plain folders and read the snapshot at
+    /// `.zfs/snapshot/<label>`, say otherwise).
     pub mounted: bool,
+    /// The snapshot the unit mounts: `<pool>/<share>@<label>`, which the
+    /// agent found there.
+    pub snapshot: String,
 }
 
 /// What a copy back did: entries written anew (files, links and folders
@@ -85,6 +97,8 @@ pub(crate) fn undo_unit_args(id: &str, agent: &Path, share: &Path, hex: &str) ->
     args.extend([
         format!("--property=ReadWritePaths={}", share.display()),
         format!("--property=CapabilityBoundingSet={UNDO_CAPABILITIES}"),
+        // The checkpoint's mount, in the unit's own namespace.
+        "--property=SystemCallFilter=@mount".to_owned(),
         agent.display().to_string(),
         "sandbox-undo".to_owned(),
         hex.to_owned(),
@@ -467,6 +481,46 @@ fn walk(root: &OwnedFd, folder: &AppFolder, make: bool) -> Result<OwnedFd, Strin
     Ok(current)
 }
 
+/// The checkpoint mounted read-only (and without set-ID programs, devices
+/// or programs to run) in the unit's own namespace, opened; then this
+/// thread, which copies, gives up mounting.
+fn mount_checkpoint(job: &UndoJob) -> Result<OwnedFd, String> {
+    let share = job.share.file_name().map(OsStr::as_bytes).map(String::from_utf8_lossy).unwrap_or_default();
+    let wanted = format!("/{share}@{}", job.label.as_str());
+    if !job.snapshot.ends_with(&wanted) || job.snapshot.contains(['\n', ',', ' ']) {
+        return Err(format!("{} is not the share's snapshot {wanted}", job.snapshot));
+    }
+    match std::fs::create_dir(CHECKPOINT_MOUNT) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("{CHECKPOINT_MOUNT}: {error}")),
+    }
+    use rustix::mount::{MountFlags, mount};
+    let flags = MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+    mount(job.snapshot.as_str(), CHECKPOINT_MOUNT, "zfs", flags, None)
+        .map_err(|e| format!("the checkpoint {} could not be mounted: {e}", job.snapshot))?;
+    let checkpoint = rustix::fs::open(CHECKPOINT_MOUNT, FOLDER_FLAGS, Mode::empty())
+        .map_err(|e| format!("the checkpoint {}: {e}", job.snapshot))?;
+    let mut sets = rustix::thread::capabilities(None).map_err(|e| e.to_string())?;
+    for set in [&mut sets.effective, &mut sets.permitted, &mut sets.inheritable] {
+        set.remove(rustix::thread::CapabilitySet::SYS_ADMIN);
+    }
+    rustix::thread::set_capabilities(None, sets).map_err(|e| e.to_string())?;
+    Ok(checkpoint)
+}
+
+/// The checkpoint as a folder `.zfs/snapshot/<label>` of the share: in
+/// tests, whose shares are plain folders.
+fn plain_checkpoint(job: &UndoJob, share: &OwnedFd) -> Result<OwnedFd, String> {
+    let zfs = openat(share, ".zfs", OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW, Mode::empty())
+        .map_err(|e| format!("{}/.zfs: {e}", job.share.display()))?;
+    let snapshots =
+        openat(&zfs, "snapshot", OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW, Mode::empty())
+            .map_err(|e| format!("{}/.zfs/snapshot: {e}", job.share.display()))?;
+    let label = CString::new(job.label.as_str()).map_err(|e| e.to_string())?;
+    open_folder(snapshots.as_fd(), &label).map_err(|e| format!("the checkpoint {}: {e}", job.label.as_str()))
+}
+
 /// Copies the job's folder back from its checkpoint; `as_root` gives
 /// entries their owners back.
 pub(crate) fn undo(job: &UndoJob, as_root: bool) -> Result<Undone, String> {
@@ -480,16 +534,7 @@ pub(crate) fn undo(job: &UndoJob, as_root: bool) -> Result<Undone, String> {
             .map_err(|e| format!("{}: {e}", job.share.display()))?
     };
     let share = open_folder(share.as_fd(), c".").map_err(|e| format!("{}: {e}", job.share.display()))?;
-    // The snapshot: ZFS mounts it as it is opened for reading.
-    let zfs = openat(&share, ".zfs", OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW, Mode::empty())
-        .map_err(|e| format!("{}/.zfs: {e}", job.share.display()))?;
-    let snapshots =
-        openat(&zfs, "snapshot", OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW, Mode::empty())
-            .map_err(|e| format!("{}/.zfs/snapshot: {e}", job.share.display()))?;
-    let label = OsStr::new(job.label.as_str());
-    let checkpoint =
-        open_folder(snapshots.as_fd(), &CString::new(label.as_bytes()).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("the checkpoint {}: {e}", job.label.as_str()))?;
+    let checkpoint = if job.mounted { mount_checkpoint(job)? } else { plain_checkpoint(job, &share)? };
     let share_device = fstat(&share).map_err(|e| e.to_string())?.st_dev;
     if job.mounted && fstat(&checkpoint).map_err(|e| e.to_string())?.st_dev == share_device {
         return Err(format!("the checkpoint {} is not mounted", job.label.as_str()));
@@ -583,6 +628,7 @@ mod tests {
             label: SnapshotLabel::parse("zdl-2026-12-07_10.00.00").unwrap(),
             folder: AppFolder::parse(folder).unwrap(),
             mounted: false,
+            snapshot: "tank/projects@zdl-2026-12-07_10.00.00".into(),
         }
     }
 
@@ -687,6 +733,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_shares_own_snapshot_is_mounted() {
+        let (_dir, share, _) = share();
+        for snapshot in [
+            "tank/other@zdl-2026-12-07_10.00.00",
+            "tank/projects@zdl-2026-12-07_10.00.01",
+            "tank/projects@zdl-2026-12-07_10.00.00,x",
+            "tank/projects",
+            "tank/xprojects@zdl-2026-12-07_10.00.00",
+        ] {
+            let mut wrong = job(&share, "web");
+            wrong.snapshot = snapshot.into();
+            let error = mount_checkpoint(&wrong).unwrap_err();
+            assert!(error.contains("is not the share's snapshot"), "{snapshot}: {error}");
+        }
+    }
+
+    #[test]
     fn the_unit_may_write_the_share_alone() {
         let args = undo_unit_args(
             "0a1b2c3d4e5f",
@@ -701,7 +764,8 @@ mod tests {
             "--property=ProtectSystem=strict",
             "--property=PrivateNetwork=yes",
             "--property=ReadWritePaths=/volume1/projects",
-            "--property=CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID",
+            "--property=CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID",
+            "--property=SystemCallFilter=@mount",
             "--property=SystemCallFilter=~connect:EPERM",
         ] {
             assert!(has(wanted), "{wanted}: {args:?}");

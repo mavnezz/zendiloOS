@@ -5291,11 +5291,18 @@ while its domain runs or anything of its run is left) copies the folder
 back in a unit of its own, as a volume's restore is copied: this binary
 as `sandbox-undo` with the agent's unit sandbox, the share's mount its one
 writable place, `CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
-CAP_FOWNER CAP_FSETID` and no other capability. It opens the share's
-mount and `.zfs/snapshot/<label>` (which has ZFS mount the snapshot; the
-agent opens it first, too), walks to the folder in each name by name from
-descriptors, never through a link nor onto another file system, and per
-folder plans what goes: what the checkpoint lacks is removed (a tree name
+CAP_FOWNER CAP_FSETID` and, to mount the checkpoint, `CAP_SYS_ADMIN`
+with the system calls of `@mount`. It mounts the snapshot read-only (and
+`nosuid,nodev,noexec`) in its own private `/tmp`, in its own mount
+namespace, and gives up `CAP_SYS_ADMIN` on the thread that copies once it
+is mounted; nothing of the mount outlives the unit. Not through
+`.zfs/snapshot/<label>`: ZFS mounts a snapshot entered there in the host's
+namespace, which another namespace sees only where the share's mount
+propagates into it, and where it does not the kernel retries the
+automount forty times and leaves as many mounts behind (seen on a test
+machine whose mounts are private). It walks to the folder in the
+checkpoint and in the share name by name from descriptors, never through
+a link nor onto another file system, and per folder plans what goes: what the checkpoint lacks is removed (a tree name
 by name, never following a link), an entry that is still the very one of
 the checkpoint stays (the same inode with the same change time and size:
 no program sets a change time back, so an agent that wrote a file and put

@@ -644,3 +644,21 @@ async fn a_base_the_configuration_had_is_built_again_once_the_storage_lacks_it()
     assert_eq!((done.missing, done.building), (1, None));
     assert!(matches!(use_cases.get(&id, &context()).await.unwrap().missing, Some(DomainMissing::Storage(_))));
 }
+
+#[tokio::test]
+async fn one_started_with_the_nas_has_its_old_checkpoints_let_go_once_seen_running() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = made(&fakes, &use_cases, "website").await;
+    for _ in 0..12 {
+        fakes.runtime.checkpoints.add(&id, Some(crate::domain::CheckpointWhy::Start));
+    }
+    // The agent started it as the NAS started: no job of zendiloosd's.
+    fakes.runtime.states.lock().unwrap().insert(id.clone(), "running".into());
+    use_cases.follow_once(&context()).await;
+    assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 10);
+    // Seen again: nothing more to let go of, nothing asked again.
+    let released = fakes.runtime.checkpoints.calls().len();
+    use_cases.follow_once(&context()).await;
+    assert_eq!(fakes.runtime.checkpoints.calls().len(), released);
+}

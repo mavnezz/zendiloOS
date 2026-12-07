@@ -155,19 +155,16 @@ impl Sandboxes {
         }
         let mount =
             self.host.volumes.join(format!("volume{}", share.volume.get())).join(share.share.as_str());
-        if self.host.share_mounts {
-            // Opened here first, which has ZFS mount the snapshot: the unit
-            // then finds it mounted (and mounts it again where it expired).
-            let path = mount.join(".zfs").join("snapshot").join(label.as_str());
-            if let Err(error) = fs::read_dir(&path) {
-                tracing::debug!(%error, snapshot, "sandboxes: the checkpoint is mounted by the unit");
-            }
-        }
+        // The unit mounts the checkpoint in its own namespace: never opened
+        // through `.zfs/snapshot` here, which would have ZFS mount it in the
+        // host's namespace, unseen by the agent's and the unit's where the
+        // share's mount is private.
         let job = UndoJob {
             share: mount.clone(),
             label: label.clone(),
             folder: folder.clone(),
             mounted: self.host.share_mounts,
+            snapshot,
         };
         let args = undo_unit_args(id.as_str(), &self.host.agent, &mount, &encode(&job));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
