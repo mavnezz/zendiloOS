@@ -390,7 +390,8 @@ describe('a sandbox’s checkpoints', () => {
     on('POST', '/api/v1/sandboxes/sb-api/checkpoints', HAND)
     await mountPage(STOPPED, 'checkpoints')
     await settle()
-    const counted = () => called('GET', changes(HAND.label)).length + called('GET', changes(START.label)).length
+    const counted = () =>
+      called('GET', changes(HAND.label)).length + called('GET', changes(START.label)).length
     expect(counted()).toBe(2)
     await click(new RegExp(t('sandboxes.checkpoints.now')))
     await settle()
