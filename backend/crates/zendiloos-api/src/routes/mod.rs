@@ -15,6 +15,7 @@ pub(crate) mod live;
 pub(crate) mod logs;
 mod network;
 mod removable;
+pub(crate) mod sandbox_terminal;
 mod sandboxes;
 mod security;
 mod shares;

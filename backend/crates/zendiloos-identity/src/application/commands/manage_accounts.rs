@@ -263,6 +263,12 @@ impl DeleteAccount {
         if enabled_admin && !c.another_enabled_admin(id).await? {
             return Err(IdentityError::LastAdmin);
         }
+        // A sandbox's folder is served as the account it works for: it
+        // would not start again.
+        let sandboxes = c.ports.sandboxes.working_for(account.name.as_str()).await?;
+        if !sandboxes.is_empty() {
+            return Err(IdentityError::UsedBySandboxes(sandboxes.join(", ")));
+        }
         // Others note what it can use first, while its rules and groups are
         // still there.
         let noted = c.ports.account_observer.access_changing(id, AccessChange::Deleted).await?;

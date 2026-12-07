@@ -122,10 +122,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_an_error() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = SockAddr::from(listener.local_addr().unwrap());
-        drop(listener);
+        // A port bound but never listened on: refused. Kept bound, so no
+        // other test takes it meanwhile, nor the connection's own source
+        // port (a TCP connection to a free loopback port can meet itself).
+        let bound = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        bound.bind(&SockAddr::from(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))).unwrap();
+        let address = bound.local_addr().unwrap();
         assert!(SocketStream::connect(Domain::IPV4, &address).await.is_err());
+        drop(bound);
         let dir = tempfile::tempdir().unwrap();
         let missing = SockAddr::unix(dir.path().join("none")).unwrap();
         assert!(SocketStream::connect(Domain::UNIX, &missing).await.is_err());

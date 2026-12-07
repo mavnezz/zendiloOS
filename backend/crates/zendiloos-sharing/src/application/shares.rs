@@ -51,6 +51,9 @@ pub enum SharingError {
     /// it; they are named.
     #[error("projects use this share: {0}")]
     UsedByProjects(String),
+    /// Sandboxes work on a folder of the share; they are named.
+    #[error("sandboxes use this share: {0}")]
+    UsedBySandboxes(String),
     #[error("refused by the host: {0}")]
     Refused(String),
     /// The pool imported under the share's pool name, named, is another
@@ -714,6 +717,10 @@ impl SharingUseCases {
         let projects = self.ports.projects.using(share.id, &path).await?;
         if !projects.is_empty() {
             return Err(SharingError::UsedByProjects(projects.join(", ")));
+        }
+        let sandboxes = self.ports.sandboxes.using(share.id).await?;
+        if !sandboxes.is_empty() {
+            return Err(SharingError::UsedBySandboxes(sandboxes.join(", ")));
         }
         // An update or a restore holds work back: refused before the share
         // is hidden, not hidden and left for the next start to destroy.

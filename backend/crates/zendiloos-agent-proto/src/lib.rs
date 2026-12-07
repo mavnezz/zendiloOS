@@ -95,10 +95,12 @@ pub use removable::{
     InvalidRemovableId, MEMBER_SIGNATURES, REMOVABLE_PLACE, RemovableFilesystem, RemovableId,
 };
 pub use sandboxes::{
-    InvalidSandboxBase, InvalidSandboxId, SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_DOMAIN_PREFIX,
-    SANDBOX_FOLDER_TAG, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_RELAY_UNIT,
-    SANDBOX_ROOT_LABEL, SANDBOX_TOOLS_LABEL, SANDBOXES_DATASET, SANDBOXES_DIRECTORY, SandboxBase,
-    SandboxBaseBuilt, SandboxBaseFacts, SandboxId, SandboxStorage,
+    InvalidSandboxBase, InvalidSandboxCid, InvalidSandboxGuestConfig, InvalidSandboxId, InvalidSandboxSpec,
+    SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_ACCOUNT_PREFIX, SANDBOX_DOMAIN_PREFIX, SANDBOX_FOLDER_TAG,
+    SANDBOX_GUEST_FILES, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_NAS_RESERVE,
+    SANDBOX_RELAY_UNIT, SANDBOX_ROOT_LABEL, SANDBOX_RUN, SANDBOX_TOOLS_LABEL, SANDBOXES_DATASET,
+    SANDBOXES_DIRECTORY, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxCid, SandboxFolder,
+    SandboxGuestConfig, SandboxId, SandboxSpec, SandboxStorage, SpecFields as SandboxSpecFields,
 };
 pub use services::{
     FileServices, InvalidVetoFiles, InvalidWorkgroup, SmbEncryption, SmbProtocol, SmbSigning, VetoFiles,
@@ -908,6 +910,61 @@ pub enum Request {
         volume: VolumeNumber,
         base: SandboxBase,
     },
+    /// Makes a sandbox (4.17): its QEMU's account `zdl-sbx-<id>` (in
+    /// `kvm`, with a group of its own), its system disk (a clone of
+    /// `base`'s `@ready`, grown to its size), its home disk (ext4,
+    /// `zendiloos-home`, its root `agent`'s), its own copies of the base's
+    /// kernel and initramfs, and its domain, defined. What it made goes
+    /// again when a step fails.
+    CreateSandbox {
+        spec: SandboxSpec,
+    },
+    /// Defines a sandbox's domain anew from `spec` and keeps it for its
+    /// next start; its disks grow to their sizes while it is stopped.
+    DefineSandbox {
+        spec: SandboxSpec,
+    },
+    /// Starts a sandbox: the storage mounted, its base's kernel there, the
+    /// memory the running sandboxes and VMs were given leaving the NAS its
+    /// reserve, the tools disk of this release made where it is missing,
+    /// its run directory with the folder pinned, virtiofsd's socket, its
+    /// domain defined anew from `spec` and started.
+    StartSandbox {
+        spec: SandboxSpec,
+    },
+    /// Stops a sandbox: an ACPI shutdown, the domain destroyed after a
+    /// minute (at once with `force`), then virtiofsd, the pin and the run
+    /// directory go. One stopped already only loses what is left of them.
+    StopSandbox {
+        id: SandboxId,
+        force: bool,
+    },
+    /// Gives a stopped sandbox a new system disk, a clone of `spec`'s base,
+    /// with that base's kernel; its home disk stays.
+    ResetSandboxSystem {
+        spec: SandboxSpec,
+    },
+    /// Removes a sandbox: its domain powered off and undefined, its units,
+    /// disks, kernel, account and kept files gone. What is gone already is
+    /// no failure.
+    RemoveSandbox {
+        id: SandboxId,
+        storage: SandboxStorage,
+    },
+    /// What the sandboxes do and use: `virsh list --all` and `virsh
+    /// domstats` of their domains alone, the memory every running domain
+    /// was given, the machine's memory and ZFS's least cache. Answers
+    /// [`Response::SandboxStats`].
+    SandboxStats {},
+    /// Connects to a running sandbox's terminal channel and answers
+    /// [`Response::SandboxTerminal`] with the connected socket.
+    OpenSandboxTerminal {
+        id: SandboxId,
+    },
+    /// The end of a sandbox's serial console's log, from its last start.
+    SandboxSerialLog {
+        id: SandboxId,
+    },
     /// Whether rsync, the SSH client and rclone are installed, and the
     /// NAS's public key for SSH servers once made. Answers
     /// [`Response::BackupFacts`].
@@ -1408,6 +1465,15 @@ impl Request {
             Request::RemoveSandboxStorage { .. } => "remove_sandbox_storage",
             Request::BuildSandboxBase { .. } => "build_sandbox_base",
             Request::RemoveSandboxBase { .. } => "remove_sandbox_base",
+            Request::CreateSandbox { .. } => "create_sandbox",
+            Request::DefineSandbox { .. } => "define_sandbox",
+            Request::StartSandbox { .. } => "start_sandbox",
+            Request::StopSandbox { .. } => "stop_sandbox",
+            Request::ResetSandboxSystem { .. } => "reset_sandbox_system",
+            Request::RemoveSandbox { .. } => "remove_sandbox",
+            Request::SandboxStats {} => "sandbox_stats",
+            Request::OpenSandboxTerminal { .. } => "open_sandbox_terminal",
+            Request::SandboxSerialLog { .. } => "sandbox_serial_log",
             Request::BackupFacts {} => "backup_facts",
             Request::MakeBackupKey {} => "make_backup_key",
             Request::ScanBackupHostKeys { .. } => "scan_backup_host_keys",
@@ -1855,6 +1921,23 @@ pub enum Response {
     SandboxBaseBuilt {
         built: SandboxBaseBuilt,
     },
+    SandboxStats {
+        /// `virsh list --all`, the sandboxes' domains alone.
+        virsh_list: String,
+        /// `virsh domstats` of the running sandboxes.
+        domstats: String,
+        /// What every running domain was given, VMs' too, in bytes.
+        given_bytes: u64,
+        /// The machine's memory, and the least ZFS keeps for its cache.
+        memory_bytes: u64,
+        arc_min_bytes: u64,
+    },
+    /// The socket comes beside this answer ([`Request::OpenSandboxTerminal`]).
+    SandboxTerminal {},
+    SandboxSerialLog {
+        /// Printable, at most 64 KiB, the end of it.
+        text: String,
+    },
     BackupFacts {
         rsync: bool,
         /// The SSH client and `ssh-keygen`.
@@ -2277,6 +2360,12 @@ impl Request {
             // destroyed.
             | Request::BuildSandboxBase { .. }
             | Request::RemoveSandboxBase { .. }
+            // Disks made and destroyed, a minute's shutdown waited for.
+            | Request::CreateSandbox { .. }
+            | Request::StartSandbox { .. }
+            | Request::StopSandbox { .. }
+            | Request::ResetSandboxSystem { .. }
+            | Request::RemoveSandbox { .. }
             | Request::MoveDocker { .. }
             // Fetch images, start or stop containers.
             | Request::StartApp { .. }
@@ -2401,6 +2490,8 @@ impl Request {
                 | Request::VmHostDevices { .. }
                 | Request::VmSnapshots { .. }
                 | Request::SandboxHost { .. }
+                | Request::SandboxStats { .. }
+                | Request::SandboxSerialLog { .. }
                 | Request::BackupFacts { .. }
                 | Request::ListBackup { .. }
                 | Request::AppsStatus { .. }

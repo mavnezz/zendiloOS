@@ -1,0 +1,303 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { Sandbox } from '@/shared/api/types'
+import { i18n } from '@/shared/i18n'
+import { formatDateTime, formatPercent } from '@/shared/lib/format'
+import {
+  account,
+  fileShare,
+  job,
+  sandbox,
+  sandboxesOverview,
+  sandboxPlugin,
+} from '@/shared/testing/fixtures'
+import {
+  button,
+  click,
+  mountApp,
+  page,
+  press,
+  settle,
+  submit,
+  type,
+} from '@/shared/test-support/mount'
+import { called, on, problem, reset } from '@/shared/test-support/server'
+
+import SandboxPage from './SandboxPage.vue'
+
+vi.mock('@/shared/api/client', async (original) =>
+  (await import('@/shared/test-support/server')).routed(await original()),
+)
+vi.mock('@/shared/api/live', async () => ({
+  live: (await import('@/shared/test-support/live')).live,
+}))
+
+const t = (key: string, values: Record<string, unknown> | number = {}) =>
+  typeof values === 'number' ? i18n.global.t(key, values) : i18n.global.t(key, values)
+
+const STOPPED = sandbox('sb-api', 'api', { stopped_at: 1_790_000_500 })
+const RUNNING = sandbox('sb-web', 'web', {
+  power: 'running',
+  started_at: 1_790_000_200,
+  load: { cpu_percent: 12.5, memory_used_bytes: 2 * 1024 ** 3 },
+})
+
+async function mountPage(shown: Sandbox, tab = 'overview', relay = true) {
+  return mountApp(SandboxPage, {
+    props: {
+      sandbox: shown,
+      overview: sandboxesOverview([shown], { relay }),
+      taken: ['other'],
+      plugin: sandboxPlugin(),
+      tab,
+    },
+  })
+}
+
+function facts(): string {
+  return document.querySelector('[data-testid="sandbox-facts"]')?.textContent ?? ''
+}
+
+function input(id: string): HTMLInputElement {
+  return document.querySelector<HTMLInputElement>(`#${id}`)!
+}
+
+/** Opens a reka menu the way a pointer does, and picks `item`. */
+async function menu(label: string, item: string): Promise<void> {
+  const trigger = document.querySelector(`button[aria-label="${label}"]`)!
+  for (const kind of ['pointerdown', 'pointerup', 'click'])
+    trigger.dispatchEvent(new MouseEvent(kind, { bubbles: true, button: 0 }))
+  await settle()
+  const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((element) =>
+    element.textContent?.includes(item),
+  )
+  if (!entry) throw new Error(`no menu item ${item}`)
+  entry.click()
+  await settle()
+}
+
+async function confirmAlert(label: string): Promise<void> {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
+  buttons.find((candidate) => candidate.textContent?.trim() === label)!.click()
+  await settle()
+}
+
+beforeEach(() => {
+  reset()
+  on('GET', '/api/v1/files/shares', [fileShare(3, 'projects'), fileShare(4, 'media')])
+  on('GET', '/api/v1/accounts', [account(1, 'alice'), account(2, 'bob')])
+})
+
+describe('a sandbox’s page', () => {
+  it('says how a stopped sandbox is set up, and since when it is stopped', async () => {
+    await mountPage(STOPPED)
+    expect(page()).toContain(
+      t('sandboxes.page.since', { at: formatDateTime(1_790_000_500 * 1000) }),
+    )
+    expect(document.querySelector('[data-testid="sandbox-page-state"]')?.textContent).toContain(
+      t('sandboxes.power.stopped'),
+    )
+    const listed = facts()
+    for (const text of [
+      t('sandboxes.agents.claude-code'),
+      'alice',
+      'projects/api/src',
+      t('sandboxes.folder.readWrite'),
+      t('sandboxes.vcpus', 2),
+      '4 GiB',
+      '32 GiB',
+      '8 GiB',
+      'base-1',
+      t('sandboxes.page.no'),
+      formatDateTime(1_790_000_000 * 1000),
+    ])
+      expect(listed, text).toContain(text)
+    expect(document.querySelector('[data-testid="sandbox-page-load"]')).toBeNull()
+    expect(button(new RegExp(t('sandboxes.terminal'))).disabled).toBe(true)
+  })
+
+  it('shows what a running one uses, and no folder where it has none', async () => {
+    await mountPage({ ...RUNNING, folder: null, share: null, autostart: true })
+    const load = document.querySelector('[data-testid="sandbox-page-load"]')?.textContent ?? ''
+    expect(load).toContain(formatPercent(12.5))
+    expect(load).toContain(t('sandboxes.load.memoryValue', { used: '2 GiB', total: '4 GiB' }))
+    expect(facts()).toContain(t('sandboxes.folder.none'))
+    expect(facts()).toContain(t('sandboxes.page.yes'))
+    expect(page()).toContain(t('sandboxes.page.since', { at: formatDateTime(1_790_000_200_000) }))
+  })
+
+  it('shows the serial log of one whose system did not come up', async () => {
+    on('GET', '/api/v1/sandboxes/sb-web/serial-log', {
+      text: '[  OK  ] Reached target Basic System.',
+    })
+    await mountPage({ ...RUNNING, problem: 'no ready signal within 180 s' })
+    const log = document.querySelector('[data-testid="sandbox-serial-log"]')?.textContent ?? ''
+    expect(log).toContain(t('sandboxes.page.problem'))
+    expect(log).toContain('no ready signal within 180 s')
+    expect(log).toContain('Reached target Basic System.')
+    expect(called('GET', '/api/v1/sandboxes/sb-web/serial-log')).toHaveLength(1)
+  })
+
+  it('says when the serial console wrote nothing, or could not be read', async () => {
+    on('GET', '/api/v1/sandboxes/sb-web/serial-log', { text: '' })
+    const first = await mountPage({ ...RUNNING, problem: 'x' })
+    expect(page()).toContain(t('sandboxes.page.serialEmpty'))
+    first.wrapper.unmount()
+    reset()
+    on('GET', '/api/v1/sandboxes/sb-web/serial-log', problem(404, 'not_found'))
+    await mountPage({ ...RUNNING, problem: 'x' })
+    expect(page()).toContain(t('errors.not_found'))
+  })
+
+  it('asks for no serial log while all is well', async () => {
+    await mountPage(RUNNING)
+    expect(document.querySelector('[data-testid="sandbox-serial-log"]')).toBeNull()
+    expect(called('GET', '/api/v1/sandboxes/sb-web/serial-log')).toHaveLength(0)
+  })
+
+  it('starts, stops, restarts and stops at once from its header', async () => {
+    on('POST', '/api/v1/sandboxes/sb-api/start', job(51, 'sandboxes.start'))
+    on('POST', '/api/v1/sandboxes/sb-web/stop', job(52, 'sandboxes.stop'))
+    on('POST', '/api/v1/sandboxes/sb-web/restart', job(53, 'sandboxes.restart'))
+    const stopped = await mountPage(STOPPED)
+    await click(new RegExp(t('sandboxes.start')))
+    expect(called('POST', '/api/v1/sandboxes/sb-api/start')).toHaveLength(1)
+    stopped.wrapper.unmount()
+
+    const { wrapper } = await mountPage(RUNNING)
+    await click(t('sandboxes.stop'))
+    expect(called('POST', '/api/v1/sandboxes/sb-web/stop')[0]?.body).toEqual({ force: false })
+    await menu(t('sandboxes.stopMenu', { name: 'web' }), t('sandboxes.restart'))
+    expect(called('POST', '/api/v1/sandboxes/sb-web/restart')).toHaveLength(1)
+    await menu(t('sandboxes.stopMenu', { name: 'web' }), t('sandboxes.stopNow'))
+    await confirmAlert(t('sandboxes.stopNow'))
+    expect(called('POST', '/api/v1/sandboxes/sb-web/stop')[1]?.body).toEqual({ force: true })
+    await click(new RegExp(t('sandboxes.terminal')))
+    expect(wrapper.emitted('terminal')).toHaveLength(1)
+    await press(t('sandboxes.page.back'))
+    expect(wrapper.emitted('back')).toHaveLength(1)
+    wrapper.unmount()
+
+    // Its start waits for its guest: it may be stopped, nothing else.
+    await mountPage({ ...RUNNING, busy: 'booting' })
+    expect(page()).toContain(t('sandboxes.busy.booting'))
+    expect(button(new RegExp(t('sandboxes.terminal'))).disabled).toBe(true)
+    await click(t('sandboxes.stop'))
+    expect(called('POST', '/api/v1/sandboxes/sb-web/stop')[2]?.body).toEqual({ force: false })
+  })
+
+  it('says why a start was refused, and that nothing starts without the relay', async () => {
+    on('POST', '/api/v1/sandboxes/sb-api/start', problem(409, 'sandbox_relay_absent'))
+    const first = await mountPage(STOPPED)
+    await click(new RegExp(t('sandboxes.start')))
+    expect(document.querySelector('[data-testid="sandbox-page-failure"]')?.textContent).toContain(
+      t('errors.sandbox_relay_absent'),
+    )
+    first.wrapper.unmount()
+    await mountPage(STOPPED, 'overview', false)
+    expect(page()).toContain(t('sandboxes.relayAbsent'))
+    expect(button(new RegExp(t('sandboxes.start'))).disabled).toBe(true)
+  })
+
+  it('changes a stopped sandbox’s settings, its folder and resources among them', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-api', STOPPED)
+    await mountPage(STOPPED, 'settings')
+    const save = button(t('sandboxes.page.save'))
+    expect(save.disabled).toBe(true)
+    expect(input('sandbox-settings-name').value).toBe('api')
+    expect(input('sandbox-settings-folder').value).toBe('projects/api/src')
+    // The folder is slow for many small files: the page says so, quietly.
+    expect(page()).toContain(t('sandboxes.form.folderSpeed'))
+    // The account it works for is chosen among the accounts; none is "yours".
+    expect(
+      [...input('sandbox-settings-account').querySelectorAll('option')].map((o) => o.value),
+    ).toEqual(['alice', 'bob'])
+    await type('#sandbox-settings-name', 'api-2')
+    await type('#sandbox-settings-account', 'bob')
+    document
+      .querySelector<HTMLInputElement>('input[name="sandbox-settings-mode"][value="read_only"]')!
+      .click()
+    await settle()
+    await type('#sandbox-settings-folder', 'media/api')
+    await type('#sandbox-settings-memory', '8')
+    await type('#sandbox-settings-home', '20')
+    expect(save.disabled).toBe(false)
+    await submit('#sandbox-settings')
+    expect(called('PUT', '/api/v1/sandboxes/sb-api')[0]?.body).toEqual({
+      name: 'api-2',
+      agent: 'claude-code',
+      account: 'bob',
+      folder: { share_id: 4, path: 'api', read_only: true },
+      resources: { vcpus: 2, memory_mib: 8192, system_gib: 32, home_gib: 20 },
+      autostart: false,
+    })
+    expect(page()).toContain(t('sandboxes.page.saved'))
+  })
+
+  it('lets its disks only grow, and its name be no other’s', async () => {
+    await mountPage(STOPPED, 'settings')
+    await type('#sandbox-settings-system', '16')
+    expect(page()).toContain(t('sandboxes.form.invalid.disk', { min: 32 }))
+    await type('#sandbox-settings-system', '32')
+    await type('#sandbox-settings-name', 'other')
+    expect(page()).toContain(t('sandboxes.form.invalid.nameTaken'))
+    expect(button(t('sandboxes.page.save')).disabled).toBe(true)
+  })
+
+  it('keeps the folder and resources of a running one, but changes its name', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-web', RUNNING)
+    await mountPage(RUNNING, 'settings')
+    expect(document.querySelector('[data-testid="sandbox-settings-running"]')).not.toBeNull()
+    expect(input('sandbox-settings-folder').disabled).toBe(true)
+    expect(input('sandbox-settings-vcpus').disabled).toBe(true)
+    expect(input('sandbox-settings-name').disabled).toBe(false)
+    await type('#sandbox-settings-name', 'web-2')
+    document.querySelector<HTMLButtonElement>('#sandbox-settings-autostart')!.click()
+    await settle()
+    await submit('#sandbox-settings')
+    expect(called('PUT', '/api/v1/sandboxes/sb-web')[0]?.body).toMatchObject({
+      name: 'web-2',
+      autostart: true,
+      folder: { share_id: 3, path: 'web/src', read_only: false },
+      resources: RUNNING.resources,
+    })
+  })
+
+  it('says why a change was refused', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-api', problem(409, 'name_taken'))
+    await mountPage(STOPPED, 'settings')
+    await type('#sandbox-settings-name', 'api-2')
+    await submit('#sandbox-settings')
+    expect(page()).toContain(t('errors.name_taken'))
+    expect(page()).not.toContain(t('sandboxes.page.saved'))
+  })
+
+  it('resets a stopped one’s system once confirmed, and never a running one’s', async () => {
+    on('POST', '/api/v1/sandboxes/sb-api/reset', job(54, 'sandboxes.reset'))
+    const stopped = await mountPage(STOPPED, 'settings')
+    await click(t('sandboxes.reset'))
+    expect(page()).toContain(t('sandboxes.resetDialog.title', { name: 'api' }))
+    await confirmAlert(t('sandboxes.reset'))
+    expect(called('POST', '/api/v1/sandboxes/sb-api/reset')).toHaveLength(1)
+    stopped.wrapper.unmount()
+
+    await mountPage(RUNNING, 'settings')
+    expect(button(t('sandboxes.reset')).disabled).toBe(true)
+  })
+
+  it('removes it once its name is typed again, and says so', async () => {
+    on('POST', '/api/v1/sandboxes/sb-api/delete', job(55, 'sandboxes.remove'))
+    const { wrapper } = await mountPage(STOPPED, 'settings')
+    await click(t('sandboxes.remove'))
+    await type('#sandbox-remove-confirm', 'api')
+    await submit('#sandbox-remove')
+    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({ confirm: 'api' })
+    expect(wrapper.emitted('removed')).toHaveLength(1)
+  })
+
+  it('switches between its overview and its settings', async () => {
+    const { wrapper } = await mountPage(STOPPED)
+    await click(t('sandboxes.page.tabs.settings'))
+    expect(wrapper.emitted('update:tab')?.at(-1)).toEqual(['settings'])
+  })
+})

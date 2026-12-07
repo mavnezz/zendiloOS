@@ -107,6 +107,11 @@ impl From<IdentityError> for ApiError {
             IdentityError::AccountNotFound | IdentityError::GroupNotFound => ApiError::NotFound,
             IdentityError::NameTaken => ApiError::NameTaken,
             IdentityError::LastAdmin => ApiError::LastAdmin,
+            IdentityError::UsedBySandboxes(sandboxes) => ApiError::Rejected {
+                status: StatusCode::CONFLICT,
+                code: "account_used_by_sandboxes",
+                detail: Some(sandboxes),
+            },
             IdentityError::OwnAccount => ApiError::OwnAccount,
             IdentityError::PasswordLocked => {
                 ApiError::Rejected { status: StatusCode::FORBIDDEN, code: "password_locked", detail: None }

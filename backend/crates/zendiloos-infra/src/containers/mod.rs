@@ -268,6 +268,7 @@ mod tests {
             directory: Arc::new(Alice),
             volumes: Arc::new(Volumes),
             projects: Arc::new(Projects::default()),
+            sandboxes: Arc::new(zendiloos_sharing::testing::Sandboxes::default()),
             host: Arc::new(Host::default()),
             files: files.clone(),
             removable: Arc::new(zendiloos_sharing::testing::Removable::default()),

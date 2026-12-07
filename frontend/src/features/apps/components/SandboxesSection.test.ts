@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 
 import type { Job, SandboxPlugin } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
 import { formatBytes } from '@/shared/lib/format'
+import { WINDOW_SECTION } from '@/shared/lib/window-section'
 import { button, click, mountApp, page, settle, submit } from '@/shared/test-support/mount'
 import { called, on, problem, reset } from '@/shared/test-support/server'
 
@@ -178,6 +180,30 @@ describe('the Sandboxes page', () => {
     document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-remove-confirm"]')?.click()
     await settle()
     expect(called('POST', '/api/v1/sandboxes/bases/2/delete')).toHaveLength(1)
+  })
+
+  it('opens the Sandboxes app once a base image is ready', async () => {
+    const openApp = vi.fn()
+    const mountIn = () =>
+      mountApp(SandboxesSection, {
+        global: {
+          provide: {
+            [WINDOW_SECTION as symbol]: { section: ref(undefined), navigate: () => {}, openApp },
+          },
+        },
+      })
+    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, storage: tank }))
+    const before = await mountIn()
+    expect(document.querySelector('[data-testid="sandboxes-open"]')).toBeNull()
+    before.wrapper.unmount()
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ ...installed, storage: tank, ready: true }),
+    )
+    await mountIn()
+    await click(t('appStore.sandboxes.toApp'))
+    expect(openApp).toHaveBeenCalledWith('sandboxes')
   })
 
   it('offers to install again where a step of the host’s is missing, the relay’s among them', async () => {

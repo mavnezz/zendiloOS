@@ -22,7 +22,9 @@ pub use files::{
     VolumeFolder,
 };
 pub use homes::HomesSettings;
-use ports::{Directory, FileHost, RemovableRoots, ShareHost, ShareProjects, ShareRepository, Volumes};
+use ports::{
+    Directory, FileHost, RemovableRoots, ShareHost, ShareProjects, ShareRepository, ShareSandboxes, Volumes,
+};
 pub use shares::{NewShareInput, ShareChanges, ShareReaders, SharingError, SharingUseCases};
 pub use subjects::{AccountChange, SubjectAccess};
 
@@ -34,6 +36,8 @@ pub struct SharingPorts {
     pub directory: Arc<dyn Directory>,
     pub volumes: Arc<dyn Volumes>,
     pub projects: Arc<dyn ShareProjects>,
+    /// Sandboxes working on a folder of a share.
+    pub sandboxes: Arc<dyn ShareSandboxes>,
     pub host: Arc<dyn ShareHost>,
     pub files: Arc<dyn FileHost>,
     /// Removable drives, which administrators work on in the file manager.

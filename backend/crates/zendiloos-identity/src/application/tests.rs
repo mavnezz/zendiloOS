@@ -1043,6 +1043,29 @@ async fn deleting_an_account_removes_its_linux_user_and_memberships() {
 }
 
 #[tokio::test]
+async fn an_account_a_sandbox_works_for_is_not_deleted() {
+    let t = TestIdentity::new();
+    let admin = signed_in(&t, "alice", Role::Admin).await;
+    let bob = t.add_account("bob", PASSWORD, Role::User);
+    t.sandboxes.0.lock().unwrap().extend([("bob".into(), "website".into()), ("bob".into(), "api".into())]);
+    t.sandboxes.0.lock().unwrap().push(("carol".into(), "notes".into()));
+
+    let refused = t.use_cases.delete_account.execute(&admin, bob.id, &from(1)).await;
+    assert!(
+        matches!(refused, Err(IdentityError::UsedBySandboxes(ref s)) if s == "website, api"),
+        "{refused:?}"
+    );
+    assert!(t.accounts.all().iter().any(|a| a.id == bob.id));
+    assert!(!t.system.calls().iter().any(|call| call.starts_with("delete_user")));
+    assert!(t.account_observer.events.lock().unwrap().is_empty(), "nobody was told");
+
+    // Once they work for another, it goes.
+    t.sandboxes.0.lock().unwrap().retain(|(account, _)| account != "bob");
+    t.use_cases.delete_account.execute(&admin, bob.id, &from(1)).await.unwrap();
+    assert!(t.accounts.all().iter().all(|a| a.id != bob.id));
+}
+
+#[tokio::test]
 async fn groups_are_linux_groups_with_the_same_members() {
     let t = TestIdentity::new();
     let admin = signed_in(&t, "alice", Role::Admin).await;

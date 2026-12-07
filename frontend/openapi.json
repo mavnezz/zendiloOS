@@ -144,7 +144,7 @@
             }
           },
           "409": {
-            "description": "`last_admin`, `own_account`",
+            "description": "`last_admin`, `own_account`; `account_used_by_sandboxes`: sandboxes work for it, the detail names them",
             "content": {
               "application/json": {
                 "schema": {
@@ -10832,6 +10832,84 @@
         ]
       }
     },
+    "/api/v1/sandboxes": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "The sandboxes, what each does and uses, and what they take of the\nmachine. Needs `sandboxes.manage`.",
+        "operationId": "list_sandboxes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxesOverview"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Makes a sandbox from the newest base image, as a job (`sandboxes.create`).\nNeeds `sandboxes.manage`.",
+        "operationId": "create_sandbox",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedSandbox"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandboxes_not_installed`, `sandboxes_not_set_up`; `sandbox_no_base`: no base image is ready; `name_taken`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_input`: a name that is no host name, resources out of range, a share's root; `sandbox_account_unknown`; `share_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/sandboxes/bases": {
       "post": {
         "tags": [
@@ -11042,6 +11120,484 @@
           "204": {},
           "409": {
             "description": "`sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "One sandbox. Needs `sandboxes.manage`.",
+        "operationId": "get_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Changes a sandbox's settings: its name, agent, account and start with\nthe NAS at any time (for its next start), its resources and folder only\nwhile it is stopped; disks only grow. Needs `sandboxes.manage`.",
+        "operationId": "edit_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_running`: its resources or folder change while it runs; `sandbox_busy`; `name_taken`; `refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_input`: a disk shrunk, resources out of range; `sandbox_account_unknown`; `share_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/delete": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare. Needs `sandboxes.manage`.",
+        "operationId": "remove_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`confirmation_mismatch`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/reset": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Gives a stopped sandbox a new system disk from the newest base image, as\na job (`sandboxes.reset`); its home disk and folder stay. Needs\n`sandboxes.manage`.",
+        "operationId": "reset_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_running`; `sandbox_busy`; `sandbox_no_base`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/restart": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Stops and starts a sandbox again in one job (`sandboxes.restart`).\nNeeds `sandboxes.manage`.",
+        "operationId": "restart_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_busy`; `sandbox_relay_absent`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/serial-log": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "What a sandbox's serial console wrote since its last start: to look at\nwhen its guest did not come up. Needs `sandboxes.manage`.",
+        "operationId": "sandbox_serial_log",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSerialLog"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/start": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Starts a sandbox as a job (`sandboxes.start`): its folder pinned, its\ndomain started, the relay told, its guest's ready waited for (five\nminutes at most; then the job fails with `sandbox_not_ready` and the\nsandbox runs on, its serial log to look at). Needs `sandboxes.manage`.",
+        "operationId": "start_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_running`; `sandbox_busy`; `sandbox_relay_absent`: the relay is not running; `sandbox_memory`: it would leave the NAS too little memory (the detail says how much); `sandboxes_not_set_up`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`sandbox_account_unknown`, `share_not_found`: what it works for is gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/stop": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Stops a sandbox as a job (`sandboxes.stop`): its guest shut down, a\nminute at most (at once with `force`), its folder unpinned, the relay\ntold. Needs `sandboxes.manage`.",
+        "operationId": "stop_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_busy`",
             "content": {
               "application/json": {
                 "schema": {
@@ -12123,7 +12679,7 @@
             }
           },
           "409": {
-            "description": "`share_used_by_apps`, `share_used_by_projects`: the detail names them; `refused`: its one-time walk to share-level access is under way; `pool_not_imported`, `pool_not_the_configurations`: no pool of its pool's name is imported, or another than the configuration's, named in the detail; nothing was hidden",
+            "description": "`share_used_by_apps`, `share_used_by_projects`, `share_used_by_sandboxes`: the detail names them; `refused`: its one-time walk to share-level access is under way; `pool_not_imported`, `pool_not_the_configurations`: no pool of its pool's name is imported, or another than the configuration's, named in the detail; nothing was hidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -20238,6 +20794,53 @@
         },
         "additionalProperties": false
       },
+      "CreateSandboxRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "agent"
+        ],
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An account zendiloOS manages; the administrator making it if none."
+          },
+          "agent": {
+            "$ref": "#/components/schemas/SandboxAgent"
+          },
+          "autostart": {
+            "type": "boolean"
+          },
+          "folder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxFolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "resources": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxResources",
+                "description": "2 vCPUs, 4 GiB, a system disk of 32 GiB and a home disk of 8 if none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateShareRequest": {
         "type": "object",
         "required": [
@@ -20379,6 +20982,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreatedSandbox": {
+        "type": "object",
+        "description": "A sandbox being made, and the job making it.",
+        "required": [
+          "sandbox",
+          "job"
+        ],
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/Job"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox"
+          }
+        }
       },
       "CreatedVm": {
         "type": "object",
@@ -21679,6 +22298,45 @@
             "type": "string",
             "format": "password",
             "description": "At least 12 characters; nobody opens or restores the backup\nwithout it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EditSandboxRequest": {
+        "type": "object",
+        "description": "A sandbox's settings as they are to be.",
+        "required": [
+          "name",
+          "agent",
+          "account",
+          "resources",
+          "autostart"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "agent": {
+            "$ref": "#/components/schemas/SandboxAgent"
+          },
+          "autostart": {
+            "type": "boolean"
+          },
+          "folder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxFolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/SandboxResources"
           }
         },
         "additionalProperties": false
@@ -26653,6 +27311,19 @@
           "unmounted"
         ]
       },
+      "RemoveSandboxRequest": {
+        "type": "object",
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "description": "The sandbox's name, typed again."
+          }
+        },
+        "additionalProperties": false
+      },
       "RemoveVmLocationRequest": {
         "type": "object",
         "required": [
@@ -27189,6 +27860,130 @@
           }
         }
       },
+      "Sandbox": {
+        "type": "object",
+        "description": "A sandbox: a small VM a coding agent works in.",
+        "required": [
+          "id",
+          "name",
+          "agent",
+          "account",
+          "resources",
+          "autostart",
+          "power",
+          "base",
+          "created_at"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The account its folder's files belong to."
+          },
+          "agent": {
+            "$ref": "#/components/schemas/SandboxAgent"
+          },
+          "autostart": {
+            "type": "boolean",
+            "description": "Started by the NAS as it starts."
+          },
+          "base": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The base image its system disk is a clone of.",
+            "minimum": 0
+          },
+          "busy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a job does with it now: `creating`, `starting`, `booting` (its\ndomain runs and its start waits for the guest's tools; it may be\nstopped), `stopping`, `resetting`, `removing`, `changing`."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "folder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxFolder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "load": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxLoad"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Also its guest's host name."
+          },
+          "power": {
+            "$ref": "#/components/schemas/SandboxPower"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its last start did not come to a ready guest: its serial log\ntells more."
+          },
+          "resources": {
+            "$ref": "#/components/schemas/SandboxResources"
+          },
+          "share": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The share of its folder, by name, and its volume."
+          },
+          "started_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "stopped_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "volume": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SandboxAgent": {
+        "type": "string",
+        "description": "Which agent a sandbox is made for.",
+        "enum": [
+          "claude-code",
+          "codex",
+          "shell"
+        ]
+      },
       "SandboxBase": {
         "type": "object",
         "description": "A base image: Debian built on the NAS from Debian's signed archives.",
@@ -27264,6 +28059,28 @@
           "ready"
         ]
       },
+      "SandboxFolder": {
+        "type": "object",
+        "description": "The folder a sandbox works on: a folder of a share, never its root.",
+        "required": [
+          "share_id",
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "In the share: names separated by `/`."
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "share_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "SandboxHardware": {
         "type": "object",
         "description": "What the machine offers sandboxes.",
@@ -27314,6 +28131,29 @@
           "vsock": {
             "type": "boolean",
             "description": "The kernel brings `vhost_vsock`, over which a sandbox reaches its\nonly way out, the relay on the NAS."
+          }
+        }
+      },
+      "SandboxLoad": {
+        "type": "object",
+        "description": "What a running sandbox uses.",
+        "properties": {
+          "cpu_percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Busy share of its vCPUs, 0 to 100; none at the first look."
+          },
+          "memory_used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "As its guest says through the balloon, else what QEMU holds.",
+            "minimum": 0
           }
         }
       },
@@ -27442,6 +28282,66 @@
           }
         }
       },
+      "SandboxPower": {
+        "type": "string",
+        "description": "What a sandbox does, as libvirt says it.",
+        "enum": [
+          "creating",
+          "running",
+          "stopped",
+          "missing",
+          "unknown"
+        ]
+      },
+      "SandboxResources": {
+        "type": "object",
+        "description": "What a sandbox is given. Disks only grow.",
+        "required": [
+          "vcpus",
+          "memory_mib",
+          "system_gib",
+          "home_gib"
+        ],
+        "properties": {
+          "home_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 at least.",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1024 at least.",
+            "minimum": 0
+          },
+          "system_gib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "8 at least.",
+            "minimum": 0
+          },
+          "vcpus": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "SandboxSerialLog": {
+        "type": "object",
+        "description": "The end of a sandbox's serial console, from its last start.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Printable, at most 64 KiB; empty while it is stopped."
+          }
+        }
+      },
       "SandboxStoragePlace": {
         "type": "object",
         "description": "Where the sandboxes' storage is: `<pool>/zendiloos.sandboxes`, mounted at\n`/volume<N>/@sandboxes`.",
@@ -27472,6 +28372,58 @@
           }
         },
         "additionalProperties": false
+      },
+      "SandboxesOverview": {
+        "type": "object",
+        "description": "The sandboxes and what they take of the machine.",
+        "required": [
+          "sandboxes",
+          "running",
+          "sandboxes_memory_bytes",
+          "given_bytes",
+          "host_memory_bytes",
+          "reserve_bytes",
+          "relay"
+        ],
+        "properties": {
+          "given_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What every running domain was given, VMs' too.",
+            "minimum": 0
+          },
+          "host_memory_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "relay": {
+            "type": "boolean",
+            "description": "The relay, the sandboxes' only way out, is connected: they can start."
+          },
+          "reserve_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the NAS keeps for itself: 2 GiB and ZFS's least cache. A start\nis refused when it would be left less.",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sandbox"
+            }
+          },
+          "sandboxes_memory_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the running sandboxes were given.",
+            "minimum": 0
+          }
+        }
       },
       "ScanKind": {
         "type": "string",
@@ -28674,6 +29626,16 @@
             "description": "Put in the `link_token` query parameter of an address the browser\nloads by itself (a download, a preview, an app's icon), which cannot\ncarry the header. Only those reads take it."
           }
         }
+      },
+      "StopSandboxRequest": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Powered off at once rather than shut down."
+          }
+        },
+        "additionalProperties": false
       },
       "StorageOverview": {
         "type": "object",
@@ -32626,7 +33588,7 @@
     },
     {
       "name": "sandboxes",
-      "description": "Sandboxes, small VMs for coding agents: the plugin, its storage and the base images"
+      "description": "Sandboxes, small VMs for coding agents: the plugin, its storage, the base images and the sandboxes themselves"
     },
     {
       "name": "backup",

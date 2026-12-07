@@ -160,6 +160,48 @@ describe('the desktop', () => {
     expect(called('GET', '/api/v1/vms/plugin')).toHaveLength(0)
   })
 
+  it('lists Sandboxes once its plugin’s storage is set up, never its terminal, and finds it by what it is for', async () => {
+    const plugin = {
+      hardware: {
+        architecture: 'amd64',
+        architecture_supported: true,
+        kvm: true,
+        cpu_virtualization: 'vmx',
+        vsock: true,
+        cores: 4,
+        memory_bytes: 8e9,
+        memory_low: false,
+      },
+      installed: true,
+      missing_packages: [],
+      relay: true,
+      relay_enabled: true,
+      host_prepared: true,
+      storage: null,
+      unused_storage: [],
+      pools: [],
+      bases: [],
+      building: null,
+      ready: false,
+    }
+    on('GET', '/api/v1/sandboxes/plugin', plugin)
+    const before = await shell()
+    expect(page()).not.toContain(t('apps.sandboxes'))
+    before.wrapper.unmount()
+    reset()
+    on('GET', '/api/v1/sandboxes/plugin', { ...plugin, storage: { pool: 'tank', volume: 1 } })
+    await shell()
+    expect(page()).toContain(t('apps.sandboxes'))
+    expect(page()).not.toContain(t('apps.sandbox-terminal'))
+    await press(t('desktop.launcher'))
+    await type(`input[aria-label="${t('desktop.search')}"]`, 'tmux')
+    expect(launcher()!.textContent).toContain(t('sandboxes.sections.sandboxes'))
+    // Without the permission it is not asked about at all.
+    reset()
+    await shell(['account.self', 'files.read'])
+    expect(called('GET', '/api/v1/sandboxes/plugin')).toHaveLength(0)
+  })
+
   it('opens the web interface page at once while a change of it waits to be confirmed', async () => {
     const current = { http_port: 80, https_port: 443, certificate_id: null, hsts: false }
     const setup = (waiting: boolean) => ({

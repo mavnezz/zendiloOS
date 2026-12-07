@@ -1,0 +1,118 @@
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { computed } from 'vue'
+
+import { api, unwrap } from '@/shared/api/client'
+import type {
+  CreateSandboxRequest,
+  CreatedSandbox,
+  EditSandboxRequest,
+  Job,
+  Sandbox,
+} from '@/shared/api/types'
+import { useJobsStore } from '@/shared/jobs/store'
+
+import { pollInterval } from './lib/sandboxes'
+
+/** The plugin: installed, its storage set up, a base image ready (the App Center's question). */
+export function useSandboxPlugin() {
+  return useQuery({
+    queryKey: ['sandboxes', 'plugin'],
+    queryFn: () => unwrap(api.GET('/api/v1/sandboxes/plugin')),
+  })
+}
+
+/**
+ * The sandboxes and what they take of the machine: asked again every few
+ * seconds while one is busy or runs (what it uses changes), and every half
+ * minute otherwise.
+ */
+export function useSandboxes(enabled: () => boolean = () => true) {
+  return useQuery({
+    queryKey: ['sandboxes', 'list'],
+    queryFn: () => unwrap(api.GET('/api/v1/sandboxes')),
+    enabled: computed(enabled),
+    refetchInterval: (query) => pollInterval(query.state.data),
+  })
+}
+
+/** What a sandbox's serial console wrote since its last start, while it is looked at. */
+export function useSerialLog(id: () => string, enabled: () => boolean = () => true) {
+  return useQuery({
+    queryKey: computed(() => ['sandboxes', 'serial-log', id()]),
+    queryFn: () =>
+      unwrap(api.GET('/api/v1/sandboxes/{id}/serial-log', { params: { path: { id: id() } } })),
+    enabled: computed(enabled),
+    refetchInterval: 10_000,
+  })
+}
+
+/** The accounts a sandbox can work for, by name; only for those who may list them. */
+export function useAccountNames(enabled: () => boolean = () => true) {
+  return useQuery({
+    queryKey: ['accounts'],
+    queryFn: () => unwrap(api.GET('/api/v1/accounts')),
+    enabled: computed(enabled),
+    select: (accounts) =>
+      accounts.filter((account) => !account.disabled).map((account) => account.name),
+  })
+}
+
+/**
+ * Changes to sandboxes; each reads them again. What runs as a job goes to
+ * the jobs store, which follows it and says how it ended.
+ */
+export function useSandboxActions() {
+  const client = useQueryClient()
+  const jobs = useJobsStore()
+  async function refreshing<T>(request: Promise<T>): Promise<T> {
+    try {
+      return await request
+    } finally {
+      await client.invalidateQueries({ queryKey: ['sandboxes'] })
+    }
+  }
+  async function job(request: Promise<Job>): Promise<Job> {
+    return refreshing(
+      request.then((started) => {
+        jobs.update(started)
+        return started
+      }),
+    )
+  }
+  const id = (id: string) => ({ params: { path: { id } } })
+  return {
+    create: (body: CreateSandboxRequest): Promise<CreatedSandbox> =>
+      refreshing(
+        unwrap(api.POST('/api/v1/sandboxes', { body })).then((made) => {
+          jobs.update(made.job)
+          return made
+        }),
+      ),
+    edit: (sandbox: string, body: EditSandboxRequest): Promise<Sandbox> =>
+      refreshing(unwrap(api.PUT('/api/v1/sandboxes/{id}', { ...id(sandbox), body }))),
+    start: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/start', id(sandbox)))),
+    stop: (sandbox: string, force = false) =>
+      job(unwrap(api.POST('/api/v1/sandboxes/{id}/stop', { ...id(sandbox), body: { force } }))),
+    restart: (sandbox: string) =>
+      job(unwrap(api.POST('/api/v1/sandboxes/{id}/restart', id(sandbox)))),
+    reset: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/reset', id(sandbox)))),
+    remove: (sandbox: string, confirm: string) =>
+      job(unwrap(api.POST('/api/v1/sandboxes/{id}/delete', { ...id(sandbox), body: { confirm } }))),
+  }
+}
+
+/**
+ * The WebSocket of one terminal window in a sandbox, on this page's own
+ * origin: `session` names its tmux session, which outlives the window.
+ */
+export function sandboxTerminalUrl(
+  id: string,
+  columns: number,
+  rows: number,
+  session: string,
+  page: Pick<Location, 'protocol' | 'host'> = window.location,
+): string {
+  const scheme = page.protocol === 'https:' ? 'wss' : 'ws'
+  const query = new URLSearchParams({ columns: String(columns), rows: String(rows), session })
+  return `${scheme}://${page.host}/api/v1/sandboxes/${encodeURIComponent(id)}/terminal?${query.toString()}`
+}

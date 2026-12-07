@@ -1,13 +1,19 @@
 import { useQuery } from '@tanstack/vue-query'
+import { computed } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
 import type { Job, SandboxBase, SandboxPlugin } from '@/shared/api/types'
 
-/** The Sandboxes plugin: the hardware check, its packages, its storage and base images. */
-export function useSandboxPlugin() {
+/**
+ * The Sandboxes plugin: the hardware check, its packages, its storage and
+ * base images; asked only while `enabled` (the desktop: for whoever may
+ * manage sandboxes).
+ */
+export function useSandboxPlugin(enabled: () => boolean = () => true) {
   return useQuery({
     queryKey: ['sandboxes', 'plugin'],
     queryFn: () => unwrap(api.GET('/api/v1/sandboxes/plugin')),
+    enabled: computed(enabled),
   })
 }
 

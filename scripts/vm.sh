@@ -42,6 +42,9 @@
 # xHCI), into which usb-attach plugs devices, for USB passthrough to VMs
 # inside it. The cloud image's kernel has no USB drivers: install
 # linux-image-amd64 in the VM and boot it for the controller to show.
+#
+# ZENDILOOS_VM_MEMORY (MiB, 2048 by default) and ZENDILOOS_VM_CPUS (2) at
+# 'start' size the VM: the sandboxes' test runs a sandbox inside it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -157,7 +160,7 @@ start() {
     fi
     say "Starting (console: ${dir#"$root"/}/console.log)"
     qemu-system-x86_64 \
-        -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
+        -machine q35,accel=kvm -cpu host -smp "${ZENDILOOS_VM_CPUS:-2}" -m "${ZENDILOOS_VM_MEMORY:-2048}" \
         -drive "file=$dir/system.qcow2,if=none,id=system,format=qcow2" \
         -device virtio-blk-pci,drive=system,bootindex=0 \
         -drive "file=$dir/seed.iso,if=virtio,format=raw,readonly=on" \

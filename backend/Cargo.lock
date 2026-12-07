@@ -3938,6 +3938,7 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandbox-proto",
  "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-sim",

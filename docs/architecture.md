@@ -88,7 +88,8 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/firewall/zendiloos.nft` | the firewall's rules, written by the agent once the firewall is on; `zendiloos-firewall.service` loads them with `nft` before the network comes up (4.12) |
 | `/etc/zendiloos/apps/`, `/etc/zendiloos/projects/` | what the agent checked and runs, root's alone: apps installed the earlier way and administrators' Compose projects (4.9) |
 | `/etc/zendiloos/vms/`, `/etc/tmpfiles.d/zendiloos-vms.conf`, `/run/zendiloos-vms/` | virtual machines (4.13): each domain's XML as the agent defined it; the consoles' folder, made at every boot, with QEMU's VNC sockets; their disks and the image library on a pool (`/volume<N>/@vms`) |
-| `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols (libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
+| `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols, each sandbox's own copy of its base's kernel (`@sandboxes/<id>/`) and the guest tools' disk of the release (`tools-<version>.img`; libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
+| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (root's, 0700, passed through by its QEMU's group and `zendiloos-files` by ACL) with its terminal's and its folder's sockets, its serial log, its guest's configuration and its folder pinned (4.17) |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
@@ -167,7 +168,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-certificates` | the ACME client plugin (acme.sh): accounts, challenges and certificates from Let's Encrypt, renewed daily; the web interface's ports and certificate, changed with confirmation (4.11) | kernel, jobs, notify |
 | `zendiloos-firewall` | the firewall: one ordered list of rules (interface, service or ports, source, allow or deny) and what happens when none matches, enforced by nftables for the NAS and the ports Docker publishes, changed with confirmation; services nobody reaches, told (4.12) | kernel, notify |
 | `zendiloos-vms` | virtual machines: the plugin (libvirt, QEMU and swtpm installed, their storage in locations on one or more pools, the hardware check), VMs from an OS preset with their disks (each on its location), network cards (through the NAS, on a host bridge, directly on a card, on an internal network), CD drives, a TPM, Secure Boot and the host's USB and PCI devices, made in a job and changed (hardware only while off), snapshots of their disks by hand and on schedules, backups into a share or onto a removable drive and restores, as jobs, the image library (ISOs copied from a share or uploaded), what running VMs use, their state from libvirt and their consoles (4.13) | kernel, jobs |
-| `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them (4.17) | kernel, jobs |
+| `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them; the sandboxes themselves (made, started, stopped, reset and removed in jobs, edited, on a folder of a share, their vsock address given once, the memory a start leaves the NAS, their use and their terminal's windows) and the relay told which run (4.17, 4.18) | kernel, jobs |
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
 | `zendiloos-ups` | the uninterruptible power supply: where it is (USB, SNMP, another device's NUT server), when the NAS shuts down on battery, whether the UPS cuts its output afterwards and whether other devices may follow it through the NAS; Network UPS Tools installed from Debian; its state read and a power cut, its end, a low battery, a battery to replace and a UPS gone silent told (4.16) | kernel, jobs, notify |
@@ -314,7 +315,7 @@ frontend/src/
 │   └── NotificationCenter.vue · ToastStack.vue · UserMenu.vue
 ├── features/             one module per area, handing pages to the desktop
 │   ├── accounts/  apps/  auth/  channels/  docker/  files/
-│   ├── logs/  network/  security/  storage/  system/  updates/  vms/
+│   ├── logs/  network/  sandboxes/  security/  storage/  system/  updates/  vms/
 │   │   ├── api.ts        query/mutation composables (vue-query)
 │   │   ├── lib/          pure logic, unit tested (where a feature has any)
 │   │   └── components/   components and pages
@@ -653,7 +654,7 @@ bundle permissions, so the model can change in one place.
 | `files.write` (change files in own shares) | ✓ | ✓ | |
 | `containers.manage` | ✓ | | |
 | `vms.manage` (virtual machines, their plugin and consoles) | ✓ | | |
-| `sandboxes.manage` (sandboxes, their plugin, storage and base images) | ✓ | | |
+| `sandboxes.manage` (sandboxes, their plugin, storage and base images, their terminals) | ✓ | | |
 | `backup.manage` (backup tasks, their plugin, log and restores) | ✓ | | |
 | `account.self` (own password, sessions, preferences) | ✓ | ✓ | ✓ |
 
@@ -817,7 +818,11 @@ TLS is rustls with ring and the system's certificate authorities
   manager works as, renames or removes the bins in it. Whoever works on
   the files as that group (NFS clients, apps) reads and writes what Samba,
   the file manager or another app made. There are no entries per person or
-  group, so nothing has to follow rules, group members or accounts.
+  group, so nothing has to follow rules, group members or accounts. A
+  sandbox's folder (4.17) is served by virtiofsd as the account the
+  sandbox works for and this group: what its agent writes there belongs to
+  that account and `zendiloos-files`, 0660/2770 (the guest's umask is
+  0007); containers in the sandbox write with their own umask.
 - **Personal folders:** one dataset `<pool>/zendiloos.homes` on one pool,
   mounted at `/volume<N>/@homes` (root, 0711); each account given one has
   `@homes/<name>` (its own, 0700) and a ZFS `userquota`. Samba offers them
@@ -3385,7 +3390,9 @@ added); as many VMs as want one have it in a drive, read-only, and an
 image is not deleted while a VM has it (`image_in_use`, naming the VMs).
 QEMU must not reach the shares, and libvirt, which gives each file it
 attaches to QEMU's account while the VM runs, must never change a file in
-one: only the library's files are ever attached. An image is added in one
+one: only the library's files are ever attached. (A sandbox's QEMU does
+not reach them either: its folder of a share is served by virtiofsd, as
+the sandbox's account, from a pin of that folder alone, 4.17.) An image is added in one
 of two ways, each audited (`vms.image_add`, `vms.image_upload`,
 `vms.image_rename`, `vms.image_delete`).
 
@@ -4812,11 +4819,12 @@ machines in which a coding agent (Claude Code, Codex, or just a shell)
 works on a folder of a share without reaching the rest of the NAS. Each
 runs its own kernel under KVM and its own Docker, has no network card,
 and reaches the internet through a relay on the NAS that never connects it
-to the NAS itself or the LAN (4.18). This section covers the plugin: the
+to the NAS itself or the LAN (4.18). This section covers the plugin (the
 hardware check, its packages, its storage and the base image every
-sandbox's system disk is cloned from. Its context is `zendiloos-sandboxes`
-(migrations 0070 and 0071), administrators' alone (`sandboxes.manage`); the app with
-the sandboxes themselves comes later.
+sandbox's system disk is cloned from) and the sandboxes themselves: their
+disks, accounts, domains, folders and life, and their app. Its context is
+`zendiloos-sandboxes` (migrations 0070 to 0072), administrators' alone
+(`sandboxes.manage`).
 
 **The hardware check.** The plugin's page (`GET /sandboxes/plugin`) says
 what the agent finds (`SandboxHost`): the architecture, whether `/dev/kvm`
@@ -4862,14 +4870,16 @@ either order: they share libvirt's daemon and its packages.
 **The storage.** Setting up (`POST /sandboxes/plugin/storage`, the job
 `sandboxes.storage`, audited) puts it on one pool zendiloOS made: the
 dataset `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off;
-the dot keeps it from ever being a share), mounted by its own unit at
+`volmode=dev`, which its zvols inherit as they are made, so ZFS makes each
+one's device once and without partitions; the dot keeps it from ever being
+a share), mounted by its own unit at
 `/volume<N>/@sandboxes` (`nosuid,nodev,noexec`); libvirt's daemon is then
 enabled and started as the VMs' set-up does it (`virtlogd.socket`,
 `libvirtd.socket`, `libvirtd.service`), whichever plugin comes first.
 libvirt is not bound to the storage (no `RequiresMountsFor=` drop-in, as
 the VMs' locations have): with its pool missing, libvirt and every VM would
-not start. A sandbox's start looks at the mount itself instead (the
-sandboxes' part, still to come), and a drop-in an earlier build wrote is
+not start. A sandbox's start looks at the mount itself instead (below),
+and a drop-in an earlier build wrote is
 removed when the storage is set up or its pool mounted. One pool holds it:
 another is refused (`sandboxes_storage_elsewhere`; the agent looks for
 another volume's unit under the pools' lock, so two set-ups at once make
@@ -4983,18 +4993,268 @@ runs, and before the next build.
 Building again makes `base-<n+1>` from Debian's newest packages; sandboxes
 keep the base they were made from until they are reset. A base no sandbox
 uses is removed (`POST /sandboxes/bases/{n}/delete`, audited as
-`sandboxes.image_remove`): zendiloosd asks which sandboxes use it (none yet,
-until sandboxes come; `sandbox_base_in_use` names them), and the agent
+`sandboxes.image_remove`): zendiloosd asks which sandboxes use it (their
+records name their base; `sandbox_base_in_use` names them), and the agent
 refuses while any zvol is a clone of its `@ready` (a sandbox's system disk),
 then destroys the zvol and removes the kernel's folder (`rm` in a unit that
 may write only the storage's folder).
 
-**Not there yet.** The sandboxes themselves, their app, terminal, keys and
-checkpoints, and with them the check at a sandbox's start that the
-storage is mounted (libvirt is not bound to it); the relay and the guest
-tools are 4.18's. The base is built again by hand, not on a schedule. The
-storage is taken off its pool only once empty; it is not moved to
-another pool with its base images.
+**The guest tools' units.** The base image carries the three units the
+package ships beside the guest tools (`zendiloos-sandbox-config`,
+`-network` and `-terminal.service`, 4.18) in `/etc/systemd/system`,
+enabled: each starts the program from the tools disk
+(`RequiresMountsFor=/opt/zendiloos-guest`), the configuration first, the
+network before `network-online.target` and Docker (whose drop-in orders it
+after the network), the terminal after the configuration. A base built
+before carries a single `zendiloos-guest.service` without arguments, which
+the guest tools of this release do not serve: build the base again and
+reset the sandbox.
+
+**The tools disk** is made by the agent, not at the package's build: at a
+sandbox's start, where `/volume<N>/@sandboxes/tools-<version>.img` of the
+running package's version is missing, a unit (this binary as
+`sandbox-files`, writing the storage's folder alone, no capability) makes
+it with `mkfs.ext4 -d` from `/usr/lib/zendiloos/sandbox-guest/`, labelled
+`zendiloos-tools`, beside and renamed into place. Every sandbox gets it
+read-only and libvirt never gives it to a sandbox's QEMU account
+(`<seclabel model='dac' relabel='no'/>` on its source: the file stays
+root's, 0644, so no QEMU can change what the others boot). Those of older
+releases go at a start or stop once no running sandbox's domain names them.
+
+**A sandbox** is a record (`sandboxes`, migration 0072): twelve hex digits,
+a name that is its guest's host name (1 to 63 of `a-z`, `0-9`, `-`), the
+agent it is made for (Claude Code, Codex or a shell only: written into its
+guest's configuration; the agents' installers come later), the account
+zendiloOS manages it works for (by default the administrator who made it;
+such an account is not deleted while a sandbox works for it,
+`account_used_by_sandboxes` naming them: its folder is served as that
+account), its folder or none, its resources (vCPUs, 2 by default; memory, 4 GiB, at
+least 1; a system disk of 32 GiB, at least 8; a home disk of 8 GiB, at
+least 1), whether it starts with the NAS, its vsock address, its domain's
+UUID (kept for good, so a domain defined anew is the same machine), the
+base its system disk is a clone of, and when it was made, last started and
+stopped. Each has on the host:
+
+- *its QEMU's account* `zdl-sbx-<id>`, a system account whose primary
+  group is `kvm` (for `/dev/kvm`), with a group of its own it is a member
+  of, made at its making (and again at a start where a restore lacks it)
+  and removed with it. Its domain names it and its own group in a static
+  DAC label (`+uid:+gid`), so its QEMU runs as that account and group, not
+  as `libvirt-qemu`: libvirt gives that QEMU the account's own groups (its
+  group and `kvm`, never `libvirt-qemu`'s), and what it makes or labels for
+  the domain (the folder in `/var/lib/libvirt/qemu`, the kernel, the
+  disks' nodes in the QEMU's own `/dev`, `config.json`) belongs to that
+  account and group, so no other QEMU, being in `kvm` too, reaches it.
+  Debian 13's kernel has no AppArmor mediation of Unix sockets' connects,
+  so what keeps QEMUs apart is this: each runs as an account of its own,
+  in a mount namespace of its own whose `/dev` holds only its own devices
+  (libvirt's default), and the modes of what lies on the host (a sandbox's
+  run directory root's, its terminal's socket root's, its folder's socket
+  its own QEMU's alone). A VM's QEMU runs as `libvirt-qemu` with that
+  account's groups; its folders are `libvirt-qemu`'s and its group's, not
+  `kvm`'s. `kvm` itself owns only the devices `/dev/kvm`, `/dev/vhost-net`,
+  `/dev/vhost-vsock` and `/dev/udmabuf` on the host, of which a QEMU's own
+  `/dev` holds `/dev/kvm` (libvirt opens vsock's for it).
+- *its disks*: `<pool>/zendiloos.sandboxes/<id>-system`, a clone of the
+  newest ready base's `@ready` (`volmode=dev`, lz4) with its `volsize` the
+  system disk's size, given with the clone (thin; the guest grows its file
+  system at boot): a `zfs set volsize` after it can hold the zvol while ZFS
+  makes its device again for the `volmode` given, and ZFS then never makes
+  it. A disk's device is waited for up to three minutes, udev asked to go
+  through the zvols again from ten seconds on and ZFS to make the device
+  again (`volmode=none`, then `dev`) from twenty;
+  and `<id>-home`, a sparse zvol of its own with ext4 (`zendiloos-home`,
+  its root `1000:1000`, the guest's `agent`), made in a unit that may open
+  that one device. `cache=none io=native discard=unmap`.
+- *its kernel*: its own copies of its base's `vmlinuz` and `initrd.img` in
+  `@sandboxes/<id>/` (a unit as `sandbox-files`, never through a link):
+  libvirt gives a domain's kernel to its QEMU's account while it runs, so a
+  base's would go to one sandbox.
+- *its domain* `zendiloos-sandbox-<id>` (the VMs' code ignores it), built
+  by the agent from the checked spec alone, every value escaped, and kept
+  in `/etc/zendiloos/sandboxes/` with the spec: `kvm`; `q35` with qboot
+  (`<loader type='rom'>`) on amd64, `virt` with no firmware on arm64;
+  `host-passthrough`; the kernel started directly (`root=/dev/vda`, the
+  serial console); memory backed by `memfd`, shared (virtiofs needs it);
+  the system, home and tools disks; the folder (`<filesystem>` of the
+  virtiofs driver with `<source socket=…/folder.sock>`, tag `workspace`)
+  where it has one; vsock with its fixed CID; the virtio-serial channel
+  `org.zendiloos.terminal` on `term.sock`; the serial console into
+  `serial.log`; virtio-rng; the balloon with free page reporting;
+  `<cputune><shares>` and `<blkiotune><weight>` of 50 (half of what VMs
+  get), so Samba and the NAS stay responsive while an agent compiles; no
+  network card, USB, graphics or TPM; and `<sysinfo type='fwcfg'>` naming
+  the file `config.json` in its run directory, written at every start (an
+  inline entry goes to QEMU as `string=` with its commas unescaped, which
+  QEMU would read as its own), with the guest's configuration document
+  (4.18: its name, the NAS's time zone, the
+  account `agent`, its agent, and the gateway's environment with
+  `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), which zendiloosd writes
+  with `zendiloos-sandbox-proto` and the agent only checks as one printable
+  JSON object. libvirt's own autostart stays off. It is defined without
+  `--validate`: libvirt's schema still holds cgroup v1's range (100 to
+  1000) for the I/O weight, which libvirt writes as cgroup v2's
+  `io.weight` (100 by default), where 50 belongs.
+- *its vsock address*, given by zendiloosd from 1000 up (libvirt counts its
+  automatic ones from 3) and kept for the sandbox's life: never one another
+  sandbox has, nor one the relay may still hold, which is any CID of the
+  last set the relay took or was asked to take (4.18), so a CID leaves the
+  relay's set before another sandbox can get it.
+
+**The folder** is a folder of a share, never the share's root (the
+share's `.zfs` and its other folders stay out of reach), read and write or
+read only, or none (the agent then works on its home disk and pushes with
+git); it is named by the share's id and the path in it, so a share that a
+sandbox works in is not removed (`share_used_by_sandboxes`, naming them).
+While the sandbox runs it is pinned as projects' folders are (4.9): walked
+to from the share's root name by name (`O_PATH|O_NOFOLLOW`, no change of
+file system) and cloned as a mount (`open_tree` + `move_mount`) at
+`/run/zendiloos-sandboxes/<id>/folder`. virtiofsd serves the pin, started
+by zendiloOS, never by libvirt (which would run it as root): a transient
+socket unit `zendiloos-sandbox-<id>-folder.socket` made by systemd as root
+(`ListenStream=…/folder.sock`, `SocketUser=` the sandbox's QEMU account,
+`SocketMode=0600`) starts the service on QEMU's connect with
+`--fd=3`, as the account the sandbox works for and the group
+`zendiloos-files` (and the account's own groups; it reaches the pin
+through the run directory by name), no capabilities, `--sandbox=namespace`,
+`--cache=auto` (the folder is also changed over SMB), read-only folders
+with `--readonly` and no writable path, and exactly the unit options the
+prototype found working (`ProtectSystem=strict` with the pin its one
+writable place, `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`,
+`SystemCallFilter=@system-service @mount unshare`, …; never
+`RestrictSUIDSGID`, which fails a plain `chmod 755` of a folder in a share,
+nor `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectHostname`,
+`RestrictNamespaces` or `ProcSubset=pid`, which break its own namespaces);
+the pools' folders `/volume<N>` mounted when the unit is made are
+inaccessible in its namespace (`InaccessiblePaths=`), so a virtiofsd that
+got out of its own namespace finds no share there but the pin, a mount of
+its own in the run directory. Its map of accounts is the faithful one: the account is the guest's 1000
+(`agent`) and back, `zendiloos-files` the guest's group 1000, every other
+host ID the guest's `nobody`/`nogroup`, every other guest ID the account
+or the group, in ranges that never meet; so the guest's own checks match
+the host's, and what the agent writes belongs to the account and
+`zendiloos-files`, 0660/2770 with the guest's umask of 0007. Small files
+are slower there than on the sandbox's own disks (`npm install` about four
+times as long, nested); the page says so. The socket unit is bound to the
+sandbox's run unit and stops with it.
+
+**Its run directory**, `/run/zendiloos-sandboxes/<id>/`
+(`/run/zendiloos-sandboxes` root's, 0711), is made at every start by a
+transient unit of its own, `zendiloos-sandbox-<id>.service` (oneshot,
+this binary as `sandbox-up`, in the host's mount namespace so the pin is
+seen, with the capabilities to mount, to walk the share and to give a file
+a group, `CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN`). It is root's and
+0700, with an ACL that lets the QEMU account's own group and
+`zendiloos-files` pass through it (execute only; its mode reads 0710):
+what a sandbox's QEMU or virtiofsd opens there it reaches by name, no
+other account passes through it, and nobody but root lists it or puts,
+renames or removes anything in it. Not 0711: the pin's root has the
+folder's own mode, and the share's root (2770), which keeps other
+accounts out of the folder in its place, is not on the way to the pin.
+That matters for the serial log: virtlogd, which writes it as root (QEMU
+writes into a pipe to it), rotates it by its name (renames it, then opens
+the name again, creating it and following a link), so a directory the
+QEMU's account could write would let a guest that broke out into QEMU have
+virtlogd append its bytes to any file of the host. In it:
+`config.json`, the guest's configuration, root's with the QEMU account's
+own group and 0440 (libvirt gives it to the QEMU account while the domain
+runs, as it labels any fw_cfg file); `serial.log`, root's and 0600,
+never labelled for the QEMU (`<seclabel model='dac' relabel='no'/>` on the
+serial port and the console); the pin; `folder.sock`, made by systemd as
+the QEMU account's, 0600, which that QEMU connects to by name; and
+`term.sock`, which libvirt makes as root and hands QEMU as a descriptor,
+never labelled for it either, so it stays root's and closed to any other
+account (0775 as libvirt makes it: connecting needs write access). Stopping
+that unit runs `sandbox-down`: the pin unmounted, then the directory's
+entries removed one by one, never recursively, so a pin that would not go
+never leads into the share. Where a run directory is left without its unit,
+the agent runs `sandbox-down` in a unit of its own with the same
+capabilities. The system agent opens the terminal's socket as its owner
+and reads the log as root; it has no supplementary group.
+
+**Life.** Each of these is a job of its own, one at a time per sandbox
+(`sandbox_busy` meanwhile), and audited:
+
+- *Made* (`sandboxes.create`) from the newest ready base, its record kept
+  as being made until the agent (`CreateSandbox`) made its account,
+  disks, kernel and domain; what a step that failed left goes again, and
+  the record with it.
+- *Started* (`sandboxes.start`), refused while it runs, without the relay
+  (`sandbox_relay_absent`: zendiloosd is not connected to its control
+  socket, and a sandbox without its only way out is of no use), and when
+  the memory given to the running sandboxes and VMs (every running domain
+  libvirt lists) and this sandbox's would leave the NAS less than 2 GiB and
+  ZFS's least cache (`c_min`; `sandbox_memory`, saying how much): the same
+  reckoning the agent makes again at the start. The agent
+  (`StartSandbox`) checks the storage's mount (libvirt is not bound to it),
+  its disks and kernel, that the account it works for is one zendiloOS
+  manages and its folder is there, makes the tools disk, starts the run
+  unit and virtiofsd's socket unit, defines the domain anew from the spec
+  (so the tools disk of this release and the NAS's time zone are in it)
+  and starts it; a failure leaves no unit. Once its domain runs, the relay
+  is told the running set with its CID (4.18), and the guest's `Ready` on
+  the terminal's channel is waited for, five minutes at most: otherwise
+  the job fails (`sandbox_not_ready`), the sandbox runs on and its page
+  shows its serial log (`GET /sandboxes/{id}/serial-log`, the end of it,
+  printable, read by the agent without following a link). While it waits
+  (`booting`), the sandbox may be stopped: the stop ends the wait, the
+  start job fails as `sandbox_stopped`, and the stop job takes the
+  sandbox down as any stop does.
+- *Stopped* (`sandboxes.stop`): an ACPI shutdown, the domain destroyed a
+  minute later (at once with `force`), then virtiofsd, the pin and the run
+  directory go; its terminal's connection closes and the relay is told the
+  set without it. *Restarted* is both in one job.
+- *Reset* (`sandboxes.reset`), stopped only: its system disk destroyed and
+  cloned anew from the newest ready base, with that base's kernel; its
+  home disk and folder stay.
+- *Removed* (`sandboxes.remove`, its name typed again): powered off, its
+  domain undefined, its units, disks, kernel, QEMU account and kept files
+  gone; then the record, and with it its CID (which the relay no longer
+  holds). The files in its folder stay in the share. (Its checkpoints, a
+  later part, hook in before the record goes.)
+- *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
+  account and start with the NAS at any time, for its next start; its
+  resources and folder only while it is stopped (`sandbox_running`);
+  disks only grow. The domain is defined anew.
+- *Started with the NAS*: by the agent once a boot, as VMs are, never by
+  libvirt's autostart: those marked (`.autostart` beside their kept spec)
+  start as any start does, the memory reckoned; the boot is recorded with
+  those still to start, so a restart of the agent starts none twice.
+  zendiloosd follows the sandboxes every half minute (`virsh list` through
+  the agent): one that runs and is no job's joins the relay's set, and
+  one that stopped by itself (its guest powered off) leaves it, its
+  terminal's connection closes, and its virtiofsd, pin and run directory
+  are taken away.
+
+**What they use.** `GET /sandboxes` lists them with what libvirt says
+each does (`running`, `stopped`, `missing` where libvirt has no domain,
+`creating`) and, for those that run, their CPU's busy share (from two looks
+at `virsh domstats`' CPU time) and the memory they use (through the
+balloon, as for VMs: in all less what the guest can use without swapping;
+else what QEMU holds), and what they take of the machine: how many run,
+what the running sandboxes were given, what every running domain was
+given against the machine's memory, and the NAS's reserve. The page asks
+every few seconds while it is open.
+
+**The app** *Sandboxes* appears on the desktop once the plugin is
+installed and its storage set up, for `sandboxes.manage`: the sandboxes
+(a summary line, a card each with its state, agent, folder, CPU and
+memory, Terminal, Start and Stop, and a menu; its page with an overview,
+its serial log after a start that failed, and its settings with *Reset
+system* and *Remove*), *New sandbox* (name, agent, folder from the folder
+picker read and write, read only or none, account, and folded away the
+resources and the start with the NAS), and the log (the audit log's
+`sandboxes.` entries). Its terminal opens in a window of its own (a
+hidden app `sandbox-terminal`), several windows per sandbox, each a tmux
+client (4.18).
+
+**Not there yet.** The agents' installers and keys, the network page and
+the connection log (the relay's events are received, not yet kept), and
+checkpoints of the folder; sandboxes defined again after a configuration
+is restored onto a NAS installed afresh. The base is built again by hand,
+not on a schedule. The storage is taken off its pool only once empty (no
+base and no sandbox on it); it is not moved to another pool.
 ### 4.18 The sandboxes' network and terminal
 
 A sandbox (4.17) has no network card and no console a person logs in on.
@@ -5014,7 +5274,7 @@ kept here.
   TCP connect ─► nftables redirect ─► :15001 ─vsock 1080─► public IPv4 only ─► internet
   DNS (UDP 53, TCP 127.0.0.1:53) ───────────── vsock 1053─► the host's resolver; AAAA empty
   http://127.0.0.1:3129/anthropic ──────────── vsock 3129─► gateway: the key added, HTTPS ─► API
- terminal: /dev/virtio-ports/org.zendiloos.terminal ◄── Unix socket ◄── zendiloosd (later)
+ terminal: /dev/virtio-ports/org.zendiloos.terminal ◄── Unix socket ◄── zendiloosd (the agent hands it over)
                                              control socket ◄─► zendiloosd: CIDs, keys, the log
 ```
 
@@ -5196,6 +5456,21 @@ any more; its new connections and its next gateway request are refused,
 while open connections end with its VM. A restarted relay knows no
 sandbox until zendiloosd names them again as it reconnects.
 
+**zendiloosd's side of the control socket** (`RelayClient` in
+`zendiloos-infra`) keeps one connection, made again whenever it ends (a
+second, then doubling to half a minute between tries), and reads the
+`hello` first. It sends the running set (CID and id; keys come with a
+later part: none yet) whenever a sandbox's domain started or stopped, every
+half minute as the sandboxes are followed (4.17), and again at once after
+every reconnect, waiting for `ok` (ten seconds at most). The CIDs the relay
+may still hold are those of the last set it took and of the last one asked
+for: none of them is given to another sandbox. Without the connection a
+sandbox does not start (`sandbox_relay_absent`); one that runs keeps
+running, and is named again once the relay is back. What the relay says
+unasked (`connection`, `lost`) goes to whoever subscribes; keeping the
+connection log is a later part's. In the simulated agent's development
+mode a relay of its own takes every set.
+
 **The guest tools** run as root in every sandbox, for amd64 and arm64. The
 package ships the program for its own architecture and its units in
 `/usr/lib/zendiloos/sandbox-guest/`; the agent makes the tools disk from
@@ -5328,6 +5603,33 @@ windows close, and a frame still waiting to be written is dropped rather
 than written into the next connection. `Ready` carries the tools' version,
 so zendiloosd can tell when a sandbox runs an older tools disk.
 
+**The terminal's host side.** The channel's socket is in the sandbox's run
+directory, root's: libvirt makes it and hands QEMU its descriptor, and it is
+never labelled for the sandbox's QEMU (4.17). The system
+agent (`OpenSandboxTerminal`) opens it without following a link
+(`O_PATH|O_NOFOLLOW`), checks that it is a socket, connects through
+`/proc/self/fd` (the very socket looked at) and hands the connected socket
+to zendiloosd (`SCM_RIGHTS`), as it hands a VM's console. QEMU's channel
+takes one client at a time, so zendiloosd keeps one connection per
+running sandbox (`TerminalHub`): opened at a start to wait for `Ready`, or
+when the first window opens on a sandbox the NAS started, and closed when
+the sandbox stops (a second `Ready` means the guest tools started again,
+which closes the windows). Windows are numbered on that connection and
+multiplexed in the frames above: `Open` with the window's size and its tmux
+session, `Data` both ways (in pieces of 64 KiB at most), `Resize`, and
+`Close` either way. Reading and writing the channel go apart; a window
+whose browser takes nothing while more comes is closed, never the others.
+Each window is a WebSocket of its own, `GET
+/api/v1/sandboxes/{id}/terminal?columns=&rows=&session=` (the Docker
+terminal's messages: binary frames for what is typed and written, a JSON
+`resize`, `ended` or `error`), same origin, the CSRF token as a
+subprotocol, `sandboxes.manage` checked again every minute, 64 KiB per
+message, an hour without typing ending the window; it attaches to the
+tmux session named (`main` by default, made if there is none), at most 16
+windows per sandbox, each audited (`sandboxes.terminal`). Closing a
+window ends its tmux client only: the session, and the agent working in
+it, go on.
+
 **Tests.** The relay's services are generic over the stream: the tests hand
 them Unix sockets with the CID each is to count as, against a stand-in
 resolver and stand-in providers (plain HTTP and TLS with a test authority):
@@ -5355,8 +5657,8 @@ guest) is the VM test group `sandboxes`, with the plugin.
 
 **Not yet.** Allowlists per sandbox, exceptions for hosts in the LAN and
 GitHub tokens through the gateway (phase 2); IPv6 for the sandboxes; the
-agents' installers; zendiloosd's side of the control socket and of the
-terminal (later parts of phase 1).
+agents' installers, the sandboxes' keys and the connection log kept and
+shown (later parts of phase 1).
 
 ---
 

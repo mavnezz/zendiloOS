@@ -35,13 +35,23 @@ import {
   ShieldCheck,
   SquareTerminal,
   Store,
+  Terminal,
   UserRound,
 } from 'lucide-vue-next'
 import { type Component, defineAsyncComponent } from 'vue'
 
 import type { Size } from './windowManager'
 
-export type AppId = 'settings' | 'files' | 'apps' | 'docker' | 'vms' | 'vm-console' | 'backup'
+export type AppId =
+  | 'settings'
+  | 'files'
+  | 'apps'
+  | 'docker'
+  | 'vms'
+  | 'vm-console'
+  | 'sandboxes'
+  | 'sandbox-terminal'
+  | 'backup'
 
 /** A page inside an app: found by the launcher's search, opened directly. */
 export interface AppSection {
@@ -70,8 +80,8 @@ export interface AppDefinition {
   /** Accounts without it do not see the app. The server checks anyway. */
   permission: string
   /** Shown only once this is on the NAS (installed from the App Store). */
-  requires?: 'docker' | 'vms' | 'backup'
-  /** Opened by another app only, never listed: the console of a VM. */
+  requires?: 'docker' | 'vms' | 'sandboxes' | 'backup'
+  /** Opened by another app only, never listed: the console of a VM, a sandbox's terminal. */
   hidden?: boolean
   /** Size of a newly opened window. */
   size: Size
@@ -286,6 +296,32 @@ export const APPS: AppDefinition[] = [
     component: defineAsyncComponent(() => import('@/features/vms/components/VmsApp.vue')),
   },
   {
+    id: 'sandboxes',
+    icon: SquareTerminal,
+    tile: 'bg-linear-to-br from-zinc-600 to-zinc-900',
+    permission: 'sandboxes.manage',
+    requires: 'sandboxes',
+    size: { width: 1120, height: 760 },
+    minimum: { width: 360, height: 320 },
+    sections: [
+      {
+        id: 'sandboxes',
+        label: 'sandboxes.sections.sandboxes',
+        icon: SquareTerminal,
+        keywords: 'sandboxes.keywords.sandboxes',
+      },
+      {
+        id: 'log',
+        label: 'sandboxes.sections.log',
+        icon: ScrollText,
+        keywords: 'sandboxes.keywords.log',
+      },
+    ],
+    component: defineAsyncComponent(
+      () => import('@/features/sandboxes/components/SandboxesApp.vue'),
+    ),
+  },
+  {
     id: 'backup',
     icon: HardDriveDownload,
     tile: 'bg-linear-to-br from-amber-400 to-orange-600',
@@ -313,6 +349,20 @@ export const APPS: AppDefinition[] = [
     size: { width: 1024, height: 720 },
     minimum: { width: 480, height: 360 },
     component: defineAsyncComponent(() => import('@/features/vms/components/VmConsoleWindow.vue')),
+  },
+  {
+    // One terminal window, with a tab per window into a sandbox; its page is the sandbox's id.
+    id: 'sandbox-terminal',
+    icon: Terminal,
+    tile: 'bg-linear-to-br from-zinc-700 to-zinc-950',
+    permission: 'sandboxes.manage',
+    requires: 'sandboxes',
+    hidden: true,
+    size: { width: 960, height: 640 },
+    minimum: { width: 420, height: 300 },
+    component: defineAsyncComponent(
+      () => import('@/features/sandboxes/components/SandboxTerminalWindow.vue'),
+    ),
   },
 ]
 

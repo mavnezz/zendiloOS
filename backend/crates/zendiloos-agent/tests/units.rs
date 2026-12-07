@@ -57,6 +57,16 @@ fn the_files_agent_may_connect_to_no_socket() {
     assert!(filters[1..].iter().any(|filter| filter == "~connect:EPERM"), "connect() is not taken out");
 }
 
+/// The agent is in no group but root's: the sandboxes' terminal channels
+/// are root's (docs/architecture.md, 4.17), and `/dev/kvm` stays closed to
+/// it.
+#[test]
+fn the_agent_is_in_no_supplementary_group() {
+    let text = fs::read_to_string(units().join("zendiloos-agent.service")).expect("the agent's unit");
+    assert!(!text.lines().any(|line| line.trim().starts_with("SupplementaryGroups=")));
+    assert!(!devices_allowed("zendiloos-agent.service").iter().any(|device| device.contains("kvm")));
+}
+
 /// The values of the unit's `DeviceAllow=` lines.
 fn devices_allowed(unit: &str) -> Vec<String> {
     let text = fs::read_to_string(units().join(unit)).expect("a unit the package ships");

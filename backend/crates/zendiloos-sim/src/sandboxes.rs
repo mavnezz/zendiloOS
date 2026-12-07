@@ -1,12 +1,28 @@
 //! Sandboxes, simulated: the plugin's packages, its storage on one pool and
-//! the base images on it, with the lines a build writes. Nothing is
-//! fetched or built.
+//! the base images on it, with the lines a build writes; sandboxes made,
+//! started and stopped, their use, and a terminal channel whose guest
+//! answers as the guest tools would (its frames written here by hand: the
+//! simulation knows only the agent's protocol). Nothing is fetched, built
+//! or run.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 use zendiloos_agent_proto::{
-    ErrorCode, Request, Response, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxStorage,
+    ErrorCode, Request, Response, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxId, SandboxSpec,
+    SandboxStorage,
 };
+
+/// A sandbox as the simulation keeps it.
+#[derive(Debug, Clone)]
+struct SimSandbox {
+    spec: SandboxSpec,
+    /// Since when it runs.
+    running: Option<Instant>,
+}
 
 /// What a base image holds once built, as the prototype's did.
 const BASE_BYTES: u64 = 812 << 20;
@@ -18,7 +34,12 @@ pub(crate) struct SimSandboxes {
     storage: Option<SandboxStorage>,
     /// The base images built, and how many disks are clones of each.
     bases: BTreeMap<SandboxBase, u32>,
+    sandboxes: BTreeMap<SandboxId, SimSandbox>,
 }
+
+/// The machine's memory and ZFS's least cache, as `SandboxHost` says.
+const MEMORY: u64 = 16 << 30;
+const ARC_MIN: u64 = 1 << 30;
 
 fn error(code: ErrorCode, message: &str) -> Response {
     Response::Error { code, message: message.to_owned() }
@@ -154,8 +175,201 @@ impl SimSandboxes {
                     Response::Done
                 }
             },
+            Request::CreateSandbox { spec } => self.create(spec),
+            Request::DefineSandbox { spec } => match self.sandboxes.get_mut(&spec.id) {
+                Some(sandbox) if sandbox.running.is_some() && sandbox.spec.memory_mib != spec.memory_mib => {
+                    refused("its resources and folder change only while it is stopped")
+                }
+                Some(sandbox) => {
+                    sandbox.spec = spec.clone();
+                    Response::Done
+                }
+                None => refused(&format!("there is no sandbox {}", spec.id.as_str())),
+            },
+            Request::StartSandbox { spec } => self.start(spec),
+            Request::StopSandbox { id, .. } => {
+                if let Some(sandbox) = self.sandboxes.get_mut(id) {
+                    sandbox.running = None;
+                }
+                Response::Done
+            }
+            Request::ResetSandboxSystem { spec } => match self.sandboxes.get(&spec.id) {
+                Some(sandbox) if sandbox.running.is_some() => refused("the sandbox runs: stop it first"),
+                Some(_) if !self.bases.contains_key(&spec.base) => {
+                    refused(&format!("the base image {} is not ready", spec.base.name()))
+                }
+                Some(sandbox) => {
+                    let before = sandbox.spec.base;
+                    if let Some(clones) = self.bases.get_mut(&before) {
+                        *clones = clones.saturating_sub(1);
+                    }
+                    *self.bases.entry(spec.base).or_default() += 1;
+                    if let Some(sandbox) = self.sandboxes.get_mut(&spec.id) {
+                        sandbox.spec = spec.clone();
+                    }
+                    Response::Done
+                }
+                None => refused(&format!("there is no sandbox {}", spec.id.as_str())),
+            },
+            Request::RemoveSandbox { id, .. } => {
+                if let Some(sandbox) = self.sandboxes.remove(id)
+                    && let Some(clones) = self.bases.get_mut(&sandbox.spec.base)
+                {
+                    *clones = clones.saturating_sub(1);
+                }
+                Response::Done
+            }
+            Request::SandboxStats {} => self.stats(),
+            Request::SandboxSerialLog { id } => Response::SandboxSerialLog {
+                text: if self.sandboxes.contains_key(id) { serial_log(id) } else { String::new() },
+            },
             _ => return None,
         })
+    }
+
+    fn create(&mut self, spec: &SandboxSpec) -> Response {
+        if self.storage.as_ref() != Some(&spec.storage) {
+            return refused("the sandboxes' storage is not set up there");
+        }
+        if !self.bases.contains_key(&spec.base) {
+            return refused(&format!("the base image {} is not ready", spec.base.name()));
+        }
+        if self.sandboxes.contains_key(&spec.id) {
+            return refused(&format!("the sandbox {} is there already", spec.id.as_str()));
+        }
+        *self.bases.entry(spec.base).or_default() += 1;
+        self.sandboxes.insert(spec.id.clone(), SimSandbox { spec: spec.clone(), running: None });
+        Response::Done
+    }
+
+    fn given(&self) -> u64 {
+        self.sandboxes
+            .values()
+            .filter(|sandbox| sandbox.running.is_some())
+            .map(|sandbox| u64::from(sandbox.spec.memory_mib) << 20)
+            .sum()
+    }
+
+    fn start(&mut self, spec: &SandboxSpec) -> Response {
+        let given = self.given();
+        let Some(sandbox) = self.sandboxes.get_mut(&spec.id) else {
+            return refused(&format!("there is no sandbox {}", spec.id.as_str()));
+        };
+        if sandbox.running.is_some() {
+            return refused("the sandbox runs already");
+        }
+        if given + (u64::from(spec.memory_mib) << 20) + (2 << 30) + ARC_MIN > MEMORY {
+            return refused("not enough memory");
+        }
+        sandbox.spec = spec.clone();
+        sandbox.running = Some(Instant::now());
+        Response::Done
+    }
+
+    /// `virsh list` and `domstats` as libvirt writes them: a running
+    /// sandbox uses a fifth of a vCPU and a GiB of its memory.
+    fn stats(&self) -> Response {
+        let mut list = String::from(
+            " Id   Name                             State\n-----------------------------------------------------\n",
+        );
+        let mut domstats = String::new();
+        for (number, (id, sandbox)) in self.sandboxes.iter().enumerate() {
+            let state = if sandbox.running.is_some() { "running" } else { "shut off" };
+            let shown = if sandbox.running.is_some() { (number + 1).to_string() } else { "-".to_owned() };
+            list.push_str(&format!(" {shown:<4} {:<32} {state}\n", id.domain()));
+            if let Some(since) = sandbox.running {
+                let nanos = since.elapsed().as_nanos() / 5 * u128::from(sandbox.spec.vcpus);
+                let memory = u64::from(sandbox.spec.memory_mib) << 10;
+                domstats.push_str(&format!(
+                    "Domain: '{}'\n  cpu.time={nanos}\n  balloon.current={memory}\n  balloon.maximum={memory}\n  \
+                     balloon.available={memory}\n  balloon.usable={}\n  balloon.rss={}\n\n",
+                    id.domain(),
+                    memory.saturating_sub(1 << 20),
+                    600 << 10,
+                ));
+            }
+        }
+        Response::SandboxStats {
+            virsh_list: list,
+            domstats,
+            given_bytes: self.given(),
+            memory_bytes: MEMORY,
+            arc_min_bytes: ARC_MIN,
+        }
+    }
+
+    /// A running sandbox's terminal channel: a socket whose other end a
+    /// thread serves as the guest tools would.
+    pub(crate) fn terminal(&self, id: &SandboxId) -> (Response, Option<OwnedFd>) {
+        let Some(sandbox) = self.sandboxes.get(id).filter(|sandbox| sandbox.running.is_some()) else {
+            return (refused("the sandbox is not running"), None);
+        };
+        let (ours, theirs) = match UnixStream::pair() {
+            Ok(pair) => pair,
+            Err(e) => return (error(ErrorCode::Failed, &format!("no terminal: {e}")), None),
+        };
+        let name = serde_json::from_str::<serde_json::Value>(sandbox.spec.guest.as_str())
+            .ok()
+            .and_then(|config| config.get("name").and_then(|name| name.as_str().map(str::to_owned)))
+            .unwrap_or_else(|| "sandbox".to_owned());
+        std::thread::spawn(move || {
+            let _ = serve_terminal(theirs, &name);
+        });
+        (Response::SandboxTerminal {}, Some(OwnedFd::from(ours)))
+    }
+}
+
+/// What a sandbox's serial console wrote as it booted.
+fn serial_log(id: &SandboxId) -> String {
+    format!(
+        "Linux version 6.12.57+deb13-cloud-amd64\n[  OK  ] Reached target local-fs.target - Local File Systems.\n\
+         [  OK  ] Started zendiloos-sandbox-network.service - zendiloOS sandbox: the network over vsock.\n\
+         [  OK  ] Started zendiloos-sandbox-terminal.service - zendiloOS sandbox: the terminal channel.\n\
+         Debian GNU/Linux 13 sandbox-{} ttyS0\n",
+        &id.as_str()[..4]
+    )
+}
+
+/// A frame of the terminal's channel: kind, session, length, payload.
+fn frame(kind: u8, session: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![kind];
+    out.extend_from_slice(&session.to_be_bytes());
+    out.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// The guest tools' side of the channel: `Ready`, then a prompt for each
+/// window opened, what is typed echoed, a line for a new size.
+fn serve_terminal(mut socket: UnixStream, name: &str) -> std::io::Result<()> {
+    let mut ready = 1_u16.to_be_bytes().to_vec();
+    ready.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
+    socket.write_all(&frame(1, 0, &ready))?;
+    loop {
+        let mut header = [0_u8; 9];
+        socket.read_exact(&mut header)?;
+        let session = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+        let length = u32::from_be_bytes([header[5], header[6], header[7], header[8]]) as usize;
+        if length > 64 * 1024 {
+            return Ok(());
+        }
+        let mut payload = vec![0_u8; length];
+        socket.read_exact(&mut payload)?;
+        let answer = match header[0] {
+            2 => format!("agent@{name}:/workspace$ ").into_bytes(),
+            3 => {
+                payload.iter().flat_map(|&b| if b == b'\r' { vec![b'\r', b'\n'] } else { vec![b] }).collect()
+            }
+            4 if payload.len() == 4 => {
+                let (columns, rows) = (
+                    u16::from_be_bytes([payload[0], payload[1]]),
+                    u16::from_be_bytes([payload[2], payload[3]]),
+                );
+                format!("\r\n[{columns}x{rows}]\r\n").into_bytes()
+            }
+            _ => continue,
+        };
+        socket.write_all(&frame(3, session, &answer))?;
     }
 }
 
@@ -195,5 +409,83 @@ mod tests {
         assert_eq!(sim.handle(&off), Some(Response::Done));
         assert!(matches!(sim.handle(&off), Some(Response::Error { .. })), "not set up any more");
         assert_eq!(sim.handle(&Request::Hello {}), None);
+    }
+
+    #[test]
+    fn a_sandbox_is_made_started_watched_and_reached() {
+        let mut sim = SimSandboxes { installed: true, ..SimSandboxes::default() };
+        let (pool, volume) = (PoolName::parse("tank").unwrap(), VolumeNumber::new(1).unwrap());
+        let base = SandboxBase::new(1).unwrap();
+        sim.handle(&Request::SetUpSandboxStorage { pool: pool.clone(), volume });
+        let spec: SandboxSpec = serde_json::from_value(serde_json::json!({
+            "id": "0a1b2c3d4e5f", "uuid": "8b45cec4-586f-4885-973a-9e24c63b82fe",
+            "storage": {"pool": "tank", "volume": 1}, "base": 1, "cid": 1000, "vcpus": 2,
+            "memory_mib": 4096, "system_gib": 32, "home_gib": 8, "account": "alice", "folder": null,
+            "autostart": false, "guest": "{\"name\":\"website\"}"
+        }))
+        .unwrap();
+        assert!(
+            matches!(
+                sim.handle(&Request::CreateSandbox { spec: spec.clone() }),
+                Some(Response::Error { .. })
+            ),
+            "no base"
+        );
+        sim.handle(&Request::BuildSandboxBase { pool, volume, base });
+        assert_eq!(sim.handle(&Request::CreateSandbox { spec: spec.clone() }), Some(Response::Done));
+        assert!(matches!(sim.terminal(&spec.id), (Response::Error { .. }, None)), "not running");
+        assert_eq!(sim.handle(&Request::StartSandbox { spec: spec.clone() }), Some(Response::Done));
+        let Some(Response::SandboxStats { virsh_list, domstats, given_bytes, .. }) =
+            sim.handle(&Request::SandboxStats {})
+        else {
+            panic!("no stats")
+        };
+        assert!(virsh_list.contains("zendiloos-sandbox-0a1b2c3d4e5f   running"), "{virsh_list}");
+        assert!(domstats.contains("balloon.maximum=4194304") && given_bytes == 4 << 30, "{domstats}");
+        // The terminal: Ready, then a window with its prompt and its echo.
+        let (answer, socket) = sim.terminal(&spec.id);
+        assert_eq!(answer, Response::SandboxTerminal {});
+        let mut socket = UnixStream::from(socket.unwrap());
+        let mut ready = [0_u8; 9];
+        socket.read_exact(&mut ready).unwrap();
+        assert_eq!(ready[0], 1);
+        let mut version = vec![0_u8; u32::from_be_bytes([ready[5], ready[6], ready[7], ready[8]]) as usize];
+        socket.read_exact(&mut version).unwrap();
+        assert_eq!(version[..2], 1_u16.to_be_bytes());
+        let mut open = 80_u16.to_be_bytes().to_vec();
+        open.extend_from_slice(&24_u16.to_be_bytes());
+        open.extend_from_slice(b"main");
+        socket.write_all(&frame(2, 1, &open)).unwrap();
+        socket.write_all(&frame(3, 1, b"ls\r")).unwrap();
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains("ls\r\n") {
+            let mut header = [0_u8; 9];
+            socket.read_exact(&mut header).unwrap();
+            let mut payload =
+                vec![0_u8; u32::from_be_bytes([header[5], header[6], header[7], header[8]]) as usize];
+            socket.read_exact(&mut payload).unwrap();
+            seen.extend(payload);
+        }
+        assert!(String::from_utf8_lossy(&seen).starts_with("agent@website:/workspace$ "));
+        assert!(matches!(
+            sim.handle(&Request::ResetSandboxSystem { spec: spec.clone() }),
+            Some(Response::Error { .. })
+        ));
+        assert_eq!(
+            sim.handle(&Request::StopSandbox { id: spec.id.clone(), force: false }),
+            Some(Response::Done)
+        );
+        let Some(Response::SandboxSerialLog { text }) =
+            sim.handle(&Request::SandboxSerialLog { id: spec.id.clone() })
+        else {
+            panic!("no log")
+        };
+        assert!(text.contains("zendiloos-sandbox-terminal.service"));
+        let storage = SandboxStorage { pool: PoolName::parse("tank").unwrap(), volume };
+        assert_eq!(
+            sim.handle(&Request::RemoveSandbox { id: spec.id.clone(), storage }),
+            Some(Response::Done)
+        );
+        assert_eq!(sim.bases.get(&base), Some(&0), "the base is free again");
     }
 }

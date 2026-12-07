@@ -72,6 +72,18 @@ const CODES = [
   'sandbox_base_building',
   'sandbox_base_in_use',
   'sandboxes_storage_in_use',
+  'sandbox_running',
+  'sandbox_not_running',
+  'sandbox_busy',
+  'sandbox_relay_absent',
+  'sandbox_memory',
+  'sandbox_no_base',
+  'sandbox_account_unknown',
+  'share_not_found',
+  'share_used_by_sandboxes',
+  'account_used_by_sandboxes',
+  'name_taken',
+  'confirmation_mismatch',
 ]
 
 describe('problem messages', () => {
@@ -81,6 +93,18 @@ describe('problem messages', () => {
       // An unknown one reads "Something went wrong (<code>)."
       expect(problemMessage(new ApiProblem(409, code)), code).not.toContain(code)
     }
+  })
+
+  it('names what a sandbox is busy with, the memory it would take and the account it names', () => {
+    i18n.global.locale.value = 'en'
+    expect(problemMessage(new ApiProblem(409, 'sandbox_busy', 'starting'))).toContain('(starting)')
+    expect(problemMessage(new ApiProblem(422, 'sandbox_account_unknown', 'bob'))).toContain('(bob)')
+    expect(problemMessage(new ApiProblem(409, 'share_used_by_sandboxes', 'web, api'))).toContain(
+      '(web, api)',
+    )
+    expect(problemMessage(new ApiProblem(409, 'account_used_by_sandboxes', 'web'))).toContain(
+      '(web)',
+    )
   })
 
   it('names the disk a plan could not use', () => {

@@ -319,6 +319,14 @@ pub trait AccountObserver: Send + Sync {
     ) -> Result<(), PortError>;
 }
 
+/// Sandboxes (the Sandboxes context's) and the accounts they work for: a
+/// sandbox's folder is served as its account, so such an account stays.
+#[async_trait]
+pub trait AccountSandboxes: Send + Sync {
+    /// The names of the sandboxes that work for the account named `account`.
+    async fn working_for(&self, account: &str) -> Result<Vec<String>, PortError>;
+}
+
 /// The networks the NAS is on itself.
 #[async_trait]
 pub trait LocalNetworks: Send + Sync {

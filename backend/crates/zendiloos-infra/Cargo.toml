@@ -27,6 +27,7 @@ zendiloos-storage.workspace = true
 zendiloos-system.workspace = true
 zendiloos-vms.workspace = true
 zendiloos-sandboxes.workspace = true
+zendiloos-sandbox-proto.workspace = true
 zendiloos-backup.workspace = true
 zendiloos-recovery.workspace = true
 age.workspace = true

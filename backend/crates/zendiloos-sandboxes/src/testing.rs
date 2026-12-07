@@ -1,7 +1,7 @@
 //! In-memory adapters for the sandboxes' ports, for tests here and in the
 //! API crate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -9,10 +9,12 @@ use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
 use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext};
 
 use crate::application::{
-    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, HostError, HostFacts, Lines, SandboxHost, SandboxPool,
-    Sandboxes, SandboxesPorts, SettingsRepository,
+    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, HostError, HostFacts, Lines, NothingWithIt,
+    RelayControl, RelayError, RuntimeStats, SandboxAccounts, SandboxHost, SandboxIds, SandboxPool,
+    SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals, Sandboxes, SandboxesPorts,
+    SettingsRepository, ShareRef, TerminalError, Window, WindowInput, WindowOutput,
 };
-use crate::domain::{Base, Storage};
+use crate::domain::{Base, Counters, Sandbox, Storage};
 
 /// The bases kept, the highest number ever saved, and a hold the next
 /// listing waits for (taken by it), if one is there.
@@ -238,12 +240,324 @@ impl AuditLog for MemoryAudit {
     }
 }
 
+/// The sandboxes kept, by id.
+#[derive(Default)]
+pub struct MemorySandboxes(pub Mutex<BTreeMap<String, Sandbox>>);
+
+#[async_trait]
+impl SandboxRepository for MemorySandboxes {
+    async fn list(&self) -> Result<Vec<Sandbox>, PortError> {
+        let mut all: Vec<Sandbox> = self.0.lock().unwrap().values().cloned().collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(all)
+    }
+
+    async fn find(&self, id: &str) -> Result<Option<Sandbox>, PortError> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+
+    async fn create(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        let mut all = self.0.lock().unwrap();
+        if all.values().any(|other| other.name == sandbox.name) {
+            return Ok(false);
+        }
+        all.insert(sandbox.id.clone(), sandbox.clone());
+        Ok(true)
+    }
+
+    async fn update(&self, sandbox: &Sandbox) -> Result<bool, PortError> {
+        let mut all = self.0.lock().unwrap();
+        if !all.contains_key(&sandbox.id)
+            || all.values().any(|other| other.id != sandbox.id && other.name == sandbox.name)
+        {
+            return Ok(false);
+        }
+        all.insert(sandbox.id.clone(), sandbox.clone());
+        Ok(true)
+    }
+
+    async fn delete(&self, id: &str) -> Result<bool, PortError> {
+        Ok(self.0.lock().unwrap().remove(id).is_some())
+    }
+}
+
+/// libvirt and the agent: each sandbox's domain's state by id, what was
+/// asked, in order (`create <id>`, `start <id>`, …), and a failure for the
+/// next call of a kind where `fails` names it.
+pub struct FakeRuntime {
+    pub states: Mutex<BTreeMap<String, String>>,
+    pub calls: Mutex<Vec<String>>,
+    pub fails: Mutex<BTreeMap<&'static str, String>>,
+    /// What every running domain was given besides the sandboxes, and the
+    /// machine's memory: 16 GiB, 1 GiB of it ZFS's least cache.
+    pub others_given: Mutex<u64>,
+    pub memory: u64,
+    pub arc_min: u64,
+    /// The CPU time each running sandbox's counters say.
+    pub cpu_time_ns: Mutex<u64>,
+    pub log: String,
+}
+
+impl Default for FakeRuntime {
+    fn default() -> Self {
+        Self {
+            states: Mutex::default(),
+            calls: Mutex::default(),
+            fails: Mutex::default(),
+            others_given: Mutex::default(),
+            memory: 16 << 30,
+            arc_min: 1 << 30,
+            cpu_time_ns: Mutex::default(),
+            log: "[  OK  ] Reached target multi-user.target\n".into(),
+        }
+    }
+}
+
+impl FakeRuntime {
+    fn called(&self, kind: &'static str, id: &str) -> Result<(), HostError> {
+        self.calls.lock().unwrap().push(format!("{kind} {id}"));
+        match self.fails.lock().unwrap().remove(kind) {
+            Some(reason) => Err(HostError::Failed(reason)),
+            None => Ok(()),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn state(&self, id: &str) -> Option<String> {
+        self.states.lock().unwrap().get(id).cloned()
+    }
+}
+
+#[async_trait]
+impl SandboxRuntime for FakeRuntime {
+    async fn create(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+        self.called("create", &sandbox.id)?;
+        self.states.lock().unwrap().insert(sandbox.id.clone(), "shut off".into());
+        Ok(())
+    }
+
+    async fn define(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+        self.called("define", &sandbox.id)
+    }
+
+    async fn start(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+        self.called("start", &sandbox.id)?;
+        self.states.lock().unwrap().insert(sandbox.id.clone(), "running".into());
+        Ok(())
+    }
+
+    async fn stop(&self, id: &str, force: bool, _: &RequestContext) -> Result<(), HostError> {
+        self.called(if force { "force-stop" } else { "stop" }, id)?;
+        if let Some(state) = self.states.lock().unwrap().get_mut(id) {
+            *state = "shut off".into();
+        }
+        Ok(())
+    }
+
+    async fn reset(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+        self.called("reset", &format!("{} base-{}", sandbox.id, sandbox.base))
+    }
+
+    async fn remove(&self, id: &str, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+        self.called("remove", id)?;
+        self.states.lock().unwrap().remove(id);
+        Ok(())
+    }
+
+    async fn stats(&self, _: &RequestContext) -> Result<RuntimeStats, PortError> {
+        let states = self.states.lock().unwrap().clone();
+        let cpu = *self.cpu_time_ns.lock().unwrap();
+        let running: Vec<&String> =
+            states.iter().filter(|(_, state)| *state == "running").map(|(id, _)| id).collect();
+        Ok(RuntimeStats {
+            counters: running
+                .iter()
+                .map(|id| {
+                    let counters = Counters {
+                        cpu_time_ns: Some(cpu),
+                        memory_available_kib: Some(4 << 20),
+                        memory_usable_kib: Some(3 << 20),
+                        ..Counters::default()
+                    };
+                    ((*id).clone(), counters)
+                })
+                .collect(),
+            given_bytes: running.len() as u64 * (4 << 30) + *self.others_given.lock().unwrap(),
+            memory_bytes: self.memory,
+            arc_min_bytes: self.arc_min,
+            states,
+        })
+    }
+
+    async fn serial_log(&self, id: &str, _: &RequestContext) -> Result<String, HostError> {
+        self.called("serial-log", id)?;
+        Ok(self.log.clone())
+    }
+}
+
+/// The relay: connected or not, the sets it was told, refusing them while
+/// `refuses` holds a reason; the next set taken only after `slow_next`
+/// where it is set.
+#[derive(Default)]
+pub struct FakeRelay {
+    pub absent: std::sync::atomic::AtomicBool,
+    pub sets: Mutex<Vec<Vec<(u32, String)>>>,
+    pub refuses: Mutex<Option<String>>,
+    pub slow_next: Mutex<Option<std::time::Duration>>,
+}
+
+impl FakeRelay {
+    pub fn last(&self) -> Vec<(u32, String)> {
+        self.sets.lock().unwrap().last().cloned().unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl RelayControl for FakeRelay {
+    fn connected(&self) -> bool {
+        !self.absent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn set_running(&self, running: &[(u32, String)]) -> Result<(), RelayError> {
+        let slow = self.slow_next.lock().unwrap().take();
+        if let Some(slow) = slow {
+            tokio::time::sleep(slow).await;
+        }
+        if !self.connected() {
+            return Err(RelayError::Absent);
+        }
+        if let Some(reason) = self.refuses.lock().unwrap().clone() {
+            return Err(RelayError::Refused(reason));
+        }
+        self.sets.lock().unwrap().push(running.to_vec());
+        Ok(())
+    }
+
+    fn held_cids(&self) -> BTreeSet<u32> {
+        self.last().into_iter().map(|(cid, _)| cid).collect()
+    }
+}
+
+/// The terminals: ready at once unless `not_ready` (or, with `slow`, after
+/// all the time waited, not); a window echoes what is typed and says its
+/// size on a resize.
+#[derive(Default)]
+pub struct FakeTerminals {
+    pub not_ready: std::sync::atomic::AtomicBool,
+    pub slow: std::sync::atomic::AtomicBool,
+    pub forgotten: Mutex<Vec<String>>,
+    pub opened: Mutex<Vec<(String, u16, u16, String)>>,
+}
+
+#[async_trait]
+impl SandboxTerminals for FakeTerminals {
+    async fn wait_ready(&self, _: &str, within: std::time::Duration) -> Result<(), TerminalError> {
+        if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(within).await;
+            return Err(TerminalError::NotReady);
+        }
+        if self.not_ready.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(TerminalError::NotReady)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn open_window(
+        &self,
+        id: &str,
+        columns: u16,
+        rows: u16,
+        session: &str,
+    ) -> Result<Window, TerminalError> {
+        self.opened.lock().unwrap().push((id.to_owned(), columns, rows, session.to_owned()));
+        let (output, from_window) = tokio::sync::mpsc::channel(16);
+        let (input, mut to_window) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(async move {
+            while let Some(typed) = to_window.recv().await {
+                let said = match typed {
+                    WindowInput::Data(bytes) => WindowOutput::Data(bytes),
+                    WindowInput::Resize { columns, rows } => {
+                        WindowOutput::Data(format!("{rows} {columns}").into_bytes())
+                    }
+                };
+                if output.send(said).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Window { output: from_window, input })
+    }
+
+    fn forget(&self, id: &str) {
+        self.forgotten.lock().unwrap().push(id.to_owned());
+    }
+}
+
+/// The shares by id: `projects` (7) on volume 1 at first.
+pub struct FakeShares(pub Mutex<BTreeMap<i64, ShareRef>>);
+
+impl Default for FakeShares {
+    fn default() -> Self {
+        Self(Mutex::new([(7, ShareRef { name: "projects".into(), volume: 1 })].into()))
+    }
+}
+
+#[async_trait]
+impl SandboxShares for FakeShares {
+    async fn locate(&self, share_id: i64) -> Result<Option<ShareRef>, PortError> {
+        Ok(self.0.lock().unwrap().get(&share_id).cloned())
+    }
+}
+
+/// The accounts zendiloOS manages: `alice`, `bob` and `admin` at first.
+pub struct FakeAccounts(pub Mutex<Vec<String>>);
+
+impl Default for FakeAccounts {
+    fn default() -> Self {
+        Self(Mutex::new(["alice", "bob", "admin"].map(str::to_owned).to_vec()))
+    }
+}
+
+#[async_trait]
+impl SandboxAccounts for FakeAccounts {
+    async fn exists(&self, name: &str) -> Result<bool, PortError> {
+        Ok(self.0.lock().unwrap().iter().any(|account| account == name))
+    }
+}
+
+/// Ids counted up: `000000000001`, …
+#[derive(Default)]
+pub struct CountedIds(pub Mutex<u32>);
+
+impl SandboxIds for CountedIds {
+    fn new_id(&self) -> String {
+        let mut next = self.0.lock().unwrap();
+        *next += 1;
+        format!("{:012x}", *next)
+    }
+
+    fn new_uuid(&self) -> String {
+        "8b45cec4-586f-4885-973a-9e24c63b82fe".into()
+    }
+}
+
 #[derive(Default)]
 pub struct Fakes {
     pub bases: Arc<MemoryBases>,
     pub settings: Arc<MemorySettings>,
     pub users: Arc<FakeUsers>,
     pub host: Arc<FakeHost>,
+    pub sandboxes: Arc<MemorySandboxes>,
+    pub runtime: Arc<FakeRuntime>,
+    pub relay: Arc<FakeRelay>,
+    pub terminals: Arc<FakeTerminals>,
+    pub shares: Arc<FakeShares>,
+    pub accounts: Arc<FakeAccounts>,
+    pub ids: Arc<CountedIds>,
     pub jobs: Arc<MemoryJobs>,
     pub audit: Arc<MemoryAudit>,
 }
@@ -255,6 +569,14 @@ pub fn sandboxes(fakes: &Fakes) -> Sandboxes {
         settings: fakes.settings.clone(),
         users: fakes.users.clone(),
         host: fakes.host.clone(),
+        sandboxes: fakes.sandboxes.clone(),
+        runtime: fakes.runtime.clone(),
+        relay: fakes.relay.clone(),
+        terminals: fakes.terminals.clone(),
+        shares: fakes.shares.clone(),
+        accounts: fakes.accounts.clone(),
+        ids: fakes.ids.clone(),
+        removed: Arc::new(NothingWithIt),
         jobs: zendiloos_jobs::Jobs::new(fakes.jobs.clone(), Arc::new(FixedClock)),
         audit: fakes.audit.clone(),
         clock: Arc::new(FixedClock),

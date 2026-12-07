@@ -23,23 +23,41 @@
 #      docker, the umask 0007, the guest tools' unit enabled and its disk in
 #      fstab by label, Docker on demand (docker.socket, not docker.service),
 #      docker-cli, a small initramfs (MODULES=list), Debian's sources
-#   4. the base is not removed while a zvol is a clone of it (a sandbox's
+#   4. a sandbox on a folder of a share, made from the base in a job: its
+#      QEMU account in kvm, its zvols (a clone of base and a home disk), its
+#      kernel, its domain; started, its guest ready, its serial log read;
+#      its run directory root's (0700, passed through by its QEMU's group
+#      and zendiloos-files alone), which the sandbox's account cannot add to,
+#      rename in or remove from, its terminal's socket root's alone, QEMU as
+#      its account and group, virtiofsd as its account with the pools'
+#      folders hidden; through its terminal (the API's WebSocket, as the browser
+#      opens it): a file written in /workspace as agent appears in the
+#      share as the sandbox's account and zendiloos-files with 0660; a
+#      public host is reached, the NAS's address and one of the LAN's are
+#      refused; neither the sandbox's own account nor a second sandbox's
+#      nor libvirt-qemu connects to its terminal's socket, and only its own
+#      to its folder's; the base is not removed while the sandbox uses it; stopped,
+#      its run directory, pin and units gone; reset, its home disk kept and
+#      its system disk new; removed, nothing of it left (account, zvols,
+#      kernel, run directory, units, domain)
+#   5. the base is not removed while a zvol is a clone of it (a sandbox's
 #      system disk, stood in for by the test), and goes with its kernel once
 #      none is; the storage is not taken off its pool while the base is
 #      there
-#   5. a build cut off leaves nothing: by the agent's restart (an update)
+#   6. a build cut off leaves nothing: by the agent's restart (an update)
 #      while the build's unit runs, cleared by the request; by the agent
 #      killed (as by a power loss), cleared when the agent starts again
-#   6. the storage comes off its pool once empty (dataset, mount and unit
+#   7. the storage comes off its pool once empty (dataset, mount and unit
 #      gone), and is set up again
 #
 # Needs the VM running with the package installed and set up, a pool
 # zendiloOS made (ZENDILOOS_SANDBOXES_POOL picks it, else the first), the
-# network for apt and Debian's mirrors; account and password as for
-# vm-storage-test.sh. Runs in the second VM by default: it installs
-# packages there. The plugin stays installed and its storage set up; the
-# test's base images, clone and second pool's dataset go, also when it
-# fails.
+# network for apt and Debian's mirrors, memory for a sandbox of 2 GiB beside
+# the NAS's reserve (scripts/vm-ci.sh starts the VM with 8 GiB), node for the
+# terminal's WebSocket; account and password as for vm-storage-test.sh.
+# Runs in the second VM by default: it installs packages there. The plugin
+# stays installed and its storage set up; the test's sandboxes, share, base
+# images, clone and second pool's dataset go, also when it fails.
 set -euo pipefail
 
 export ZENDILOOS_VM=${ZENDILOOS_VM:-2}
@@ -109,7 +127,22 @@ stat_in_image() { vm "sudo debugfs -R 'stat $1' $device 2>&1" || true; }
 clone=""
 dataset=""
 second=""
+sandboxes=()
+share_id=""
 clean() {
+    local id name
+    for id in "${sandboxes[@]}"; do
+        name=$(call GET "/sandboxes/$id" | jq -r '.name // empty')
+        [[ -n $name ]] || continue
+        job=$(call POST "/sandboxes/$id/delete" "$(jq -nc --arg n "$name" '{confirm: $n}')" | jq -r '.id // empty')
+        [[ $job =~ ^[0-9]+$ ]] && job_end "$job" 300 >/dev/null
+    done
+    sandboxes=()
+    if [[ -n $share_id ]]; then
+        job=$(call POST "/shares/$share_id/delete" '{"confirm":"zsandbox"}' | jq -r '.id // empty')
+        [[ $job =~ ^[0-9]+$ ]] && job_end "$job" 300 >/dev/null
+        share_id=""
+    fi
     [[ -n $clone ]] && vm "sudo zfs destroy $clone 2>/dev/null; true" >/dev/null 2>&1
     [[ -n $second ]] && vm "sudo zfs destroy $second 2>/dev/null; true" >/dev/null 2>&1
     [[ -z $dataset ]] && return 0
@@ -281,10 +314,15 @@ grep -qx 'umask 0007' <<<"$(in_image /etc/profile.d/zendiloos-umask.sh)" || fail
 fstab=$(in_image /etc/fstab)
 grep -q '^LABEL=zendiloos-root  /  ext4  rw,errors=remount-ro,x-systemd.growfs' <<<"$fstab" || fail "fstab's /: $fstab"
 grep -q '^LABEL=zendiloos-tools  /opt/zendiloos-guest  ext4  ro' <<<"$fstab" || fail "fstab's tools: $fstab"
-unit=$(in_image /etc/systemd/system/zendiloos-guest.service)
-grep -qx 'ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest' <<<"$unit" || fail "the guest tools' unit: $unit"
-[[ $(stat_in_image /etc/systemd/system/multi-user.target.wants/zendiloos-guest.service) == *'Type: symlink'* ]] \
-    || fail "the guest tools' unit is not enabled"
+for command in config network terminal; do
+    unit=$(in_image "/etc/systemd/system/zendiloos-sandbox-$command.service")
+    grep -qx "ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest $command" <<<"$unit" \
+        || fail "the guest tools' $command unit: $unit"
+    [[ $(stat_in_image "/etc/systemd/system/multi-user.target.wants/zendiloos-sandbox-$command.service") == *'Type: symlink'* ]] \
+        || fail "the guest tools' $command unit is not enabled"
+done
+grep -q 'After=zendiloos-sandbox-network.service' <<<"$(in_image /etc/systemd/system/docker.service.d/zendiloos.conf)" \
+    || fail "Docker does not wait for the guest's network"
 [[ $(stat_in_image /etc/systemd/system/sockets.target.wants/docker.socket) == *'Type: symlink'* ]] \
     || fail "docker.socket is not enabled"
 [[ $(stat_in_image /etc/systemd/system/multi-user.target.wants/docker.service) != *'Type: symlink'* ]] \
@@ -295,7 +333,187 @@ sources=$(in_image /etc/apt/sources.list)
 grep -q '^deb .*/debian-security trixie-security main' <<<"$sources" || fail "no security archive: $sources"
 [[ -z $(in_image /etc/machine-id) ]] || fail "the image has a machine id"
 
-say "4. The base goes only once no disk is cloned from it, and the storage once no base is there"
+say "4. A sandbox on a folder of a share: made, started, reached, stopped, reset and removed"
+me=$(call GET /auth/session | jq -er .account.id)
+share_id=$(call POST /shares "$(jq -nc --arg p "$pool" --argjson me "$me" \
+    '{name: "zsandbox", pool: $p, access: [{kind: "account", id: $me, access: "read_write"}]}')" | jq -r '.id // empty')
+[[ $share_id =~ ^[0-9]+$ ]] || fail "no share for the sandbox"
+share_root=/volume$volume/zsandbox
+vm "sudo install -d -m 2770 -o root -g zendiloos-files $share_root/website"
+body=$(jq -nc --argjson s "$share_id" '{name: "ztest", agent: "shell",
+    folder: {share_id: $s, path: "website", read_only: false},
+    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 1}}')
+created=$(call POST /sandboxes "$body")
+id=$(jq -r '.sandbox.id // empty' <<<"$created")
+[[ $id =~ ^[0-9a-f]{12}$ ]] || fail "no sandbox: $created"
+sandboxes+=("$id")
+job_succeeded "$(jq -r .job.id <<<"$created")" 600
+account=zdl-sbx-$id
+passwd_line=$(vm "getent passwd $account" || true)
+[[ -n $passwd_line ]] || fail "no QEMU account $account"
+groups=$(vm "id -nG $account")
+[[ " $groups " == *' kvm '* && " $groups " == *" $account "* ]] || fail "$account is in: $groups"
+origin=$(vm "sudo zfs get -H -o value origin $dataset/$id-system")
+[[ $origin == "$dataset/base-$number@ready" ]] || fail "the system disk's origin: $origin"
+vm "sudo zfs list -H $dataset/$id-home" >/dev/null || fail "no home disk"
+[[ $(vm "sudo blkid -o value -s LABEL /dev/zvol/$dataset/$id-home" || true) == zendiloos-home ]] \
+    || fail "the home disk is no ext4 labelled zendiloos-home"
+vm "test -s /volume$volume/@sandboxes/$id/vmlinuz && test -s /volume$volume/@sandboxes/$id/initrd.img" \
+    || fail "no kernel of its own"
+domains=$(vm 'sudo virsh --connect qemu:///system list --all --name')
+grep -qx "zendiloos-sandbox-$id" <<<"$domains" || fail "no domain: $domains"
+code=$(status POST "/sandboxes/bases/$number/delete")
+[[ $code == 409 && $(jq -r .code "$work/last") == sandbox_base_in_use ]] \
+    || fail "the base was removed under a sandbox: $code $(cat "$work/last")"
+
+started=$SECONDS
+job=$(call POST "/sandboxes/$id/start" | jq -r .id)
+if [[ $(job_end "$job" 900) != succeeded* ]]; then
+    call GET "/jobs/$job" | jq -c . >&2
+    call GET "/sandboxes/$id/serial-log" | jq -r .text | tail -n 60 >&2
+    fail "the sandbox did not start"
+fi
+note "ready $((SECONDS - started)) s after the start"
+[[ $(call GET "/sandboxes/$id" | jq -r .power) == running ]] || fail "not running: $(call GET "/sandboxes/$id")"
+run=/run/zendiloos-sandboxes/$id
+[[ $(vm "sudo stat -c '%U:%G %a' $run") == "root:root 710" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
+# Its ACL: execute for the QEMU's own group and zendiloos-files, nobody else.
+acl=$(vm "sudo getfacl -cnE $run" | grep -E '^(group|mask|other):' | sort)
+expected=$(printf '%s\n' "group::---" "group:$(vm "getent group $account | cut -d: -f3"):--x" \
+    "group:$(vm "getent group zendiloos-files | cut -d: -f3"):--x" "mask::--x" "other::---" | sort)
+[[ $acl == "$expected" ]] || fail "the run directory's ACL: $acl"
+# The guest's configuration the QEMU's (libvirt labels it while the domain
+# runs), the log root's, the folder's socket the QEMU's, the terminal's
+# socket root's and closed to others.
+entries=$(vm "sudo stat -c '%n %U:%G %a' $run/config.json $run/serial.log $run/folder.sock $run/term.sock" | sed "s#$run/##")
+grep -qx "config.json $account:$account 440" <<<"$entries" || fail "the run directory's entries: $entries"
+grep -qx 'serial.log root:root 600' <<<"$entries" || fail "the run directory's entries: $entries"
+grep -qx "folder.sock $account:root 600" <<<"$entries" || fail "the run directory's entries: $entries"
+grep -Eqx 'term.sock root:root [0-7][0-7][0145]' <<<"$entries" || fail "the run directory's entries: $entries"
+before=$(vm "sudo ls -A $run")
+tried=$(vm "sudo -u $account sh -c 'touch $run/x; ln -s /etc/passwd $run/serial.log.1; mv $run/serial.log $run/s; rm -f $run/config.json; mv $run/folder.sock $run/f' 2>&1" || true)
+[[ $(grep -c 'Permission denied' <<<"$tried") -ge 5 ]] || fail "$account in its run directory: $tried"
+[[ $(vm "sudo ls -A $run") == "$before" ]] || fail "$account changed its run directory: $(vm "sudo ls -A $run")"
+processes=$(vm "ps -eo user:32=,group:32=,args=")
+qemu_user=$(awk -v d="guest=zendiloos-sandbox-$id" 'index($0, d) { print $1 ":" $2 }' <<<"$processes" | sort -u)
+[[ $qemu_user == "$account:$account" ]] || fail "QEMU runs as $qemu_user"
+virtiofsd=$(awk -v r="--shared-dir=$run/folder" 'index($0, r) { print $1 ":" $2 }' <<<"$processes" | sort -u)
+[[ $virtiofsd == "$user:zendiloos-files" ]] || fail "virtiofsd runs as $virtiofsd"
+hidden=$(vm "systemctl show -p InaccessiblePaths --value zendiloos-sandbox-$id-folder.service")
+[[ " $hidden " == *" -/volume$volume "* ]] || fail "virtiofsd sees the pools' folders: $hidden"
+[[ -n $(vm "findmnt -n $run/folder" || true) ]] || fail "the folder is not pinned"
+# virtlogd writes the log as root, the agent reads it (the guest's getty
+# says its greeting there at the latest).
+log=""
+for _ in $(seq 60); do
+    log=$(call GET "/sandboxes/$id/serial-log" | jq -r .text)
+    [[ -n ${log//[[:space:]]/} ]] && break
+    sleep 2
+done
+[[ -n ${log//[[:space:]]/} ]] || fail "the serial log stays empty"
+note "the run directory is root's, QEMU $qemu_user, virtiofsd $virtiofsd without $hidden"
+
+session_cookie=$(awk '$6 ~ /zendiloos_session$/ { print $6 "=" $7 }' "$work/admin.jar")
+probes=0
+# Runs a command as agent in the sandbox's terminal; its output in
+# $work/probe, its status the probe's.
+in_sandbox() {
+    probes=$((probes + 1))
+    local wss="wss://${base#https://}/api/v1/sandboxes/$1/terminal?columns=200&rows=50&session=zt$probes"
+    NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-sandbox-terminal-probe.mjs" "$wss" "$session_cookie" \
+        "$base" "$(cat "$work/admin.csrf")" "$2" "${3:-120}" >"$work/probe" 2>&1
+}
+in_sandbox "$id" 'id -un; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
+    || fail "the terminal: $(cat "$work/probe")"
+grep -Eq '^agent[[:space:]]*$' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
+owner=$(vm "sudo stat -c '%U:%G %a' $share_root/website/from-guest.txt" || true)
+[[ $owner == "$user:zendiloos-files 660" ]] || fail "the guest's file in the share: $owner"
+[[ $(vm "sudo cat $share_root/website/from-guest.txt") == from-the-guest ]] || fail "the guest's file holds something else"
+in_sandbox "$id" "curl -sS -m 30 -o /dev/null -w 'ZDLCODE=%{http_code}\\n' https://deb.debian.org/debian/" 90 \
+    || fail "a public host is not reached: $(cat "$work/probe")"
+grep -q 'ZDLCODE=200' "$work/probe" || fail "a public host: $(cat "$work/probe")"
+nas=$(vm "ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
+for closed in "$nas" 192.168.1.1; do
+    if in_sandbox "$id" "curl -sS -m 10 -o /dev/null http://$closed/" 60; then
+        fail "$closed was reached from the sandbox: $(cat "$work/probe")"
+    fi
+    grep -qi 'refused\|Failed to connect\|reset' "$work/probe" || fail "$closed: $(cat "$work/probe")"
+done
+note "the share's file is $owner; a public host answered, $nas and 192.168.1.1 were refused"
+
+# A second sandbox's QEMU account: never into the first's run directory.
+created=$(call POST /sandboxes '{"name":"zother","agent":"codex","resources":{"vcpus":1,"memory_mib":1024,"system_gib":8,"home_gib":1}}')
+other=$(jq -r '.sandbox.id // empty' <<<"$created")
+[[ $other =~ ^[0-9a-f]{12}$ ]] || fail "no second sandbox: $created"
+sandboxes+=("$other")
+job_succeeded "$(jq -r .job.id <<<"$created")" 600
+for intruder in "$account" "zdl-sbx-$other" libvirt-qemu; do
+    if [[ -z $(vm "getent passwd $intruder" || true) ]]; then
+        [[ $intruder == libvirt-qemu ]] && { note "there is no account libvirt-qemu"; continue; }
+        fail "no account $intruder"
+    fi
+    if vm "sudo -u $intruder ls $run" >/dev/null 2>&1; then fail "$intruder lists $run"; fi
+    # Nobody but its own QEMU (and virtiofsd) passes through it to the pin.
+    if [[ $intruder != "$account" ]] && vm "sudo -u $intruder stat $run/folder" >/dev/null 2>&1; then
+        fail "$intruder passes through $run to the pin"
+    fi
+    reached=$(vm "sudo -u $intruder python3 -c '
+import socket, sys
+for name in (\"term.sock\", \"folder.sock\"):
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(\"$run/\" + name)
+        print(\"reached\", name)
+    except OSError as error:
+        print(\"refused\", name, error.errno)
+'" || true)
+    if [[ $intruder == "$account" ]]; then
+        # Its own QEMU: its folder's socket, never the terminal's.
+        [[ $reached == *'reached folder.sock'* && $reached == *'refused term.sock'* ]] || fail "$intruder: $reached"
+    else
+        [[ $reached != *reached* && $reached == *refused* ]] || fail "$intruder: $reached"
+    fi
+done
+note "the terminal's socket is root's alone; neither zdl-sbx-$other nor libvirt-qemu opens the first sandbox's sockets"
+
+job=$(call POST "/sandboxes/$id/stop" '{"force":false}' | jq -r .id)
+job_succeeded "$job" 300
+[[ $(call GET "/sandboxes/$id" | jq -r .power) == stopped ]] || fail "still running"
+if vm "test -e $run"; then fail "the run directory is left"; fi
+units=$(vm "systemctl list-units --all --no-legend 'zendiloos-sandbox-$id*'" || true)
+[[ -z $units ]] || fail "its units are left: $units"
+
+job=$(call POST "/sandboxes/$id/reset" | jq -r .id)
+job_succeeded "$job" 300
+job=$(call POST "/sandboxes/$id/start" | jq -r .id)
+[[ $(job_end "$job" 900) == succeeded* ]] || fail "no start after the reset: $(call GET "/sandboxes/$id/serial-log" | jq -r .text | tail -n 30)"
+in_sandbox "$id" 'cat ~/kept.txt; test -e /etc/zdl-system-marker && echo "ZDL""STAYED"; true' \
+    || fail "after the reset: $(cat "$work/probe")"
+grep -Eq '^kept[[:space:]]*$' "$work/probe" || fail "the home disk was not kept: $(cat "$work/probe")"
+if grep -q 'ZDLSTAYED' "$work/probe"; then fail "the system disk is not new"; fi
+note "reset: the home disk kept, the system disk new"
+
+for sandbox in "$id" "$other"; do
+    name=$(call GET "/sandboxes/$sandbox" | jq -r .name)
+    job=$(call POST "/sandboxes/$sandbox/delete" "$(jq -nc --arg n "$name" '{confirm: $n}')" | jq -r .id)
+    job_succeeded "$job" 300
+    [[ -z $(vm "getent passwd zdl-sbx-$sandbox" || true) ]] || fail "zdl-sbx-$sandbox is left"
+    [[ -z $(vm "getent group zdl-sbx-$sandbox" || true) ]] || fail "the group zdl-sbx-$sandbox is left"
+    zvols=$(vm "sudo zfs list -H -o name -t volume -r $dataset" | grep "$sandbox" || true)
+    [[ -z $zvols ]] || fail "its zvols are left: $zvols"
+    if vm "test -e /volume$volume/@sandboxes/$sandbox"; then fail "its kernel is left"; fi
+    if vm "test -e /run/zendiloos-sandboxes/$sandbox"; then fail "its run directory is left"; fi
+    if vm "sudo test -e /etc/zendiloos/sandboxes/zendiloos-sandbox-$sandbox.xml"; then fail "its domain's file is left"; fi
+    domains=$(vm 'sudo virsh --connect qemu:///system list --all --name')
+    if grep -q "$sandbox" <<<"$domains"; then fail "its domain is left: $domains"; fi
+done
+sandboxes=()
+[[ $(vm "sudo cat $share_root/website/from-guest.txt") == from-the-guest ]] || fail "the folder went with the sandbox"
+job=$(call POST "/shares/$share_id/delete" '{"confirm":"zsandbox"}' | jq -r .id)
+job_succeeded "$job" 300
+share_id=""
+note "removed: nothing of either sandbox is left; the folder's files stay in the share"
+say "5. The base goes only once no disk is cloned from it, and the storage once no base is there"
 code=$(status POST /sandboxes/plugin/storage/delete)
 [[ $code == 409 && $(jq -r .code "$work/last") == sandboxes_storage_in_use ]] \
     || fail "the storage was taken off with base-$number on it: $code $(cat "$work/last")"
@@ -320,7 +538,8 @@ nothing_left() {
     zvols=$(vm "sudo zfs list -H -o name -t volume -r $dataset" || true)
     [[ -z $zvols ]] || fail "$1: zvols are left: $zvols"
     if vm "sudo zfs list -H $dataset/build" >/dev/null 2>&1; then fail "$1: the build's tree is left"; fi
-    folders=$(vm "sudo ls -A /volume$volume/@sandboxes" || true)
+    # The guest tools' disk of this release stays for the next sandbox.
+    folders=$(vm "sudo ls -A /volume$volume/@sandboxes" | grep -v '^tools-.*\.img$' || true)
     [[ -z $folders ]] || fail "$1: folders are left: $folders"
     [[ $(vm 'systemctl is-active zendiloos-sandbox-base.service' || true) != active ]] \
         || fail "$1: the build's unit runs on"
@@ -337,7 +556,7 @@ build_under_way() {
     echo "$job"
 }
 
-say "5. A build cut off leaves nothing"
+say "6. A build cut off leaves nothing"
 job=$(build_under_way)
 note "the agent restarts during the build, as an update restarts it"
 vm 'sudo systemctl restart zendiloos-agent.service'
@@ -355,10 +574,10 @@ state=$(job_end "$job" 600)
 plugin >/dev/null
 wait_for "what the killed build left to go" \
     "[[ -z \$(vm 'sudo zfs list -H -o name -t volume -r $dataset') ]] && ! vm 'sudo zfs list -H $dataset/build'" 300
-wait_for "the build's folders to go" "[[ -z \$(vm 'sudo ls -A /volume$volume/@sandboxes') ]]" 120
+wait_for "the build's folders to go" "[[ -z \$(vm 'sudo ls -A /volume$volume/@sandboxes | grep -v ^tools-') ]]" 120
 nothing_left "after the agent was killed"
 
-say "6. The storage comes off its pool once empty, and goes on again"
+say "7. The storage comes off its pool once empty, and goes on again"
 code=$(status POST /sandboxes/plugin/storage/delete)
 [[ $code == 204 ]] || fail "the storage was not taken off: $code $(cat "$work/last")"
 if vm "sudo zfs list -H $dataset" >/dev/null 2>&1; then fail "$dataset is left"; fi

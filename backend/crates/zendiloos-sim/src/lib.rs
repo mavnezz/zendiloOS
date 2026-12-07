@@ -980,7 +980,16 @@ impl AgentTransport for SimulatedAgent {
             | Request::SetUpSandboxStorage { .. }
             | Request::RemoveSandboxStorage { .. }
             | Request::BuildSandboxBase { .. }
-            | Request::RemoveSandboxBase { .. } => self
+            | Request::RemoveSandboxBase { .. }
+            | Request::CreateSandbox { .. }
+            | Request::DefineSandbox { .. }
+            | Request::StartSandbox { .. }
+            | Request::StopSandbox { .. }
+            | Request::ResetSandboxSystem { .. }
+            | Request::RemoveSandbox { .. }
+            | Request::SandboxStats {}
+            | Request::SandboxSerialLog { .. }
+            | Request::OpenSandboxTerminal { .. } => self
                 .sandboxes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1512,6 +1521,11 @@ impl AgentTransport for SimulatedAgent {
             }
             Request::OpenVmConsole { ref id } => {
                 let opened = self.vms.lock().unwrap_or_else(PoisonError::into_inner).console(id);
+                self.received.lock().unwrap_or_else(PoisonError::into_inner).push(request);
+                Ok(opened)
+            }
+            Request::OpenSandboxTerminal { ref id } => {
+                let opened = self.sandboxes.lock().unwrap_or_else(PoisonError::into_inner).terminal(id);
                 self.received.lock().unwrap_or_else(PoisonError::into_inner).push(request);
                 Ok(opened)
             }
