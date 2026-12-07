@@ -5122,9 +5122,9 @@ seen, with the capabilities to mount and to give an owner): its serial
 log (root's: libvirt opens it and hands QEMU the descriptor), the guest's
 configuration and the pin made in it first, then the directory given to the
 sandbox's QEMU account and its group, 0750. That QEMU enters as its owner
-(libvirt gives a QEMU with a static label the supplementary groups of its
-own default account, not this one's), the sandbox's virtiofsd by the
-group, the agent by `CAP_DAC_READ_SEARCH`; no other QEMU (nor
+(it connects to its folder's socket by path; libvirt opens the log and
+makes the channel's socket itself), the sandbox's virtiofsd by the group,
+the agent by `CAP_DAC_READ_SEARCH`; no other QEMU (nor
 `libvirt-qemu`) enters it. What the QEMU may put there is its own: the
 agent opens the channel and reads the log without following a link, and
 only a socket and a regular file count. Stopping that unit runs
