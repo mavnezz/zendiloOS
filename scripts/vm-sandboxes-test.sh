@@ -443,7 +443,8 @@ grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "the window does n
 owner=$(vm "sudo stat -c '%U:%G %a' $share_root/website/from-guest.txt" || true)
 [[ $owner == "$user:zendiloos-files 660" ]] || fail "the guest's file in the share: $owner"
 [[ $(vm "sudo cat $share_root/website/from-guest.txt") == from-the-guest ]] || fail "the guest's file holds something else"
-in_sandbox "$id" "curl -sS -m 30 -o /dev/null -w 'ZDLCODE=%{http_code}\\n' https://deb.debian.org/debian/" 90 \
+# Retried: a DNS answer of the nested runner's now and then does not come.
+in_sandbox "$id" "curl -sS -m 30 --retry 3 --retry-delay 2 --retry-all-errors -o /dev/null -w 'ZDLCODE=%{http_code}\\n' https://deb.debian.org/debian/" 150 \
     || fail "a public host is not reached: $(cat "$work/probe")"
 grep -q 'ZDLCODE=200' "$work/probe" || fail "a public host: $(cat "$work/probe")"
 nas=$(vm "ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
