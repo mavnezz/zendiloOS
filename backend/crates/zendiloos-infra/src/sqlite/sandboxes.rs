@@ -416,7 +416,8 @@ impl BaseUsers for SqliteSandboxes {
 
 /// Where a sandbox's folder and account are, from the tables of the
 /// Sharing and Identity contexts: a share by its id, and whether an account
-/// zendiloOS manages has its Linux account.
+/// zendiloOS manages is there (the agent checks its Linux account at the
+/// start).
 #[derive(Debug, Clone)]
 pub struct SqliteSandboxPlaces {
     db: Database,
@@ -449,11 +450,10 @@ impl SandboxShares for SqliteSandboxPlaces {
 #[async_trait]
 impl SandboxAccounts for SqliteSandboxPlaces {
     async fn exists(&self, name: &str) -> Result<bool, PortError> {
-        let found =
-            sqlx::query_scalar!("SELECT id FROM accounts WHERE name = ? AND linux_uid IS NOT NULL", name)
-                .fetch_optional(self.db.pool())
-                .await
-                .map_err(db_error)?;
+        let found = sqlx::query_scalar!("SELECT id FROM accounts WHERE name = ?", name)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(db_error)?;
         Ok(found.is_some())
     }
 }
@@ -581,5 +581,32 @@ mod tests {
         assert!(sandboxes.delete("0a1b2c3d4e5f").await.unwrap());
         assert!(!sandboxes.delete("0a1b2c3d4e5f").await.unwrap());
         assert_eq!(sandboxes.find("0a1b2c3d4e5f").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn shares_and_accounts_are_found_where_their_contexts_keep_them() {
+        let (_dir, db) = temporary_database().await;
+        sqlx::query(
+            "INSERT INTO accounts (name, role, password_hash, created_at, updated_at)
+             VALUES ('alice', 'admin', 'x', 1, 1)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let share: i64 = sqlx::query_scalar(
+            "INSERT INTO shares (name, pool, volume, recycle_bin, created_at, updated_at)
+             VALUES ('projects', 'tank', 2, 1, 1, 1) RETURNING id",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        let places = SqliteSandboxPlaces::new(db);
+        assert!(places.exists("alice").await.unwrap());
+        assert!(!places.exists("mallory").await.unwrap());
+        assert_eq!(
+            places.locate(share).await.unwrap(),
+            Some(ShareRef { name: "projects".into(), volume: 2 })
+        );
+        assert_eq!(places.locate(share + 1).await.unwrap(), None);
     }
 }
