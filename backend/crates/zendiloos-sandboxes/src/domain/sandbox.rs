@@ -190,6 +190,8 @@ pub struct Sandbox {
     pub resources: Resources,
     /// Started by the agent as the NAS starts.
     pub autostart: bool,
+    /// How many of its checkpoints it keeps.
+    pub checkpoints_keep: u32,
     /// Its vsock address, fixed in its domain.
     pub cid: u32,
     /// Its domain's UUID, kept for good.

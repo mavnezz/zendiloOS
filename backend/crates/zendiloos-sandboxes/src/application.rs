@@ -12,8 +12,10 @@ use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, R
 
 use crate::domain::{ARCHITECTURES, Base, BaseState, MEMORY_RECOMMENDED, Storage, base_name, next_number};
 
+mod checkpoints;
 mod life;
 
+pub use checkpoints::*;
 pub use life::*;
 
 /// The base images as zendiloosd keeps them.
@@ -193,6 +195,7 @@ pub struct SandboxesPorts {
     pub accounts: Arc<dyn SandboxAccounts>,
     pub ids: Arc<dyn SandboxIds>,
     pub removed: Arc<dyn SandboxRemoved>,
+    pub checkpoints: Arc<dyn CheckpointHost>,
     pub jobs: Jobs,
     pub audit: Arc<dyn AuditLog>,
     pub clock: Arc<dyn Clock>,
@@ -254,6 +257,13 @@ pub enum SandboxesError {
     AccountUnknown(String),
     #[error("there is no such share")]
     ShareNotFound,
+    /// It works on no folder: it has no checkpoints.
+    #[error("the sandbox works on no folder")]
+    NoFolder,
+    /// Its disks, or its storage, are not there (a configuration restored
+    /// onto a NAS installed afresh): it can only be removed.
+    #[error("the sandbox's disks are not there; it can only be removed")]
+    DisksMissing,
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -497,6 +507,12 @@ impl Sandboxes {
                 progress.step("packages", Some(0.05)).await;
                 let done = this.ports.host.install(&context).await;
                 this.audit("sandboxes.install", outcome(&done), "sandboxes", &who, &context).await;
+                // Sandboxes of a restored configuration waited for it.
+                if done.is_ok()
+                    && let Err(error) = this.define_missing(&context).await
+                {
+                    tracing::warn!(%error, "sandboxes: the sandboxes without a domain were not looked at");
+                }
                 done.map_err(job_error)
             })
             .await?;
@@ -543,7 +559,13 @@ impl Sandboxes {
                     .settings
                     .set_storage(&storage)
                     .await
-                    .map_err(|error| JobError::new("internal", Some(error.to_string())))
+                    .map_err(|error| JobError::new("internal", Some(error.to_string())))?;
+                // A restored configuration's sandboxes and base follow the
+                // storage.
+                if let Err(error) = this.define_missing(&context).await {
+                    tracing::warn!(%error, "sandboxes: the sandboxes without a domain were not looked at");
+                }
+                Ok(())
             })
             .await?;
         Ok(job)
@@ -554,6 +576,17 @@ impl Sandboxes {
     /// the base they were made from until they are reset; one build at a
     /// time.
     pub async fn build_base(&self, actor: &Actor, context: &RequestContext) -> Result<Job, SandboxesError> {
+        Ok(self.build_base_for(Some(actor), context).await?.1)
+    }
+
+    /// [`Sandboxes::build_base`] for `actor`, or for the system (a base a
+    /// restored configuration had, built again): the base's number and its
+    /// job.
+    pub(crate) async fn build_base_for(
+        &self,
+        actor: Option<&Actor>,
+        context: &RequestContext,
+    ) -> Result<(u32, Job), SandboxesError> {
         let facts = self.ports.host.facts(context).await?;
         if !facts.installed() {
             return Err(SandboxesError::NotInstalled);
@@ -586,15 +619,23 @@ impl Sandboxes {
         self.ports.bases.save(&base).await?;
         drop(records);
         let this = self.clone();
-        let (who, context) = (actor.clone(), context.clone());
+        let (who, context) = (actor.cloned(), context.clone());
         let started = self
             .ports
             .jobs
-            .start("sandboxes.image", Some(base_name(number)), Some(actor), move |progress| async move {
+            .start("sandboxes.image", Some(base_name(number)), actor, move |progress| async move {
                 progress.step("building", None).await;
                 let lines = JobLines(progress.clone());
                 let built = this.ports.host.build_base(&storage, number, &lines, &context).await;
-                this.audit("sandboxes.image", outcome(&built), &base_name(number), &who, &context).await;
+                let mut entry =
+                    AuditEntry::new(this.ports.clock.now(), "sandboxes.image", outcome(&built), &context)
+                        .target(base_name(number));
+                if let Some(who) = &who {
+                    entry = entry.by(who);
+                }
+                if let Err(error) = this.ports.audit.record(entry).await {
+                    tracing::error!(%error, "sandboxes: cannot write the audit log");
+                }
                 // Its record and its seat change together.
                 let _records = this.records.lock().await;
                 let _seat = seat;
@@ -621,7 +662,7 @@ impl Sandboxes {
             })
             .await;
         match started {
-            Ok(job) => Ok(job),
+            Ok(job) => Ok((number, job)),
             Err(error) => {
                 // Never started: nothing of it is kept.
                 let _ = self.ports.bases.remove(number).await;

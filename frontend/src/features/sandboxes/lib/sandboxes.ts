@@ -13,6 +13,8 @@ import type {
   SandboxesOverview,
 } from '@/shared/api/types'
 
+import { DEFAULT_KEEP, blocked, keepValid } from './checkpoints'
+
 export const AGENTS: SandboxAgent[] = ['claude-code', 'codex', 'shell']
 
 /** What a new sandbox is given unless told otherwise; the same as the server's. */
@@ -47,6 +49,8 @@ export const BUSY = [
   'resetting',
   'removing',
   'changing',
+  'undoing',
+  'defining',
 ]
 
 /**
@@ -98,6 +102,20 @@ export interface Allowed {
 }
 
 export function allowed(sandbox: Sandbox, relay = true): Allowed {
+  // Its disks are gone after a restore: it can only be removed.
+  if (blocked(sandbox)) {
+    const idle = !sandbox.busy
+    return {
+      start: false,
+      stop: false,
+      restart: false,
+      terminal: false,
+      edit: false,
+      editHardware: false,
+      reset: false,
+      remove: idle,
+    }
+  }
   const idle = !sandbox.busy
   const running = sandbox.power === 'running'
   const stopped = sandbox.power === 'stopped'
@@ -211,6 +229,8 @@ export interface SandboxForm {
   systemGib: number
   homeGib: number
   autostart: boolean
+  /** How many of its checkpoints it keeps. */
+  checkpointsKeep: number
 }
 
 export function newForm(): SandboxForm {
@@ -225,6 +245,7 @@ export function newForm(): SandboxForm {
     systemGib: DEFAULT_RESOURCES.system_gib,
     homeGib: DEFAULT_RESOURCES.home_gib,
     autostart: false,
+    checkpointsKeep: DEFAULT_KEEP,
   }
 }
 
@@ -241,11 +262,12 @@ export function fromSandbox(sandbox: Sandbox): SandboxForm {
     systemGib: sandbox.resources.system_gib,
     homeGib: sandbox.resources.home_gib,
     autostart: sandbox.autostart,
+    checkpointsKeep: sandbox.checkpoints_keep,
   }
 }
 
 export type FormProblem =
-  'name' | 'nameTaken' | 'folder' | 'vcpus' | 'memory' | 'system' | 'home' | 'account'
+  'name' | 'nameTaken' | 'folder' | 'vcpus' | 'memory' | 'system' | 'home' | 'account' | 'keep'
 
 /** What the machine allows a sandbox: its threads (64 at most) and all its memory. */
 export function limits(cores: number | undefined, memoryBytes: number | undefined) {
@@ -315,6 +337,7 @@ export function problems(form: SandboxForm, context: Context): FormProblem[] {
   if (!whole(form.homeGib, Math.max(MIN_HOME_GIB, before?.home_gib ?? 0), MAX_DISK_GIB))
     found.push('home')
   if (context.before && !form.account.trim()) found.push('account')
+  if (!keepValid(form.checkpointsKeep)) found.push('keep')
   return found
 }
 
@@ -340,6 +363,7 @@ export function editRequest(form: SandboxForm, context: Context): EditSandboxReq
     folder: folder(form, context) ?? null,
     resources: resources(form),
     autostart: form.autostart,
+    checkpoints_keep: form.checkpointsKeep,
   }
 }
 

@@ -15,10 +15,11 @@ use async_trait::async_trait;
 use zendiloos_jobs::{Job, JobError};
 use zendiloos_kernel::{Actor, Outcome, PortError, RequestContext};
 
+use super::checkpoints::DomainMissing;
 use super::{HostError, Sandboxes, SandboxesError, job_error, outcome};
 use crate::domain::{
-    AgentKind, Counters, Folder, Load, NAS_RESERVE, Power, Record, Resources, Sandbox, Storage, check_folder,
-    check_name, memory_fits, next_cid,
+    AgentKind, Counters, DEFAULT_KEEP, Folder, Load, NAS_RESERVE, Power, Record, Resources, Sandbox, Storage,
+    check_folder, check_keep, check_name, memory_fits, next_cid,
 };
 
 /// How long a start waits for the guest tools' `Ready` on the terminal's
@@ -86,12 +87,24 @@ pub trait SandboxRuntime: Send + Sync {
         storage: &Storage,
         context: &RequestContext,
     ) -> Result<(), HostError>;
+    /// Its domain started, a read-write folder's checkpoint taken before:
+    /// that checkpoint's label.
     async fn start(
         &self,
         sandbox: &Sandbox,
         storage: &Storage,
         context: &RequestContext,
-    ) -> Result<(), HostError>;
+    ) -> Result<Option<String>, HostError>;
+    /// Its domain defined again where libvirt does not know it, only while
+    /// its disks are there (a configuration restored onto a NAS installed
+    /// afresh): its QEMU account, kernel and the tools disk made where
+    /// they are missing, as at a start.
+    async fn define_again(
+        &self,
+        sandbox: &Sandbox,
+        storage: &Storage,
+        context: &RequestContext,
+    ) -> Result<DomainAgain, HostError>;
     /// ACPI, then destroyed after a minute (at once with `force`); its
     /// virtiofsd, pin and run directory go.
     async fn stop(&self, id: &str, force: bool, context: &RequestContext) -> Result<(), HostError>;
@@ -181,11 +194,24 @@ pub trait SandboxTerminals: Send + Sync {
     fn forget(&self, id: &str);
 }
 
+/// What [`SandboxRuntime::define_again`] found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainAgain {
+    /// libvirt knows it.
+    There,
+    /// Defined now.
+    Defined,
+    /// These disks are not there: nothing was defined.
+    DisksMissing(Vec<String>),
+}
+
 /// A share as a sandbox's folder names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareRef {
     pub name: String,
     pub volume: u16,
+    /// The pool it is on: its dataset is `<pool>/<name>`.
+    pub pool: String,
 }
 
 /// Shares, by id.
@@ -242,6 +268,8 @@ pub struct SandboxChange {
     pub folder: Option<Folder>,
     pub resources: Resources,
     pub autostart: bool,
+    /// How many of its checkpoints it keeps.
+    pub checkpoints_keep: u32,
 }
 
 /// A sandbox as the app shows it.
@@ -258,6 +286,10 @@ pub struct SandboxView {
     pub share: Option<ShareRef>,
     /// Why its last start did not come to a ready guest.
     pub problem: Option<String>,
+    /// Why libvirt has no domain for it after a configuration was
+    /// restored: its disks are gone (it can only be removed), its storage's
+    /// pool is not there, or libvirt refused.
+    pub missing: Option<DomainMissing>,
 }
 
 /// The sandboxes and what they take of the machine.
@@ -299,10 +331,12 @@ pub(super) struct LifeState {
     booting: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
     /// Told whenever a job lets go of a sandbox.
     released: Arc<tokio::sync::Notify>,
+    /// Sandboxes whose domain could not be defined again, and why.
+    pub(super) missing: Mutex<BTreeMap<String, DomainMissing>>,
 }
 
 /// A sandbox a job works on: no other job meanwhile.
-struct Busy {
+pub(super) struct Busy {
     busy: Arc<Mutex<BTreeMap<String, &'static str>>>,
     released: Arc<tokio::sync::Notify>,
     id: String,
@@ -341,11 +375,11 @@ pub struct TerminalWindow {
     _seat: WindowSeat,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn internal(error: PortError) -> JobError {
+pub(super) fn internal(error: PortError) -> JobError {
     JobError::new("internal", Some(error.to_string()))
 }
 
@@ -354,7 +388,7 @@ impl Sandboxes {
         &self.life
     }
 
-    fn take(&self, id: &str, what: &'static str) -> Result<Busy, SandboxesError> {
+    pub(super) fn take(&self, id: &str, what: &'static str) -> Result<Busy, SandboxesError> {
         let mut busy = lock(&self.life().busy);
         if let Some(doing) = busy.get(id) {
             return Err(SandboxesError::Busy(doing));
@@ -367,16 +401,16 @@ impl Sandboxes {
         })
     }
 
-    fn busy_with(&self, id: &str) -> Option<&'static str> {
+    pub(super) fn busy_with(&self, id: &str) -> Option<&'static str> {
         lock(&self.life().busy).get(id).copied()
     }
 
-    async fn find(&self, id: &str) -> Result<Sandbox, SandboxesError> {
+    pub(super) async fn find(&self, id: &str) -> Result<Sandbox, SandboxesError> {
         self.ports.sandboxes.find(id).await?.ok_or(SandboxesError::NotFound)
     }
 
     /// The storage, which every sandbox's disks are on.
-    async fn storage_now(&self, context: &RequestContext) -> Result<Storage, SandboxesError> {
+    pub(super) async fn storage_now(&self, context: &RequestContext) -> Result<Storage, SandboxesError> {
         let facts = self.ports.host.facts(context).await?;
         if !facts.installed() {
             return Err(SandboxesError::NotInstalled);
@@ -394,7 +428,7 @@ impl Sandboxes {
         }
     }
 
-    async fn audit_sandbox(
+    pub(super) async fn audit_sandbox(
         &self,
         action: &'static str,
         outcome: Outcome,
@@ -444,6 +478,7 @@ impl Sandboxes {
         Ok(SandboxView {
             busy: self.busy_with(&sandbox.id),
             problem: lock(&self.life().problems).get(&sandbox.id).cloned(),
+            missing: lock(&self.life().missing).get(&sandbox.id).cloned(),
             sandbox,
             power,
             load,
@@ -541,6 +576,7 @@ impl Sandboxes {
             folder,
             resources: request.resources,
             autostart: request.autostart,
+            checkpoints_keep: DEFAULT_KEEP,
             cid: next_cid(&self.taken_cids().await?),
             uuid: self.ports.ids.new_uuid(),
             base,
@@ -585,7 +621,7 @@ impl Sandboxes {
     }
 
     /// A sandbox made and not busy.
-    async fn ready(&self, id: &str) -> Result<Sandbox, SandboxesError> {
+    pub(super) async fn ready(&self, id: &str) -> Result<Sandbox, SandboxesError> {
         let sandbox = self.find(id).await?;
         if sandbox.record == Record::Creating {
             return Err(SandboxesError::Busy("creating"));
@@ -598,7 +634,7 @@ impl Sandboxes {
 
     /// Whether it runs, as libvirt says; refused while libvirt cannot be
     /// asked.
-    async fn power(
+    pub(super) async fn power(
         &self,
         id: &str,
         context: &RequestContext,
@@ -626,6 +662,7 @@ impl Sandboxes {
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
         let sandbox = self.ready(id).await?;
+        self.not_missing(id)?;
         let storage = self.storage_now(context).await?;
         let (power, stats) = self.power(id, context).await?;
         if power == Power::Running {
@@ -658,7 +695,7 @@ impl Sandboxes {
             .jobs
             .start("sandboxes.start", Some(sandbox.name.clone()), Some(actor), move |progress| async move {
                 let _busy = busy;
-                let done = this.start_now(&sandbox, &storage, &progress, &context).await;
+                let done = this.start_now(&sandbox, &storage, &progress, &who, &context).await;
                 this.audit_sandbox("sandboxes.start", outcome(&done), &sandbox, &who, &context).await;
                 done
             })
@@ -671,11 +708,24 @@ impl Sandboxes {
         sandbox: &Sandbox,
         storage: &Storage,
         progress: &zendiloos_jobs::Progress,
+        who: &Actor,
         context: &RequestContext,
     ) -> Result<(), JobError> {
         lock(&self.life().problems).remove(&sandbox.id);
         progress.step("domain", Some(0.1)).await;
-        self.ports.runtime.start(sandbox, storage, context).await.map_err(job_error)?;
+        // Its start's checkpoints before, to tell one the agent took for a
+        // start that then failed.
+        let before = self.start_checkpoints(sandbox, context).await;
+        let checkpoint = match self.ports.runtime.start(sandbox, storage, context).await {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                self.start_failed(sandbox, before, who, context).await;
+                return Err(job_error(error));
+            }
+        };
+        if let Some(label) = checkpoint {
+            self.checkpointed(sandbox, &label, Some(who), context).await;
+        }
         // Its CID joins the relay's set now that its domain runs.
         lock(&self.life().running).insert(sandbox.id.clone(), sandbox.cid);
         if let Err(error) = self.tell_relay().await {
@@ -802,6 +852,7 @@ impl Sandboxes {
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
         let sandbox = self.ready(id).await?;
+        self.not_missing(id)?;
         let storage = self.storage_now(context).await?;
         if !self.ports.relay.connected() {
             return Err(SandboxesError::RelayAbsent);
@@ -818,7 +869,7 @@ impl Sandboxes {
                 let stopped = this.stop_now(&sandbox, false, &context).await;
                 this.audit_sandbox("sandboxes.stop", outcome(&stopped), &sandbox, &who, &context).await;
                 stopped.map_err(job_error)?;
-                let done = this.start_now(&sandbox, &storage, &progress, &context).await;
+                let done = this.start_now(&sandbox, &storage, &progress, &who, &context).await;
                 this.audit_sandbox("sandboxes.start", outcome(&done), &sandbox, &who, &context).await;
                 done
             })
@@ -835,6 +886,7 @@ impl Sandboxes {
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
         let sandbox = self.ready(id).await?;
+        self.not_missing(id)?;
         let plugin = self.plugin(context).await?;
         let storage = plugin.storage.clone().ok_or(SandboxesError::NotSetUp)?;
         let base = plugin
@@ -904,6 +956,7 @@ impl Sandboxes {
                 this.stopped(&sandbox).await;
                 this.ports.removed.removed(&sandbox, &context).await;
                 lock(&this.life().looked).remove(&sandbox.id);
+                this.forget_missing(&sandbox.id);
                 // Its CID is free once no record has it; the relay was told
                 // it stopped.
                 this.ports.sandboxes.delete(&sandbox.id).await.map(drop).map_err(internal)
@@ -924,7 +977,9 @@ impl Sandboxes {
         context: &RequestContext,
     ) -> Result<SandboxView, SandboxesError> {
         let before = self.ready(id).await?;
+        self.not_missing(id)?;
         let name = check_name(&change.name).map_err(|e| SandboxesError::Invalid(e.0))?;
+        let keep = check_keep(change.checkpoints_keep).map_err(|e| SandboxesError::Invalid(e.0))?;
         let storage = self.storage_now(context).await?;
         let facts = self.ports.host.facts(context).await?;
         change.resources.check(facts.cores, facts.memory_bytes).map_err(|e| SandboxesError::Invalid(e.0))?;
@@ -948,6 +1003,7 @@ impl Sandboxes {
             folder,
             resources: change.resources,
             autostart: change.autostart,
+            checkpoints_keep: keep,
             ..before.clone()
         };
         if after.name != before.name
@@ -968,6 +1024,9 @@ impl Sandboxes {
             return Err(SandboxesError::NameTaken);
         }
         drop(busy);
+        if after.checkpoints_keep < before.checkpoints_keep {
+            self.prune(&after, context).await;
+        }
         self.get(id, context).await
     }
 
@@ -1023,13 +1082,16 @@ impl Sandboxes {
         let Some(stats) = self.stats(context).await else { return };
         let Ok(sandboxes) = self.ports.sandboxes.list().await else { return };
         let mut ended = Vec::new();
+        let mut joined = Vec::new();
         {
             let mut running = lock(&self.life().running);
             for sandbox in &sandboxes {
                 let busy = self.busy_with(&sandbox.id).is_some();
                 match stats.power(&sandbox.id) {
                     Power::Running if !busy => {
-                        running.insert(sandbox.id.clone(), sandbox.cid);
+                        if running.insert(sandbox.id.clone(), sandbox.cid).is_none() {
+                            joined.push(sandbox.clone());
+                        }
                     }
                     Power::Stopped | Power::Missing if !busy && running.remove(&sandbox.id).is_some() => {
                         ended.push(sandbox.clone());
@@ -1041,6 +1103,11 @@ impl Sandboxes {
         }
         if let Err(error) = self.tell_relay().await {
             tracing::debug!(%error, "sandboxes: the relay is told the running set when it is back");
+        }
+        // Started without a job (with the NAS, by the agent, which took its
+        // checkpoint): that checkpoint is audited and its retention follows.
+        for sandbox in joined {
+            self.joined(&sandbox, context).await;
         }
         for sandbox in ended {
             tracing::info!(sandbox = %sandbox.id, "sandboxes: a sandbox stopped by itself");

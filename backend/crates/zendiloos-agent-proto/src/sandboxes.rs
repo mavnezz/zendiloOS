@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AppFolder, PoolName, ShareName, UserName, VmUuid, VolumeNumber};
+use crate::{AppFolder, PoolName, ShareName, SnapshotLabel, SnapshotNote, UserName, VmUuid, VolumeNumber};
 
 /// Every sandbox's libvirt domain is named so: `zendiloos-sandbox-<id>`.
 /// [`crate::VmId::of_domain`] wants twelve hexadecimal digits right after
@@ -326,6 +326,9 @@ pub struct SandboxSpec {
     /// The agent starts it as the machine starts, once a boot.
     pub autostart: bool,
     pub guest: SandboxGuestConfig,
+    /// A checkpoint of its folder is taken before each start (a
+    /// read-write folder's): the pool of its share and the snapshot's note.
+    pub checkpoint: Option<SandboxCheckpointAt>,
 }
 
 /// [`SandboxSpec`] as it goes over the wire, before its checks.
@@ -345,6 +348,9 @@ pub struct SpecFields {
     pub folder: Option<SandboxFolder>,
     pub autostart: bool,
     pub guest: SandboxGuestConfig,
+    /// Left out by a spec kept before checkpoints were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<SandboxCheckpointAt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -379,6 +385,9 @@ impl SandboxSpec {
         if fields.folder.as_ref().is_some_and(|folder| folder.path.is_whole()) {
             return invalid("a sandbox's folder is never a share's root");
         }
+        if fields.checkpoint.is_some() && !fields.folder.as_ref().is_some_and(|folder| !folder.read_only) {
+            return invalid("only a read-write folder has a checkpoint at each start");
+        }
         Ok(Self {
             id: fields.id,
             uuid: fields.uuid,
@@ -393,6 +402,7 @@ impl SandboxSpec {
             folder: fields.folder,
             autostart: fields.autostart,
             guest: fields.guest,
+            checkpoint: fields.checkpoint,
         })
     }
 }
@@ -421,8 +431,105 @@ impl From<SandboxSpec> for SpecFields {
             folder: spec.folder,
             autostart: spec.autostart,
             guest: spec.guest,
+            checkpoint: spec.checkpoint,
         }
     }
+}
+
+/// The ZFS user property naming the sandbox a checkpoint was taken for,
+/// beside the note `zendiloos:note=sandbox <name>`: the sandbox's own
+/// retention looks only at those naming it, and the share's schedules
+/// never at any taken by hand.
+pub const CHECKPOINT_SANDBOX_PROPERTY: &str = "zendiloos:sandbox";
+/// The ZFS user property saying why a checkpoint was taken.
+pub const CHECKPOINT_WHY_PROPERTY: &str = "zendiloos:checkpoint";
+/// The most entries of a folder's changes handed on at once.
+pub const MAX_SANDBOX_CHANGES: u32 = 1000;
+
+/// Why a sandbox's checkpoint was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointWhy {
+    /// Before a start of a sandbox with a read-write folder.
+    Start,
+    /// By hand ("Checkpoint now").
+    Hand,
+    /// Before the folder was copied back from another checkpoint.
+    Undo,
+}
+
+impl CheckpointWhy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Hand => "hand",
+            Self::Undo => "undo",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Start, Self::Hand, Self::Undo].into_iter().find(|why| why.as_str() == text)
+    }
+}
+
+/// What a start's checkpoint needs beside the spec's folder: the pool of
+/// its share and the snapshot's note (`sandbox <name>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxCheckpointAt {
+    pub pool: PoolName,
+    pub note: SnapshotNote,
+}
+
+/// The share a sandbox's folder is in, where its checkpoints are:
+/// `<pool>/<share>`, mounted at `/volume<N>/<share>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxShare {
+    pub pool: PoolName,
+    pub volume: VolumeNumber,
+    pub share: ShareName,
+}
+
+/// A checkpoint as the agent finds it: a snapshot of a share that names a
+/// sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxCheckpointFacts {
+    pub label: SnapshotLabel,
+    /// When ZFS took it, in seconds since the epoch.
+    pub created: i64,
+    /// What it holds that the share no longer does.
+    pub used_bytes: u64,
+    pub sandbox: SandboxId,
+    /// None where the property is missing or not one of ours.
+    pub why: Option<CheckpointWhy>,
+}
+
+/// What happened to an entry of a folder since a checkpoint, as `zfs diff`
+/// says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxChangeKind {
+    Added,
+    Changed,
+    Removed,
+    Renamed,
+}
+
+/// One entry of a folder's changes since a checkpoint; paths relative to
+/// the folder, `/` between names, bytes that are no UTF-8 replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxChange {
+    pub kind: SandboxChangeKind,
+    pub path: String,
+    /// Where it went, for one renamed; empty where it left the folder.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// A folder rather than a file.
+    #[serde(default)]
+    pub folder: bool,
 }
 
 #[cfg(test)]
@@ -546,6 +653,83 @@ mod tests {
         let none: SandboxSpec =
             serde_json::from_value(spec_json(|json| json["folder"] = serde_json::Value::Null)).unwrap();
         assert!(none.folder.is_none());
+        // A checkpoint at each start: a read-write folder's alone.
+        let checkpoint = serde_json::json!({"pool": "tank", "note": "sandbox website"});
+        let with: SandboxSpec =
+            serde_json::from_value(spec_json(|json| json["checkpoint"] = checkpoint.clone())).unwrap();
+        assert_eq!(with.checkpoint.as_ref().map(|at| at.note.as_str()), Some("sandbox website"));
+        assert_eq!(serde_json::to_value(&with).unwrap()["checkpoint"], checkpoint);
+        for change in [
+            (|json: &mut serde_json::Value| json["folder"]["read_only"] = true.into()) as fn(&mut _),
+            |json| json["folder"] = serde_json::Value::Null,
+        ] {
+            let json = spec_json(|json| {
+                json["checkpoint"] = serde_json::json!({"pool": "tank", "note": "sandbox website"});
+                change(json);
+            });
+            assert!(serde_json::from_value::<SandboxSpec>(json).is_err());
+        }
+    }
+
+    #[test]
+    fn labels_are_the_utc_time() {
+        assert_eq!(SnapshotLabel::at_unix(0).unwrap().as_str(), "zdl-1970-01-01_00.00.00");
+        // 2026-11-05 19:40:01 UTC, as the shares' own labels.
+        assert_eq!(
+            SnapshotLabel::at_unix(1_793_836_800 + 19 * 3600 + 40 * 60 + 1).unwrap().as_str(),
+            "zdl-2026-11-05_19.40.01"
+        );
+        assert_eq!(SnapshotLabel::at_unix(951_782_400).unwrap().as_str(), "zdl-2000-02-29_00.00.00");
+        assert_eq!(SnapshotLabel::at_unix(-1).unwrap().as_str(), "zdl-1969-12-31_23.59.59");
+        assert!(SnapshotLabel::at_unix(i64::from(i32::MAX) * 200).is_none());
+    }
+
+    #[test]
+    fn checkpoints_say_why_and_their_requests_are_classed() {
+        use crate::Request;
+        for why in [CheckpointWhy::Start, CheckpointWhy::Hand, CheckpointWhy::Undo] {
+            assert_eq!(CheckpointWhy::parse(why.as_str()), Some(why));
+        }
+        assert_eq!(CheckpointWhy::parse("daily"), None);
+        let share = SandboxShare {
+            pool: PoolName::parse("tank").unwrap(),
+            volume: VolumeNumber::new(1).unwrap(),
+            share: ShareName::parse("projects").unwrap(),
+        };
+        let label = SnapshotLabel::parse("zdl-2026-12-07_10.00.00").unwrap();
+        let folder = AppFolder::parse("web/site").unwrap();
+        let changes =
+            Request::SandboxChanges { share: share.clone(), label: label.clone(), folder, limit: 10 };
+        assert_eq!(
+            (changes.name(), changes.is_long(), changes.only_reads()),
+            ("sandbox_changes", true, true)
+        );
+        // Places of their own, never the general long ones'.
+        assert!(changes.is_sandbox_changes() && !changes.is_sandbox_undo() && !changes.is_count());
+        assert!(!changes.is_volume_work() && !changes.is_backup_work() && !changes.is_walk());
+        let listed = Request::SandboxCheckpoints { share: share.clone() };
+        assert_eq!((listed.is_long(), listed.only_reads()), (false, true));
+        let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
+        let undo = Request::UndoSandboxFolder {
+            sandbox: id.clone(),
+            share: share.clone(),
+            label: label.clone(),
+            folder: AppFolder::parse("web").unwrap(),
+        };
+        assert_eq!((undo.name(), undo.is_long(), undo.only_reads()), ("undo_sandbox_folder", true, false));
+        assert!(undo.is_sandbox_undo() && !undo.is_sandbox_changes() && !undo.is_volume_work());
+        let start = Request::StartSandbox { spec: serde_json::from_value(spec_json(|_| {})).unwrap() };
+        assert!(!start.is_sandbox_undo() && !start.is_sandbox_changes());
+        assert!(!Request::SandboxCheckpoints { share: share.clone() }.is_sandbox_changes());
+        let release = Request::ReleaseSandboxCheckpoint { sandbox: id, share, label };
+        assert_eq!((release.name(), release.only_reads()), ("release_sandbox_checkpoint", false));
+        let json = r#"{"op":"checkpoint_sandbox","sandbox":"0a1b2c3d4e5f","share":{"pool":"tank","volume":1,"share":"projects"},"why":"hand","note":"sandbox website"}"#;
+        assert!(matches!(
+            serde_json::from_str::<Request>(json).unwrap(),
+            Request::CheckpointSandbox { why: CheckpointWhy::Hand, .. }
+        ));
+        let bad = json.replace("\"hand\"", "\"daily\"");
+        assert!(serde_json::from_str::<Request>(&bad).is_err());
     }
 
     #[test]

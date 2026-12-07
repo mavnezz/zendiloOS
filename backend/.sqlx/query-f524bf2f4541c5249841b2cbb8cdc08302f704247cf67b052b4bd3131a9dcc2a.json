@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,\n                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at\n             FROM sandboxes ORDER BY name",
+  "query": "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,\n                    system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,\n                    started_at, stopped_at\n             FROM sandboxes WHERE id = ?",
   "describe": {
     "columns": [
       {
@@ -136,8 +136,19 @@
         }
       },
       {
-        "name": "cid",
+        "name": "checkpoints_keep",
         "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "checkpoints_keep"
+          }
+        }
+      },
+      {
+        "name": "cid",
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "uuid",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "base",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "record",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "stopped_at",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -214,7 +225,7 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
@@ -234,9 +245,10 @@
       false,
       false,
       false,
+      false,
       true,
       true
     ]
   },
-  "hash": "eba85ef026a6007cb0c157a6edb2527382d3be7663ea17375ed88f4533198886"
+  "hash": "f524bf2f4541c5249841b2cbb8cdc08302f704247cf67b052b4bd3131a9dcc2a"
 }

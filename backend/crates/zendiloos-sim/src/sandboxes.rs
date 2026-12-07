@@ -187,6 +187,14 @@ impl SimSandboxes {
                 None => refused(&format!("there is no sandbox {}", spec.id.as_str())),
             },
             Request::StartSandbox { spec } => self.start(spec),
+            Request::DefineSandboxAgain { spec } => match self.sandboxes.get(&spec.id) {
+                Some(_) => Response::SandboxDomainAgain { defined: false, missing: Vec::new() },
+                // A configuration restored here: the simulation has no disks.
+                None => Response::SandboxDomainAgain {
+                    defined: false,
+                    missing: vec![spec.id.system_disk(), spec.id.home_disk()],
+                },
+            },
             Request::StopSandbox { id, .. } => {
                 if let Some(sandbox) = self.sandboxes.get_mut(id) {
                     sandbox.running = None;
@@ -225,6 +233,11 @@ impl SimSandboxes {
             },
             _ => return None,
         })
+    }
+
+    /// Whether the sandbox runs.
+    pub(crate) fn runs(&self, id: &SandboxId) -> bool {
+        self.sandboxes.get(id).is_some_and(|sandbox| sandbox.running.is_some())
     }
 
     fn create(&mut self, spec: &SandboxSpec) -> Response {

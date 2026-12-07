@@ -3438,6 +3438,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sandboxes/{id}/checkpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A sandbox's checkpoints, newest first. Needs `sandboxes.manage`. */
+        get: operations["list_checkpoints"];
+        put?: never;
+        /**
+         * Takes a checkpoint of the sandbox's folder now (`sandboxes.checkpoint`),
+         *     running or stopped; older ones of its own beyond what it keeps go.
+         *     Needs `sandboxes.manage`.
+         */
+        post: operations["take_checkpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/{id}/checkpoints/{label}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What changed in the sandbox's folder since one of its checkpoints:
+         *     added, changed, removed and renamed entries. Needs `sandboxes.manage`.
+         */
+        get: operations["checkpoint_changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/{id}/checkpoints/{label}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copies the sandbox's folder back from one of its checkpoints, as a job
+         *     (`sandboxes.undo`): only while it is stopped; a checkpoint is taken
+         *     first; what the checkpoint lacks is removed; the share's other folders
+         *     and snapshots stay as they are (never a rollback). Needs
+         *     `sandboxes.manage`.
+         */
+        post: operations["undo_to_checkpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sandboxes/{id}/delete": {
         parameters: {
             query?: never;
@@ -3450,7 +3515,8 @@ export interface paths {
         /**
          * Removes a sandbox as a job (`sandboxes.remove`): powered off, its
          *     domain, disks, kernel, account and units gone; its folder stays in its
-         *     share. Needs `sandboxes.manage`.
+         *     share, and so do its checkpoints, as the share's snapshots. Needs
+         *     `sandboxes.manage`.
          */
         post: operations["remove_sandbox"];
         delete?: never;
@@ -7152,6 +7218,12 @@ export interface components {
             account: string;
             agent: components["schemas"]["SandboxAgent"];
             autostart: boolean;
+            /**
+             * Format: int32
+             * @description How many of its checkpoints it keeps, 1 to 100; as it is if left
+             *     out.
+             */
+            checkpoints_keep?: number | null;
             folder?: components["schemas"]["SandboxFolder"] | null;
             name: string;
             resources: components["schemas"]["SandboxResources"];
@@ -9154,6 +9226,11 @@ export interface components {
              */
             busy?: string | null;
             /**
+             * Format: int32
+             * @description How many of its checkpoints it keeps.
+             */
+            checkpoints_keep: number;
+            /**
              * Format: int64
              * @description Unix seconds.
              */
@@ -9161,6 +9238,7 @@ export interface components {
             folder?: components["schemas"]["SandboxFolder"] | null;
             id: string;
             load?: components["schemas"]["SandboxLoad"] | null;
+            missing?: components["schemas"]["SandboxMissing"] | null;
             /** @description Also its guest's host name. */
             name: string;
             power: components["schemas"]["SandboxPower"];
@@ -9218,6 +9296,76 @@ export interface components {
         };
         /** @enum {string} */
         SandboxBaseState: "building" | "ready";
+        /** @description An entry of the folder changed since a checkpoint. */
+        SandboxChange: {
+            /** @description A folder rather than a file. */
+            folder: boolean;
+            kind: components["schemas"]["SandboxChangeKind"];
+            /** @description In the folder; empty for the folder itself. */
+            path: string;
+            /** @description Where one renamed within the folder went. */
+            to?: string | null;
+        };
+        /**
+         * @description What happened to an entry of the folder since a checkpoint.
+         * @enum {string}
+         */
+        SandboxChangeKind: "added" | "changed" | "removed" | "renamed";
+        /** @description The folder's changes since a checkpoint. */
+        SandboxChanges: {
+            /** @description The first `limit`, as `zfs diff` lists them. */
+            changes: components["schemas"]["SandboxChange"][];
+            /** @description There are more than listed. */
+            more: boolean;
+            /**
+             * Format: int64
+             * @description All of them.
+             */
+            total: number;
+        };
+        /**
+         * @description A checkpoint of a sandbox's folder: a snapshot of its share, shown in
+         *     the share's snapshots too.
+         */
+        SandboxCheckpoint: {
+            /** @description The share's snapshot: `zdl-YYYY-MM-DD_HH.MM.SS` (UTC). */
+            label: string;
+            /**
+             * Format: int64
+             * @description Unix seconds, as ZFS took it.
+             */
+            taken_at: number;
+            /**
+             * Format: int64
+             * @description What it holds that the share no longer does.
+             */
+            used_bytes: number;
+            why?: components["schemas"]["SandboxCheckpointWhy"] | null;
+        };
+        /**
+         * @description Why a checkpoint was taken: before a start, by hand, or before the
+         *     folder was copied back from another.
+         * @enum {string}
+         */
+        SandboxCheckpointWhy: "start" | "hand" | "undo";
+        /** @description A sandbox's checkpoints. */
+        SandboxCheckpoints: {
+            /** @description Its folder is read-write: one is taken before each start. */
+            at_start: boolean;
+            /** @description Newest first. */
+            checkpoints: components["schemas"]["SandboxCheckpoint"][];
+            folder?: string | null;
+            /**
+             * Format: int32
+             * @description How many it keeps; older ones of its own go.
+             */
+            keep: number;
+            /**
+             * @description The share of its folder and the folder in it; none for a sandbox
+             *     without a folder, which has no checkpoints.
+             */
+            share?: string | null;
+        };
         /** @description The folder a sandbox works on: a folder of a share, never its root. */
         SandboxFolder: {
             /** @description In the share: names separated by `/`. */
@@ -9272,6 +9420,17 @@ export interface components {
              * @description As its guest says through the balloon, else what QEMU holds.
              */
             memory_used_bytes?: number | null;
+        };
+        /** @description Why a sandbox has no domain after a configuration was restored. */
+        SandboxMissing: {
+            /** @description The disks missing, the storage's pool, or the refusal's words. */
+            detail?: string | null;
+            /**
+             * @description `disks`: its disks are not on the storage (it can only be removed);
+             *     `storage`: the sandboxes' storage is not there (its pool not
+             *     imported); `failed`: libvirt or the agent refused.
+             */
+            reason: string;
         };
         /**
          * @description The plugin: the hardware check, its packages, where its storage is and
@@ -10093,6 +10252,10 @@ export interface components {
             /** @description Why the last try failed. */
             error?: string | null;
             notification: components["schemas"]["Notification"];
+        };
+        UndoRequest: {
+            /** @description The sandbox's name, typed again. */
+            confirm: string;
         };
         UninstallRequest: {
             /** @description The app's id, repeated: its data goes with it. */
@@ -19188,6 +19351,201 @@ export interface operations {
                 };
             };
             /** @description `invalid_input`: a disk shrunk, resources out of range; `sandbox_account_unknown`; `share_not_found` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_checkpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCheckpoints"];
+                };
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_failed` */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    take_checkpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCheckpoint"];
+                };
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_no_folder`: it works on no folder; `sandbox_busy`; `refused`: the share's snapshots of this second and the next two are taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `share_not_found` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    checkpoint_changes: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The first this many changes, 0 to 1000 (0 counts them only); 200 if
+                 *     left out.
+                 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxChanges"];
+                };
+            };
+            /** @description `not_found`: no such sandbox, or no checkpoint of its */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_no_folder` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_failed`: `zfs diff`'s words */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    undo_to_checkpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UndoRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `not_found`: no such sandbox, or no checkpoint of its */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_running`: stop it first; `sandbox_busy`; `sandbox_no_folder` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `confirmation_mismatch` */
             422: {
                 headers: {
                     [name: string]: unknown;

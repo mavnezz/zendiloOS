@@ -46,6 +46,43 @@ export function useSerialLog(id: () => string, enabled: () => boolean = () => tr
   })
 }
 
+/** A sandbox's checkpoints, newest first, while its tab is open. */
+export function useSandboxCheckpoints(id: () => string, enabled: () => boolean = () => true) {
+  return useQuery({
+    queryKey: computed(() => ['sandboxes', 'checkpoints', id()]),
+    queryFn: () =>
+      unwrap(api.GET('/api/v1/sandboxes/{id}/checkpoints', { params: { path: { id: id() } } })),
+    enabled: computed(enabled),
+  })
+}
+
+/**
+ * What changed in a sandbox's folder since one of its checkpoints, the
+ * first `limit` (0: only counted). Asked once per checkpoint, and not again
+ * when the window gets the focus back nor when a change to sandboxes reads
+ * them again (its key is outside `['sandboxes']`): each `zfs diff` reads
+ * the whole share's changes, and a page holds up to a hundred.
+ */
+export function useCheckpointChanges(
+  id: () => string,
+  label: () => string,
+  limit: number,
+  enabled: () => boolean = () => true,
+) {
+  return useQuery({
+    queryKey: computed(() => ['sandbox-changes', id(), label(), limit]),
+    queryFn: () =>
+      unwrap(
+        api.GET('/api/v1/sandboxes/{id}/checkpoints/{label}/changes', {
+          params: { path: { id: id(), label: label() }, query: { limit } },
+        }),
+      ),
+    enabled: computed(enabled),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  })
+}
+
 /** The accounts a sandbox can work for, by name; only for those who may list them. */
 export function useAccountNames(enabled: () => boolean = () => true) {
   return useQuery({
@@ -98,6 +135,17 @@ export function useSandboxActions() {
     reset: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/reset', id(sandbox)))),
     remove: (sandbox: string, confirm: string) =>
       job(unwrap(api.POST('/api/v1/sandboxes/{id}/delete', { ...id(sandbox), body: { confirm } }))),
+    checkpoint: (sandbox: string) =>
+      refreshing(unwrap(api.POST('/api/v1/sandboxes/{id}/checkpoints', id(sandbox)))),
+    undo: (sandbox: string, label: string, confirm: string) =>
+      job(
+        unwrap(
+          api.POST('/api/v1/sandboxes/{id}/checkpoints/{label}/undo', {
+            params: { path: { id: sandbox, label } },
+            body: { confirm },
+          }),
+        ),
+      ),
   }
 }
 

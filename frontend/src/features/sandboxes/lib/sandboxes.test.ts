@@ -47,6 +47,8 @@ function sandbox(extra: Partial<Sandbox> = {}): Sandbox {
     busy: null,
     load: null,
     problem: null,
+    missing: null,
+    checkpoints_keep: 10,
     base: 2,
     created_at: 1_790_000_000,
     started_at: null,
@@ -272,7 +274,9 @@ describe('the form', () => {
       folder: { share_id: 3, path: 'web/app', read_only: false },
       resources: { vcpus: 2, memory_mib: 4096, system_gib: 32, home_gib: 8 },
       autostart: true,
+      checkpoints_keep: 10,
     })
+    expect(problems({ ...form, checkpointsKeep: 0 }, changing)).toContain('keep')
     expect(fromSandbox(sandbox({ folder: null })).mode).toBe('none')
     expect(fromSandbox(sandbox({ folder: { share_id: 3, path: 'a', read_only: true } })).mode).toBe(
       'read_only',

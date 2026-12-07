@@ -8,11 +8,11 @@ use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use zendiloos_agent::config::Config;
 use zendiloos_agent::{
-    HostPaths, Operations, Server, VmBackupWork, VolumeJob, choose_boot_kernel, docker_bridges,
-    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, report_sandbox_unit,
-    run_backup_unit, run_base_job, run_iso_job, run_packages, run_put_etc_file, run_put_files,
-    run_upload_job, run_vm_backup_job, run_volume_job, sandbox_down, sandbox_files, sandbox_up, serve,
-    unpin_project, unpin_shares,
+    HostPaths, Operations, PreparedUndo, Server, VmBackupWork, VolumeJob, choose_boot_kernel, docker_bridges,
+    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, prepare_sandbox_undo,
+    report_sandbox_unit, run_backup_unit, run_base_job, run_iso_job, run_packages, run_put_etc_file,
+    run_put_files, run_upload_job, run_vm_backup_job, run_volume_job, sandbox_down, sandbox_files,
+    sandbox_undo, sandbox_up, serve, unpin_project, unpin_shares,
 };
 use zendiloos_agent_proto::{AppName, DiskName, ProjectName, Role};
 
@@ -77,6 +77,9 @@ enum Command {
     /// Copy a sandbox's kernel, or make the guest tools' disk (a job of the
     /// system agent's, in a unit of its own)
     SandboxFiles { job: String },
+    /// Copy a stopped sandbox's folder back from one of its checkpoints (a
+    /// job of the system agent's, in a unit of its own)
+    SandboxUndo { job: String },
     /// Back up a virtual machine's disks, UEFI variables and TPM into a
     /// share or onto a drive (likewise)
     BackUpVm { job: String },
@@ -124,6 +127,7 @@ impl Command {
                 | Command::RemoveVmBackup { .. }
                 | Command::PutEtcFile { .. }
                 | Command::PutFiles { .. }
+                | Command::SandboxUndo { .. }
         )
     }
 }
@@ -175,11 +179,24 @@ fn main() -> anyhow::Result<()> {
         }
     };
     lower();
+    // A copy back of a sandbox's folder mounts its checkpoint and gives up
+    // mounting while the process is this one thread: every thread the
+    // runtime starts afterwards has none of it.
+    let undo = match &cli.command {
+        Some(Command::SandboxUndo { job }) => match prepare_sandbox_undo(job) {
+            Ok(prepared) => Some(prepared),
+            Err(error) => {
+                report_sandbox_unit(Err(error));
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(lower).build()?;
-    runtime.block_on(run(cli))
+    runtime.block_on(run(cli, undo))
 }
 
-async fn run(cli: Cli) -> anyhow::Result<()> {
+async fn run(cli: Cli, undo: Option<PreparedUndo>) -> anyhow::Result<()> {
     if let Some(Command::RunPackages { id, task, release, channel }) = &cli.command {
         return run_packages(&HostPaths::default(), id, task, release.as_deref(), channel.as_deref())
             .map_err(|error| anyhow::anyhow!("{error}"));
@@ -256,6 +273,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Command::SandboxFiles { job }) => {
             if !report_sandbox_unit(sandbox_files(job)) {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Some(Command::SandboxUndo { .. }) => {
+            let prepared = undo.context("the copy back was not prepared")?;
+            let done =
+                tokio::task::spawn_blocking(move || report_sandbox_unit(sandbox_undo(prepared))).await?;
+            if !done {
                 std::process::exit(1);
             }
             return Ok(());
@@ -351,6 +377,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             | Command::SandboxUp { .. }
             | Command::SandboxDown { .. }
             | Command::SandboxFiles { .. }
+            | Command::SandboxUndo { .. }
             | Command::BackUpVm { .. }
             | Command::RestoreVm { .. }
             | Command::RemoveVmBackup { .. }

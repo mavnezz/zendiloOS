@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sandboxes (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,\n                 memory_mib, system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,\n                 started_at, stopped_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 20
+    },
+    "nullable": []
+  },
+  "hash": "ca71ec51b74d6ec8ef87bb31aa322c96b441d0a4020173e8aa179b2feb583648"
+}

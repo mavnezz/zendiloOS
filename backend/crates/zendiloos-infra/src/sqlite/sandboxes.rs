@@ -198,6 +198,7 @@ struct SandboxRow {
     system_gib: i64,
     home_gib: i64,
     autostart: i64,
+    checkpoints_keep: i64,
     cid: i64,
     uuid: String,
     base: i64,
@@ -234,6 +235,7 @@ impl SandboxRow {
             base: number(self.base, "base")?,
             folder,
             autostart: self.autostart != 0,
+            checkpoints_keep: number(self.checkpoints_keep, "checkpoints kept")?,
             created_at: Timestamp::from_unix_seconds(self.created_at),
             started_at: self.started_at.map(Timestamp::from_unix_seconds),
             stopped_at: self.stopped_at.map(Timestamp::from_unix_seconds),
@@ -255,7 +257,8 @@ impl SandboxRepository for SqliteSandboxes {
         let rows = sqlx::query_as!(
             SandboxRow,
             "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
-                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at
+                    system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
+                    started_at, stopped_at
              FROM sandboxes ORDER BY name"
         )
         .fetch_all(self.db.pool())
@@ -268,7 +271,8 @@ impl SandboxRepository for SqliteSandboxes {
         let row = sqlx::query_as!(
             SandboxRow,
             "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
-                    system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at
+                    system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
+                    started_at, stopped_at
              FROM sandboxes WHERE id = ?",
             id
         )
@@ -282,9 +286,9 @@ impl SandboxRepository for SqliteSandboxes {
         let row = Values::of(sandbox);
         let done = sqlx::query!(
             "INSERT INTO sandboxes (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,
-                 memory_mib, system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at,
-                 stopped_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 memory_mib, system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
+                 started_at, stopped_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             sandbox.id,
             sandbox.name,
             row.agent,
@@ -297,6 +301,7 @@ impl SandboxRepository for SqliteSandboxes {
             row.system_gib,
             row.home_gib,
             row.autostart,
+            row.checkpoints_keep,
             row.cid,
             sandbox.uuid,
             row.base,
@@ -319,7 +324,7 @@ impl SandboxRepository for SqliteSandboxes {
         let done = sqlx::query!(
             "UPDATE sandboxes SET name = ?, agent = ?, account = ?, folder_share = ?, folder_path = ?,
                  folder_read_only = ?, vcpus = ?, memory_mib = ?, system_gib = ?, home_gib = ?, autostart = ?,
-                 base = ?, record = ?, started_at = ?, stopped_at = ?
+                 checkpoints_keep = ?, base = ?, record = ?, started_at = ?, stopped_at = ?
              WHERE id = ?",
             sandbox.name,
             row.agent,
@@ -332,6 +337,7 @@ impl SandboxRepository for SqliteSandboxes {
             row.system_gib,
             row.home_gib,
             row.autostart,
+            row.checkpoints_keep,
             row.base,
             row.record,
             row.started_at,
@@ -367,6 +373,7 @@ struct Values<'a> {
     system_gib: i64,
     home_gib: i64,
     autostart: i64,
+    checkpoints_keep: i64,
     cid: i64,
     base: i64,
     record: &'static str,
@@ -387,6 +394,7 @@ impl<'a> Values<'a> {
             system_gib: i64::from(sandbox.resources.system_gib),
             home_gib: i64::from(sandbox.resources.home_gib),
             autostart: i64::from(sandbox.autostart),
+            checkpoints_keep: i64::from(sandbox.checkpoints_keep),
             cid: i64::from(sandbox.cid),
             base: i64::from(sandbox.base),
             record: sandbox.record.as_str(),
@@ -443,7 +451,7 @@ impl SqliteSandboxPlaces {
 #[async_trait]
 impl SandboxShares for SqliteSandboxPlaces {
     async fn locate(&self, share_id: i64) -> Result<Option<ShareRef>, PortError> {
-        let row = sqlx::query!("SELECT name, volume FROM shares WHERE id = ?", share_id)
+        let row = sqlx::query!("SELECT name, volume, pool FROM shares WHERE id = ?", share_id)
             .fetch_optional(self.db.pool())
             .await
             .map_err(db_error)?;
@@ -452,6 +460,7 @@ impl SandboxShares for SqliteSandboxPlaces {
                 name: row.name,
                 volume: u16::try_from(row.volume)
                     .map_err(|_| stored(format!("volume of share {share_id}")))?,
+                pool: row.pool,
             })
         })
         .transpose()
@@ -551,6 +560,7 @@ mod tests {
             folder: Some(Folder { share_id: 7, path: "projects/website".into(), read_only: true }),
             resources: Resources::default(),
             autostart: false,
+            checkpoints_keep: 10,
             cid,
             uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
             base: 1,
@@ -576,6 +586,7 @@ mod tests {
         changed.agent = AgentKind::Shell;
         changed.autostart = true;
         changed.base = 2;
+        changed.checkpoints_keep = 25;
         changed.started_at = Some(Timestamp::from_unix_seconds(200));
         assert!(sandboxes.update(&changed).await.unwrap());
         assert_eq!(sandboxes.list().await.unwrap(), [changed.clone()]);
@@ -619,7 +630,7 @@ mod tests {
         assert!(!places.exists("mallory").await.unwrap());
         assert_eq!(
             places.locate(share).await.unwrap(),
-            Some(ShareRef { name: "projects".into(), volume: 2 })
+            Some(ShareRef { name: "projects".into(), volume: 2, pool: "tank".into() })
         );
         assert_eq!(places.locate(share + 1).await.unwrap(), None);
     }
