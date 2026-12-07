@@ -436,9 +436,10 @@ in_sandbox() {
     NODE_TLS_REJECT_UNAUTHORIZED=0 node "$root/scripts/vm-sandbox-terminal-probe.mjs" "$wss" "$session_cookie" \
         "$base" "$(cat "$work/admin.csrf")" "$2" "${3:-120}" >"$work/probe" 2>&1
 }
-in_sandbox "$id" 'id -un; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
+# Values behind markers: tmux may draw its status line onto the same line.
+in_sandbox "$id" 'echo "ZDLUSER=$(id -un)"; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
     || fail "the terminal: $(cat "$work/probe")"
-grep -Eq '^agent[[:space:]]*$' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
+grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
 owner=$(vm "sudo stat -c '%U:%G %a' $share_root/website/from-guest.txt" || true)
 [[ $owner == "$user:zendiloos-files 660" ]] || fail "the guest's file in the share: $owner"
 [[ $(vm "sudo cat $share_root/website/from-guest.txt") == from-the-guest ]] || fail "the guest's file holds something else"
@@ -614,9 +615,9 @@ job=$(call POST "/sandboxes/$id/reset" | jq -r .id)
 job_succeeded "$job" 300
 job=$(call POST "/sandboxes/$id/start" | jq -r .id)
 [[ $(job_end "$job" 900) == succeeded* ]] || fail "no start after the reset: $(call GET "/sandboxes/$id/serial-log" | jq -r .text | tail -n 30)"
-in_sandbox "$id" 'cat ~/kept.txt; test -e /etc/zdl-system-marker && echo "ZDL""STAYED"; true' \
+in_sandbox "$id" 'echo "ZDLKEPT=$(cat ~/kept.txt)"; test -e /etc/zdl-system-marker && echo "ZDL""STAYED"; true' \
     || fail "after the reset: $(cat "$work/probe")"
-grep -Eq '^kept[[:space:]]*$' "$work/probe" || fail "the home disk was not kept: $(cat "$work/probe")"
+grep -Eq 'ZDLKEPT=kept([^a-z]|$)' "$work/probe" || fail "the home disk was not kept: $(cat "$work/probe")"
 if grep -q 'ZDLSTAYED' "$work/probe"; then fail "the system disk is not new"; fi
 note "reset: the home disk kept, the system disk new"
 
