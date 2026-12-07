@@ -1,7 +1,13 @@
 //! The guest's configuration ([`zendiloos_sandbox_proto::config`]): read
 //! from fw_cfg as the guest starts and applied: the host name, the time
-//! zone, the variables in `/etc/environment`, and for Codex the gateway as
-//! its model provider.
+//! zone, the variables, and for Codex the gateway as its model provider.
+//!
+//! The variables go to `/etc/environment`, which PAM's `pam_env` reads
+//! (sshd, login, sudo), and to `/etc/profile.d/zendiloos-sandbox.sh`, which
+//! every login shell reads: Debian's `runuser -l` (the terminal's windows)
+//! has no `pam_env`, but its shell, and the shells tmux starts, are login
+//! shells. The terminal also hands them to each window itself
+//! ([`crate::terminal::Tmux`]), so they hold before any shell started.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -71,6 +77,18 @@ pub fn apply(
     let environment = root.at("/etc/environment");
     let merged = environment_with(files::read(&environment)?.as_deref(), &config.environment);
     files::replace(&environment, merged.as_bytes(), 0o644)?;
+    let profile = root.at(PROFILE);
+    if config.environment.is_empty() {
+        match std::fs::remove_file(&profile) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    } else {
+        if let Some(folder) = profile.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        files::replace(&profile, profile_script(&config.environment).as_bytes(), 0o644)?;
+    }
 
     if config.agent == AgentKind::Codex {
         codex(root, &config.account)?;
@@ -132,6 +150,25 @@ fn environment_with(
         }
         out.push_str(END);
         out.push('\n');
+    }
+    out
+}
+
+/// The login shells' part of the variables.
+pub const PROFILE: &str = "/etc/profile.d/zendiloos-sandbox.sh";
+
+/// The variables as a script for `sh`, each value in single quotes (a
+/// quote in it closed, escaped and opened again), so whatever a value
+/// holds is taken as it is.
+fn profile_script(variables: &std::collections::BTreeMap<String, String>) -> String {
+    let mut out = String::from(
+        "# Written by zendiloOS's guest tools at every start: the sandbox's settings,\n\
+         # for login shells (also /etc/environment, for what reads it through PAM).\n",
+    );
+    for (name, value) in variables {
+        if zendiloos_sandbox_proto::config::variable_name(name) {
+            out.push_str(&format!("export {name}='{}'\n", value.replace('\'', "'\\''")));
+        }
     }
     out
 }
@@ -267,11 +304,25 @@ mod tests {
                 "LANG=C.UTF-8\n{BEGIN}\nANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic\nOPENAI_API_KEY=x\n{END}\n"
             )
         );
+        let profile = std::fs::read_to_string(root.at(PROFILE)).unwrap();
+        assert!(
+            profile.ends_with(
+                "export ANTHROPIC_BASE_URL='http://127.0.0.1:3129/anthropic'\nexport OPENAI_API_KEY='x'\n"
+            ),
+            "{profile}"
+        );
         let codex = std::fs::read_to_string(root.at("/home/agent/.codex/config.toml")).unwrap();
         assert!(codex.contains("base_url = \"http://127.0.0.1:3129/openai/v1\""), "{codex}");
         // Applied again at the next start: the same.
         apply(&config(AgentKind::Codex), &root, &set).unwrap();
         assert_eq!(std::fs::read_to_string(root.at("/etc/environment")).unwrap(), environment);
+        assert_eq!(std::fs::read_to_string(root.at(PROFILE)).unwrap(), profile);
+        // Without variables, no script.
+        let mut bare = config(AgentKind::Shell);
+        bare.environment.clear();
+        apply(&bare, &root, &set).unwrap();
+        assert!(!root.at(PROFILE).exists());
+        apply(&bare, &root, &set).unwrap();
         assert_eq!(std::fs::read_to_string(root.at("/home/agent/.codex/config.toml")).unwrap(), codex);
     }
 
@@ -307,6 +358,36 @@ mod tests {
         assert_eq!(
             hosts_with(Some("127.0.0.1 localhost\n127.0.1.1 old\n"), "b"),
             "127.0.0.1 localhost\n127.0.1.1\tb\n"
+        );
+    }
+
+    /// What a login shell gets from the script is each value as it is.
+    #[test]
+    fn the_profile_script_quotes_every_value() {
+        let variables: BTreeMap<String, String> = [
+            ("PLAIN", "http://127.0.0.1:3129/anthropic"),
+            ("ODD", "it's $HOME `id` \\ \"x\" ;exit"),
+            ("EMPTY", ""),
+            ("bad name", "dropped"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+        let script = profile_script(&variables);
+        assert!(!script.contains("dropped"), "{script}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.sh");
+        std::fs::write(&path, &script).unwrap();
+        let shown = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(". '{}' && printf '%s|%s|%s' \"$PLAIN\" \"$ODD\" \"$EMPTY\"", path.display()))
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(shown.status.success(), "{shown:?}");
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap(),
+            "http://127.0.0.1:3129/anthropic|it's $HOME `id` \\ \"x\" ;exit|"
         );
     }
 

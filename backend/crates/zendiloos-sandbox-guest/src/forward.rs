@@ -5,18 +5,20 @@
 //!   with its original destination (`SO_ORIGINAL_DST`) in the relay's
 //!   handshake; a refused one is reset at once;
 //! - DNS: a stub on UDP port 53 (and TCP on 127.0.0.1:53, for clients that
-//!   ask again after a truncated answer), each query on to the relay;
+//!   ask again after a truncated answer), each query on to the relay, at
+//!   most as many at once as the relay takes from one sandbox
+//!   ([`dns::MAX_STREAMS`]);
 //! - the gateway: `127.0.0.1:3129` passed through to the relay's gateway.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use socket2::SockRef;
+use socket2::{Domain, SockRef, Socket, Type};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zendiloos_sandbox_proto::connect::{self, MAX_REPLY, Reply};
 use zendiloos_sandbox_proto::{CONNECT_PORT, DNS_PORT, dns};
 
@@ -26,11 +28,9 @@ use crate::stream::Connector;
 pub const TRANSPARENT_PORT: u16 = 15001;
 /// How long the relay may take to connect to a destination and say so.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a DNS query may take, the relay's tries included.
+/// How long a DNS query may take, the relay's tries included; also how
+/// long a DNS client over TCP waits for a stream to the relay.
 const DNS_TIMEOUT: Duration = Duration::from_secs(8);
-/// DNS queries over UDP in flight at once; more are dropped (the client
-/// asks again).
-const DNS_IN_FLIGHT: usize = 256;
 
 /// Where a redirected connection was going: the original destination
 /// nftables' redirect keeps for it.
@@ -96,12 +96,26 @@ fn reset(stream: TcpStream) {
 }
 
 /// Passes every connection to the relay's `port` as it is: the gateway,
-/// and DNS over TCP (whose framing is the relay's).
-pub async fn serve_spliced<C: Connector>(listener: TcpListener, connector: Arc<C>, port: u32) {
+/// and DNS over TCP (whose framing is the relay's). With `streams`, each
+/// connection to the relay takes one of them first, waiting for one for
+/// [`DNS_TIMEOUT`] at most.
+pub async fn serve_spliced<C: Connector>(
+    listener: TcpListener,
+    connector: Arc<C>,
+    port: u32,
+    streams: Option<Arc<Semaphore>>,
+) {
     loop {
         let Some(mut stream) = accept(&listener).await else { continue };
-        let connector = Arc::clone(&connector);
+        let (connector, streams) = (Arc::clone(&connector), streams.clone());
         tokio::spawn(async move {
+            let _permit = match streams {
+                Some(streams) => match tokio::time::timeout(DNS_TIMEOUT, streams.acquire_owned()).await {
+                    Ok(Ok(permit)) => Some(permit),
+                    _ => return reset(stream),
+                },
+                None => None,
+            };
             match connector.connect(port).await {
                 Ok(mut relay) => {
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut relay).await;
@@ -127,11 +141,50 @@ async fn accept(listener: &TcpListener) -> Option<TcpStream> {
     }
 }
 
-/// The DNS stub on UDP: each query to the relay; an answer longer than the
-/// client takes over UDP is sent truncated, so it asks again over TCP.
-pub async fn serve_dns<C: Connector>(socket: UdpSocket, connector: Arc<C>) {
+/// The DNS streams to the relay, shared by the stub's queries over UDP and
+/// DNS over TCP: as many as the relay takes from one sandbox
+/// ([`dns::MAX_STREAMS`]), so it never has to refuse one.
+pub fn dns_streams() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(dns::MAX_STREAMS))
+}
+
+/// The DNS stub's sockets on UDP `port` (0: any free one): one on
+/// 127.0.0.1 and one on every address. The guest's own queries to any
+/// resolver arrive at 127.0.0.1 (nftables' redirect of what the guest
+/// sends), and their answers must leave from there, or conntrack does not
+/// give them the address the client asked and the client drops them. The
+/// containers' arrive at their bridge's address, which the kernel answers
+/// from by itself.
+pub fn dns_sockets(port: u16) -> io::Result<Vec<UdpSocket>> {
+    let bind = |address: SocketAddr| -> io::Result<UdpSocket> {
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+        // Both on one port: each needs SO_REUSEADDR.
+        socket.set_reuse_address(true)?;
+        socket.set_nonblocking(true)?;
+        socket.bind(&address.into())?;
+        UdpSocket::from_std(socket.into())
+    };
+    let every = bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    let port = every.local_addr()?.port();
+    let loopback = bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    Ok(vec![loopback, every])
+}
+
+/// The DNS stub on UDP, on each of `sockets` ([`dns_sockets`]): each query
+/// to the relay, answered from the socket it came to; an answer longer
+/// than the client takes over UDP is sent truncated, so it asks again over
+/// TCP. With every stream to the relay in use a query is dropped, as one
+/// the relay closes without an answer: the client asks again.
+pub async fn serve_dns<C: Connector>(sockets: Vec<UdpSocket>, connector: Arc<C>, streams: Arc<Semaphore>) {
+    let mut serving = tokio::task::JoinSet::new();
+    for socket in sockets {
+        serving.spawn(serve_dns_on(socket, Arc::clone(&connector), Arc::clone(&streams)));
+    }
+    while serving.join_next().await.is_some() {}
+}
+
+async fn serve_dns_on<C: Connector>(socket: UdpSocket, connector: Arc<C>, streams: Arc<Semaphore>) {
     let socket = Arc::new(socket);
-    let in_flight = Arc::new(Semaphore::new(DNS_IN_FLIGHT));
     let mut buffer = vec![0u8; dns::MAX_MESSAGE];
     loop {
         let (length, client) = match socket.recv_from(&mut buffer).await {
@@ -142,40 +195,54 @@ pub async fn serve_dns<C: Connector>(socket: UdpSocket, connector: Arc<C>) {
                 continue;
             }
         };
-        let Ok(permit) = Arc::clone(&in_flight).try_acquire_owned() else { continue };
+        let Ok(permit) = Arc::clone(&streams).try_acquire_owned() else { continue };
         let query = buffer[..length].to_vec();
         let (socket, connector) = (Arc::clone(&socket), Arc::clone(&connector));
         tokio::spawn(async move {
-            let answer =
-                tokio::time::timeout(DNS_TIMEOUT, ask(connector.as_ref(), &query)).await.ok().flatten();
+            let asked = tokio::time::timeout(DNS_TIMEOUT, ask(connector.as_ref(), &query, permit)).await;
+            let answer = asked.unwrap_or(Asked::Unanswered);
             if let Some(reply) = udp_reply(&query, answer) {
                 let _ = socket.send_to(&reply, client).await;
             }
-            drop(permit);
         });
     }
 }
 
+/// What came of asking the relay.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Answer(Vec<u8>),
+    /// The relay cannot be reached: no answer will come soon.
+    NoRelay,
+    /// The relay took the query but gave no answer (at its limit, or
+    /// gone), or not in time: the client asks again.
+    Unanswered,
+}
+
 /// What a UDP client gets: the answer if it fits, else one marked
-/// truncated; SERVFAIL if there was none.
-fn udp_reply(query: &[u8], answer: Option<Vec<u8>>) -> Option<Vec<u8>> {
+/// truncated; SERVFAIL without a relay; nothing if the relay gave no
+/// answer.
+fn udp_reply(query: &[u8], asked: Asked) -> Option<Vec<u8>> {
     let parsed = dns::parse_query(query).ok();
-    match (parsed, answer) {
-        (Some(query), Some(answer)) if answer.len() > query.udp_limit => Some(query.truncated()),
-        (_, Some(answer)) => Some(answer),
-        (Some(query), None) => Some(query.servfail()),
-        (None, None) => None,
+    match (parsed, asked) {
+        (Some(query), Asked::Answer(answer)) if answer.len() > query.udp_limit => Some(query.truncated()),
+        (_, Asked::Answer(answer)) => Some(answer),
+        (Some(query), Asked::NoRelay) => Some(query.servfail()),
+        (_, Asked::NoRelay | Asked::Unanswered) => None,
     }
 }
 
-async fn ask<C: Connector>(connector: &C, query: &[u8]) -> Option<Vec<u8>> {
-    let mut relay = connector.connect(DNS_PORT).await.ok()?;
-    relay.write_all(&dns::frame(query).ok()?).await.ok()?;
-    let mut prefix = [0u8; 2];
-    relay.read_exact(&mut prefix).await.ok()?;
-    let mut answer = vec![0u8; dns::frame_length(prefix).ok()?];
-    relay.read_exact(&mut answer).await.ok()?;
-    Some(answer)
+async fn ask<C: Connector>(connector: &C, query: &[u8], _permit: OwnedSemaphorePermit) -> Asked {
+    let Ok(mut relay) = connector.connect(DNS_PORT).await else { return Asked::NoRelay };
+    let answered = async {
+        relay.write_all(&dns::frame(query).ok()?).await.ok()?;
+        let mut prefix = [0u8; 2];
+        relay.read_exact(&mut prefix).await.ok()?;
+        let mut answer = vec![0u8; dns::frame_length(prefix).ok()?];
+        relay.read_exact(&mut answer).await.ok()?;
+        Some(answer)
+    };
+    answered.await.map_or(Asked::Unanswered, Asked::Answer)
 }
 
 #[cfg(test)]
@@ -192,14 +259,32 @@ mod tests {
     fn udp_clients_get_what_fits() {
         let query = query(5);
         let small = vec![0u8; 100];
-        assert_eq!(udp_reply(&query, Some(small.clone())), Some(small));
+        assert_eq!(udp_reply(&query, Asked::Answer(small.clone())), Some(small));
         let big = vec![0u8; 600];
-        let truncated = udp_reply(&query, Some(big)).unwrap();
+        let truncated = udp_reply(&query, Asked::Answer(big)).unwrap();
         assert!(dns::is_truncated(&truncated));
-        assert_eq!(dns::rcode(&udp_reply(&query, None).unwrap()), Some(dns::SERVFAIL));
+        assert_eq!(dns::rcode(&udp_reply(&query, Asked::NoRelay).unwrap()), Some(dns::SERVFAIL));
+        // The relay gave no answer (at its limit): none, the client asks
+        // again.
+        assert_eq!(udp_reply(&query, Asked::Unanswered), None);
         // Not a query this stub reads: the relay's answer as it is, or none.
-        assert_eq!(udp_reply(b"junk", Some(vec![1, 2, 3])), Some(vec![1, 2, 3]));
-        assert_eq!(udp_reply(b"junk", None), None);
+        assert_eq!(udp_reply(b"junk", Asked::Answer(vec![1, 2, 3])), Some(vec![1, 2, 3]));
+        assert_eq!(udp_reply(b"junk", Asked::NoRelay), None);
+    }
+
+    /// As many streams as the relay takes from one sandbox, no more.
+    #[test]
+    fn the_stub_takes_the_relays_limit() {
+        assert_eq!(dns_streams().available_permits(), dns::MAX_STREAMS);
+    }
+
+    #[tokio::test]
+    async fn the_stub_listens_on_the_loopback_and_every_address_of_one_port() {
+        let sockets = dns_sockets(0).unwrap();
+        let (loopback, every) = (sockets[0].local_addr().unwrap(), sockets[1].local_addr().unwrap());
+        assert_eq!(loopback.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(every.ip(), Ipv4Addr::UNSPECIFIED);
+        assert_eq!(loopback.port(), every.port());
     }
 
     #[tokio::test]

@@ -185,9 +185,15 @@ impl Frame {
 /// Reads frames from a stream of bytes as they come. After an error the
 /// stream cannot be followed any more (where the next frame starts is
 /// unknown): every later call fails too, and the connection should end.
+///
+/// A frame read only moves an offset; what was read is dropped once per
+/// [`Decoder::push`], so reading takes time in step with what comes, also
+/// for many small frames in one large piece.
 #[derive(Debug, Default)]
 pub struct Decoder {
     buffer: Vec<u8>,
+    /// Where the next frame starts in `buffer`: what is before it was read.
+    start: usize,
     failed: Option<FrameError>,
 }
 
@@ -196,12 +202,21 @@ impl Decoder {
         Self::default()
     }
 
-    /// Adds what was read. Call [`Decoder::next_frame`] until it gives `None`
-    /// before adding more, so at most one frame's bytes are kept.
+    /// Adds what was read, after dropping the frames read since the last
+    /// push. Call [`Decoder::next_frame`] until it gives `None` before
+    /// adding more, so that besides `bytes` at most one frame's bytes are
+    /// kept.
     pub fn push(&mut self, bytes: &[u8]) {
         if self.failed.is_none() {
+            self.buffer.drain(..self.start);
+            self.start = 0;
             self.buffer.extend_from_slice(bytes);
         }
+    }
+
+    /// The bytes not read yet.
+    fn pending(&self) -> &[u8] {
+        &self.buffer[self.start..]
     }
 
     /// The next whole frame, `None` if more bytes are needed.
@@ -209,7 +224,7 @@ impl Decoder {
         if let Some(error) = self.failed {
             return Err(error);
         }
-        let Some(header) = self.buffer.get(..HEADER) else { return Ok(None) };
+        let Some(header) = self.pending().get(..HEADER) else { return Ok(None) };
         let kind = header[0];
         let session = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
         let length = u32::from_be_bytes([header[5], header[6], header[7], header[8]]) as usize;
@@ -223,10 +238,10 @@ impl Decoder {
         if let Err(error) = checked {
             return Err(self.fail(error));
         }
-        let Some(payload) = self.buffer.get(HEADER..HEADER + length) else { return Ok(None) };
+        let Some(payload) = self.pending().get(HEADER..HEADER + length) else { return Ok(None) };
         match Frame::decode(kind, session, payload) {
             Ok(frame) => {
-                self.buffer.drain(..HEADER + length);
+                self.start += HEADER + length;
                 Ok(Some(frame))
             }
             Err(error) => Err(self.fail(error)),
@@ -236,6 +251,7 @@ impl Decoder {
     fn fail(&mut self, error: FrameError) -> FrameError {
         self.failed = Some(error);
         self.buffer = Vec::new();
+        self.start = 0;
         error
     }
 }
@@ -352,6 +368,30 @@ mod tests {
         assert_eq!(decode(&[3, 0, 0]), Ok(None));
     }
 
+    /// Reading takes time in step with what comes: 8 MiB of the smallest
+    /// frames, in pieces of 1 MiB as a host reading with a large buffer
+    /// gets them, take a fraction of a second here; when each frame moved
+    /// the rest of its piece, it took nine seconds. The bound is generous
+    /// for a slow CI machine.
+    #[test]
+    fn many_small_frames_are_read_in_linear_time() {
+        let frame = Frame::Data { session: 1, bytes: vec![b'x'] }.encode().unwrap();
+        let count = 8 * 1024 * 1024 / frame.len();
+        let stream: Vec<u8> = frame.iter().copied().cycle().take(count * frame.len()).collect();
+        let started = std::time::Instant::now();
+        let mut decoder = Decoder::new();
+        let mut frames = 0;
+        for piece in stream.chunks(1024 * 1024) {
+            decoder.push(piece);
+            while decoder.next_frame().unwrap().is_some() {
+                frames += 1;
+            }
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(frames, count);
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    }
+
     #[test]
     fn no_input_makes_the_decoder_panic() {
         let valid: Vec<Vec<u8>> = examples()
@@ -373,8 +413,8 @@ mod tests {
                     assert_eq!(check.next_frame(), Ok(Some(frame)));
                 }
             }
-            // Never more than one frame's bytes are kept.
-            assert!(decoder.buffer.len() <= HEADER + MAX_PAYLOAD + 16);
+            // Never more than one frame's bytes are kept unread.
+            assert!(decoder.pending().len() <= HEADER + MAX_PAYLOAD + 16);
         }
     }
 }

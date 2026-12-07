@@ -178,6 +178,15 @@ pub struct Connection {
     pub down: u64,
     pub outcome: Outcome,
     pub reason: Option<Reason>,
+    /// Refusals like this one (the same peer, service and reason) left out
+    /// of the log since the last one shown: a peer that is no running
+    /// sandbox is logged once a minute per service, with this count.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub suppressed: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -322,6 +331,7 @@ mod tests {
             down: 40_211,
             outcome: Outcome::Ok,
             reason: None,
+            suppressed: 0,
         }
     }
 
@@ -348,6 +358,7 @@ mod tests {
                 cid: 1,
                 outcome: Outcome::Refused,
                 reason: Some(Reason::UnknownPeer),
+                suppressed: 41,
                 ..connection()
             }),
             Message::Lost { entries: 12 },
@@ -357,6 +368,7 @@ mod tests {
         }
         let line = Message::Connection(connection()).line();
         assert!(line.contains(r#""service":"tcp""#) && line.contains(r#""outcome":"ok""#), "{line}");
+        assert!(!line.contains("suppressed"), "only said when some were: {line}");
         assert_eq!(Message::Ok.line(), "{\"v\":1,\"type\":\"ok\"}\n");
     }
 

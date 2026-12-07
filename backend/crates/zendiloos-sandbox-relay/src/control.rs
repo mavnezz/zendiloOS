@@ -47,9 +47,13 @@ impl Peers {
     }
 
     fn allowed(&self, stream: &UnixStream) -> bool {
-        rustix::net::sockopt::socket_peercred(stream).is_ok_and(|peer| {
-            peer.uid.is_root() || peer.uid.as_raw() == self.own || Some(peer.gid.as_raw()) == self.group
-        })
+        rustix::net::sockopt::socket_peercred(stream)
+            .is_ok_and(|peer| self.allows(peer.uid.as_raw(), peer.gid.as_raw()))
+    }
+
+    /// Whether a peer of `uid` and (primary) `gid` may talk to the relay.
+    fn allows(&self, uid: u32, gid: u32) -> bool {
+        uid == 0 || uid == self.own || Some(gid) == self.group
     }
 }
 
@@ -108,4 +112,61 @@ async fn client(relay: Arc<Relay>, stream: UnixStream) {
 
 async fn send(writer: &Mutex<OwnedWriteHalf>, message: &Message) -> std::io::Result<()> {
     writer.lock().await.write_all(message.line().as_bytes()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_root_the_relays_account_and_the_sockets_group_are_let_in() {
+        let peers = Peers { own: 990, group: Some(991) };
+        assert!(peers.allows(0, 0));
+        assert!(peers.allows(0, 12345));
+        assert!(peers.allows(990, 990));
+        assert!(peers.allows(1000, 991), "zendiloosd's group");
+        assert!(!peers.allows(1000, 1000), "a foreign account and group");
+        assert!(!peers.allows(1000, 990), "the relay's own gid is no pass");
+        assert!(!peers.allows(991, 1000), "a uid equal to the group's id is no pass");
+        // A socket whose group could not be read: root and the relay only.
+        let alone = Peers { own: 990, group: None };
+        assert!(alone.allows(0, 0) && alone.allows(990, 5));
+        assert!(!alone.allows(1000, 991));
+    }
+
+    /// The check on a real connection: a peer of a foreign account and
+    /// group (as the tests' own account, which is neither root nor the
+    /// relay's here) gets nothing; the same peer named as the relay's
+    /// account gets the hello.
+    #[tokio::test]
+    async fn a_foreign_peer_is_refused_on_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = UnixStream::connect(&path).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let me = rustix::process::getuid().as_raw();
+        let my_group = rustix::process::getgid().as_raw();
+        if me == 0 {
+            // Root is always let in; nothing foreign to show here.
+            assert!(Peers { own: 990, group: Some(991) }.allowed(&accepted));
+            return;
+        }
+        let foreign = Peers { own: me.wrapping_add(1), group: Some(my_group.wrapping_add(1)) };
+        assert!(!foreign.allowed(&accepted));
+        assert!(Peers { own: me, group: None }.allowed(&accepted));
+        assert!(Peers { own: me.wrapping_add(1), group: Some(my_group) }.allowed(&accepted));
+        drop(client);
+    }
+
+    /// The socket's group is the file's.
+    #[tokio::test]
+    async fn the_group_is_the_socket_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let peers = Peers::of(&listener);
+        assert_eq!(peers.group, Some(rustix::fs::stat(&path).unwrap().st_gid));
+        assert_eq!(peers.own, rustix::process::getuid().as_raw());
+    }
 }

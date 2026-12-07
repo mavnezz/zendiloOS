@@ -3,13 +3,16 @@
 //! `sh` on real pseudo terminals.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream};
+use tokio::sync::Mutex;
 use zendiloos_exec::{OnTerminal, Program, Surroundings};
 use zendiloos_sandbox_guest::forward;
 use zendiloos_sandbox_guest::stream::Connector;
@@ -137,7 +140,7 @@ async fn the_gateway_and_dns_over_tcp_pass_through() {
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(forward::serve_spliced(listener, Arc::new(Relay(dir.path().to_owned())), port));
+        tokio::spawn(forward::serve_spliced(listener, Arc::new(Relay(dir.path().to_owned())), port, None));
         let mut client = TcpStream::connect(address).await.unwrap();
         client.write_all(b"GET /anthropic/api/hello HTTP/1.1\r\n\r\n").await.unwrap();
         client.shutdown().await.unwrap();
@@ -147,7 +150,12 @@ async fn the_gateway_and_dns_over_tcp_pass_through() {
     let empty = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(forward::serve_spliced(listener, Arc::new(Relay(empty.path().to_owned())), GATEWAY_PORT));
+    tokio::spawn(forward::serve_spliced(
+        listener,
+        Arc::new(Relay(empty.path().to_owned())),
+        GATEWAY_PORT,
+        None,
+    ));
     let mut client = TcpStream::connect(address).await.unwrap();
     assert_eq!(read_until_end(&mut client).await.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
 }
@@ -184,10 +192,12 @@ fn dns_port(dir: &std::path::Path) {
     });
 }
 
+/// The stub on a free port of 127.0.0.1 and every address, as the guest
+/// runs it, and a client of it on 127.0.0.1.
 async fn stub(dir: &std::path::Path) -> (UdpSocket, SocketAddr) {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = socket.local_addr().unwrap();
-    tokio::spawn(forward::serve_dns(socket, Arc::new(Relay(dir.to_owned()))));
+    let sockets = forward::dns_sockets(0).unwrap();
+    let address = sockets[0].local_addr().unwrap();
+    tokio::spawn(forward::serve_dns(sockets, Arc::new(Relay(dir.to_owned())), forward::dns_streams()));
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     client.connect(address).await.unwrap();
     (client, address)
@@ -228,6 +238,91 @@ async fn without_a_relay_the_stub_answers_servfail() {
     assert_eq!(&again[..2], &[0, 4]);
 }
 
+/// A query nftables redirected comes to 127.0.0.1 from another address of
+/// the guest's (`198.18.0.1`, the dummy's): the answer must leave from
+/// 127.0.0.1, or conntrack does not give it the resolver's address back and
+/// the client, which waits for an answer from where it asked, drops it.
+/// Here the client sits on an address of the machine's other than the
+/// loopback, which the kernel answers from on a socket of every address.
+#[tokio::test]
+async fn the_stub_answers_from_the_address_it_was_asked_at() {
+    // An address of this machine's other than the loopback: the one a
+    // packet out would leave from (none, as in a container without a
+    // network: nothing to show).
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let Some(own) = probe
+        .connect("192.0.2.1:9")
+        .ok()
+        .and_then(|()| probe.local_addr().ok())
+        .map(|address| address.ip())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+    else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    dns_port(dir.path());
+    let sockets = forward::dns_sockets(0).unwrap();
+    let port = sockets[0].local_addr().unwrap().port();
+    tokio::spawn(forward::serve_dns(sockets, Arc::new(Relay(dir.path().to_owned())), forward::dns_streams()));
+    let client = UdpSocket::bind(SocketAddr::new(own, 0)).await.unwrap();
+    client.connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    client.send(&query(6, "example.com")).await.unwrap();
+    let mut buffer = [0u8; 2048];
+    let length = tokio::time::timeout(Duration::from_secs(5), client.recv(&mut buffer))
+        .await
+        .expect("an answer from 127.0.0.1")
+        .unwrap();
+    assert_eq!(&buffer[..2], &[0, 6]);
+    assert!(length > 12);
+}
+
+/// The relay at its limit closes a stream without an answer: the client
+/// gets none either (it asks again), not a SERVFAIL that ends its lookup.
+#[tokio::test]
+async fn a_query_the_relay_does_not_answer_gets_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    relay_port(dir.path(), DNS_PORT, |stream| async move { drop(stream) });
+    let (client, _) = stub(dir.path()).await;
+    client.send(&query(7, "example.com")).await.unwrap();
+    let mut buffer = [0u8; 2048];
+    let got = tokio::time::timeout(Duration::from_millis(1500), client.recv(&mut buffer)).await;
+    assert!(got.is_err(), "an answer: {:?}", got.map(|length| buffer[..length.unwrap()].to_vec()));
+}
+
+/// The stub never has more streams open at the relay than it takes from a
+/// sandbox; queries beyond are dropped.
+#[tokio::test]
+async fn the_stub_keeps_to_the_relays_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    {
+        let (open, most) = (Arc::clone(&open), Arc::clone(&most));
+        relay_port(dir.path(), DNS_PORT, move |mut stream| {
+            let (open, most) = (Arc::clone(&open), Arc::clone(&most));
+            async move {
+                let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                // Held, never answered, until the stub gives up.
+                let mut rest = Vec::new();
+                let _ = stream.read_to_end(&mut rest).await;
+                open.fetch_sub(1, Ordering::SeqCst);
+            }
+        });
+    }
+    let (client, _) = stub(dir.path()).await;
+    for id in 0..dns::MAX_STREAMS as u16 + 64 {
+        client.send(&query(id, "example.com")).await.unwrap();
+    }
+    for _ in 0..100 {
+        if open.load(Ordering::SeqCst) >= dns::MAX_STREAMS {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(most.load(Ordering::SeqCst), dns::MAX_STREAMS);
+}
+
 // --- the terminal -------------------------------------------------------------------
 
 /// Windows running `sh`, a script per name; `fail` cannot start.
@@ -244,6 +339,12 @@ case "$1" in
     quick) echo bye ;;
     hup) trap 'echo hup > "$2/hup-$3"; exit 0' HUP; echo ready; while :; do sleep 0.1; done ;;
     stubborn) trap '' HUP; echo ready; while :; do sleep 0.1; done ;;
+    deaf) stty raw -echo; echo ready; exec sleep 600 ;;
+    family)
+        trap '' HUP
+        sh -c 'trap "" HUP; while :; do sleep 0.1; done' & echo $! > "$2/child-$3"
+        setsid sh -c 'trap "" HUP; while :; do sleep 0.1; done' & echo $! > "$2/session-$3"
+        echo ready; while :; do sleep 0.1; done ;;
 esac
 "#;
 
@@ -273,7 +374,8 @@ impl Spawner for Shell {
 
 /// The host's side of a terminal connection.
 struct Host {
-    stream: UnixStream,
+    reader: OwnedReadHalf,
+    writer: Arc<Mutex<OwnedWriteHalf>>,
     decoder: Decoder,
     _dir: tempfile::TempDir,
     dir: PathBuf,
@@ -290,7 +392,14 @@ impl Host {
         let (host, guest) = UnixStream::pair().unwrap();
         let (read, write) = guest.into_split();
         let serving = tokio::spawn(terminal::serve_connection(read, write, Arc::new(shell)));
-        let mut host = Self { stream: host, decoder: Decoder::new(), dir: dir.path().to_owned(), _dir: dir };
+        let (reader, writer) = host.into_split();
+        let mut host = Self {
+            reader,
+            writer: Arc::new(Mutex::new(writer)),
+            decoder: Decoder::new(),
+            dir: dir.path().to_owned(),
+            _dir: dir,
+        };
         let Frame::Ready { version, tools } = host.frame().await else { panic!("not ready first") };
         assert_eq!(version, zendiloos_sandbox_proto::terminal::VERSION);
         assert_eq!(tools, zendiloos_sandbox_proto::PACKAGE_VERSION);
@@ -298,7 +407,7 @@ impl Host {
     }
 
     async fn send(&mut self, frame: Frame) {
-        self.stream.write_all(&frame.encode().unwrap()).await.unwrap();
+        self.writer.lock().await.write_all(&frame.encode().unwrap()).await.unwrap();
     }
 
     async fn open(&mut self, session: u32, name: &str) {
@@ -311,7 +420,7 @@ impl Host {
             if let Some(frame) = self.decoder.next_frame().unwrap() {
                 return frame;
             }
-            let read = tokio::time::timeout(Duration::from_secs(10), self.stream.read(&mut buffer))
+            let read = tokio::time::timeout(Duration::from_secs(10), self.reader.read(&mut buffer))
                 .await
                 .expect("a frame in time")
                 .unwrap();
@@ -438,14 +547,11 @@ async fn bad_frames_close_every_window_and_the_host_leaving_ends_it() {
     let (mut host, serving) = Host::connect().await;
     host.open(4, "hup-4").await;
     host.output_until(4, "ready").await;
-    host.stream.write_all(&[9, 0, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
+    host.writer.lock().await.write_all(&[9, 0, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
     host.hung_up(4).await;
     // What comes after is read and dropped until the host goes.
-    host.stream
-        .write_all(&Frame::Close { session: 4, reason: String::new() }.encode().unwrap())
-        .await
-        .unwrap();
-    drop(host.stream);
+    host.send(Frame::Close { session: 4, reason: String::new() }).await;
+    drop(host.writer);
     tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap().unwrap();
 }
 
@@ -455,8 +561,8 @@ async fn the_host_leaving_hangs_up_its_windows() {
     host.open(6, "hup-6").await;
     host.output_until(6, "ready").await;
     let dir = host.dir.clone();
-    let Host { stream, _dir, .. } = host;
-    drop(stream);
+    let Host { reader, writer, _dir, .. } = host;
+    drop((reader, writer));
     tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap().unwrap();
     let marker = dir.join("hup-6");
     for _ in 0..100 {
@@ -466,4 +572,76 @@ async fn the_host_leaving_hangs_up_its_windows() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the window was not hung up");
+}
+
+/// A window whose program reads nothing, flooded with input: it is closed
+/// with a reason, and the other windows go on all the while.
+#[tokio::test]
+async fn a_window_that_takes_no_input_holds_up_no_other() {
+    let (mut host, _) = Host::connect().await;
+    host.open(1, "deaf").await;
+    host.output_until(1, "ready").await;
+    host.open(2, "echo").await;
+    host.output_until(2, "ready").await;
+    let writer = Arc::clone(&host.writer);
+    let flooding = tokio::spawn(async move {
+        let frame = Frame::Data { session: 1, bytes: vec![b'x'; 64 * 1024] }.encode().unwrap();
+        let mut writer = writer.lock().await;
+        for _ in 0..100 {
+            writer.write_all(&frame).await.unwrap();
+        }
+        let line = Frame::Data { session: 2, bytes: b"after\n".to_vec() }.encode().unwrap();
+        writer.write_all(&line).await.unwrap();
+    });
+    let (session, reason) = host.closed().await;
+    assert_eq!(session, 1);
+    assert!(reason.contains("no input"), "{reason}");
+    // Window 2 still answers, while the rest of the flood for window 1 is
+    // refused as for no window.
+    let mut output = String::new();
+    while !output.contains("got:after") {
+        match host.frame().await {
+            Frame::Data { session: 2, bytes } => output.push_str(&String::from_utf8_lossy(&bytes)),
+            Frame::Close { session: 1, reason } => assert_eq!(reason, "no such window"),
+            other => panic!("{other:?}"),
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), flooding).await.unwrap().unwrap();
+}
+
+/// Whether a process is gone: no longer there, or a zombie its new parent
+/// has not reaped yet.
+fn gone(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+    }
+}
+
+/// A window whose program ignores the hang-up is killed with all its
+/// session: a child in it, and one in a session of its own it started.
+#[tokio::test]
+async fn a_stubborn_window_is_killed_with_its_whole_session() {
+    let (mut host, _) = Host::connect().await;
+    host.open(5, "family-5").await;
+    host.output_until(5, "ready").await;
+    let pid =
+        |name: &str| -> u32 { std::fs::read_to_string(host.dir.join(name)).unwrap().trim().parse().unwrap() };
+    let (child, session) = (pid("child-5"), pid("session-5"));
+    assert!(!gone(child) && !gone(session));
+    host.send(Frame::Close { session: 5, reason: String::new() }).await;
+    let mut waited = 0;
+    while !(gone(child) && gone(session)) && waited < 100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waited += 1;
+    }
+    let (child_gone, session_gone) = (gone(child), gone(session));
+    // Whatever the outcome, nothing is left running.
+    for pid in [child, session] {
+        if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+    assert!(child_gone, "the child in the window's session runs on");
+    assert!(session_gone, "the child in a session of its own runs on");
 }

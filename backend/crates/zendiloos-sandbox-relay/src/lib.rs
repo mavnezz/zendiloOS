@@ -3,14 +3,15 @@
 //! connection, every DNS query and every request to the key gateway to this
 //! process over vsock, which knows each sandbox by its CID:
 //!
-//! - TCP ([`zendiloos_sandbox_proto::CONNECT_PORT`]): to public addresses
-//!   only, never the host's own or its networks, bytes carried as they are
-//!   (TLS is never opened);
-//! - DNS ([`zendiloos_sandbox_proto::DNS_PORT`]): asked of the host's
-//!   resolver, AAAA answered empty;
+//! - TCP ([`zendiloos_sandbox_proto::CONNECT_PORT`]): to public IPv4
+//!   addresses only, never the host's own, its networks or those it has
+//!   routes to, bytes carried as they are (TLS is never opened);
+//! - DNS ([`zendiloos_sandbox_proto::DNS_PORT`]): the question asked of the
+//!   host's resolver, AAAA answered empty;
 //! - the gateway ([`zendiloos_sandbox_proto::GATEWAY_PORT`]): plain HTTP
 //!   from the guest, made an HTTPS request to the provider with the
-//!   sandbox's key, which never enters the guest;
+//!   sandbox's key, which never enters the guest; only the methods and
+//!   paths the agents use;
 //! - the control socket: zendiloosd names the running sandboxes and their
 //!   keys, and reads the connection log.
 //!
@@ -63,10 +64,11 @@ pub struct Config {
     pub open_for_tests: Vec<Network>,
 }
 
-/// Connections of one service a sandbox may have open at once.
-const TCP_PER_SANDBOX: usize = 1024;
-const DNS_PER_SANDBOX: usize = 128;
-const GATEWAY_PER_SANDBOX: usize = 64;
+/// Connections of one service a sandbox may have open at once; DNS's is
+/// the guest tools' too, so they wait rather than be refused.
+pub const TCP_PER_SANDBOX: usize = 1024;
+pub const DNS_PER_SANDBOX: usize = zendiloos_sandbox_proto::dns::MAX_STREAMS;
+pub const GATEWAY_PER_SANDBOX: usize = 64;
 
 /// How long the guest tools may take to say where a connection goes.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -98,7 +100,9 @@ impl Relay {
         })
     }
 
-    /// The host's addresses and networks, which no sandbox reaches.
+    /// The host's addresses and networks and the networks it has routes
+    /// to, which no sandbox reaches. Until they are set once, the relay
+    /// lets no connection through.
     pub fn set_host_networks(&self, networks: Vec<Network>) {
         self.policy.set_host_networks(networks);
     }

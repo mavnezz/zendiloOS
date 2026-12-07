@@ -1,12 +1,14 @@
-//! Which destinations are closed to every sandbox: whatever is not a
-//! global unicast address. The relay decides with this list (and closes the
-//! host's own addresses and networks besides); the guest tools mirror the
-//! IPv4 part into the guest's nftables, so that a closed destination gives
-//! "connection refused" at once rather than a connection accepted and then
-//! reset (the relay still decides: the guest is not trusted).
+//! Which destinations are closed to every sandbox: every IPv4 address that
+//! is not a public one, and every IPv6 address (the sandboxes have no IPv6
+//! path yet). The relay decides with this list (and closes the host's own
+//! addresses and the networks it is on or has a route to besides); the
+//! guest tools mirror the IPv4 list into the guest's nftables, so that a
+//! closed destination gives "connection refused" at once rather than a
+//! connection accepted and then reset (the relay still decides: the guest
+//! is not trusted).
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 
 /// A network: an address and how many of its leading bits count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,10 +26,6 @@ impl Network {
 
     const fn v4(a: u8, b: u8, c: u8, d: u8, prefix: u8) -> Self {
         Self { address: IpAddr::V4(Ipv4Addr::new(a, b, c, d)), prefix }
-    }
-
-    const fn v6(first: u16, second: u16, prefix: u8) -> Self {
-        Self { address: IpAddr::V6(Ipv6Addr::new(first, second, 0, 0, 0, 0, 0, 0)), prefix }
     }
 
     pub fn address(&self) -> IpAddr {
@@ -96,35 +94,25 @@ pub const CLOSED_V4: [Network; 15] = [
     Network::v4(240, 0, 0, 0, 4),
 ];
 
-/// IPv6: only global unicast (`2000::/3`) is open at all, so loopback,
-/// unspecified, IPv4-compatible, NAT64 (which reaches IPv4 addresses
-/// through a gateway), discard-only, unique-local, link-local, site-local
-/// and multicast are closed by that.
-pub const GLOBAL_V6: Network = Network::v6(0x2000, 0, 3);
-
-/// Closed within `2000::/3`.
-pub const CLOSED_V6: [Network; 4] = [
-    // IETF protocol assignments: Teredo, ORCHID, benchmarking and others.
-    Network::v6(0x2001, 0, 23),
-    // Documentation.
-    Network::v6(0x2001, 0x0db8, 32),
-    // 6to4, which carries an IPv4 address of any kind.
-    Network::v6(0x2002, 0, 16),
-    // Documentation.
-    Network::v6(0x3fff, 0, 20),
-];
-
 /// The address a connection to `ip` reaches: an IPv4-mapped IPv6 address
 /// (`::ffff:a.b.c.d`) is the IPv4 address, and is judged as that.
 pub fn canonical(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
 
-/// Whether `ip` is closed to every sandbox: not a global unicast address.
+/// Whether `ip` is closed to every sandbox: an IPv4 address in
+/// [`CLOSED_V4`], or any IPv6 address but an IPv4-mapped one, which is
+/// judged as its IPv4 address.
+///
+/// The first version has no IPv6 path: the guest tools read only IPv4
+/// destinations and DNS answers AAAA empty. Nor could the relay tell a
+/// host's IPv6 LAN from the internet: an address handed out by DHCPv6 is a
+/// `/128` while its whole `/64` is on the link, and the LAN beside it is
+/// often another `/64` of the same delegated prefix.
 pub fn closed(ip: IpAddr) -> bool {
     match canonical(ip) {
         ip @ IpAddr::V4(_) => CLOSED_V4.iter().any(|network| network.contains(ip)),
-        ip @ IpAddr::V6(_) => !GLOBAL_V6.contains(ip) || CLOSED_V6.iter().any(|network| network.contains(ip)),
+        IpAddr::V6(_) => true,
     }
 }
 
@@ -148,9 +136,6 @@ mod tests {
                 // The same address mapped into IPv6 too.
                 assert!(closed(IpAddr::V6(inside.to_ipv6_mapped())), "{inside} mapped");
             }
-        }
-        for network in CLOSED_V6 {
-            assert!(closed(network.address()), "{network}");
         }
     }
 
@@ -226,14 +211,29 @@ mod tests {
             "198.20.0.0",
             "223.255.255.255",
             "::ffff:8.8.8.8",
+        ] {
+            assert!(!closed(ip(text)), "{text} is closed");
+        }
+    }
+
+    /// No IPv6 path: a global unicast address is as closed as any other,
+    /// also one beside the host's own prefix, which the relay cannot tell
+    /// from the internet.
+    #[test]
+    fn every_ipv6_address_is_closed_but_mapped_ones() {
+        for text in [
             "2606:4700:4700::1111",
             "2a00:1450:4001::200e",
             "2001:200::1",
             "2003::1",
             "3ffe::1",
+            "2a02:8070:a1:b201::23",
+            "2a02:8070:a1:b200::10",
         ] {
-            assert!(!closed(ip(text)), "{text} is closed");
+            assert!(closed(ip(text)), "{text} is open");
         }
+        assert!(!closed(ip("::ffff:1.1.1.1")));
+        assert!(closed(ip("::ffff:192.168.1.1")));
     }
 
     #[test]

@@ -7,7 +7,6 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -30,7 +29,7 @@ use zendiloos_sandbox_proto::control::{
 };
 use zendiloos_sandbox_proto::dns;
 use zendiloos_sandbox_relay::listener::{self, Incoming};
-use zendiloos_sandbox_relay::{Config, Relay, Upstream, Upstreams};
+use zendiloos_sandbox_relay::{Config, DNS_PER_SANDBOX, GATEWAY_PER_SANDBOX, Relay, Upstream, Upstreams};
 
 const SANDBOX: &str = "0123456789ab";
 const CID: u32 = 42;
@@ -85,7 +84,16 @@ struct Harness {
 }
 
 impl Harness {
+    /// The relay with the host's networks read: none to close but those
+    /// a test sets.
     async fn start(resolver: SocketAddr, upstreams: Upstreams) -> Self {
+        let harness = Self::unready(resolver, upstreams).await;
+        harness.relay.set_host_networks(Vec::new());
+        harness
+    }
+
+    /// The relay before the host's networks were read.
+    async fn unready(resolver: SocketAddr, upstreams: Upstreams) -> Self {
         capture_logs();
         let relay = Relay::new(Config {
             resolver,
@@ -238,7 +246,11 @@ async fn a_public_destination_is_connected_and_carried_both_ways() {
 #[tokio::test]
 async fn closed_destinations_are_refused_with_their_reason() {
     let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(1), false).await;
-    harness.relay.set_host_networks(vec![Network::new("203.0.114.10".parse().unwrap(), 29).unwrap()]);
+    // Its own network, and a LAN of public addresses it has a route to.
+    harness.relay.set_host_networks(vec![
+        Network::new("203.0.114.10".parse().unwrap(), 29).unwrap(),
+        Network::new("198.51.0.0".parse().unwrap(), 22).unwrap(),
+    ]);
     for (line, reason) in [
         ("C 10.0.2.2 22\n", Reason::ClosedAddress),
         ("C 192.168.1.1 445\n", Reason::ClosedAddress),
@@ -247,8 +259,13 @@ async fn closed_destinations_are_refused_with_their_reason() {
         ("C ::1 22\n", Reason::ClosedAddress),
         ("C ::ffff:10.0.0.1 80\n", Reason::ClosedAddress),
         ("C fd00::1 22\n", Reason::ClosedAddress),
+        // No IPv6 path: public addresses are closed too.
+        ("C 2606:4700::1111 443\n", Reason::ClosedAddress),
+        ("C 2a02:8070:a1:b201::23 80\n", Reason::ClosedAddress),
         ("C 203.0.114.10 443\n", Reason::HostAddress),
         ("C 203.0.114.13 22\n", Reason::HostAddress),
+        ("C 198.51.3.7 445\n", Reason::HostAddress),
+        ("C ::ffff:198.51.0.1 445\n", Reason::HostAddress),
         ("C 8.8.8.8 0\n", Reason::BadPort),
         ("C example.com 443\n", Reason::BadRequest),
         ("hello\n", Reason::BadRequest),
@@ -269,6 +286,23 @@ async fn a_request_line_that_never_ends_is_refused() {
     guest.write_all(&[b'C'; 200]).await.unwrap();
     assert_eq!(read_all(&mut guest).await, b"ERR bad_request\n");
     assert_eq!(control.entry(Service::Tcp).await.reason, Some(Reason::BadRequest));
+}
+
+#[tokio::test]
+async fn nothing_passes_before_the_hosts_networks_are_known() {
+    let harness = Harness::unready(closed_resolver(), local_upstreams(1)).await;
+    let mut control = harness.control().await;
+    control.set(vec![sandbox(CID, SANDBOX, false)]).await;
+    let server = echo_server().await;
+    let mut guest = harness.guest(&harness.connect, CID).await;
+    guest.write_all(format!("C {} {}\n", server.ip(), server.port()).as_bytes()).await.unwrap();
+    assert_eq!(read_all(&mut guest).await, b"ERR not_ready\n");
+    assert_eq!(control.entry(Service::Tcp).await.reason, Some(Reason::NotReady));
+    harness.relay.set_host_networks(Vec::new());
+    let mut guest = harness.guest(&harness.connect, CID).await;
+    guest.write_all(format!("C {} {}\n", server.ip(), server.port()).as_bytes()).await.unwrap();
+    guest.shutdown().await.unwrap();
+    assert_eq!(read_all(&mut guest).await, b"OK\n");
 }
 
 #[tokio::test]
@@ -311,6 +345,24 @@ async fn connections_from_a_cid_that_is_no_running_sandbox_get_nothing() {
     assert!(read_all(&mut guest).await.is_empty());
 }
 
+#[tokio::test]
+async fn an_unknown_peer_is_logged_once_a_minute() {
+    let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(1), false).await;
+    for _ in 0..20 {
+        let mut peer = harness.guest(&harness.connect, 7001).await;
+        assert!(read_all(&mut peer).await.is_empty());
+    }
+    // Then something else: the next entry after the first of the peer's.
+    let mut guest = harness.guest(&harness.connect, CID).await;
+    guest.write_all(b"C 10.1.2.3 80\n").await.unwrap();
+    read_all(&mut guest).await;
+    let first = control.entry(Service::Tcp).await;
+    assert_eq!((first.cid, first.reason, first.suppressed), (7001, Some(Reason::UnknownPeer), 0));
+    assert_eq!(control.entry(Service::Tcp).await.cid, CID, "the peer's other 19 left out");
+    let logs = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
+    assert_eq!(logs.matches("cid=7001 ").count(), 1, "{logs}");
+}
+
 // --- DNS ----------------------------------------------------------------------------
 
 /// A query as a stub resolver sends it.
@@ -341,18 +393,18 @@ fn answer(query: &[u8], count: u16, truncated: bool) -> Vec<u8> {
 
 /// A resolver on 127.0.0.1, over UDP and TCP: `big.example` is too long for
 /// UDP (truncated there, 80 records over TCP), everything else one record
-/// pointing into the LAN. Counts the queries over UDP.
-async fn resolver() -> (SocketAddr, Arc<AtomicUsize>) {
+/// pointing into the LAN. Keeps the queries it got over UDP.
+async fn resolver() -> (SocketAddr, Arc<Mutex<Vec<Vec<u8>>>>) {
     let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = udp.local_addr().unwrap();
     let tcp = TcpListener::bind(address).await.unwrap();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&asked);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&asked);
     tokio::spawn(async move {
         let mut buffer = [0u8; 2048];
         while let Ok((length, from)) = udp.recv_from(&mut buffer).await {
-            counter.fetch_add(1, Ordering::SeqCst);
             let query = buffer[..length].to_vec();
+            kept.lock().unwrap().push(query.clone());
             let big = query.windows(3).any(|w| w == b"big");
             // Something that is no answer first: the relay skips it.
             let _ = udp.send_to(&[0u8; 12], from).await;
@@ -407,7 +459,7 @@ async fn dns_is_answered_and_aaaa_empty() {
     assert_eq!(&empty[..2], &[0x22, 0x22]);
     assert_eq!(&empty[6..8], &[0, 0], "no answers");
     assert_eq!(dns::rcode(&empty), Some(dns::NOERROR));
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "the resolver was asked for AAAA");
+    assert_eq!(asked.lock().unwrap().len(), 1, "the resolver was asked for AAAA");
     let entry = control.entry(Service::Dns).await;
     assert_eq!(entry.name.as_deref(), Some("lan.example A"));
     assert_eq!((entry.outcome, entry.up), (Outcome::Ok, a.len() as u64));
@@ -415,6 +467,70 @@ async fn dns_is_answered_and_aaaa_empty() {
     let mut connection = harness.guest(&harness.connect, CID).await;
     connection.write_all(b"C 10.0.2.2 22\n").await.unwrap();
     assert_eq!(read_all(&mut connection).await, b"ERR closed_address\n");
+}
+
+/// The resolver is asked the question alone: the guest's EDNS options and
+/// other records stay behind, and a class other than IN is refused here.
+#[tokio::test]
+async fn the_resolver_is_asked_the_question_alone() {
+    let (resolver, asked) = resolver().await;
+    let (harness, mut control) = Harness::with_sandbox(resolver, local_upstreams(1), false).await;
+    let mut guest = harness.guest(&harness.dns, CID).await;
+    let mut sent = query(0x3333, "github.com", dns::TYPE_A);
+    // EDNS with a client subnet and padding, and a signature-like record.
+    sent[11] = 2;
+    sent.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, 0x80, 0, 0, 12, 0, 8, 0, 4, 0, 1, 24, 0, 0, 12, 0, 0]);
+    sent.extend_from_slice(&[0xc0, 12, 0, 250, 0, 255, 0, 0, 0, 0, 0, 2, 1, 2]);
+    let answer = ask(&mut guest, &sent).await;
+    assert_eq!(&answer[..2], &[0x33, 0x33]);
+    let got = asked.lock().unwrap()[0].clone();
+    let question = &query(0x3333, "github.com", dns::TYPE_A)[12..];
+    let mut expected = vec![0x33, 0x33, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
+    expected.extend_from_slice(question);
+    expected.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(got, expected);
+    assert_eq!(control.entry(Service::Dns).await.outcome, Outcome::Ok);
+    // CHAOS: refused, not asked.
+    let mut chaos = query(0x4444, "version.bind", 16);
+    let last = chaos.len() - 1;
+    chaos[last] = 3;
+    let refused = ask(&mut guest, &chaos).await;
+    assert_eq!(dns::rcode(&refused), Some(dns::REFUSED));
+    assert_eq!(&refused[..2], &[0x44, 0x44]);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let entry = control.entry(Service::Dns).await;
+    assert_eq!((entry.outcome, entry.reason), (Outcome::Refused, Some(Reason::BadRequest)));
+    assert_eq!(entry.name.as_deref(), Some("version.bind TXT"));
+}
+
+/// A sandbox has at most so many DNS streams open; the one beyond gets no
+/// answer, only an entry.
+#[tokio::test]
+async fn too_many_dns_streams_are_refused() {
+    let (resolver, _) = resolver().await;
+    let (harness, mut control) = Harness::with_sandbox(resolver, local_upstreams(1), false).await;
+    let mut open = Vec::new();
+    for id in 0..DNS_PER_SANDBOX as u16 {
+        let mut guest = harness.guest(&harness.dns, CID).await;
+        // Answered: this stream holds its place.
+        ask(&mut guest, &query(id, "example.com", dns::TYPE_A)).await;
+        open.push(guest);
+    }
+    let mut beyond = harness.guest(&harness.dns, CID).await;
+    let _ = beyond.write_all(&dns::frame(&query(9999, "example.com", dns::TYPE_A)).unwrap()).await;
+    assert!(read_all(&mut beyond).await.is_empty());
+    loop {
+        let entry = control.entry(Service::Dns).await;
+        if entry.reason == Some(Reason::TooMany) {
+            assert_eq!(entry.sandbox.as_deref(), Some(SANDBOX));
+            break;
+        }
+    }
+    // One closed, one place free again.
+    drop(open.pop());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut again = harness.guest(&harness.dns, CID).await;
+    assert_eq!(&ask(&mut again, &query(7, "example.com", dns::TYPE_A)).await[..2], &[0, 7]);
 }
 
 #[tokio::test]
@@ -745,6 +861,113 @@ async fn the_gateways_own_answers() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains(r#""type":"error""#), "{body}");
     assert!(seen.lock().unwrap().is_empty());
+}
+
+/// What a provider's server could send back as it came: the request's
+/// head, key and all.
+fn mirror(seen: &Seen) -> Answer {
+    let head: String = seen.headers.iter().map(|(name, value)| format!("{name}: {value}\n")).collect();
+    let body = format!("{} {}\n{head}", seen.method, seen.target);
+    Response::new(Full::new(Bytes::from(body)).boxed())
+}
+
+/// A request written as it is, with `Connection: close`: what came back
+/// until the gateway closed.
+async fn raw(harness: &Harness, request: &str) -> String {
+    let mut guest = harness.guest(&harness.gateway, CID).await;
+    guest.write_all(request.as_bytes()).await.unwrap();
+    String::from_utf8_lossy(&read_all(&mut guest).await).into_owned()
+}
+
+#[tokio::test]
+async fn only_the_methods_and_paths_the_agents_use_reach_the_provider() {
+    let (port, seen) = provider(None, mirror).await;
+    let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(port), false).await;
+    for (line, status) in [
+        ("TRACE /anthropic/v1/messages", 403),
+        ("TRACE /openai/v1/responses", 403),
+        ("OPTIONS /anthropic/v1/messages", 403),
+        ("OPTIONS *", 403),
+        ("CONNECT api.anthropic.com:443", 403),
+        ("PUT /anthropic/v1/messages", 403),
+        ("DELETE /openai/v1/files/x", 403),
+        ("PATCH /anthropic/v1/messages", 403),
+        ("GET /anthropic/api/oauth/token", 403),
+        ("GET /anthropic/", 403),
+        ("POST /anthropic/v1/../admin", 403),
+        ("POST /anthropic/v1/%2e%2e/admin", 403),
+        ("GET /openai/api/hello", 403),
+        ("GET /github/x", 404),
+    ] {
+        let request =
+            format!("{line} HTTP/1.1\r\nHost: x\r\nx-api-key: placeholder\r\nConnection: close\r\n\r\n");
+        let answer = raw(&harness, &request).await;
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{line}: {answer}");
+        assert_no_key(&answer);
+        let entry = control.entry(Service::Gateway).await;
+        assert_eq!((entry.outcome, entry.reason), (Outcome::Refused, Some(Reason::NoRoute)), "{line}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "the provider was asked");
+    // What the agents send still passes, with the key.
+    let answer =
+        raw(&harness, "GET /anthropic/v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert_eq!(seen.lock().unwrap()[0].header("x-api-key"), Some(ANTHROPIC_KEY));
+}
+
+/// Content-Length and Transfer-Encoding together, in either order: the
+/// body is read chunked, the length dropped, and the guest's connection
+/// closed after the one answer; a request hidden after the chunked body is
+/// never read, and the provider gets no length that disagrees with a body.
+#[tokio::test]
+async fn a_request_with_both_lengths_smuggles_nothing() {
+    let (port, seen) = provider(None, |_| full(StatusCode::OK, "{}")).await;
+    let (harness, _control) = Harness::with_sandbox(closed_resolver(), local_upstreams(port), false).await;
+    let hidden = "0\r\n\r\nTRACE /anthropic/v1/x HTTP/1.1\r\nHost: x\r\n\r\n";
+    for lengths in
+        ["Content-Length: 4\r\nTransfer-Encoding: chunked", "Transfer-Encoding: chunked\r\nContent-Length: 4"]
+    {
+        let request = format!("POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\n{lengths}\r\n\r\n{hidden}");
+        let answer = raw(&harness, &request).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{lengths}: {answer}");
+        assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{lengths}: {answer}");
+        assert!(answer.contains("connection: close"), "{lengths}: {answer}");
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for request in seen.iter() {
+        assert_eq!((request.method.as_str(), request.body.as_slice()), ("POST", b"".as_slice()));
+        assert!(request.header("content-length").is_none_or(|length| length == "0"), "{request:?}");
+    }
+}
+
+/// A sandbox has at most so many gateway connections open; the one beyond
+/// gets no answer, only an entry.
+#[tokio::test]
+async fn too_many_gateway_connections_are_refused() {
+    let (port, _) = provider(None, |_| full(StatusCode::OK, "{}")).await;
+    let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(port), false).await;
+    let mut open = Vec::new();
+    for _ in 0..GATEWAY_PER_SANDBOX {
+        let mut guest = client(&harness, CID).await;
+        // Answered: this connection holds its place.
+        let response =
+            guest.send_request(request("POST", "/anthropic/v1/messages", &[], "{}")).await.unwrap();
+        assert_eq!(text(response).await.0, StatusCode::OK);
+        open.push(guest);
+    }
+    let mut beyond = harness.guest(&harness.gateway, CID).await;
+    let _ = beyond
+        .write_all(b"POST /anthropic/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
+        .await;
+    assert!(read_all(&mut beyond).await.is_empty());
+    loop {
+        let entry = control.entry(Service::Gateway).await;
+        if entry.reason == Some(Reason::TooMany) {
+            assert_eq!(entry.sandbox.as_deref(), Some(SANDBOX));
+            break;
+        }
+    }
 }
 
 #[tokio::test]

@@ -28,7 +28,7 @@ struct Cli {
     resolver: Option<SocketAddr>,
 }
 
-/// How often the host's addresses and resolver are read again.
+/// How often the resolver is read again.
 const REFRESH: Duration = Duration::from_secs(30);
 
 #[tokio::main]
@@ -41,7 +41,16 @@ async fn main() -> anyhow::Result<()> {
         tls: system_tls(),
         open_for_tests: Vec::new(),
     });
-    refresh(&relay, cli.resolver.is_none()).await;
+    // The host's addresses and routes, kept current on a thread of its own;
+    // until they were read once, the relay lets nothing through.
+    let mut watcher =
+        netlink::Watcher::subscribe().context("cannot follow the host's addresses and routes")?;
+    let following = Arc::clone(&relay);
+    std::thread::Builder::new().name("host-networks".to_owned()).spawn(move || {
+        netlink::follow(&mut watcher, netlink::host_networks, |networks| {
+            following.set_host_networks(networks)
+        })
+    })?;
 
     // vsock first: once a client hears the hello, the guests can connect.
     let listen =
@@ -54,13 +63,15 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(Arc::clone(&relay).serve_control(control));
     tracing::info!("listening on vsock ports {CONNECT_PORT}, {DNS_PORT} and {GATEWAY_PORT}");
 
-    let refreshing = Arc::clone(&relay);
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(REFRESH).await;
-            refresh(&refreshing, cli.resolver.is_none()).await;
-        }
-    });
+    if cli.resolver.is_none() {
+        let refreshing = Arc::clone(&relay);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(REFRESH).await;
+                refreshing.set_resolver(system_resolver());
+            }
+        });
+    }
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -70,21 +81,6 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!("stopping");
     Ok(())
-}
-
-/// The host's addresses and networks; the resolver too, unless one was
-/// given.
-async fn refresh(relay: &Relay, resolver: bool) {
-    match tokio::task::spawn_blocking(netlink::host_networks).await {
-        Ok(Ok(networks)) => relay.set_host_networks(networks),
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "cannot read the host's addresses; the last ones known stay")
-        }
-        Err(error) => tracing::warn!(%error, "cannot read the host's addresses"),
-    }
-    if resolver {
-        relay.set_resolver(system_resolver());
-    }
 }
 
 /// The first name server of `/etc/resolv.conf`, or the local one.

@@ -3,7 +3,10 @@
 //! the provider with the sandbox's key in the provider's header. The key
 //! never enters the guest, and goes only to its provider's host: the route
 //! names the provider, and nothing the guest sends changes where a route
-//! goes. No TLS is intercepted and no certificate of ours is in the guest.
+//! goes. Only what the agents send passes: `GET`, `POST` and `HEAD`, below
+//! the paths their clients use (a `TRACE` would have the provider's server
+//! send the request back, key and all). No TLS is intercepted and no
+//! certificate of ours is in the guest.
 //!
 //! What the agents send (docs/architecture.md, 4.18): Claude Code puts an
 //! API key in `x-api-key` and a subscription token in
@@ -11,7 +14,10 @@
 //! in `authorization: Bearer`. Whatever placeholder came is replaced; a
 //! sandbox given no key for a provider passes the guest's own credentials
 //! on unchanged (a login inside the sandbox). Bodies stream both ways, so
-//! server-sent events reach the agent as they come.
+//! server-sent events reach the agent as they come. A request with both
+//! `Content-Length` and `Transfer-Encoding` is read chunked, its length
+//! dropped, and the guest's connection closed after the answer (hyper, as
+//! RFC 9112, 6.3 asks): nothing hidden in its body is read as a request.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -26,7 +32,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Body, Bytes, Frame, Incoming as IncomingBody, SizeHint};
 use hyper::client::conn::http1::SendRequest;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Request, Response, StatusCode, Uri, Version};
+use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -71,6 +77,22 @@ impl Provider {
             "openai" => Some((Self::Openai, rest)),
             _ => None,
         }
+    }
+
+    /// Whether the provider's clients use `path` (what follows the route):
+    /// version 1 of the API, and `/api/hello` (Claude Code's first
+    /// request). A segment `.` or `..`, or an encoded dot, slash or
+    /// backslash, which a server could read as a path outside these, is
+    /// never passed on.
+    fn allows(self, path: &str) -> bool {
+        let used = match self {
+            Self::Anthropic => path.starts_with("/v1/") || path == "/api/hello",
+            Self::Openai => path.starts_with("/v1/"),
+        };
+        let lower = path.to_ascii_lowercase();
+        let tricky = ["%2e", "%2f", "%5c", "\\"].iter().any(|bad| lower.contains(bad))
+            || path.split('/').any(|segment| segment == "." || segment == "..");
+        used && !tricky
     }
 
     fn key(self, keys: &Keys) -> Option<&Key> {
@@ -208,7 +230,13 @@ async fn forward(
         entry.destination = destination;
         entry
     };
-    let Some((provider, rest)) = Provider::route(request.uri().path()) else {
+    let route = Provider::route(request.uri().path());
+    if !matches!(*request.method(), Method::GET | Method::POST | Method::HEAD) {
+        relay.log.record(refused(None, Outcome::Refused, Reason::NoRoute, None));
+        let provider = route.map(|(provider, _)| provider);
+        return Ok(error(StatusCode::FORBIDDEN, provider, "the gateway passes GET, POST and HEAD only"));
+    }
+    let Some((provider, rest)) = route else {
         relay.log.record(refused(None, Outcome::Refused, Reason::NoRoute, None));
         return Ok(error(
             StatusCode::NOT_FOUND,
@@ -216,6 +244,10 @@ async fn forward(
             "no route for this path: the gateway serves /anthropic and /openai",
         ));
     };
+    if !provider.allows(rest) {
+        relay.log.record(refused(None, Outcome::Refused, Reason::NoRoute, None));
+        return Ok(error(StatusCode::FORBIDDEN, Some(provider), "not a path of the provider's API"));
+    }
     let Some(sandbox) = relay.registry.get(cid) else {
         relay.log.record(refused(None, Outcome::Refused, Reason::UnknownPeer, None));
         return Ok(error(StatusCode::FORBIDDEN, Some(provider), "this sandbox is not running"));
@@ -540,6 +572,33 @@ mod tests {
         for path in ["/anthropicx/v1", "/", "", "anthropic/v1", "/github/x", "/Anthropic/v1"] {
             assert_eq!(Provider::route(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn only_the_paths_the_agents_use_pass() {
+        for path in ["/v1/messages", "/v1/messages/count_tokens", "/v1/models", "/api/hello"] {
+            assert!(Provider::Anthropic.allows(path), "{path}");
+        }
+        assert!(Provider::Openai.allows("/v1/responses"));
+        for path in [
+            "",
+            "/",
+            "/v1",
+            "/v2/messages",
+            "/api/hello/x",
+            "/api/oauth/token",
+            "/admin",
+            "/v1/../admin",
+            "/v1/./messages",
+            "/v1/%2e%2e/admin",
+            "/v1/%2E%2E/admin",
+            "/v1/..%2fadmin",
+            "/v1/..%5cadmin",
+            "/v1/..\\admin",
+        ] {
+            assert!(!Provider::Anthropic.allows(path), "{path}");
+        }
+        assert!(!Provider::Openai.allows("/api/hello"));
     }
 
     #[test]

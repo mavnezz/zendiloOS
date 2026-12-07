@@ -4816,7 +4816,7 @@ kept here.
 ```text
  guest (no network card)                     NAS
  agent, its containers                       zendiloos-sandbox-relay (account of its own)
-  TCP connect ─► nftables redirect ─► :15001 ─vsock 1080─► public addresses only ─► internet
+  TCP connect ─► nftables redirect ─► :15001 ─vsock 1080─► public IPv4 only ─► internet
   DNS (UDP 53, TCP 127.0.0.1:53) ───────────── vsock 1053─► the host's resolver; AAAA empty
   http://127.0.0.1:3129/anthropic ──────────── vsock 3129─► gateway: the key added, HTTPS ─► API
  terminal: /dev/virtio-ports/org.zendiloos.terminal ◄── Unix socket ◄── zendiloosd (later)
@@ -4836,37 +4836,66 @@ DNS, 3129 for the gateway. The package ships
 `zendiloos-sandbox-relay.service` and `.socket` but enables neither
 (`debian/rules` leaves them out of `dh_installsystemd`'s enabling): the
 Sandboxes plugin's installation enables them; once enabled they stay so
-through updates, and an update restarts a relay that runs.
+through updates, and an update restarts them once, by debhelper's part of
+the postinst (`deb-systemd-invoke restart`, which leaves units alone that
+are neither enabled nor running).
 
 **Who may connect: running sandboxes, by CID.** A guest cannot forge its
 vsock address; QEMU sets it. The relay takes connections only from the
 CIDs zendiloosd named as running sandboxes. A process on the host arrives
 as CID 1 (also when it dials 2) and gets no answer at all, only an entry in
-the log (`unknown_peer`). Each sandbox may have 1024 TCP connections, 128
-DNS streams and 64 gateway connections open at once (`too_many` beyond),
-so one sandbox never takes every descriptor.
+the log (`unknown_peer`): once a minute per CID and service, the next one
+saying how many were left out (`suppressed`), so a peer that keeps trying
+floods neither the journal nor the clients. Each sandbox may have 1024 TCP
+connections, 128 DNS streams and 64 gateway connections open at once
+(`too_many` beyond), so one sandbox never takes every descriptor.
 
-**Where to: public addresses, never the NAS or its LAN** (the owner's
-choice for the first version; allowlists come later, in the same relay).
-The policy is pure and tested range by range. IPv4: everything in
+The CID is the sandbox's identity here, so the mapping is only as safe as
+the order in which zendiloosd changes it. **A requirement for the part
+that starts and stops sandboxes:** a CID leaves the relay's set (a
+`set_sandboxes` without it, answered `ok`) before the CID can be given to
+anything else, another sandbox or a VM; and a CID joins the set only once
+the domain that has it runs. Otherwise a new guest at an old CID would
+connect with the old sandbox's keys and log entries.
+
+**Where to: public IPv4 addresses, never the NAS or its LAN** (the
+owner's choice for the first version; allowlists come later, in the same
+relay). The policy is pure and tested range by range. IPv4: everything in
 `zendiloos_sandbox_proto::address::CLOSED_V4` is closed (0/8, 10/8,
 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.0.2/24,
 192.88.99/24, 192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 224/4,
-240/4). IPv6: only global unicast (`2000::/3`) is open at all, less
-`2001::/23`, `2001:db8::/32`, 6to4 (`2002::/16`) and `3fff::/20`; that
-closes loopback, IPv4-compatible and NAT64 forms, unique-local,
-link-local and multicast with it. An IPv4-mapped address is judged, and
-connected to, as its IPv4 address. Port 0 is refused. Closed besides: every
-address of the host **and every network it is on**, read over rtnetlink
-(`RTM_GETADDR`, as `ip address` does, without running it) at the start and
-every 30 seconds: so the NAS's own public address is closed, and a LAN of
-public addresses is as closed as a private one.
+240/4). **IPv6: none.** The first version has no IPv6 path (the guest tools
+read IPv4 destinations only, AAAA is answered empty), and the relay refuses
+every IPv6 destination: it could not tell the host's IPv6 LAN from the
+internet, as an address from DHCPv6 is a `/128` while its whole `/64` is
+on the link, and the LAN beside it is often another `/64` of the same
+delegated prefix. An IPv4-mapped address is judged, and connected to, as
+its IPv4 address. Port 0 is refused. Closed besides: every address of the
+host, **every network it is on, and every network it has a route to**
+other than a default route (a LAN behind a router reached by a static
+route, a VPN's networks, Docker's), in every routing table, read over
+rtnetlink (`RTM_GETADDR` and `RTM_GETROUTE`, as `ip address` and `ip route
+show table all` do, without running them): at the start, again at once
+whenever the kernel reports a change of an IPv4 address or route
+(`RTMGRP_IPV4_IFADDR`, `RTMGRP_IPV4_ROUTE`), and every 30 seconds besides.
+So the NAS's own public address is closed, and a LAN of public addresses
+is as closed as a private one. Until the first reading succeeded the relay
+lets nothing through (`not_ready`); a later reading that fails keeps the
+last one. (A VPN that sends everything through two half routes, `0/1` and
+`128/1`, instead of a default route closes everything with it.)
+
+What the relay cannot see: a connection to the router's own public IPv4
+address can come back into the LAN, even to the NAS, through the router's
+port forwardings (hairpin NAT). The relay only sees a public address; a
+service the owner forwards from the router is reachable from a sandbox
+as from anywhere on the internet.
 
 **TCP.** For each connection the guest tools send one line with its
 original destination, `C <address> <port>\n`; the relay answers `OK\n` and
 carries the bytes both ways as they come, an end of file on one side passed
 on as a half-close, or `ERR <reason>\n` (`closed_address`, `host_address`,
-`bad_port`, `bad_request`, `unreachable`, `timeout`, `too_many`) and closes.
+`not_ready`, `bad_port`, `bad_request`, `unreachable`, `timeout`,
+`too_many`) and closes.
 The guest has 10 seconds to send the line, the destination 15 to accept;
 TCP keepalive finds a far end that vanished. TLS is never opened: for the
 log the relay looks at a copy of the first 16 KiB the guest sends for the
@@ -4876,22 +4905,33 @@ key shares make it) or an HTTP `Host`.
 **DNS.** Each query preceded by its length in two bytes, as DNS over TCP
 frames it, several on one stream. AAAA is answered empty by the relay
 itself: the sandboxes have no IPv6 path, and an empty answer makes clients
-use IPv4 at once instead of trying in vain. Everything else is asked of the
-host's resolver (the first `nameserver` of `/etc/resolv.conf`, read again
-every 30 seconds): over UDP, twice for two seconds, an answer counted only
-with the query's id and question; a truncated answer is asked again over
-TCP. No answer is SERVFAIL; a message that is no standard query FORMERR or
-NOTIMP. Names that resolve only to closed addresses still resolve (the
-prototype's `10.0.2.2.nip.io`): the connection is what is refused, so a
-tool says "connection refused" rather than "unknown host".
+use IPv4 at once instead of trying in vain. A class other than IN is
+REFUSED. Everything else is asked of the host's resolver (the first
+`nameserver` of `/etc/resolv.conf`, read again every 30 seconds) as a query
+made anew from the question alone: the id, RD as asked, the name, the type,
+class IN and an EDNS record of the relay's own (1232 bytes, no flags, no
+options), so nothing else the guest put in its message (EDNS options such
+as a client subnet or cookies, further records) reaches the resolver. Over
+UDP, twice for two seconds, an answer counted only with the query's id and
+question; a truncated answer is asked again over TCP. No answer is
+SERVFAIL; a message that is no standard query (or has more than one
+question) FORMERR or NOTIMP. Names that resolve only to closed addresses
+still resolve (the prototype's `10.0.2.2.nip.io`): the connection is what
+is refused, so a tool says "connection refused" rather than "unknown host".
 
 **The gateway** keeps the keys out of the guest (4.17, Keys). The guest
 speaks plain HTTP/1.1 to `127.0.0.1:3129`, which the guest tools pass to
 vsock 3129; the relay (hyper) has two routes, `/anthropic` to
 `https://api.anthropic.com` and `/openai` to `https://api.openai.com`, and
-answers anything else 404. Nothing the guest sends changes where a route
-goes (a path, an absolute URL or a `Host` of its own are the request's,
-not the destination's), so a key reaches its provider's host only. The
+answers anything else 404. Only what the agents' clients send is passed
+on: `GET`, `POST` and `HEAD`, below `/v1/` (both) and `/api/hello`
+(Anthropic); any other method (`TRACE`, whose answer a server may fill
+with the request, key and all; `CONNECT`, `OPTIONS`, `PUT`, `DELETE`) or
+path, and a path with a `.` or `..` segment or an encoded dot, slash or
+backslash, is answered 403 without the provider being asked
+(`no_route`). Nothing the guest sends changes where a route goes (a path,
+an absolute URL or a `Host` of its own are the request's, not the
+destination's), so a key reaches its provider's host only. The
 credential the guest sent is replaced with the sandbox's key, as the
 prototype saw the agents send theirs:
 
@@ -4901,25 +4941,29 @@ prototype saw the agents send theirs:
 | Claude subscription token | `Authorization: Bearer`, with `anthropic-beta: oauth-2025-04-20` kept (added where missing) | Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`: `Authorization: Bearer <placeholder>` and that beta |
 | OpenAI API key | `Authorization: Bearer` | Codex through its `model_providers` entry: `authorization: Bearer <placeholder>` |
 
-A sandbox without a key for a provider passes the guest's own credential
-on unchanged: a login inside the sandbox works through the gateway too.
-`HEAD /api/hello` (Claude Code's first request) passes as any other.
-Headers of one connection (`Connection` and what it names, `Keep-Alive`,
-`Transfer-Encoding`, `Upgrade`, `TE`, `Trailer`, the proxy headers,
-`Expect`) stay behind; `Host` is the provider's. Bodies stream both ways,
-so server-sent events reach the agent as the provider sends them. A
-request head may have 32 KiB and 100 headers (more: 431) and take 30
-seconds. Each guest connection keeps one connection per provider (TLS by
-rustls with the system's authorities) for its next request and opens a new
-one when the provider closed it; a request a closed connection never took
-is sent once more. What the gateway answers itself (no route, a sandbox
-no longer running, a provider out of reach: 502) is in the provider's
-error shape, so the agent shows it. **A key is never in a log or an
-error:** a secret is visible ASCII only (no header can be broken by it),
-its `Debug` shows `Secret(…)`, its header value is marked sensitive, an
-error names the provider's host only, and the control socket's errors say
-the kind of mistake and where, never what was sent. The provider URLs are
-the library's to set, for tests; the program has no option for them.
+A sandbox without a key for a provider passes the guest's own credential on
+unchanged: a login inside the sandbox works through the gateway too. `HEAD
+/api/hello` (Claude Code's first request) passes. Headers of one connection
+(`Connection` and what it names, `Keep-Alive`, `Transfer-Encoding`,
+`Upgrade`, `TE`, `Trailer`, the proxy headers, `Expect`) stay behind;
+`Host` is the provider's. A request with both `Content-Length` and
+`Transfer-Encoding` is read chunked, its length dropped, and the guest's
+connection closed after the answer (hyper, as RFC 9112 asks), so nothing
+hidden in its body is read as a request; the provider's connection gets
+requests hyper frames itself. Bodies stream both ways, so server-sent
+events reach the agent as the provider sends them. A request head may have
+32 KiB and 100 headers (more: 431) and take 30 seconds. Each guest
+connection keeps one connection per provider (TLS by rustls with the
+system's authorities) for its next request and opens a new one when the
+provider closed it; a request a closed connection never took is sent once
+more. What the gateway answers itself (no route, a sandbox no longer
+running, a provider out of reach: 502) is in the provider's error shape, so
+the agent shows it. **A key is never in a log or an error:** a secret is
+visible ASCII only (no header can be broken by it), its `Debug` shows
+`Secret(…)`, its header value is marked sensitive, an error names the
+provider's host only, and the control socket's errors say the kind of
+mistake and where, never what was sent. The provider URLs are the library's
+to set, for tests; the program has no option for them.
 
 **The control socket**, `/run/zendiloos-sandbox-relay/control.sock`, made
 by `zendiloos-sandbox-relay.socket` as `zendiloos-sandbox-relay:zendiloos`
@@ -4933,7 +4977,7 @@ JSON object per line, each with the protocol's version `"v"` and a
 | `hello` | relay → | first, with the relay's version; it means the vsock ports listen |
 | `set_sandboxes` | → relay | the whole set of running sandboxes: CID (3 or more, each once), id (twelve hex digits), keys per provider (`api_key` or `token`, a token for Anthropic only) |
 | `ok`, `error` | relay → | a request carried out, or refused and why |
-| `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason |
+| `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a peer that is no running sandbox, how many like it were left out since its last entry (`suppressed`) |
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
 
 Every client gets every entry (refused ones go to the journal too).
@@ -4957,11 +5001,15 @@ input. One program, three units:
   only), applied: the host name (`/etc/hostname`, the running system's,
   `127.0.1.1` in `/etc/hosts` so that sudo finds it), the time zone (the
   link `/etc/localtime` and `/etc/timezone`, if the guest knows it), the
-  variables in a block of their own in `/etc/environment` (read by every
-  login, the terminal's too), and for Codex, which reads no base URL from
-  the environment, the gateway as `model_providers.zendiloos` in
-  `~/.codex/config.toml` if it is not there (its other settings kept, the
-  owner's choice of provider too).
+  variables in a block of their own in `/etc/environment` (for what reads
+  it through PAM's `pam_env`: sshd, login, sudo) and in
+  `/etc/profile.d/zendiloos-sandbox.sh`, each value quoted (for login
+  shells: Debian's `runuser -l`, the terminal's way in, has no `pam_env`,
+  but its shell and the shells tmux starts are login shells; the terminal
+  hands the variables to each window besides), and for Codex, which reads
+  no base URL from the environment, the gateway as
+  `model_providers.zendiloos` in `~/.codex/config.toml` if it is not there
+  (its other settings kept, the owner's choice of provider too).
 - `zendiloos-sandbox-network.service` (`network`, `Type=notify`, before
   `network-online.target` and Docker): the network below, then readiness.
 - `zendiloos-sandbox-terminal.service` (`terminal`, `KillMode=process`, so
@@ -5007,11 +5055,21 @@ loaded with `nft -f`, embedded in the program):
 The forwarder reads each connection's original destination
 (`SO_ORIGINAL_DST`), opens vsock 1080 and sends the handshake; a refusal,
 or no relay, resets the connection. The DNS stub listens on UDP port 53 of
-every address (a redirected query arrives at the bridge's) and on
-`127.0.0.1:53` over TCP, which it passes to vsock 1053 as it is: DNS over
-TCP is the relay's framing. An answer longer than the UDP client takes (512
-bytes, or what its EDNS record says) is sent truncated, so it asks again
-over TCP; no answer is SERVFAIL. `127.0.0.1:3129` is passed to vsock 3129.
+`127.0.0.1` and, beside it, of every address, and on `127.0.0.1:53` over
+TCP, which it passes to vsock 1053 as it is: DNS over TCP is the relay's
+framing. The guest's own queries to any resolver arrive at `127.0.0.1` (the
+redirect of what the guest sends) from the dummy's `198.18.0.1`, and are
+answered from `127.0.0.1`, so conntrack gives the answer the address the
+client asked (from a socket of every address the kernel would answer from
+`198.18.0.1`, and the client would drop it); a container's arrive at its
+bridge's address, which the kernel answers from. UDP queries and TCP
+connections share 128 streams to the relay, its limit per sandbox: a UDP
+query beyond is dropped, a TCP client waits up to 8 seconds. An answer
+longer than the UDP client takes (512 bytes, or what its EDNS record says)
+is sent truncated, so it asks again over TCP. Without a relay the answer is
+SERVFAIL; a query the relay took but did not answer (at its limit, or in
+time) gets none, so the client asks again. `127.0.0.1:3129` is passed to
+vsock 3129.
 `/etc/resolv.conf` names the stub. No proxy variables: apt, git (over SSH
 too), npm, pip and `docker pull` just work.
 
@@ -5032,33 +5090,49 @@ byte), a session (four bytes) and a length (four bytes), then at most
 | 5 `Close` | both | why, as text (the host's close needs none; the guest says when the program ended or could not start) |
 
 Each window gets a pseudo terminal of its own with `setsid --ctty runuser
--l <account> -c 'tmux new-session -A -s <name>'` on it (through
-`zendiloos-exec`, as the Docker terminal's, 4.9): a login of the account,
-attached to the named tmux session, made if there is none. A new size is
-set on the terminal (the program gets `SIGWINCH`). Closing a window closes
-its terminal, which hangs up the tmux client: the session, and the agent
-working in it, go on, and the next window shows where it is. A program that
-ignores the hang-up is killed two seconds later. At most 16 windows per
-connection. Reading and typing go apart, so a program that reads nothing
-never keeps its output from coming. A frame that cannot be read closes
-every window and drops the rest until the host goes (where the next frame
-would start is unknown); when the host goes, its windows close, and a frame
-still waiting to be written is dropped rather than written into the next
-connection. `Ready` carries the tools' version, so zendiloosd can tell when
-a sandbox runs an older tools disk.
+-w <variables> -l <account> -c 'tmux new-session -A -s <name>'` on it
+(through `zendiloos-exec`, as the Docker terminal's, 4.9): a login of the
+account with the sandbox's variables (`-w` keeps them through the login's
+fresh environment, so they hold before any shell started, and a tmux server
+started here hands them on), attached to the named tmux session, made if
+there is none. A new size is set on the terminal (the program gets
+`SIGWINCH`). Closing a window closes its terminal, which hangs up the tmux
+client: the session, and the agent working in it, go on, and the next
+window shows where it is. A program that ignores the hang-up is killed two
+seconds later, with every process of its session, its descendants and the
+sessions they started (runuser takes no hang-up, and su starts a session of
+its own for its command; a tmux server leaves for a session of its own
+under init as it starts, so it stays). At most 16 windows per connection.
+Reading and typing go apart, so a program that reads nothing never keeps
+its output from coming; the terminal is read and written without blocking,
+and what the host types waits for a window's program in a queue of 64
+frames: a window whose program takes nothing while more comes is closed
+(`Close` with the reason), so it never holds up the other windows. A frame
+that cannot be read closes every window and drops the rest until the host
+goes (where the next frame would start is unknown); when the host goes, its
+windows close, and a frame still waiting to be written is dropped rather
+than written into the next connection. `Ready` carries the tools' version,
+so zendiloosd can tell when a sandbox runs an older tools disk.
 
-**Tests.** The relay's services are generic over the stream: the tests
-hand them Unix sockets with the CID each is to count as, against a stand-in
+**Tests.** The relay's services are generic over the stream: the tests hand
+them Unix sockets with the CID each is to count as, against a stand-in
 resolver and stand-in providers (plain HTTP and TLS with a test authority):
-refused ranges and the host's networks, a name pointing into the LAN, CIDs
-of no running sandbox, DNS and AAAA, the credential replaced for each kind
-of key and never in a log, an answer, an error or the control socket,
-server-sent events and request bodies streamed, an oversized head refused,
-a provider's closed connection opened again. Where the kernel has
-`vsock_loopback`, a real vsock peer arrives as CID 1. The guest tools run
-against a stand-in relay on Unix sockets, with fake `ip` and `nft`, and
-their windows on real pseudo terminals with `sh`. The units are read in
-the tests: the relay's hardening and that the package does not enable it,
+refused ranges, IPv6, the host's networks and routes, nothing before they
+are read, a name pointing into the LAN, CIDs of no running sandbox (logged
+once a minute), DNS and AAAA, the question alone asked, other classes
+refused, the credential replaced for each kind of key and never in a log,
+an answer, an error or the control socket, methods and paths refused,
+`Content-Length` with `Transfer-Encoding`, server-sent events and request
+bodies streamed, an oversized head refused, a provider's closed connection
+opened again, each service's limit per sandbox. The rtnetlink parser reads
+fabricated and mutated dumps, and the loop that follows the kernel runs on
+a script of changes. Where the kernel has `vsock_loopback`, a real vsock
+peer arrives as CID 1. The guest tools run against a stand-in relay on Unix
+sockets, with fake `ip` and `nft`, and their windows on real pseudo
+terminals with `sh`: one flooded window beside a live one, a session killed
+whole. A window's way in is run with a stand-in for runuser (and, as root,
+with the real one). The units are read in the tests: the relay's hardening,
+that the package does not enable it and that an update restarts it once,
 the guest units' commands. A real sandbox (vsock, the port, nftables in a
 guest) is the VM test group `sandboxes`, with the plugin.
 

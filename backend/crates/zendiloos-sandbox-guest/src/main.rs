@@ -2,13 +2,14 @@
 //! `/opt/zendiloos-guest/` (docs/architecture.md, 4.18). Wires the parts
 //! together; they live in the library.
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::TcpListener;
 use zendiloos_sandbox_guest::config::{self, Root};
 use zendiloos_sandbox_guest::forward::{self, TRANSPARENT_PORT};
 use zendiloos_sandbox_guest::network::{self, Programs};
@@ -71,12 +72,18 @@ async fn network() -> anyhow::Result<()> {
     let transparent = listen(any(TRANSPARENT_PORT)).await?;
     let gateway = listen(loopback(GATEWAY_PORT as u16)).await?;
     let dns_tcp = listen(loopback(53)).await?;
-    let dns_udp = UdpSocket::bind(any(53)).await.context("cannot listen on UDP port 53")?;
+    let dns_udp = forward::dns_sockets(53).context("cannot listen on UDP port 53")?;
     let vsock = Arc::new(Vsock);
+    let dns_streams = forward::dns_streams();
     tokio::spawn(forward::serve_transparent(transparent, Arc::clone(&vsock), forward::original_destination));
-    tokio::spawn(forward::serve_spliced(gateway, Arc::clone(&vsock), GATEWAY_PORT));
-    tokio::spawn(forward::serve_spliced(dns_tcp, Arc::clone(&vsock), DNS_PORT));
-    tokio::spawn(forward::serve_dns(dns_udp, vsock));
+    tokio::spawn(forward::serve_spliced(gateway, Arc::clone(&vsock), GATEWAY_PORT, None));
+    tokio::spawn(forward::serve_spliced(
+        dns_tcp,
+        Arc::clone(&vsock),
+        DNS_PORT,
+        Some(Arc::clone(&dns_streams)),
+    ));
+    tokio::spawn(forward::serve_dns(dns_udp, vsock, dns_streams));
     systemd::notify_ready();
     tracing::info!("the network goes over vsock to the relay");
     std::future::pending::<()>().await;
@@ -84,14 +91,15 @@ async fn network() -> anyhow::Result<()> {
 }
 
 async fn terminal(port: &Path) -> anyhow::Result<()> {
-    // The account the configuration names, `agent` if there is none.
-    let account = match config::read(None, Path::new(config::FW_CFG)).await {
-        Ok(config) => config.account,
+    // The account and variables the configuration names; the account
+    // `agent` and none if there is none.
+    let (account, variables) = match config::read(None, Path::new(config::FW_CFG)).await {
+        Ok(config) => (config.account, config.environment),
         Err(error) => {
             tracing::warn!(%error, "no configuration: the terminal is the account agent's");
-            "agent".to_owned()
+            ("agent".to_owned(), BTreeMap::new())
         }
     };
-    terminal::serve_port(port, Arc::new(Tmux::new(&account)?)).await?;
+    terminal::serve_port(port, Arc::new(Tmux::new(&account, &variables)?)).await?;
     Ok(())
 }

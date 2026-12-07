@@ -75,3 +75,28 @@ fn the_package_ships_the_relay_without_enabling_it() {
     );
     assert!(rules.contains("dh_installsystemd --no-enable --name=zendiloos-sandbox-relay"));
 }
+
+/// An update restarts a relay the plugin enabled once, by debhelper's part
+/// of the postinst (`deb-systemd-invoke restart`, which leaves a disabled
+/// relay that does not run alone): neither the postinst of our own nor an
+/// option of `dh_installsystemd` adds a second restart, or takes the one.
+#[test]
+fn an_update_restarts_the_relay_once() {
+    let postinst = read("debian/zendiloos.postinst");
+    assert!(postinst.contains("#DEBHELPER#"));
+    let ours: Vec<&str> = postinst
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#') && line.contains("sandbox-relay"))
+        .collect();
+    assert!(ours.is_empty(), "the postinst touches the relay itself: {ours:?}");
+    let rules = read("debian/rules");
+    let relay = rules
+        .lines()
+        .find(|line| line.contains("--name=zendiloos-sandbox-relay"))
+        .expect("dh_installsystemd for the relay");
+    for option in
+        ["--no-start", "--no-restart-after-upgrade", "--no-stop-on-upgrade", "--restart-after-upgrade"]
+    {
+        assert!(!relay.contains(option), "{option}");
+    }
+}

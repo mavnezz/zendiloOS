@@ -6,9 +6,11 @@
 //!
 //! The answers the guest tools and the relay make themselves: an empty one
 //! for AAAA (the sandboxes have no IPv6 path, so clients use IPv4 at once),
-//! SERVFAIL when the host's resolver gives none, and a truncated one when an
-//! answer is too long for the UDP client that asked (it then asks again
-//! over TCP).
+//! REFUSED for a class other than IN, SERVFAIL when the host's resolver
+//! gives none, and a truncated one when an answer is too long for the UDP
+//! client that asked (it then asks again over TCP). What the relay asks the
+//! host's resolver is made anew from the question ([`Query::upstream`]):
+//! nothing else the guest put in its message reaches the resolver.
 
 /// A message's header: id, flags and the four counts.
 pub const HEADER: usize = 12;
@@ -16,17 +18,28 @@ pub const HEADER: usize = 12;
 pub const MAX_MESSAGE: usize = 65535;
 /// What a UDP client takes without EDNS (RFC 1035, 4.2.1).
 pub const UDP_MIN: usize = 512;
+/// The UDP size the relay offers the host's resolver in its EDNS record:
+/// what fits a packet without fragments on every usual path (DNS Flag Day
+/// 2020).
+pub const UPSTREAM_UDP: u16 = 1232;
+/// DNS streams one sandbox may have open at the relay at once: the relay
+/// refuses more (`too_many`), and the guest tools never open more, so a
+/// query beyond waits or is dropped there and its client asks again.
+pub const MAX_STREAMS: usize = 128;
 
 /// Query types the guest tools and the relay look at.
 pub const TYPE_A: u16 = 1;
 pub const TYPE_AAAA: u16 = 28;
 pub const TYPE_OPT: u16 = 41;
+/// The class of the internet, the only one the relay asks for.
+pub const CLASS_IN: u16 = 1;
 
 /// Response codes.
 pub const NOERROR: u8 = 0;
 pub const FORMERR: u8 = 1;
 pub const SERVFAIL: u8 = 2;
 pub const NOTIMP: u8 = 4;
+pub const REFUSED: u8 = 5;
 
 /// The longest name on the wire (RFC 1035, 3.1).
 const MAX_NAME: usize = 255;
@@ -143,6 +156,37 @@ impl Query<'_> {
     /// SERVFAIL: the host's resolver gave no answer.
     pub fn servfail(&self) -> Vec<u8> {
         self.answer(SERVFAIL, false)
+    }
+
+    /// REFUSED: a query the relay does not ask (a class other than IN).
+    pub fn refused(&self) -> Vec<u8> {
+        self.answer(REFUSED, false)
+    }
+
+    /// The query as the relay asks it of the host's resolver, made anew
+    /// from the question alone: the id, RD as asked, the name as sent, the
+    /// type, class IN, and an EDNS record of its own (UDP size
+    /// [`UPSTREAM_UDP`], no flags, no options). The guest's other records
+    /// and EDNS options (a client subnet, cookies, padding, a signature)
+    /// stay behind. The answer to it answers this query
+    /// ([`Query::answered_by`]) as long as the class is IN, which the relay
+    /// checks first.
+    pub fn upstream(&self) -> Vec<u8> {
+        let flags: u16 = if self.recursion { 0x0100 } else { 0 };
+        let name_and_type = &self.question[..self.question.len() - 2];
+        let mut out = Vec::with_capacity(HEADER + self.question.len() + 11);
+        out.extend_from_slice(&self.id.to_be_bytes());
+        out.extend_from_slice(&flags.to_be_bytes());
+        out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 1]);
+        out.extend_from_slice(name_and_type);
+        out.extend_from_slice(&CLASS_IN.to_be_bytes());
+        // OPT: the root as owner, the UDP size as class, a TTL of 0 (no
+        // extended code, version 0, no DO) and no data.
+        out.push(0);
+        out.extend_from_slice(&TYPE_OPT.to_be_bytes());
+        out.extend_from_slice(&UPSTREAM_UDP.to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        out
     }
 
     /// An empty answer marked truncated (TC), for a UDP client whose limit
@@ -472,6 +516,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_resolver_is_asked_the_question_alone() {
+        // EDNS with a client subnet option and the DO flag, and a record
+        // after it: none of it goes on.
+        let mut message = query(0x4242, "Example.com", TYPE_A, None);
+        message[11] = 2;
+        message.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, 0x80, 0, 0, 8, 0, 8, 0, 4, 0, 1, 24, 0]);
+        message.extend_from_slice(&[0xc0, 12, 0, 250, 0, 255, 0, 0, 0, 0, 0, 2, 1, 2]);
+        let query = parse_query(&message).unwrap();
+        assert_eq!(query.udp_limit, 4096);
+        let upstream = query.upstream();
+        let mut expected = vec![0x42, 0x42, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
+        expected.extend_from_slice(&[7, b'E', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        expected.extend_from_slice(&[0, 1, 0, 1]);
+        expected.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(upstream, expected);
+        // What is asked reads as a query, and its answer answers the guest's.
+        let asked = parse_query(&upstream).unwrap();
+        assert_eq!((asked.id, asked.qtype, asked.udp_limit), (0x4242, TYPE_A, 1232));
+        let mut answer = upstream.clone();
+        answer[2] |= 0x80;
+        assert!(query.answered_by(&answer));
+        // Without RD, none is asked for.
+        let mut plain = super::tests::query(1, "a", TYPE_A, None);
+        plain[2] = 0;
+        assert_eq!(parse_query(&plain).unwrap().upstream()[2], 0);
+    }
+
+    #[test]
+    fn other_classes_are_read_and_refused() {
+        let mut chaos = query(6, "version.bind", 16, None);
+        let at = chaos.len() - 1;
+        chaos[at] = 3;
+        let query = parse_query(&chaos).unwrap();
+        assert_eq!(query.qclass, 3);
+        let refused = query.refused();
+        assert_eq!(rcode(&refused), Some(REFUSED));
+        assert!(query.answered_by(&refused));
+    }
+
+    #[test]
     fn answers_must_match_their_query() {
         let message = query(5, "example.com", TYPE_A, None);
         let query = parse_query(&message).unwrap();
@@ -531,6 +615,10 @@ pub(crate) mod tests {
                 assert!(query.answered_by(&query.empty_answer()));
                 assert!(query.answered_by(&query.servfail()));
                 assert!(query.truncated().len() <= input.len());
+                let upstream = query.upstream();
+                let asked = parse_query(&upstream).unwrap();
+                assert_eq!((asked.id, &asked.name, asked.qtype), (query.id, &query.name, query.qtype));
+                assert_eq!(asked.upstream(), upstream);
             }
             let _ = refusal(&input, FORMERR);
             let _ = is_truncated(&input);

@@ -21,11 +21,16 @@ pub const MAX_REPLY: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
-    /// Not a public address: loopback, private, link-local, carrier-grade
-    /// NAT, unique-local, multicast, reserved, documentation.
+    /// Not a public IPv4 address (loopback, private, link-local,
+    /// carrier-grade NAT, multicast, reserved, documentation), or an IPv6
+    /// address: the sandboxes have no IPv6 path yet.
     ClosedAddress,
-    /// An address of the host itself, or in a network it is on.
+    /// An address of the host itself, or in a network it is on or has a
+    /// route to (other than its default route).
     HostAddress,
+    /// The relay does not know the host's addresses and routes yet, so it
+    /// lets nothing through.
+    NotReady,
     /// Port 0.
     BadPort,
     /// The connection came from a CID that is no running sandbox.
@@ -36,7 +41,8 @@ pub enum Reason {
     Unreachable,
     /// The destination did not answer in time.
     Timeout,
-    /// The gateway has no route for the request's path.
+    /// The gateway has no route for the request: not a provider it serves,
+    /// or a method or path the agents do not use.
     NoRoute,
     /// The sandbox has as many connections of this kind open as it may.
     TooMany,
@@ -47,6 +53,7 @@ impl Reason {
         match self {
             Self::ClosedAddress => "closed_address",
             Self::HostAddress => "host_address",
+            Self::NotReady => "not_ready",
             Self::BadPort => "bad_port",
             Self::UnknownPeer => "unknown_peer",
             Self::BadRequest => "bad_request",
@@ -61,6 +68,7 @@ impl Reason {
         [
             Self::ClosedAddress,
             Self::HostAddress,
+            Self::NotReady,
             Self::BadPort,
             Self::UnknownPeer,
             Self::BadRequest,
@@ -215,6 +223,7 @@ mod tests {
         for reason in [
             Reason::ClosedAddress,
             Reason::HostAddress,
+            Reason::NotReady,
             Reason::BadPort,
             Reason::UnknownPeer,
             Reason::BadRequest,

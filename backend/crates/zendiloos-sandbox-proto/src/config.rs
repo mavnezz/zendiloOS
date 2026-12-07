@@ -40,7 +40,9 @@ pub struct GuestConfig {
     /// The account the agent works as (`agent`, UID 1000 in the base image).
     pub account: String,
     pub agent: AgentKind,
-    /// Written to `/etc/environment`, which every login reads.
+    /// Written to `/etc/environment` (processes that read it through PAM)
+    /// and `/etc/profile.d/zendiloos-sandbox.sh` (login shells), and given
+    /// to every window of the terminal.
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
 }

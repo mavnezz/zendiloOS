@@ -1,9 +1,11 @@
 //! The guests' DNS queries ([`zendiloos_sandbox_proto::dns`]), asked of the
-//! host's resolver. AAAA is answered empty here: the sandboxes have no IPv6
-//! path, and an empty answer makes clients use IPv4 at once. Names that
-//! resolve only to closed addresses still resolve; the connection is what
-//! is refused, so a tool says "connection refused" rather than an unknown
-//! name.
+//! host's resolver as a query made anew from the question alone (class IN
+//! only; other classes are REFUSED), so nothing else the guest put in its
+//! message reaches the resolver. AAAA is answered empty here: the sandboxes
+//! have no IPv6 path, and an empty answer makes clients use IPv4 at once.
+//! Names that resolve only to closed addresses still resolve; the
+//! connection is what is refused, so a tool says "connection refused"
+//! rather than an unknown name.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -95,10 +97,18 @@ async fn answer(relay: &Relay, message: &[u8]) -> Answered {
         }
     };
     let name = Some(log_name(format!("{} {}", query.name, dns::type_name(query.qtype)).as_bytes()));
+    if query.qclass != dns::CLASS_IN {
+        return Answered {
+            answer: Some(query.refused()),
+            name,
+            outcome: Outcome::Refused,
+            reason: Some(Reason::BadRequest),
+        };
+    }
     if query.qtype == dns::TYPE_AAAA {
         return Answered { answer: Some(query.empty_answer()), name, outcome: Outcome::Ok, reason: None };
     }
-    match ask(relay.resolver(), message, &query).await {
+    match ask(relay.resolver(), &query.upstream(), &query).await {
         Ok(answer) => Answered { answer: Some(answer), name, outcome: Outcome::Ok, reason: None },
         Err(reason) => {
             Answered { answer: Some(query.servfail()), name, outcome: Outcome::Failed, reason: Some(reason) }
