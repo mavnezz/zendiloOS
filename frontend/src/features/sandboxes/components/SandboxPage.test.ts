@@ -1,3 +1,4 @@
+import { focusManager } from '@tanstack/vue-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Sandbox } from '@/shared/api/types'
@@ -383,6 +384,30 @@ describe('a sandbox’s checkpoints', () => {
     await mountPage(RUNNING, 'checkpoints')
     await click(new RegExp(t('sandboxes.checkpoints.now')))
     expect(called('POST', '/api/v1/sandboxes/sb-web/checkpoints')).toHaveLength(1)
+  })
+
+  it('counts each once: neither a checkpoint taken nor the window’s focus counts them again', async () => {
+    on('POST', '/api/v1/sandboxes/sb-api/checkpoints', HAND)
+    await mountPage(STOPPED, 'checkpoints')
+    await settle()
+    const counted = () => called('GET', changes(HAND.label)).length + called('GET', changes(START.label)).length
+    expect(counted()).toBe(2)
+    await click(new RegExp(t('sandboxes.checkpoints.now')))
+    await settle()
+    expect(called('GET', '/api/v1/sandboxes/sb-api/checkpoints').length).toBeGreaterThan(1)
+    expect(counted()).toBe(2)
+    // Long after, the window gets the focus back: still not asked again.
+    const later = Date.now() + 10 * 60_000
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await settle()
+      expect(counted()).toBe(2)
+    } finally {
+      focusManager.setFocused(undefined)
+      now.mockRestore()
+    }
   })
 
   it('shows what changed since one', async () => {

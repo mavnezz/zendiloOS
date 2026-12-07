@@ -58,8 +58,10 @@ export function useSandboxCheckpoints(id: () => string, enabled: () => boolean =
 
 /**
  * What changed in a sandbox's folder since one of its checkpoints, the
- * first `limit` (0: only counted). Asked once per checkpoint: `zfs diff`
- * reads the whole share's changes.
+ * first `limit` (0: only counted). Asked once per checkpoint, and not again
+ * when the window gets the focus back nor when a change to sandboxes reads
+ * them again (its key is outside `['sandboxes']`): each `zfs diff` reads
+ * the whole share's changes, and a page holds up to a hundred.
  */
 export function useCheckpointChanges(
   id: () => string,
@@ -68,7 +70,7 @@ export function useCheckpointChanges(
   enabled: () => boolean = () => true,
 ) {
   return useQuery({
-    queryKey: computed(() => ['sandboxes', 'changes', id(), label(), limit]),
+    queryKey: computed(() => ['sandbox-changes', id(), label(), limit]),
     queryFn: () =>
       unwrap(
         api.GET('/api/v1/sandboxes/{id}/checkpoints/{label}/changes', {
@@ -77,6 +79,7 @@ export function useCheckpointChanges(
       ),
     enabled: computed(enabled),
     staleTime: 60_000,
+    refetchOnWindowFocus: false,
   })
 }
 
