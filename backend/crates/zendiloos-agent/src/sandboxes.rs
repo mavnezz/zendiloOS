@@ -946,15 +946,40 @@ impl Sandboxes {
 
     /// The device node of a zvol (`/dev/zdN`), once udev made its link.
     async fn zvol_device(&self, zvol: &str) -> Result<PathBuf, OperationError> {
+        self.zvol_device_within(zvol, 1).await
+    }
+
+    /// [`Sandboxes::zvol_device`], waiting up to `rounds` times five
+    /// seconds: ZFS makes a clone's device in the background, which takes
+    /// its time on a busy or nested machine, and udev its link after.
+    async fn zvol_device_within(&self, zvol: &str, rounds: u32) -> Result<PathBuf, OperationError> {
         let link = self.paths.zvols.join(zvol);
-        let _ = zendiloos_exec::run(&self.tools.udevadm, ["settle", "--timeout=30"], QUICK).await;
-        for _ in 0..50 {
-            if let Ok(node) = fs::canonicalize(&link) {
-                return Ok(node);
+        for round in 0..rounds {
+            let _ = zendiloos_exec::run(&self.tools.udevadm, ["settle", "--timeout=30"], QUICK).await;
+            for _ in 0..50 {
+                if let Ok(node) = fs::canonicalize(&link) {
+                    if round > 0 {
+                        tracing::info!(zvol, seconds = round * 5, "sandboxes: a zvol's device came late");
+                    }
+                    return Ok(node);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Err(OperationError::Failed(format!("{} did not show up", link.display())))
+        // What is there instead, for whoever looks into why.
+        let mut there: Vec<String> = link
+            .parent()
+            .and_then(|folder| fs::read_dir(folder).ok())
+            .map(|entries| {
+                entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+            })
+            .unwrap_or_default();
+        there.sort();
+        Err(OperationError::Failed(format!(
+            "{} did not show up (there: {})",
+            link.display(),
+            there.join(", ")
+        )))
     }
 
     /// What a zvol holds, as ZFS counts it.

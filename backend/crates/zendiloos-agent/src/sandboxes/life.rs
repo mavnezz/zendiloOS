@@ -29,6 +29,8 @@ const ON: [&str; 6] = ["running", "idle", "blocked", "paused", "in shutdown", "p
 const MAX_LOG: u64 = 64 * 1024;
 /// Most of `/proc/spl/kstat/zfs/arcstats` read.
 const MAX_ARCSTATS: u64 = 64 * 1024;
+/// How long a sandbox's zvol's device is waited for: rounds of five seconds.
+const DEVICE_ROUNDS: u32 = 12;
 
 fn virsh<'a>(args: &[&'a str]) -> Vec<&'a str> {
     CONNECT.iter().copied().chain(args.iter().copied()).collect()
@@ -441,7 +443,7 @@ impl Sandboxes {
         run(&self.tools.zfs, &args, QUICK).await?;
         run(&self.tools.zfs, &["set", &format!("volsize={}G", spec.system_gib), &system], QUICK).await?;
         // ZFS makes a zvol's device in the background; libvirt wants it there.
-        self.zvol_device(&system).await.map(drop)
+        self.zvol_device_within(&system, DEVICE_ROUNDS).await.map(drop)
     }
 
     /// The base is there to clone: its `@ready` and its kernel.
@@ -491,7 +493,7 @@ impl Sandboxes {
                 &home,
             ];
             run(&self.tools.zfs, &args, QUICK).await?;
-            let device = self.zvol_device(&home).await?;
+            let device = self.zvol_device_within(&home, DEVICE_ROUNDS).await?;
             let mkfs = home_mkfs_args(&self.tools.mkfs_ext4, &device);
             let mkfs: Vec<&str> = mkfs.iter().map(String::as_str).collect();
             run(&self.tools.systemd_run, &mkfs, SLOW).await?;
@@ -607,7 +609,7 @@ impl Sandboxes {
             }
             // Its device, which ZFS makes in the background after a clone,
             // a change of size or the pool's import.
-            self.zvol_device(&zvol).await?;
+            self.zvol_device_within(&zvol, DEVICE_ROUNDS).await?;
         }
         let own = self.own_folder(&spec.storage, &spec.id);
         if !own.join("vmlinuz").is_file() || !own.join("initrd.img").is_file() {
