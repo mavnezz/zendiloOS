@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PoolName, VolumeNumber};
+use crate::{AppFolder, PoolName, ShareName, UserName, VmUuid, VolumeNumber};
 
 /// Every sandbox's libvirt domain is named so: `zendiloos-sandbox-<id>`.
 /// [`crate::VmId::of_domain`] wants twelve hexadecimal digits right after
@@ -27,8 +27,8 @@ pub const SANDBOX_ROOT_LABEL: &str = "zendiloos-root";
 pub const SANDBOX_TOOLS_LABEL: &str = "zendiloos-tools";
 /// Where the guest tools' disk is mounted in a sandbox.
 pub const SANDBOX_GUEST_TOOLS: &str = "/opt/zendiloos-guest";
-/// The guest tools' program on that disk, which the base image's unit
-/// `zendiloos-guest.service` starts.
+/// The guest tools' program on that disk, which the base image's units
+/// (`zendiloos-sandbox-config`, `-network` and `-terminal.service`) start.
 pub const SANDBOX_GUEST_PROGRAM: &str = "zendiloos-sandbox-guest";
 /// The label of a sandbox's home disk, mounted at `/home/agent`.
 pub const SANDBOX_HOME_LABEL: &str = "zendiloos-home";
@@ -37,6 +37,18 @@ pub const SANDBOX_FOLDER_TAG: &str = "workspace";
 /// The account the agent works as in a sandbox, and its UID and GID.
 pub const SANDBOX_ACCOUNT: &str = "agent";
 pub const SANDBOX_ACCOUNT_ID: u32 = 1000;
+/// Where a running sandbox's sockets, serial log and folder are:
+/// `/run/zendiloos-sandboxes/<id>/`, which only its QEMU account and root
+/// may enter.
+pub const SANDBOX_RUN: &str = "/run/zendiloos-sandboxes";
+/// The guest tools as the package ships them, the program and its units:
+/// the agent makes the tools disk from this folder.
+pub const SANDBOX_GUEST_FILES: &str = "/usr/lib/zendiloos/sandbox-guest";
+/// The memory a start leaves the NAS besides ZFS's least cache: what the
+/// sandboxes and VMs that run were given must leave this much.
+pub const SANDBOX_NAS_RESERVE: u64 = 2 << 30;
+/// A sandbox's QEMU runs as an account of its own, `zdl-sbx-<id>`.
+pub const SANDBOX_ACCOUNT_PREFIX: &str = "zdl-sbx-";
 
 /// Twelve lowercase hexadecimal digits, made by zendiloosd at random.
 fn is_hex12(id: &str) -> bool {
@@ -72,6 +84,21 @@ impl SandboxId {
     /// The id of a sandbox's domain, from its name.
     pub fn of_domain(name: &str) -> Option<Self> {
         Self::parse(name.strip_prefix(SANDBOX_DOMAIN_PREFIX)?).ok()
+    }
+
+    /// The account its QEMU runs as, and that account's own group:
+    /// `zdl-sbx-<id>`.
+    pub fn account(&self) -> String {
+        format!("{SANDBOX_ACCOUNT_PREFIX}{}", self.0)
+    }
+
+    /// Its zvols below the sandboxes' dataset: `<id>-system`, `<id>-home`.
+    pub fn system_disk(&self) -> String {
+        format!("{}-system", self.0)
+    }
+
+    pub fn home_disk(&self) -> String {
+        format!("{}-home", self.0)
     }
 }
 
@@ -180,6 +207,223 @@ pub struct SandboxBaseBuilt {
     pub referenced_bytes: u64,
 }
 
+/// A sandbox's vsock address, fixed in its domain: what the relay knows
+/// it by. 0 to 2 are the hypervisor, the loopback and the host, and
+/// `u32::MAX` means any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct SandboxCid(u32);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not a sandbox's vsock address")]
+pub struct InvalidSandboxCid;
+
+impl SandboxCid {
+    pub const FIRST: u32 = 3;
+
+    pub fn new(cid: u32) -> Result<Self, InvalidSandboxCid> {
+        if (Self::FIRST..u32::MAX).contains(&cid) { Ok(Self(cid)) } else { Err(InvalidSandboxCid) }
+    }
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for SandboxCid {
+    type Error = InvalidSandboxCid;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<SandboxCid> for u32 {
+    fn from(cid: SandboxCid) -> Self {
+        cid.0
+    }
+}
+
+/// The folder a sandbox works on: a folder of a share (never its root),
+/// pinned at `/run/zendiloos-sandboxes/<id>/folder` while it runs and
+/// served by virtiofsd as the sandbox's account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxFolder {
+    pub volume: VolumeNumber,
+    pub share: ShareName,
+    /// In the share; never empty.
+    pub path: AppFolder,
+    pub read_only: bool,
+}
+
+/// The guest's configuration (the document of `zendiloos-sandbox-proto`'s
+/// `config`), as zendiloosd made it: one JSON object of at most 64 KiB,
+/// printable, which the domain hands the guest through fw_cfg. The agent
+/// only checks that it is such an object; the guest reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SandboxGuestConfig(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not a sandbox's configuration")]
+pub struct InvalidSandboxGuestConfig;
+
+impl SandboxGuestConfig {
+    pub const MAX_BYTES: usize = 64 * 1024;
+
+    pub fn parse(text: &str) -> Result<Self, InvalidSandboxGuestConfig> {
+        let printable = text.bytes().all(|b| b == b'\n' || b == b'\t' || (b' '..=b'~').contains(&b) || b >= 0x80);
+        let object = serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| value.is_object());
+        if text.len() <= Self::MAX_BYTES && printable && object {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(InvalidSandboxGuestConfig)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for SandboxGuestConfig {
+    type Error = InvalidSandboxGuestConfig;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<SandboxGuestConfig> for String {
+    fn from(config: SandboxGuestConfig) -> Self {
+        config.0
+    }
+}
+
+/// A sandbox as the agent makes, defines and starts it. Read only whole,
+/// every value in its range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SpecFields", into = "SpecFields")]
+pub struct SandboxSpec {
+    pub id: SandboxId,
+    /// Kept for good, so the domain defined anew stays the same machine.
+    pub uuid: VmUuid,
+    pub storage: SandboxStorage,
+    /// The base its system disk is (or is to be) a clone of.
+    pub base: SandboxBase,
+    pub cid: SandboxCid,
+    pub vcpus: u16,
+    pub memory_mib: u32,
+    /// The disks' sizes; they only grow.
+    pub system_gib: u32,
+    pub home_gib: u32,
+    /// The account zendiloOS manages that virtiofsd works as in the folder:
+    /// what the guest writes there belongs to it and `zendiloos-files`.
+    pub account: UserName,
+    pub folder: Option<SandboxFolder>,
+    /// The agent starts it as the machine starts, once a boot.
+    pub autostart: bool,
+    pub guest: SandboxGuestConfig,
+}
+
+/// [`SandboxSpec`] as it goes over the wire, before its checks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecFields {
+    pub id: SandboxId,
+    pub uuid: VmUuid,
+    pub storage: SandboxStorage,
+    pub base: SandboxBase,
+    pub cid: SandboxCid,
+    pub vcpus: u16,
+    pub memory_mib: u32,
+    pub system_gib: u32,
+    pub home_gib: u32,
+    pub account: UserName,
+    pub folder: Option<SandboxFolder>,
+    pub autostart: bool,
+    pub guest: SandboxGuestConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct InvalidSandboxSpec(String);
+
+impl SandboxSpec {
+    /// The most vCPUs a sandbox is given.
+    pub const MAX_VCPUS: u16 = 64;
+    /// Memory: 1 GiB to 1 TiB.
+    pub const MIN_MEMORY_MIB: u32 = 1024;
+    pub const MAX_MEMORY_MIB: u32 = 1 << 20;
+    /// The system disk holds the base (4 GiB) and Docker's data.
+    pub const MIN_SYSTEM_GIB: u32 = 8;
+    pub const MIN_HOME_GIB: u32 = 1;
+    pub const MAX_DISK_GIB: u32 = 64 * 1024;
+
+    pub fn new(fields: SpecFields) -> Result<Self, InvalidSandboxSpec> {
+        let invalid = |what: &str| Err(InvalidSandboxSpec(what.to_owned()));
+        if !(1..=Self::MAX_VCPUS).contains(&fields.vcpus) {
+            return invalid("a sandbox has 1 to 64 vCPUs");
+        }
+        if !(Self::MIN_MEMORY_MIB..=Self::MAX_MEMORY_MIB).contains(&fields.memory_mib) {
+            return invalid("a sandbox has 1 GiB of memory at least");
+        }
+        if !(Self::MIN_SYSTEM_GIB..=Self::MAX_DISK_GIB).contains(&fields.system_gib) {
+            return invalid("a sandbox's system disk has 8 GiB at least");
+        }
+        if !(Self::MIN_HOME_GIB..=Self::MAX_DISK_GIB).contains(&fields.home_gib) {
+            return invalid("a sandbox's home disk has 1 GiB at least");
+        }
+        if fields.folder.as_ref().is_some_and(|folder| folder.path.is_whole()) {
+            return invalid("a sandbox's folder is never a share's root");
+        }
+        Ok(Self {
+            id: fields.id,
+            uuid: fields.uuid,
+            storage: fields.storage,
+            base: fields.base,
+            cid: fields.cid,
+            vcpus: fields.vcpus,
+            memory_mib: fields.memory_mib,
+            system_gib: fields.system_gib,
+            home_gib: fields.home_gib,
+            account: fields.account,
+            folder: fields.folder,
+            autostart: fields.autostart,
+            guest: fields.guest,
+        })
+    }
+}
+
+impl TryFrom<SpecFields> for SandboxSpec {
+    type Error = InvalidSandboxSpec;
+
+    fn try_from(fields: SpecFields) -> Result<Self, Self::Error> {
+        Self::new(fields)
+    }
+}
+
+impl From<SandboxSpec> for SpecFields {
+    fn from(spec: SandboxSpec) -> Self {
+        Self {
+            id: spec.id,
+            uuid: spec.uuid,
+            storage: spec.storage,
+            base: spec.base,
+            cid: spec.cid,
+            vcpus: spec.vcpus,
+            memory_mib: spec.memory_mib,
+            system_gib: spec.system_gib,
+            home_gib: spec.home_gib,
+            account: spec.account,
+            folder: spec.folder,
+            autostart: spec.autostart,
+            guest: spec.guest,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +492,64 @@ mod tests {
         for label in [SANDBOX_ROOT_LABEL, SANDBOX_TOOLS_LABEL, SANDBOX_HOME_LABEL] {
             assert!(label.len() <= 16, "{label}");
         }
+    }
+
+    fn spec_json(change: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
+        let mut json = serde_json::json!({
+            "id": "0a1b2c3d4e5f",
+            "uuid": "8b45cec4-586f-4885-973a-9e24c63b82fe",
+            "storage": {"pool": "tank", "volume": 1},
+            "base": 2,
+            "cid": 1000,
+            "vcpus": 2,
+            "memory_mib": 4096,
+            "system_gib": 32,
+            "home_gib": 8,
+            "account": "alice",
+            "folder": {"volume": 1, "share": "projects", "path": "website", "read_only": false},
+            "autostart": false,
+            "guest": "{\"version\":1,\"name\":\"website\"}"
+        });
+        change(&mut json);
+        json
+    }
+
+    #[test]
+    fn a_spec_is_read_only_whole_and_in_its_ranges() {
+        let spec: SandboxSpec = serde_json::from_value(spec_json(|_| {})).unwrap();
+        assert_eq!(spec.id.account(), "zdl-sbx-0a1b2c3d4e5f");
+        assert_eq!((spec.id.system_disk(), spec.id.home_disk()), ("0a1b2c3d4e5f-system".into(), "0a1b2c3d4e5f-home".into()));
+        assert_eq!(spec.cid.get(), 1000);
+        let back = serde_json::to_value(&spec).unwrap();
+        assert_eq!(back, spec_json(|_| {}));
+        let refused: [fn(&mut serde_json::Value); 11] = [
+            |json| json["vcpus"] = 0.into(),
+            |json| json["vcpus"] = 65.into(),
+            |json| json["memory_mib"] = 512.into(),
+            |json| json["system_gib"] = 4.into(),
+            |json| json["home_gib"] = 0.into(),
+            |json| json["cid"] = 2.into(),
+            |json| json["cid"] = u32::MAX.into(),
+            |json| json["folder"]["path"] = "".into(),
+            |json| json["folder"]["path"] = "../x".into(),
+            |json| json["guest"] = "[1]".into(),
+            |json| json["mirror"] = "x".into(),
+        ];
+        for change in refused {
+            let json = spec_json(change);
+            assert!(serde_json::from_value::<SandboxSpec>(json.clone()).is_err(), "{json}");
+        }
+        let none: SandboxSpec = serde_json::from_value(spec_json(|json| json["folder"] = serde_json::Value::Null)).unwrap();
+        assert!(none.folder.is_none());
+    }
+
+    #[test]
+    fn the_guests_configuration_is_one_printable_object() {
+        assert!(SandboxGuestConfig::parse("{\"name\":\"a\",\n\"tz\":\"Europe/Berlin\"}").is_ok());
+        for bad in ["", "1", "[]", "{\"a\":\"\u{1b}[31m\"}", "{\"a\":\"\0\"}"] {
+            assert!(SandboxGuestConfig::parse(bad).is_err(), "{bad:?}");
+        }
+        let long = format!("{{\"a\":\"{}\"}}", "x".repeat(SandboxGuestConfig::MAX_BYTES));
+        assert!(SandboxGuestConfig::parse(&long).is_err());
     }
 }

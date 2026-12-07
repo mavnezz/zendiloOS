@@ -21,9 +21,11 @@
 //! without `@ready`, the tree's dataset and their folders: they go at the
 //! agent's next start ([`Sandboxes::recover`]) and before the next build.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use zendiloos_agent_proto::{
@@ -32,10 +34,19 @@ use zendiloos_agent_proto::{
 };
 use zendiloos_exec::{ExecError, Limits, Program, Surroundings};
 
+use crate::accounts::AccountFiles;
+use crate::etc_units::EtcUnits;
 use crate::operations::OperationError;
 use crate::pools::{HostPaths, Pools};
 use crate::sandbox_base::{BaseJob, DEBIAN_KEYRINGS};
 use crate::volume_archive::{UnitLine, encode};
+
+mod domain_xml;
+mod life;
+pub(crate) mod run;
+mod units;
+
+pub use run::{report as report_sandbox_unit, sandbox_down, sandbox_files, sandbox_up};
 
 const QUICK: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 1024 * 1024 };
 /// Destroying a base's zvol with its snapshots.
@@ -117,6 +128,21 @@ pub struct SandboxPaths {
     /// Where Debian's archive keyring is looked for: the folder of
     /// [`DEBIAN_KEYRINGS`]; other than that only in tests.
     pub keyrings: PathBuf,
+    /// Where running sandboxes' run directories are
+    /// ([`zendiloos_agent_proto::SANDBOX_RUN`]).
+    pub run: PathBuf,
+    /// The guest tools the package ships, which the tools disk is made of
+    /// ([`zendiloos_agent_proto::SANDBOX_GUEST_FILES`]).
+    pub guest_files: PathBuf,
+    /// Each sandbox's domain as defined last, its settings and whether it
+    /// starts with the machine: `/etc/zendiloos/sandboxes`.
+    pub domains: PathBuf,
+    /// ZFS's cache's statistics, with the least it keeps (`c_min`).
+    pub arcstats: PathBuf,
+    /// This boot's id, and the boot the sandboxes last started with the
+    /// machine in (in the agent's state directory).
+    pub boot_id: PathBuf,
+    pub started: PathBuf,
 }
 
 impl Default for SandboxPaths {
@@ -136,6 +162,12 @@ impl Default for SandboxPaths {
             libvirt_qemu: PathBuf::from("/var/lib/libvirt/qemu"),
             ssh_generator: PathBuf::from("/etc/systemd/system-generators/systemd-ssh-generator"),
             keyrings: PathBuf::from("/usr/share/keyrings"),
+            run: PathBuf::from(zendiloos_agent_proto::SANDBOX_RUN),
+            guest_files: PathBuf::from(zendiloos_agent_proto::SANDBOX_GUEST_FILES),
+            domains: PathBuf::from("/etc/zendiloos/sandboxes"),
+            arcstats: PathBuf::from("/proc/spl/kstat/zfs/arcstats"),
+            boot_id: PathBuf::from("/proc/sys/kernel/random/boot_id"),
+            started: PathBuf::from("/var/lib/zendiloos-agent/sandboxes-started-boot"),
         }
     }
 }
@@ -158,6 +190,16 @@ pub(crate) struct SandboxTools {
     pub mkfs_ext4: PathBuf,
     /// Run in a base's unit, to remove what a base leaves.
     pub rm: PathBuf,
+    /// libvirt's client, run with fixed arguments on the sandboxes'
+    /// domains alone.
+    pub run_virsh: Program,
+    /// The shadow tools for each sandbox's QEMU account, in units of their
+    /// own ([`EtcUnits`]).
+    pub useradd: Program,
+    pub userdel: Program,
+    pub groupadd: Program,
+    pub groupdel: Program,
+    pub etc: EtcUnits,
 }
 
 #[derive(Debug)]
@@ -165,12 +207,18 @@ pub(crate) struct Sandboxes {
     tools: SandboxTools,
     paths: SandboxPaths,
     host: HostPaths,
+    accounts: AccountFiles,
     /// One build at a time; a second is refused, never queued.
     building: tokio::sync::Mutex<()>,
     /// One change of the storage's datasets at a time: a base made,
     /// snapshotted or removed, what a build left cleared, the storage
     /// taken off its pool.
     serial: tokio::sync::Mutex<()>,
+    /// One change of a sandbox at a time, each its own.
+    changes: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One start at a time from the memory's reckoning to its domain
+    /// running, so two starts never both take the last of it.
+    starting: tokio::sync::Mutex<()>,
 }
 
 fn refused(reason: impl Into<String>) -> OperationError {
@@ -409,14 +457,23 @@ fn qemu_package(architecture: &str) -> &'static str {
 }
 
 impl Sandboxes {
-    pub(crate) fn new(tools: SandboxTools, paths: SandboxPaths, host: HostPaths) -> Self {
+    pub(crate) fn new(tools: SandboxTools, paths: SandboxPaths, host: HostPaths, accounts: AccountFiles) -> Self {
         Self {
             tools,
             paths,
             host,
+            accounts,
             building: tokio::sync::Mutex::new(()),
             serial: tokio::sync::Mutex::new(()),
+            changes: Mutex::default(),
+            starting: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The lock of `id`'s changes.
+    fn changes_of(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(changes.entry(id.to_owned()).or_default())
     }
 
     /// The plugin's packages whose programs are missing, by Debian's name.

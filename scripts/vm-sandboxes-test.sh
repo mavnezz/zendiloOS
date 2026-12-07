@@ -281,10 +281,15 @@ grep -qx 'umask 0007' <<<"$(in_image /etc/profile.d/zendiloos-umask.sh)" || fail
 fstab=$(in_image /etc/fstab)
 grep -q '^LABEL=zendiloos-root  /  ext4  rw,errors=remount-ro,x-systemd.growfs' <<<"$fstab" || fail "fstab's /: $fstab"
 grep -q '^LABEL=zendiloos-tools  /opt/zendiloos-guest  ext4  ro' <<<"$fstab" || fail "fstab's tools: $fstab"
-unit=$(in_image /etc/systemd/system/zendiloos-guest.service)
-grep -qx 'ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest' <<<"$unit" || fail "the guest tools' unit: $unit"
-[[ $(stat_in_image /etc/systemd/system/multi-user.target.wants/zendiloos-guest.service) == *'Type: symlink'* ]] \
-    || fail "the guest tools' unit is not enabled"
+for command in config network terminal; do
+    unit=$(in_image "/etc/systemd/system/zendiloos-sandbox-$command.service")
+    grep -qx "ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest $command" <<<"$unit" \
+        || fail "the guest tools' $command unit: $unit"
+    [[ $(stat_in_image "/etc/systemd/system/multi-user.target.wants/zendiloos-sandbox-$command.service") == *'Type: symlink'* ]] \
+        || fail "the guest tools' $command unit is not enabled"
+done
+grep -q 'After=zendiloos-sandbox-network.service' <<<"$(in_image /etc/systemd/system/docker.service.d/zendiloos.conf)" \
+    || fail "Docker does not wait for the guest's network"
 [[ $(stat_in_image /etc/systemd/system/sockets.target.wants/docker.socket) == *'Type: symlink'* ]] \
     || fail "docker.socket is not enabled"
 [[ $(stat_in_image /etc/systemd/system/multi-user.target.wants/docker.service) != *'Type: symlink'* ]] \

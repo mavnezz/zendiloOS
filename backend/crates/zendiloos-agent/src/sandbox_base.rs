@@ -10,7 +10,7 @@
 //! (never another key the NAS trusts). Its customize hooks make
 //! the account `agent` (UID 1000, sudo without a password, docker), the
 //! guest's umask 0007, Docker started on demand only, the guest tools'
-//! unit, and a small initramfs (`MODULES=list`). The kernel and initramfs
+//! three units, and a small initramfs (`MODULES=list`). The kernel and initramfs
 //! are copied out beside the zvol (opened one folder at a time, never
 //! through a link), and the tree is written onto it as ext4
 //! (`mkfs.ext4 -d`). What mmdebstrap writes goes to the agent line by line,
@@ -27,7 +27,7 @@ use rustix::fs::{Dir, Mode, OFlags, openat};
 
 use serde::{Deserialize, Serialize};
 use zendiloos_agent_proto::{
-    SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_FOLDER_TAG, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS,
+    SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_FOLDER_TAG, SANDBOX_GUEST_TOOLS,
     SANDBOX_HOME_LABEL, SANDBOX_ROOT_LABEL, SANDBOX_TOOLS_LABEL,
 };
 
@@ -300,7 +300,9 @@ pub(crate) fn mmdebstrap_args(job: &BaseJob, files: &Path, root: &Path) -> Vec<S
          else printf 'UMASK\\t\\t007\\n' >> \"$1/etc/login.defs\"; fi"
             .to_owned(),
         // Docker starts when something asks for it, not at every boot.
-        "chroot \"$1\" systemctl enable docker.socket zendiloos-guest.service".to_owned(),
+        "chroot \"$1\" systemctl enable docker.socket zendiloos-sandbox-config.service \
+         zendiloos-sandbox-network.service zendiloos-sandbox-terminal.service"
+            .to_owned(),
         "chroot \"$1\" systemctl disable docker.service".to_owned(),
         // containerd's unit comes with Docker's package in Debian 13; one
         // without it has nothing to start.
@@ -333,10 +335,29 @@ pub(crate) fn mmdebstrap_args(job: &BaseJob, files: &Path, root: &Path) -> Vec<S
     args
 }
 
+/// The guest tools' units (docs/architecture.md, 4.18), as the package
+/// ships them beside the program: the base image has them in
+/// `/etc/systemd/system`, enabled, and they start the program from the
+/// tools disk, so a release of zendiloOS never needs a new base image.
+pub(crate) const GUEST_UNITS: [(&str, &str); 3] = [
+    (
+        "etc/systemd/system/zendiloos-sandbox-config.service",
+        include_str!("../../../../packaging/sandbox-guest/zendiloos-sandbox-config.service"),
+    ),
+    (
+        "etc/systemd/system/zendiloos-sandbox-network.service",
+        include_str!("../../../../packaging/sandbox-guest/zendiloos-sandbox-network.service"),
+    ),
+    (
+        "etc/systemd/system/zendiloos-sandbox-terminal.service",
+        include_str!("../../../../packaging/sandbox-guest/zendiloos-sandbox-terminal.service"),
+    ),
+];
+
 /// The files the guest needs, below `files` as they go below its `/`.
 pub(crate) fn guest_files() -> Vec<(&'static str, String, u32)> {
     let tools = SANDBOX_GUEST_TOOLS;
-    vec![
+    let mut files = vec![
         (
             "etc/fstab",
             format!(
@@ -390,36 +411,15 @@ pub(crate) fn guest_files() -> Vec<(&'static str, String, u32)> {
             0o644,
         ),
         (
-            "etc/systemd/system/zendiloos-guest.service",
-            format!(
-                "{WRITTEN}\n\
-                 # The guest tools (docs/architecture.md, 4.18) come on a read-only disk of their\n\
-                 # own, so an update of zendiloOS never needs a new base image.\n\
-                 [Unit]\n\
-                 Description=zendiloOS guest tools: the network over vsock, the terminal, readiness\n\
-                 RequiresMountsFor={tools}\n\
-                 ConditionPathExists={tools}/{SANDBOX_GUEST_PROGRAM}\n\
-                 Before=docker.service docker.socket network-online.target\n\
-                 Wants=network-online.target\n\
-                 \n\
-                 [Service]\n\
-                 ExecStart={tools}/{SANDBOX_GUEST_PROGRAM}\n\
-                 Restart=always\n\
-                 RestartSec=1\n\
-                 \n\
-                 [Install]\n\
-                 WantedBy=multi-user.target\n"
-            ),
-            0o644,
-        ),
-        (
             "etc/systemd/system/docker.service.d/zendiloos.conf",
             format!(
-                "{WRITTEN}\n# Containers reach the network through the guest tools.\n[Unit]\nAfter=zendiloos-guest.service\n"
+                "{WRITTEN}\n# Containers reach the network through the guest tools.\n[Unit]\nAfter=zendiloos-sandbox-network.service\n"
             ),
             0o644,
         ),
-    ]
+    ];
+    files.extend(GUEST_UNITS.iter().map(|(place, text)| (*place, (*text).to_owned(), 0o644)));
+    files
 }
 
 fn write_guest_files(files: &Path) -> Result<(), BuildError> {
@@ -612,7 +612,10 @@ mod tests {
         assert!(hooks[0].ends_with("copy-in /volume1/@sandboxes/build/files/etc /volume1/@sandboxes/build/files/opt /volume1/@sandboxes/build/files/workspace /"));
         assert!(hooks.iter().any(|hook| hook.contains("useradd --create-home --uid 1000")
             && hook.ends_with("--groups sudo,docker agent")));
-        assert!(hooks.iter().any(|hook| hook.contains("enable docker.socket zendiloos-guest.service")));
+        assert!(hooks.iter().any(|hook| hook.contains(
+            "enable docker.socket zendiloos-sandbox-config.service zendiloos-sandbox-network.service \
+             zendiloos-sandbox-terminal.service"
+        )));
         assert!(hooks.iter().any(|hook| hook.ends_with("systemctl disable docker.service")));
         let umask = hooks.iter().find(|hook| hook.contains("login.defs")).unwrap();
         assert!(
@@ -650,9 +653,20 @@ mod tests {
         );
         assert!(fstab.contains("LABEL=zendiloos-tools  /opt/zendiloos-guest  ext4  ro,nofail"), "{fstab}");
         assert!(fstab.contains("workspace  /workspace  virtiofs"), "{fstab}");
-        let (_, unit, _) = file("etc/systemd/system/zendiloos-guest.service");
-        assert!(unit.contains("ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest\n"), "{unit}");
-        assert!(unit.contains("RequiresMountsFor=/opt/zendiloos-guest\n"), "{unit}");
+        // The guest tools' three units, as part B ships them, started from
+        // the tools disk; the single unit of earlier builds is gone.
+        assert!(!files.iter().any(|(place, ..)| place.ends_with("zendiloos-guest.service")));
+        for (unit, command) in [("config", "config"), ("network", "network"), ("terminal", "terminal")] {
+            let (_, text, mode) = file(&format!("etc/systemd/system/zendiloos-sandbox-{unit}.service"));
+            assert_eq!(mode, 0o644);
+            assert!(
+                text.contains(&format!("ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest {command}\n")),
+                "{text}"
+            );
+            assert!(text.contains("RequiresMountsFor=/opt/zendiloos-guest\n"), "{text}");
+        }
+        let (_, network, _) = file("etc/systemd/system/zendiloos-sandbox-network.service");
+        assert!(network.contains("Before=network-online.target docker.service docker.socket\n"));
         let (_, sudo, mode) = file("etc/sudoers.d/zendiloos");
         assert_eq!(mode, 0o440);
         assert!(sudo.contains("agent ALL=(ALL) NOPASSWD:ALL\n") && sudo.contains("Defaults umask=0007\n"));
@@ -662,7 +676,7 @@ mod tests {
         assert!(
             file("etc/systemd/system/docker.service.d/zendiloos.conf")
                 .1
-                .contains("After=zendiloos-guest.service")
+                .contains("After=zendiloos-sandbox-network.service")
         );
 
         let folder = tempfile::tempdir().unwrap();

@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use zendiloos_agent::config::Tools;
-use zendiloos_agent::{Erasable, ErasePolicy, HostPaths, Operations, Paths, SandboxPaths, Server, serve};
+use zendiloos_agent::{
+    AccountFiles, Erasable, ErasePolicy, HostPaths, Operations, Paths, SandboxPaths, Server, serve,
+};
 use zendiloos_agent_proto::{
-    AgentTransport, ErrorCode, PoolName, Request, Response, Role, SandboxBase, SandboxBaseFacts,
-    SandboxStorage, UnixTransport, VolumeNumber,
+    AgentTransport, ErrorCode, PoolName, Request, Response, Role, SandboxBase, SandboxBaseFacts, SandboxId,
+    SandboxSpec, SandboxStorage, UnixTransport, VolumeNumber,
 };
 
 struct Host {
@@ -118,8 +120,11 @@ fn host() -> Host {
                  *) printf '%s\\t810000000\\t-\\n' \"$z\" ;; esac; done ;;\n\
              'list -H -o name '*) [ -f \"$state/$name\" ] || [ -f \"$state/zvols/$name\" ] || missing ;;\n\
              'get -H -p -o value referenced '*) echo 812000000 ;;\n\
+             'get -H -p -o value volsize '*) [ -f \"$state/zvols/$name\" ] || missing; cat \"$state/zvols/$name\" ;;\n\
+             'set volsize='*) v=${{2#volsize=}}; echo $(( ${{v%G}} * 1073741824 )) > \"$state/zvols/$name\" ;;\n\
+             'clone '*) echo 4294967296 > \"$state/zvols/$name\"; ln -sf $root/zd16 \"$root/dev/zvol/$last\" ;;\n\
              'create -s -V '*) [ -e $root/zvol-fails ] && {{ echo 'cannot create: out of space' >&2; exit 1; }}; \
-                 touch \"$state/zvols/$name\"; mkdir -p \"$(dirname \"$root/dev/zvol/$last\")\"; \
+                 echo $(( ${{4%G}} * 1073741824 )) > \"$state/zvols/$name\"; mkdir -p \"$(dirname \"$root/dev/zvol/$last\")\"; \
                  touch $root/zd16; ln -sf $root/zd16 \"$root/dev/zvol/$last\" ;;\n\
              create*) touch \"$state/$name\" ;;\n\
              'snapshot '*) touch \"$state/zvols/$name\" ;;\n\
@@ -147,6 +152,11 @@ fn host() -> Host {
                rmdir {root}/volume1/@sandboxes/build\n\
                echo '{{\"done\":{{\"debian\":\"13.2\",\"kernel\":\"6.12.57+deb13-cloud-amd64\",\"referenced_bytes\":0}}}}' ;;\n\
              *'rm --recursive'*) while [ \"$1\" != -- ]; do shift; done; shift; rm -rf \"$@\" ;;\n\
+             *sandbox-up*) if [ -e {root}/no-pins ]; then mkdir -p {root}/run/$(echo \"$*\" | sed -n 's/.*sandbox-down \\([0-9a-f]*\\).*/\\1/p'); exit 0; fi\n\
+               while [ \"${{1#--}}\" != \"$1\" ]; do shift; done; exec \"$@\" ;;\n\
+             *' on the accounts '*|*sandbox-files*) while [ \"${{1#--}}\" != \"$1\" ]; do shift; done; exec \"$@\" ;;\n\
+             *sandbox-down*) rm -rf {root}/run/\"$last\" ;;\n\
+             *'-folder '*) [ -e {root}/folder-unit-fails ] && exit 1; true ;;\n\
              esac",
             root = root.display(),
         ),
@@ -156,12 +166,39 @@ fn host() -> Host {
         &root,
         "systemctl",
         &format!(
-            "case \"$1\" in is-active) [ -e {root}/active ] ;; is-enabled) [ -e {root}/enabled ] ;; esac",
+            "case \"$1\" in is-active) [ -e {root}/active ] ;; is-enabled) [ -e {root}/enabled ] ;;\n\
+             stop) case \"$2\" in *-folder.*) ;; zendiloos-sandbox-*.service) id=${{2#zendiloos-sandbox-}}; rm -rf {root}/run/${{id%.service}} ;; esac ;; esac",
             root = root.display()
         ),
     );
     script(&root, "udevadm", "");
     script(&root, "zpool", "");
+    // The accounts, and the shadow tools on them.
+    fs::write(root.join("passwd"), "root:x:0:0::/root:/bin/bash\nalice:x:2001:989::/nonexistent:/usr/sbin/nologin\n")
+        .unwrap();
+    fs::write(root.join("group"), "root:x:0:\nkvm:x:992:\nzendiloos-files:x:990:\nzendiloos-users:x:989:\n").unwrap();
+    let (passwd, group) = (root.join("passwd"), root.join("group"));
+    let (passwd, group) = (passwd.display(), group.display());
+    script(
+        &root,
+        "groupadd",
+        &format!("eval name=\\${{$#}}\necho \"$name:x:996:\" >> {group}"),
+    );
+    script(
+        &root,
+        "useradd",
+        &format!(
+            "eval name=\\${{$#}}\nwhile [ \"$1\" != --groups ]; do shift; done; own=$2\n\
+             echo \"$name:x:995:992:zendiloOS sandbox:/nonexistent:/usr/sbin/nologin\" >> {passwd}\n\
+             sed -i \"s/^$own:x:\\([0-9]*\\):\\$/$own:x:\\1:$name/\" {group}"
+        ),
+    );
+    script(&root, "userdel", &format!("eval name=\\${{$#}}\nsed -i \"/^$name:/d\" {passwd}"));
+    script(&root, "groupdel", &format!("eval name=\\${{$#}}\nsed -i \"/^$name:/d\" {group}"));
+    fs::write(root.join("arcstats"), "name type data\nc_min 4 536870912\n").unwrap();
+    fs::write(root.join("boot_id"), "boot-1\n").unwrap();
+    fs::create_dir_all(root.join("guest")).unwrap();
+    fs::write(root.join("guest/zendiloos-sandbox-guest"), "").unwrap();
     let operations = operations_at(&root);
     Host { _dir: dir, root, operations }
 }
@@ -182,13 +219,19 @@ fn operations_at(root: &Path) -> Operations {
         mmdebstrap: root.join("mmdebstrap"),
         mkfs_ext4: root.join("mkfs.ext4"),
         rm: PathBuf::from("/bin/rm"),
+        useradd: root.join("useradd"),
+        userdel: root.join("userdel"),
+        groupadd: root.join("groupadd"),
+        groupdel: root.join("groupdel"),
         ..Tools::default()
     };
     let paths = Paths {
         host: HostPaths {
             units: root.join("units"),
             volumes: root.clone(),
-            agent: PathBuf::from("/usr/libexec/zendiloos/zendiloos-agent"),
+            // Its units' commands run for real where they touch nothing of
+            // the host's: the run directory, a kernel's copy, the tools disk.
+            agent: PathBuf::from(env!("CARGO_BIN_EXE_zendiloos-agent")),
             share_mounts: false,
             ..HostPaths::default()
         },
@@ -207,6 +250,17 @@ fn operations_at(root: &Path) -> Operations {
             libvirt_qemu: PathBuf::from("/var/lib/libvirt/qemu"),
             ssh_generator: root.join("generators/systemd-ssh-generator"),
             keyrings: root.join("keyrings"),
+            run: root.join("run"),
+            guest_files: root.join("guest"),
+            domains: root.join("domains"),
+            arcstats: root.join("arcstats"),
+            boot_id: root.join("boot_id"),
+            started: root.join("started"),
+        },
+        accounts: AccountFiles {
+            passwd: root.join("passwd"),
+            group: root.join("group"),
+            high_water: root.join("high-water"),
         },
         ..Paths::default()
     };
@@ -673,4 +727,329 @@ async fn what_a_cut_off_build_left_goes_at_the_start_and_before_the_next_build()
     let (_, _, bases) = host.facts().await;
     let numbers: Vec<u32> = bases.iter().map(|facts| facts.base.get()).collect();
     assert_eq!(numbers, [1, 4]);
+}
+
+// A sandbox's life.
+
+/// libvirt as a script: a domain's state is the file `domains-state/<name>`.
+fn fake_virsh(root: &Path) {
+    let states = root.join("domain-states");
+    fs::create_dir_all(&states).unwrap();
+    script(
+        root,
+        "virsh",
+        &format!(
+            "states={states}\nroot={root}\nshift 2\neval last=\\${{$#}}\n\
+             case \"$1\" in\n\
+             domstate) [ -f \"$states/$last\" ] || {{ echo \"error: failed to get domain '$last'\" >&2; exit 1; }}; cat \"$states/$last\" ;;\n\
+             list) if [ \"$2 $3\" = '--all --name' ]; then ls \"$states\"; else echo ' Id   Name   State'; echo '----'; \
+               for f in \"$states\"/*; do [ -e \"$f\" ] || continue; echo \" -    $(basename \"$f\")   $(cat \"$f\")\"; done; fi ;;\n\
+             define) name=$(sed -n 's/.*<name>\\(.*\\)<\\/name>.*/\\1/p' \"$last\"); cp \"$last\" \"$root/defined.$name.xml\"; \
+               [ -f \"$states/$name\" ] || echo 'shut off' > \"$states/$name\" ;;\n\
+             start) [ -e $root/start-fails ] && {{ echo 'error: unsupported configuration' >&2; exit 1; }}; echo running > \"$states/$last\" ;;\n\
+             shutdown) [ -e $root/guest-ignores-shutdown ] || echo 'shut off' > \"$states/$last\" ;;\n\
+             destroy) [ -f \"$states/$last\" ] && echo 'shut off' > \"$states/$last\" ;;\n\
+             undefine) rm -f \"$states/$last\" ;;\n\
+             domstats) for f in \"$states\"/*; do [ -e \"$f\" ] || continue; [ \"$(cat \"$f\")\" = running ] || continue; \
+               echo \"Domain: '$(basename \"$f\")'\"; echo '  cpu.time=1000'; echo '  balloon.maximum=4194304'; echo; done; \
+               [ -f $root/vm-running ] && {{ echo \"Domain: 'zendiloos-0a1b2c3d4e6f'\"; echo '  balloon.maximum=2097152'; }}; true ;;\n\
+             esac",
+            states = states.display(),
+            root = root.display(),
+        ),
+    );
+}
+
+/// Installed, the storage on tank, base 1 built, libvirt a script, mkfs
+/// one that makes nothing.
+async fn life_host() -> Host {
+    let host = host();
+    set_up(&host).await;
+    let (pool, volume) = tank();
+    let built = host.run(Request::BuildSandboxBase { pool, volume, base: base(1) }).await;
+    assert!(matches!(built, Response::SandboxBaseBuilt { .. }), "{built:?}");
+    fake_virsh(&host.root);
+    script(&host.root, "mkfs.ext4", "");
+    host
+}
+
+fn spec(id: &str, change: impl FnOnce(&mut serde_json::Value)) -> SandboxSpec {
+    let mut json = serde_json::json!({
+        "id": id,
+        "uuid": "8b45cec4-586f-4885-973a-9e24c63b82fe",
+        "storage": {"pool": "tank", "volume": 1},
+        "base": 1,
+        "cid": 1000,
+        "vcpus": 2,
+        "memory_mib": 4096,
+        "system_gib": 32,
+        "home_gib": 8,
+        "account": "alice",
+        "folder": null,
+        "autostart": false,
+        "guest": "{\"version\":1,\"name\":\"website\"}"
+    });
+    change(&mut json);
+    serde_json::from_value(json).unwrap()
+}
+
+const ID: &str = "0a1b2c3d4e5f";
+
+fn sandbox_id() -> SandboxId {
+    SandboxId::parse(ID).unwrap()
+}
+
+fn state(host: &Host) -> String {
+    fs::read_to_string(host.path(&format!("domain-states/zendiloos-sandbox-{ID}"))).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_sandbox_is_made_with_its_account_disks_kernel_and_domain() {
+    let host = life_host().await;
+    let made = host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await;
+    assert_eq!(made, Response::Done);
+    let calls = host.calls();
+    let has = |wanted: &str| calls.iter().any(|call| call.contains(wanted));
+    assert!(has("zfs clone -o volmode=dev -o compression=lz4 tank/zendiloos.sandboxes/base-1@ready tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"), "{calls:#?}");
+    assert!(has("zfs set volsize=32G tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"));
+    assert!(has("zfs create -s -V 8G -o volblocksize=16k -o compression=lz4 -o volmode=dev tank/zendiloos.sandboxes/0a1b2c3d4e5f-home"));
+    let mkfs = calls.iter().find(|call| call.contains("mkfs.ext4 -q -F -L zendiloos-home")).unwrap();
+    assert!(mkfs.contains("root_owner=1000:1000") && mkfs.contains("--property=DeviceAllow=/zd16 rw"), "{mkfs}");
+    // Its QEMU's account, in kvm and its own group.
+    let passwd = fs::read_to_string(host.path("passwd")).unwrap();
+    assert!(passwd.contains("zdl-sbx-0a1b2c3d4e5f:x:995:992:"), "{passwd}");
+    let group = fs::read_to_string(host.path("group")).unwrap();
+    assert!(group.contains("zdl-sbx-0a1b2c3d4e5f:x:996:zdl-sbx-0a1b2c3d4e5f"), "{group}");
+    assert!(has("useradd --system") && has("--gid kvm --groups zdl-sbx-0a1b2c3d4e5f -- zdl-sbx-0a1b2c3d4e5f"));
+    // Its own copies of the base's kernel and initramfs.
+    assert!(host.path("volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz").is_file());
+    assert!(host.path("volume1/@sandboxes/0a1b2c3d4e5f/initrd.img").is_file());
+    // The domain, defined and kept with its spec.
+    let xml = fs::read_to_string(host.path("defined.zendiloos-sandbox-0a1b2c3d4e5f.xml")).unwrap();
+    assert!(xml.contains("<label>+995:+992</label>") && xml.contains("<cid auto='no' address='1000'/>"), "{xml}");
+    assert!(xml.contains("/volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz"));
+    assert!(host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.json").is_file());
+    assert!(!host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.autostart").exists());
+    assert_eq!(state(&host), "shut off\n");
+    // Twice: refused.
+    refused(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, "there already");
+}
+
+#[tokio::test]
+async fn a_failed_making_leaves_nothing() {
+    let host = life_host().await;
+    fs::write(host.path("zvol-fails"), "").unwrap();
+    let made = host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await;
+    assert!(matches!(made, Response::Error { code: ErrorCode::Failed, .. }), "{made:?}");
+    assert!(!host.path("state/zvols/tank+zendiloos.sandboxes+0a1b2c3d4e5f-system").exists());
+    assert!(!fs::read_to_string(host.path("passwd")).unwrap().contains("zdl-sbx"));
+    assert!(!fs::read_to_string(host.path("group")).unwrap().contains("zdl-sbx"));
+    // A base that is not ready is refused before anything is made.
+    refused(
+        host.run(Request::CreateSandbox { spec: spec(ID, |json| json["base"] = 7.into()) }).await,
+        "base-7 is not ready",
+    );
+}
+
+#[tokio::test]
+async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_them_away() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(state(&host), "running\n");
+    let tools = format!("volume1/@sandboxes/tools-{}.img", env!("CARGO_PKG_VERSION"));
+    assert!(host.path(&tools).is_file(), "the tools disk of this release");
+    let run = host.path(&format!("run/{ID}"));
+    assert!(run.join("serial.log").is_file());
+    let mode = fs::metadata(&run).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o750);
+    let calls = host.calls();
+    assert!(calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f.service")));
+    assert!(!calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-folder")), "no virtiofsd");
+    // Twice: refused.
+    refused(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, "runs already");
+    // Its serial log, printable.
+    fs::write(run.join("serial.log"), "\x1b[0;32mOK\x1b[0m booted\r\n").unwrap();
+    assert_eq!(
+        host.run(Request::SandboxSerialLog { id: sandbox_id() }).await,
+        Response::SandboxSerialLog { text: "OK booted\n".into() }
+    );
+    // Its use, and what every domain was given.
+    match host.run(Request::SandboxStats {}).await {
+        Response::SandboxStats { virsh_list, domstats, given_bytes, memory_bytes, arc_min_bytes } => {
+            assert!(virsh_list.contains("zendiloos-sandbox-0a1b2c3d4e5f"), "{virsh_list}");
+            assert!(domstats.contains("cpu.time=1000"));
+            assert_eq!((given_bytes, memory_bytes, arc_min_bytes), (4 << 30, 8_000_000 * 1024, 512 << 20));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The guest shuts down at once.
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: false }).await, Response::Done);
+    assert_eq!(state(&host), "shut off\n");
+    assert!(!run.exists(), "the run directory goes with its unit");
+    let calls = host.calls();
+    assert!(calls.iter().any(|call| call.ends_with("shutdown --mode acpi zendiloos-sandbox-0a1b2c3d4e5f")));
+    assert!(!calls.iter().any(|call| call.ends_with("destroy zendiloos-sandbox-0a1b2c3d4e5f")));
+    // Stopped already: only what is left goes.
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::SandboxSerialLog { id: sandbox_id() }).await,
+        Response::SandboxSerialLog { text: String::new() }
+    );
+}
+
+#[tokio::test]
+async fn a_folder_is_served_by_virtiofsd_and_a_failed_start_leaves_no_units() {
+    let host = life_host().await;
+    fs::create_dir_all(host.path("volume1/projects/website")).unwrap();
+    // The pin needs a share mounted, and root: its unit's work is the VM
+    // test's.
+    fs::write(host.path("no-pins"), "").unwrap();
+    let with_folder = || {
+        spec(ID, |json| {
+            json["folder"] = serde_json::json!({"volume": 1, "share": "projects", "path": "website", "read_only": true})
+        })
+    };
+    assert_eq!(host.run(Request::CreateSandbox { spec: with_folder() }).await, Response::Done);
+    fs::write(host.path("start-fails"), "").unwrap();
+    let started = host.run(Request::StartSandbox { spec: with_folder() }).await;
+    assert!(matches!(started, Response::Error { code: ErrorCode::Failed, .. }), "{started:?}");
+    let calls = host.calls();
+    let folder = calls
+        .iter()
+        .find(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-folder"))
+        .unwrap_or_else(|| panic!("{started:?} {calls:#?}"));
+    assert!(folder.contains("--property=User=alice") && folder.contains("--readonly"), "{folder}");
+    assert!(folder.contains("--translate-uid=map:1000:2001:1") && folder.contains("--translate-gid=map:1000:990:1"));
+    assert!(folder.contains("--socket-property=SocketUser=zdl-sbx-0a1b2c3d4e5f"));
+    assert!(calls.iter().any(|call| call == "systemctl stop zendiloos-sandbox-0a1b2c3d4e5f-folder.socket"));
+    assert!(!host.path(&format!("run/{ID}")).exists(), "nothing of the start is left");
+    let xml = fs::read_to_string(host.path("defined.zendiloos-sandbox-0a1b2c3d4e5f.xml")).unwrap();
+    assert!(xml.contains("<target dir='workspace'/>"));
+    // An account zendiloOS does not manage is refused.
+    fs::remove_file(host.path("start-fails")).unwrap();
+    let root_account = spec(ID, |json| json["account"] = "root".into());
+    let refusal = host.run(Request::StartSandbox { spec: root_account }).await;
+    assert!(matches!(refusal, Response::Error { .. }), "{refusal:?}");
+}
+
+#[tokio::test]
+async fn a_start_leaves_the_nas_its_memory() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    // A VM of 2 GiB runs: 7.6 GiB, less 2.5 for the NAS and ZFS, less 2,
+    // leaves no 4 GiB.
+    fs::write(host.path("vm-running"), "").unwrap();
+    refused(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, "not enough memory");
+    assert_eq!(state(&host), "shut off\n");
+    fs::remove_file(host.path("vm-running")).unwrap();
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+}
+
+#[tokio::test]
+async fn a_guest_that_does_not_shut_down_is_destroyed() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert!(host.calls().iter().any(|call| call.ends_with("destroy zendiloos-sandbox-0a1b2c3d4e5f")));
+    assert!(!host.calls().iter().any(|call| call.contains("shutdown")), "forced: no shutdown asked");
+}
+
+#[tokio::test]
+async fn editing_grows_disks_only_while_stopped_and_never_shrinks_them() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    let bigger = || spec(ID, |json| {
+        json["home_gib"] = 16.into();
+        json["autostart"] = true.into();
+    });
+    assert_eq!(host.run(Request::DefineSandbox { spec: bigger() }).await, Response::Done);
+    assert!(host.calls().contains(&"zfs set volsize=16G tank/zendiloos.sandboxes/0a1b2c3d4e5f-home".to_owned()));
+    assert!(host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.autostart").exists());
+    refused(host.run(Request::DefineSandbox { spec: spec(ID, |_| {}) }).await, "never shrinks");
+    assert_eq!(host.run(Request::StartSandbox { spec: bigger() }).await, Response::Done);
+    let more_memory = spec(ID, |json| {
+        json["home_gib"] = 16.into();
+        json["memory_mib"] = 2048.into();
+    });
+    refused(host.run(Request::DefineSandbox { spec: more_memory }).await, "only while it is stopped");
+    let renamed = spec(ID, |json| {
+        json["home_gib"] = 16.into();
+        json["guest"] = "{\"version\":1,\"name\":\"renamed\"}".into();
+    });
+    assert_eq!(host.run(Request::DefineSandbox { spec: renamed }).await, Response::Done);
+}
+
+#[tokio::test]
+async fn a_reset_clones_the_system_disk_anew_and_keeps_the_home_disk() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    refused(host.run(Request::ResetSandboxSystem { spec: spec(ID, |_| {}) }).await, "stop it first");
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    let before = host.calls().len();
+    assert_eq!(host.run(Request::ResetSandboxSystem { spec: spec(ID, |_| {}) }).await, Response::Done);
+    let calls = host.calls()[before..].to_vec();
+    assert!(calls.contains(&"zfs destroy -r tank/zendiloos.sandboxes/0a1b2c3d4e5f-system".to_owned()), "{calls:#?}");
+    assert!(calls.iter().any(|call| call.starts_with("zfs clone")));
+    assert!(!calls.iter().any(|call| call.contains("0a1b2c3d4e5f-home")), "{calls:#?}");
+}
+
+#[tokio::test]
+async fn a_removed_sandbox_leaves_nothing() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    let (pool, volume) = tank();
+    let storage = SandboxStorage { pool, volume };
+    let remove = || Request::RemoveSandbox { id: sandbox_id(), storage: storage.clone() };
+    assert_eq!(host.run(remove()).await, Response::Done);
+    assert_eq!(state(&host), "", "undefined");
+    for gone in [
+        "state/zvols/tank+zendiloos.sandboxes+0a1b2c3d4e5f-system",
+        "state/zvols/tank+zendiloos.sandboxes+0a1b2c3d4e5f-home",
+        "volume1/@sandboxes/0a1b2c3d4e5f",
+        "domains/zendiloos-sandbox-0a1b2c3d4e5f.xml",
+        "domains/zendiloos-sandbox-0a1b2c3d4e5f.json",
+        "run/0a1b2c3d4e5f",
+    ] {
+        assert!(!host.path(gone).exists(), "{gone}");
+    }
+    assert!(!fs::read_to_string(host.path("passwd")).unwrap().contains("zdl-sbx"));
+    assert!(!fs::read_to_string(host.path("group")).unwrap().contains("zdl-sbx"));
+    // Again: nothing is left to go.
+    assert_eq!(host.run(remove()).await, Response::Done);
+}
+
+#[tokio::test]
+async fn sandboxes_marked_start_with_the_machine_once_a_boot() {
+    let host = life_host().await;
+    let marked = || spec(ID, |json| json["autostart"] = true.into());
+    assert_eq!(host.run(Request::CreateSandbox { spec: marked() }).await, Response::Done);
+    let other = spec("0a1b2c3d4e6f", |json| json["cid"] = 1001.into());
+    assert_eq!(host.run(Request::CreateSandbox { spec: other }).await, Response::Done);
+    host.operations.recover().await;
+    for _ in 0..200 {
+        if state(&host) == "running\n" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(state(&host), "running\n");
+    let other = fs::read_to_string(host.path("domain-states/zendiloos-sandbox-0a1b2c3d4e6f")).unwrap();
+    assert_eq!(other, "shut off\n", "not marked");
+    // Once a boot: stopped again, a restart of the agent starts none.
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    for _ in 0..20 {
+        let started = fs::read_to_string(host.path("started")).unwrap_or_default();
+        if started.contains("\"pending\":[]") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let again = operations_at(&host.root);
+    again.recover().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state(&host), "shut off\n");
 }
