@@ -9,7 +9,9 @@ use async_trait::async_trait;
 use zendiloos_kernel::{Actor, PortError, RequestContext, Timestamp};
 
 use super::{Sandboxes, SandboxesError, outcome};
-use crate::domain::{GatewayKey, Key, KeyKind, KeySecret, Provider, Sandbox, SandboxKeys, check_key_name};
+use crate::domain::{
+    GatewayKey, GivenSecret, Key, KeyKind, KeySecret, Provider, Sandbox, SandboxKeys, check_key_name,
+};
 
 /// What a change of a key came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,24 +68,25 @@ pub struct KeyView {
     pub used_by: Vec<String>,
 }
 
-/// A key to add.
+/// A key to add; its `Debug` shows nothing of the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewKey {
     pub name: String,
     pub kind: KeyKind,
-    pub secret: String,
+    pub secret: GivenSecret,
 }
 
-/// A key's change: its name, and a new secret where one is given.
+/// A key's change: its name, and a new secret where one is given; its
+/// `Debug` shows nothing of the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyEdit {
     pub name: String,
-    pub secret: Option<String>,
+    pub secret: Option<GivenSecret>,
 }
 
 /// The secret as given, checked; the error names nothing of it.
-fn secret(text: &str) -> Result<KeySecret, SandboxesError> {
-    KeySecret::new(text).map_err(|e| SandboxesError::Invalid(e.0))
+fn secret(given: &GivenSecret) -> Result<KeySecret, SandboxesError> {
+    KeySecret::new(given.expose()).map_err(|e| SandboxesError::Invalid(e.0))
 }
 
 impl Sandboxes {
@@ -132,7 +135,7 @@ impl Sandboxes {
     ) -> Result<KeyView, SandboxesError> {
         let before = self.ports.keys.find(id).await?.ok_or(SandboxesError::NotFound)?;
         let name = check_key_name(&edit.name).map_err(|e| SandboxesError::Invalid(e.0))?;
-        let secret = edit.secret.as_deref().map(secret).transpose()?;
+        let secret = edit.secret.as_ref().map(secret).transpose()?;
         let action = if secret.is_some() { "sandboxes.key_replace" } else { "sandboxes.key_rename" };
         let changed = self.ports.keys.change(id, &name, secret.as_ref(), self.ports.clock.now()).await;
         let done = match changed {

@@ -68,6 +68,19 @@ fn key(name: &str, kind: KeyKind, secret: &str) -> NewKey {
     NewKey { name: name.into(), kind, secret: secret.into() }
 }
 
+/// A key to add or a key's change, shown in a log line or an error: never
+/// with its secret.
+#[test]
+fn the_secret_a_request_holds_never_shows() {
+    let new = key("Claude", KeyKind::AnthropicApiKey, "sk-ant-api03-SECRET");
+    let edit = KeyEdit { name: "Claude".into(), secret: Some("sk-ant-api03-SECRET2".into()) };
+    for shown in [format!("{new:?}"), format!("{new:#?}"), format!("{edit:?}"), format!("{edit:#?}")] {
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("Claude") && shown.contains("GivenSecret(…)"), "{shown}");
+    }
+    assert_eq!(new.secret.expose(), "sk-ant-api03-SECRET");
+}
+
 fn change(use_cases_sandbox: &crate::domain::Sandbox, keys: SandboxKeys) -> SandboxChange {
     SandboxChange {
         name: use_cases_sandbox.name.clone(),

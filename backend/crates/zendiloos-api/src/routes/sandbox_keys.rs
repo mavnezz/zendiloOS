@@ -179,7 +179,8 @@ async fn add_sandbox_key(
     ApiJson(request): ApiJson<AddSandboxKeyRequest>,
 ) -> Result<(StatusCode, Json<SandboxKey>), ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let new = sandboxes::NewKey { name: request.name, kind: request.kind.into(), secret: request.secret };
+    let new =
+        sandboxes::NewKey { name: request.name, kind: request.kind.into(), secret: request.secret.into() };
     let view = state.sandboxes.add_key(new, &auth.0.actor(), &client).await?;
     Ok((StatusCode::CREATED, Json(key_dto(view))))
 }
@@ -230,7 +231,7 @@ async fn change_sandbox_key(
     ApiJson(request): ApiJson<ChangeSandboxKeyRequest>,
 ) -> Result<Json<SandboxKey>, ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let secret = request.secret.filter(|secret| !secret.trim().is_empty());
+    let secret = request.secret.filter(|secret| !secret.trim().is_empty()).map(Into::into);
     let edit = sandboxes::KeyEdit { name: request.name, secret };
     Ok(Json(key_dto(state.sandboxes.change_key(id, edit, &auth.0.actor(), &client).await?)))
 }

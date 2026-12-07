@@ -99,6 +99,37 @@ impl fmt::Debug for KeySecret {
     }
 }
 
+/// A secret as an administrator gave it, not checked yet ([`KeySecret`]
+/// checks it): its `Debug` shows nothing of it, so neither does that of
+/// whatever holds it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GivenSecret(String);
+
+impl GivenSecret {
+    /// The text as given, to be checked.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for GivenSecret {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl From<&str> for GivenSecret {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
+
+impl fmt::Debug for GivenSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GivenSecret(…)")
+    }
+}
+
 /// A key as it is shown: never its secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
