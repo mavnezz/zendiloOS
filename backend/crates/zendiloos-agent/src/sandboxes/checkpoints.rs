@@ -13,12 +13,18 @@ use zendiloos_agent_proto::{
     AppFolder, SandboxChange, SandboxChangeKind, SandboxId, SandboxShare, SandboxSpec, SnapshotLabel,
 };
 
-use super::undo::{UndoJob, Undone, undo_unit_args};
+use super::undo::{UndoJob, Undone, undo_unit, undo_unit_args};
 use super::*;
 
-/// How long a folder's copy back may take: zendiloosd waits two hours for
-/// a long request.
+/// How long zendiloosd waits for a long request, a folder's copy back
+/// among them.
 const UNDO_FOR: Duration = Duration::from_secs(2 * 60 * 60);
+/// What the copy back's unit leaves of that: systemd stops it once it ran
+/// [`UNDO_FOR`] less this, and the agent answers before zendiloosd gives up.
+const UNDO_MARGIN: Duration = Duration::from_secs(10 * 60);
+/// `systemctl stop`, which waits for the unit to end (it is killed a
+/// minute after it was asked to stop).
+const STOPPING: Limits = Limits { timeout: Duration::from_secs(3 * 60), max_stdout: 64 * 1024 };
 
 /// The lines of `zfs diff -H -F` that concern one folder of a share, as
 /// they come: the first `limit` kept, all counted.
@@ -53,6 +59,15 @@ fn decode(path: &str) -> Vec<u8> {
     decoded
 }
 
+/// `(+N)` or `(-N)`: how `zfs diff` says an entry's count of links changed.
+fn link_delta(field: &str) -> bool {
+    field
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|delta| delta.strip_prefix(['+', '-']))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl Changes {
     pub(crate) fn new(mount: &Path, folder: &AppFolder, limit: u32) -> Self {
         let mut path = mount.as_os_str().as_bytes().to_vec();
@@ -74,15 +89,17 @@ impl Changes {
         }
     }
 
-    /// One line of `zfs diff -H -F`: `<change>\t<type>\t<path>`, or for a
-    /// rename `R\t<type>\t<from>\t<to>`. A folder whose entries changed
-    /// (`M` of a `/`) says nothing its entries do not, and is passed by;
-    /// so is any other line (a warning of `zfs diff`'s).
+    /// One line of `zfs diff -H -F`: `<change>\t<type>\t<path>`, for a
+    /// rename `R\t<type>\t<from>\t<to>`, and for an entry whose count of
+    /// links changed `M\t<type>\t<path>\t(<+N or -N>)`. A folder whose
+    /// entries changed (`M` of a `/`) says nothing its entries do not, and
+    /// is passed by; so is any other line.
     pub(crate) fn line(&mut self, line: &str) {
         let fields: Vec<&str> = line.split('\t').collect();
         let (change, kind, from, to) = match fields[..] {
             [change, kind, path] => (change, kind, path, None),
             ["R", kind, from, to] => ("R", kind, from, Some(to)),
+            ["M", kind, path, links] if link_delta(links) => ("M", kind, path, None),
             _ => return,
         };
         let folder = kind == "/";
@@ -149,10 +166,14 @@ impl Sandboxes {
         if fs::symlink_metadata(super::run::run_directory(&self.paths.run, id)).is_ok() {
             return Err(refused("what the sandbox's last run left is still there: stop it first"));
         }
+        if self.undo_runs(id).await? {
+            return Err(OperationError::Busy("its folder is being copied back from a checkpoint".into()));
+        }
         let snapshot = self.pools.share_snapshot(share, label).await?;
         if self.pools.checkpoint_of(&snapshot).await?.as_ref() != Some(id) {
             return Err(refused(format!("{snapshot} is no checkpoint of sandbox {}", id.as_str())));
         }
+        let taken = self.pools.snapshot_created(&snapshot).await?;
         let mount =
             self.host.volumes.join(format!("volume{}", share.volume.get())).join(share.share.as_str());
         // The unit mounts the checkpoint in its own namespace: never opened
@@ -165,11 +186,33 @@ impl Sandboxes {
             folder: folder.clone(),
             mounted: self.host.share_mounts,
             snapshot,
+            taken,
         };
-        let args = undo_unit_args(id.as_str(), &self.host.agent, &mount, &encode(&job));
+        let runs_for = UNDO_FOR.saturating_sub(UNDO_MARGIN);
+        let args = undo_unit_args(id.as_str(), &self.host.agent, &mount, &encode(&job), runs_for);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let limits = Limits { timeout: UNDO_FOR, max_stdout: 64 * 1024 };
-        let output = zendiloos_exec::run(&self.tools.systemd_run, &args, limits).await?;
+        // Waited for a little longer than systemd lets it run; whatever
+        // ends the wait otherwise (the time out, zendiloosd gone, the agent
+        // asked to stop) stops the unit and waits until it is gone, so no
+        // copy back ever goes on with the sandbox's lock let go.
+        let limits = Limits { timeout: runs_for + UNDO_MARGIN / 2, max_stdout: 64 * 1024 };
+        let ran = tokio::select! {
+            ran = zendiloos_exec::run(&self.tools.systemd_run, &args, limits) => Some(ran),
+            () = crate::waiting::given_up() => None,
+        };
+        let output = match ran {
+            Some(Ok(output)) => output,
+            Some(Err(error)) => {
+                self.stop_undo(id).await?;
+                return Err(error.into());
+            }
+            None => {
+                self.stop_undo(id).await?;
+                return Err(OperationError::Failed(
+                    "the copy back was stopped: zendiloosd gave up waiting, or the agent stops".into(),
+                ));
+            }
+        };
         let stdout = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() {
             let why = output.stderr.trim();
@@ -186,6 +229,84 @@ impl Sandboxes {
             removed: undone.removed,
             kept: undone.kept,
         })
+    }
+
+    /// Whether the copy back of `id`'s folder runs (its unit is there and
+    /// not ended).
+    pub(super) async fn undo_runs(&self, id: &SandboxId) -> Result<bool, OperationError> {
+        let unit = undo_unit(id.as_str());
+        let args = ["show", "--property=ActiveState", "--value", unit.as_str()];
+        let output = zendiloos_exec::run(&self.tools.systemctl, args, QUICK).await?;
+        let state = String::from_utf8_lossy(&output.stdout);
+        Ok(output.status.success() && !matches!(state.trim(), "inactive" | "failed" | ""))
+    }
+
+    /// Stops the copy back of `id`'s folder and waits until its unit is
+    /// gone; a failure where it still runs.
+    pub(super) async fn stop_undo(&self, id: &SandboxId) -> Result<(), OperationError> {
+        let unit = undo_unit(id.as_str());
+        if let Err(error) =
+            zendiloos_exec::run(&self.tools.systemctl, ["stop", unit.as_str()], STOPPING).await
+        {
+            tracing::warn!(%error, unit, "sandboxes: the copy back's unit was not stopped");
+        }
+        if self.undo_runs(id).await? {
+            return Err(OperationError::Failed(format!("{unit} still runs")));
+        }
+        Ok(())
+    }
+
+    /// At the agent's start: a copy back nobody waits for any more (the
+    /// agent ended while it ran) is stopped, each under its sandbox's lock,
+    /// so one a request started meanwhile is waited for instead. Only where
+    /// the sandboxes' storage is set up: no sandbox, no copy back.
+    pub(super) async fn stop_leftover_undos(&self) {
+        if sandboxes_storage(&self.host).is_none() {
+            return;
+        }
+        let args =
+            ["list-units", "--all", "--plain", "--no-legend", "--full", "zendiloos-sandbox-*-undo.service"];
+        let listed = match zendiloos_exec::run(&self.tools.systemctl, args, QUICK).await {
+            Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
+            Ok(output) => {
+                return tracing::warn!(
+                    stderr = output.stderr.trim(),
+                    "sandboxes: the copies back are not listed"
+                );
+            }
+            Err(error) => return tracing::warn!(%error, "sandboxes: the copies back are not listed"),
+        };
+        for line in listed.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(name), _, Some(active)) = (words.next(), words.next(), words.next()) else { continue };
+            let Some(id) = name
+                .strip_prefix("zendiloos-sandbox-")
+                .and_then(|rest| rest.strip_suffix("-undo.service"))
+                .and_then(|id| SandboxId::parse(id).ok())
+            else {
+                continue;
+            };
+            if matches!(active, "inactive" | "failed") {
+                continue;
+            }
+            let lock = self.changes_of(id.as_str());
+            let _change = lock.lock().await;
+            match self.undo_runs(&id).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, sandbox = id.as_str(), "sandboxes: a copy back nobody waits for stays");
+                    continue;
+                }
+            }
+            tracing::warn!(
+                sandbox = id.as_str(),
+                "sandboxes: a copy back nobody waits for any more is stopped"
+            );
+            if let Err(error) = self.stop_undo(&id).await {
+                tracing::warn!(%error, sandbox = id.as_str(), "sandboxes: a copy back nobody waits for stays");
+            }
+        }
     }
 
     /// Defines a sandbox's domain again where libvirt does not know it
@@ -265,6 +386,14 @@ mod tests {
                 "+\tF\t/volume1/projects/web/site/my\\0040file\\0303\\0274.txt",
                 "+\tF\t/volume1/projects/web/site/back\\0134slash",
                 "+\t@\t/volume1/projects/web/site/link",
+                // Counts of links changed: the entry changed; a folder's
+                // passed by as its other lines are, and a fourth field of
+                // another shape is no such line.
+                "M\tF\t/volume1/projects/web/site/hard.txt\t(+1)",
+                "M\tF\t/volume1/projects/web/site/unlinked.txt\t(-2)",
+                "M\t/\t/volume1/projects/web/site/src\t(+1)",
+                "M\tF\t/volume1/projects/web/site/odd.txt\t+1",
+                "M\tF\t/volume1/projects/web/site/odd.txt\t(+)",
                 "Unable to determine path or stats for object 99 in tank/projects@zdl-x: No such file",
                 "",
             ],
@@ -282,9 +411,11 @@ mod tests {
                 change(Added, "my fileü.txt", None, false),
                 change(Added, "back\\slash", None, false),
                 change(Added, "link", None, false),
+                change(Changed, "hard.txt", None, false),
+                change(Changed, "unlinked.txt", None, false),
             ]
         );
-        assert_eq!((total, more), (9, false));
+        assert_eq!((total, more), (11, false));
         // The folder itself removed or renamed away: said with an empty path.
         let (kept, _, _) = changes(&["-\t/\t/volume1/projects/web/site"], 10);
         assert_eq!(kept, [change(Removed, "", None, true)]);

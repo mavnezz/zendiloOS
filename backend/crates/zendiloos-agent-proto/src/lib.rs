@@ -1004,11 +1004,13 @@ pub enum Request {
         folder: AppFolder,
         limit: u32,
     },
-    /// Copies `folder` back from the share's snapshot `label`
-    /// (`.zfs/snapshot/<label>/<folder>`), removing what the snapshot
-    /// lacks, in a unit of its own that may write that share alone, never
-    /// following a link nor leaving the share's file system; never
-    /// `zfs rollback`. Refused while the sandbox runs. Answers
+    /// Copies `folder` back from the share's snapshot `label`, one naming
+    /// `sandbox`, removing what the snapshot lacks, in a unit of its own
+    /// that may write that share alone and mounts the snapshot read-only in
+    /// its own namespace (never through `.zfs/snapshot`), never following a
+    /// link nor leaving the share's file system; never `zfs rollback`.
+    /// Refused while the sandbox runs, anything of its run is left or
+    /// another copy back of its folder runs. Answers
     /// [`Response::SandboxFolderUndone`].
     UndoSandboxFolder {
         sandbox: SandboxId,
@@ -2656,6 +2658,21 @@ impl Request {
     /// walking each time; one at a time, in a place of its own.
     pub fn is_count(&self) -> bool {
         matches!(self, Request::DockerVolumeSizes {})
+    }
+
+    /// A sandbox's folder copied back from a checkpoint: up to two hours
+    /// in a unit of its own, in places of their own, so that the long
+    /// places stay free for starts, stops, deployments and pools.
+    pub fn is_sandbox_undo(&self) -> bool {
+        matches!(self, Request::UndoSandboxFolder { .. })
+    }
+
+    /// What changed since a sandbox's checkpoint (`zfs diff` of its share):
+    /// minutes for a share that changed much, asked for each checkpoint a
+    /// page shows; in places of their own, so that a page of checkpoints
+    /// never keeps the long places waiting.
+    pub fn is_sandbox_changes(&self) -> bool {
+        matches!(self, Request::SandboxChanges { .. })
     }
 
     pub fn role(&self) -> Role {

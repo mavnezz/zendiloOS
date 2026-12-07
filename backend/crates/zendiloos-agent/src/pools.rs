@@ -230,6 +230,9 @@ const LIMITS: Limits = Limits { timeout: Duration::from_secs(120), max_stdout: 1
 /// `zfs diff` of a share: proportional to what changed since, in the whole
 /// share; read line by line, so no limit on its output.
 const DIFF_LIMITS: Limits = Limits { timeout: Duration::from_secs(15 * 60), max_stdout: 0 };
+/// The longest line of `zfs diff` read: a rename's two paths of at most
+/// 4096 bytes each, every byte written as up to five, stay far below.
+const MAX_DIFF_LINE: usize = 256 * 1024;
 /// The labels a checkpoint tries: this second's, then the next two.
 const CHECKPOINT_TRIES: i64 = 3;
 /// `zfs get -r` of a pool imported: some 300 bytes a dataset, and a pool
@@ -729,10 +732,33 @@ impl Pools {
     pub(crate) async fn checkpoints(&self, share: &SandboxShare) -> Result<Response, OperationError> {
         self.require_managed(&share.pool, Some(share.volume)).await?;
         let dataset = self.share_dataset(&share.pool, &share.share).await?;
-        let columns = format!("name,creation,used,{CHECKPOINT_SANDBOX_PROPERTY},{CHECKPOINT_WHY_PROPERTY}");
-        let args = ["list", "-H", "-p", "-t", "snapshot", "-d", "1", "-o", &columns, &dataset];
+        // With each value's source: a sandbox named on the share and
+        // inherited by its snapshots makes none of them a checkpoint.
+        let properties = format!("creation,used,{CHECKPOINT_SANDBOX_PROPERTY},{CHECKPOINT_WHY_PROPERTY}");
+        let args = [
+            "get",
+            "-H",
+            "-p",
+            "-d",
+            "1",
+            "-t",
+            "snapshot",
+            "-o",
+            "name,property,value,source",
+            &properties,
+            &dataset,
+        ];
         let listed = output(&self.zfs, &args).await?;
         Ok(Response::SandboxCheckpoints { checkpoints: checkpoints_listed(&listed, &dataset) })
+    }
+
+    /// When ZFS took `snapshot` (its `creation`), in seconds since 1970.
+    pub(crate) async fn snapshot_created(&self, snapshot: &str) -> Result<i64, OperationError> {
+        let found = output(&self.zfs, &["get", "-H", "-p", "-o", "value", "creation", snapshot]).await?;
+        found
+            .trim()
+            .parse()
+            .map_err(|_| OperationError::Failed(format!("{snapshot} has no time it was taken: {found:?}")))
     }
 
     /// The share's snapshot `label` there, as `<pool>/<share>@<label>`.
@@ -807,16 +833,17 @@ impl Pools {
             self.paths.volumes.join(format!("volume{}", share.volume.get())).join(share.share.as_str());
         let mut kept = crate::sandboxes::Changes::new(&mount, folder, limit.min(MAX_SANDBOX_CHANGES));
         let args = ["diff", "-H", "-F", snapshot.as_str()];
-        let output = zendiloos_exec::run_lines(
-            &self.zfs,
-            args,
-            &zendiloos_exec::Surroundings::default(),
-            DIFF_LIMITS,
-            &mut |line| kept.line(line),
-        )
-        .await?;
-        if !output.status.success() {
-            return Err(OperationError::Failed(format!("zfs diff failed: {}", output.stderr.trim())));
+        // Its own lines alone, each whole: its warnings go to stderr.
+        let read =
+            zendiloos_exec::run_stdout_lines(&self.zfs, args, DIFF_LIMITS, MAX_DIFF_LINE, &mut |line| {
+                kept.line(line)
+            })
+            .await?;
+        if !read.status.success() {
+            return Err(OperationError::Failed(format!("zfs diff failed: {}", read.stderr.trim())));
+        }
+        if read.skipped > 0 {
+            tracing::warn!(skipped = read.skipped, snapshot, "sandboxes: lines of zfs diff too long to read");
         }
         let (changes, total, more) = kept.done();
         Ok(Response::SandboxChanges { changes, total, more })
@@ -1818,17 +1845,43 @@ impl Pools {
 /// zendiloos:checkpoint` of the share `dataset`: its snapshots that name a
 /// sandbox, with a label of ours.
 pub(crate) fn checkpoints_listed(text: &str, dataset: &str) -> Vec<SandboxCheckpointFacts> {
+    /// What `zfs get` said of one snapshot.
+    #[derive(Default)]
+    struct Said<'a> {
+        created: Option<i64>,
+        used: u64,
+        sandbox: Option<&'a str>,
+        why: Option<&'a str>,
+    }
     let prefix = format!("{dataset}@");
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let [name, created, used, sandbox, why] = fields[..] else { return None };
+    let mut snapshots: Vec<(&str, Said<'_>)> = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [name, property, value, source] = fields[..] else { continue };
+        let Some(label) = name.strip_prefix(&prefix) else { continue };
+        if snapshots.last().is_none_or(|(last, _)| *last != label) {
+            snapshots.push((label, Said::default()));
+        }
+        let Some((_, said)) = snapshots.last_mut() else { continue };
+        // Only values set on the snapshot itself name a sandbox.
+        let own = source == "local";
+        match property {
+            "creation" => said.created = value.trim().parse().ok(),
+            "used" => said.used = value.trim().parse().unwrap_or(0),
+            CHECKPOINT_SANDBOX_PROPERTY if own => said.sandbox = Some(value.trim()),
+            CHECKPOINT_WHY_PROPERTY if own => said.why = Some(value.trim()),
+            _ => {}
+        }
+    }
+    snapshots
+        .into_iter()
+        .filter_map(|(label, said)| {
             Some(SandboxCheckpointFacts {
-                label: SnapshotLabel::parse(name.strip_prefix(&prefix)?).ok()?,
-                created: created.trim().parse().ok()?,
-                used_bytes: used.trim().parse().unwrap_or(0),
-                sandbox: SandboxId::parse(sandbox.trim()).ok()?,
-                why: CheckpointWhy::parse(why.trim()),
+                label: SnapshotLabel::parse(label).ok()?,
+                created: said.created?,
+                used_bytes: said.used,
+                sandbox: SandboxId::parse(said.sandbox?).ok()?,
+                why: said.why.and_then(CheckpointWhy::parse),
             })
         })
         .collect()
@@ -2124,4 +2177,43 @@ pub(crate) async fn reload_if_behind(systemctl: &Program, unit: &str) -> Result<
 async fn output(program: &Program, args: &[&str]) -> Result<String, OperationError> {
     let output = zendiloos_exec::run(program, args, LIMITS).await?.success(program)?;
     String::from_utf8(output.stdout).map_err(|_| OperationError::NotUtf8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_is_a_snapshot_that_names_a_sandbox_itself() {
+        let listed = "tank/projects@zdl-2026-12-07_10.00.00\tcreation\t1796637600\t-\n\
+             tank/projects@zdl-2026-12-07_10.00.00\tused\t4096\t-\n\
+             tank/projects@zdl-2026-12-07_10.00.00\tzendiloos:sandbox\t0a1b2c3d4e5f\tlocal\n\
+             tank/projects@zdl-2026-12-07_10.00.00\tzendiloos:checkpoint\tstart\tlocal\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tcreation\t1796641200\t-\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tused\t0\t-\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tzendiloos:sandbox\t0a1b2c3d4e6f\tinherited from tank/projects\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tzendiloos:checkpoint\thand\tinherited from tank/projects\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tcreation\t1796644800\t-\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tused\t8192\t-\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tzendiloos:sandbox\t-\t-\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tzendiloos:checkpoint\t-\t-\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tcreation\t1796648400\t-\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tused\t0\t-\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tzendiloos:sandbox\t0a1b2c3d4e5f\tlocal\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tzendiloos:checkpoint\t-\t-\n\
+             tank/other@zdl-2026-12-07_10.00.00\tzendiloos:sandbox\t0a1b2c3d4e5f\tlocal\n";
+        let found = checkpoints_listed(listed, "tank/projects");
+        let seen: Vec<(&str, i64, u64, &str, Option<CheckpointWhy>)> = found
+            .iter()
+            .map(|f| (f.label.as_str(), f.created, f.used_bytes, f.sandbox.as_str(), f.why))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("zdl-2026-12-07_10.00.00", 1_796_637_600, 4096, "0a1b2c3d4e5f", Some(CheckpointWhy::Start)),
+                // Named on the snapshot without a reason: still its own.
+                ("zdl-2026-12-07_13.00.00", 1_796_648_400, 0, "0a1b2c3d4e5f", None),
+            ]
+        );
+    }
 }

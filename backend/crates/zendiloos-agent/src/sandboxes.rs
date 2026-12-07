@@ -50,7 +50,7 @@ mod units;
 
 pub(crate) use checkpoints::Changes;
 pub use run::{report as report_sandbox_unit, sandbox_down, sandbox_files, sandbox_up};
-pub use undo::sandbox_undo;
+pub use undo::{PreparedUndo, prepare_sandbox_undo, sandbox_undo};
 
 const QUICK: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 1024 * 1024 };
 /// Destroying a base's zvol with its snapshots.
@@ -656,12 +656,14 @@ impl Sandboxes {
         self.remove_folders(&root, &folders).await
     }
 
-    /// At the agent's start: a build's unit no request waits for any more
+    /// At the agent's start: a copy back of a folder no request waits for
+    /// any more is stopped; a build's unit no request waits for any more
     /// (the agent ended without stopping it) is stopped, and what builds cut
     /// off left goes ([`Sandboxes::clear_unfinished`]). Waits for the
     /// storage's lock as any change does; a build that began meanwhile
     /// clears it itself.
     pub(crate) async fn recover(&self) {
+        self.stop_leftover_undos().await;
         let _serial = self.serial.lock().await;
         if self.building.try_lock().is_err() {
             return;

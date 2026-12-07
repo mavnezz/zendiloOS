@@ -112,16 +112,24 @@ fn host() -> Host {
              'list -H -o name tank'|'list -H -o name cold') exit 0 ;;\n\
              'list -H -o name -d 1 '*) echo \"$last\"; for f in \"$state/$last+\"*; do [ -f \"$f\" ] || continue; \
                  rest=${{f#\"$state/$last+\"}}; case \"$rest\" in *+*|*@*) ;; *) echo \"$last/$rest\" ;; esac; done; true ;;\n\
-             'list -H -p -t snapshot -d 1 -o name,creation,used,zendiloos:sandbox,zendiloos:checkpoint '*) \
-                 for f in \"$state/$name@\"*; do case \"$f\" in *.props) continue ;; esac; [ -f \"$f\" ] || continue; \
-                 props=$(cat \"$f.props\" 2>/dev/null); \
+             'get -H -p -d 1 -t snapshot -o name,property,value,source creation,used,zendiloos:sandbox,zendiloos:checkpoint '*) \
+                 for f in \"$state/$name@\"*; do case \"$f\" in *.props|*.inherited) continue ;; esac; [ -f \"$f\" ] || continue; \
+                 snap=$(basename \"$f\" | tr + /); props=$(cat \"$f.props\" 2>/dev/null); source=local; \
+                 [ -f \"$f.inherited\" ] && {{ props=$(cat \"$f.inherited\"); source=\"inherited from $last\"; }}; \
                  sandbox=$(echo \"$props\" | sed -n 's/.*zendiloos:sandbox=\\([0-9a-f]*\\).*/\\1/p'); \
                  why=$(echo \"$props\" | sed -n 's/.*zendiloos:checkpoint=\\([a-z]*\\).*/\\1/p'); \
-                 printf '%s\\t%s\\t4096\\t%s\\t%s\\n' \"$(basename \"$f\" | tr + /)\" \"$(stat -c %Y \"$f\")\" \"${{sandbox:--}}\" \"${{why:--}}\"; done; true ;;\n\
+                 printf '%s\\tcreation\\t%s\\t-\\n%s\\tused\\t4096\\t-\\n' \"$snap\" \"$(stat -c %Y \"$f\")\" \"$snap\"; \
+                 printf '%s\\tzendiloos:sandbox\\t%s\\t%s\\n' \"$snap\" \"${{sandbox:--}}\" \"$([ -n \"$sandbox\" ] && echo \"$source\" || echo -)\"; \
+                 printf '%s\\tzendiloos:checkpoint\\t%s\\t%s\\n' \"$snap\" \"${{why:--}}\" \"$([ -n \"$why\" ] && echo \"$source\" || echo -)\"; \
+                 done; true ;;\n\
+             'get -H -p -o value creation '*) [ -f \"$state/$name\" ] || missing; stat -c %Y \"$state/$name\" ;;\n\
              'get -H -o value,source zendiloos:sandbox '*) [ -f \"$state/$name\" ] || missing; \
                  sandbox=$(sed -n 's/.*zendiloos:sandbox=\\([0-9a-f]*\\).*/\\1/p' \"$state/$name.props\" 2>/dev/null); \
-                 if [ -n \"$sandbox\" ]; then printf '%s\\tlocal\\n' \"$sandbox\"; else printf -- '-\\t-\\n'; fi ;;\n\
-             'diff -H -F '*) cat $root/diff.out ;;\n\
+                 inherited=$(sed -n 's/.*zendiloos:sandbox=\\([0-9a-f]*\\).*/\\1/p' \"$state/$name.inherited\" 2>/dev/null); \
+                 if [ -n \"$sandbox\" ]; then printf '%s\\tlocal\\n' \"$sandbox\"; \
+                 elif [ -n \"$inherited\" ]; then printf '%s\\tinherited from %s\\n' \"$inherited\" \"${{last%@*}}\"; \
+                 else printf -- '-\\t-\\n'; fi ;;\n\
+             'diff -H -F '*) cat $root/diff.out; [ -f $root/diff.err ] && cat $root/diff.err >&2; true ;;\n\
              'list -H -o name -t filesystem -d 1') for p in tank cold; do echo $p; [ -f \"$state/$p+zendiloos.sandboxes\" ] && echo \"$p/zendiloos.sandboxes\"; done; true ;;\n\
              'list -H -o name -t volume -r '*) [ -f \"$state/$name\" ] || missing\n\
                  for f in \"$state/zvols/$name+\"*; do [ -e \"$f\" ] || continue; case \"$f\" in *@ready) ;; *) basename \"$f\" | tr + / ;; esac; done ;;\n\
@@ -182,7 +190,9 @@ fn host() -> Host {
         "systemctl",
         &format!(
             "case \"$1\" in is-active) [ -e {root}/active ] ;; is-enabled) [ -e {root}/enabled ] ;;\n\
-             stop) case \"$2\" in *-folder.*) ;; zendiloos-sandbox-*.service) id=${{2#zendiloos-sandbox-}}; rm -rf {root}/run/${{id%.service}} ;; esac ;; esac",
+             show) if [ -e \"{root}/active-$4\" ]; then echo active; else echo inactive; fi ;;\n\
+             list-units) cat {root}/units.list 2>/dev/null; true ;;\n\
+             stop) rm -f \"{root}/active-$2\"; case \"$2\" in *-folder.*|*-undo.service) ;; zendiloos-sandbox-*.service) id=${{2#zendiloos-sandbox-}}; rm -rf {root}/run/${{id%.service}} ;; esac ;; esac",
             root = root.display()
         ),
     );
@@ -1256,6 +1266,15 @@ async fn a_sandbox_lists_and_releases_only_its_own_checkpoints() {
         "snapshot -o zendiloos:note=sandbox api -o zendiloos:sandbox=0a1b2c3d4e6f -o zendiloos:checkpoint=hand",
     )
     .unwrap();
+    // A snapshot that only inherits a sandbox's name from its share (set
+    // there by hand) is none of its checkpoints.
+    let inherits = label("zdl-2026-01-03_00.00.00");
+    fs::write(host.path(&format!("state/tank+projects@{}", inherits.as_str())), "").unwrap();
+    fs::write(
+        host.path(&format!("state/tank+projects@{}.inherited", inherits.as_str())),
+        format!("zendiloos:sandbox={ID} zendiloos:checkpoint=hand"),
+    )
+    .unwrap();
     let Response::SandboxCheckpoints { checkpoints } =
         host.run(Request::SandboxCheckpoints { share: projects() }).await
     else {
@@ -1282,6 +1301,8 @@ async fn a_sandbox_lists_and_releases_only_its_own_checkpoints() {
     // Never another's, nor the share's own.
     refused(host.run(release(other.clone())).await, "no checkpoint of sandbox");
     refused(host.run(release(own.clone())).await, "no checkpoint of sandbox");
+    refused(host.run(release(inherits.clone())).await, "no checkpoint of sandbox");
+    assert!(host.path(&format!("state/tank+projects@{}", inherits.as_str())).exists());
     assert!(host.path(&format!("state/tank+projects@{}", other.as_str())).exists());
     assert!(host.path(&format!("state/tank+projects@{}", own.as_str())).exists());
     assert_eq!(host.run(release(mine.clone())).await, Response::Done);
@@ -1298,11 +1319,26 @@ async fn the_changes_since_a_checkpoint_are_the_folders_alone() {
         panic!("no checkpoint")
     };
     let share = host.path("volume1/projects");
+    // A name of 900 bytes outside printable ASCII, as `zfs diff` escapes
+    // it: a rename within the folder over 9000 bytes long, more than a line
+    // of run_lines' pieces, read whole.
+    let long = "\\0303\\0274".repeat(900);
     fs::write(
         host.path("diff.out"),
         format!(
             "M\t/\t{share}/website\n+\tF\t{share}/website/new.txt\n-\tF\t{share}/website/old.txt\n\
-             M\tF\t{share}/other/notes.txt\n+\tF\t{share}/websites/x\n",
+             M\tF\t{share}/other/notes.txt\n+\tF\t{share}/websites/x\n\
+             R\tF\t{share}/website/{long}\t{share}/website/sub/{long}\n\
+             M\tF\t{share}/website/linked.txt\t(+1)\n",
+            share = share.display()
+        ),
+    )
+    .unwrap();
+    // Its warnings, on stderr, are never taken for lines.
+    fs::write(
+        host.path("diff.err"),
+        format!(
+            "-\tF\t{share}/website/warning.txt\nUnable to determine path or stats for object 99\n",
             share = share.display()
         ),
     )
@@ -1318,12 +1354,22 @@ async fn the_changes_since_a_checkpoint_are_the_folders_alone() {
     };
     let paths: Vec<(SandboxChangeKind, &str)> =
         listed.iter().map(|change| (change.kind, change.path.as_str())).collect();
-    assert_eq!(paths, [(SandboxChangeKind::Added, "new.txt"), (SandboxChangeKind::Removed, "old.txt")]);
-    assert_eq!((total, more), (2, false));
+    let name = "ü".repeat(900);
+    assert_eq!(
+        paths,
+        [
+            (SandboxChangeKind::Added, "new.txt"),
+            (SandboxChangeKind::Removed, "old.txt"),
+            (SandboxChangeKind::Renamed, name.as_str()),
+            (SandboxChangeKind::Changed, "linked.txt"),
+        ]
+    );
+    assert_eq!(listed[2].to.as_deref(), Some(format!("sub/{name}").as_str()));
+    assert_eq!((total, more), (4, false));
     let Response::SandboxChanges { changes: listed, total, more } = host.run(changes(1)).await else {
         panic!("no changes")
     };
-    assert_eq!((listed.len(), total, more), (1, 2, true));
+    assert_eq!((listed.len(), total, more), (1, 4, true));
     assert!(host.calls().contains(&format!("zfs diff -H -F tank/projects@{}", label.as_str())));
     // A snapshot that is not there.
     let missing = Request::SandboxChanges {
@@ -1375,11 +1421,80 @@ async fn undo_copies_the_folder_back_in_its_unit_while_the_sandbox_is_stopped_an
     let calls = host.calls();
     let unit = calls
         .iter()
-        .find(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-undo"))
+        .find(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-undo.service"))
         .unwrap_or_else(|| panic!("{calls:#?}"));
     assert!(unit.contains("--property=ReadWritePaths=/volume1/projects "), "{unit}");
     assert!(unit.contains("--property=ProtectSystem=strict"), "{unit}");
+    // systemd stops it itself before zendiloosd's two hours are up.
+    assert!(unit.contains("--property=RuntimeMaxSec=6600 --property=TimeoutStopSec=60 "), "{unit}");
     assert!(!calls.iter().any(|call| call.contains("rollback")));
+}
+
+#[tokio::test]
+async fn a_copy_back_still_running_holds_off_another_and_a_start_and_goes_with_a_stop() {
+    let host = checkpoint_host().await;
+    let Response::SandboxCheckpoint { label } = checkpoint(&host, CheckpointWhy::Hand).await else {
+        panic!("no checkpoint")
+    };
+    // A copy back the agent no longer waits for (it restarted while one
+    // ran): another is not started, nor is the sandbox.
+    let running = host.path(&format!("active-zendiloos-sandbox-{ID}-undo.service"));
+    fs::write(&running, "").unwrap();
+    let undo = Request::UndoSandboxFolder {
+        sandbox: sandbox_id(),
+        share: projects(),
+        label,
+        folder: AppFolder::parse("website").unwrap(),
+    };
+    let busy = host.run(undo).await;
+    assert!(
+        matches!(&busy, Response::Error { code: ErrorCode::Conflict, message } if message.contains("copied back")),
+        "{busy:?}"
+    );
+    let started = host.run(Request::StartSandbox { spec: with_folder(true) }).await;
+    assert!(
+        matches!(&started, Response::Error { code: ErrorCode::Conflict, message } if message.contains("copied back")),
+        "{started:?}"
+    );
+    assert_eq!(state(&host), "shut off\n");
+    // A stop takes it with the sandbox's other units.
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert!(!running.exists());
+    assert!(host.calls().contains(&format!("systemctl stop zendiloos-sandbox-{ID}-undo.service")));
+    let started = host.run(Request::StartSandbox { spec: with_folder(true) }).await;
+    assert!(matches!(started, Response::SandboxStarted { checkpoint: Some(_) }), "{started:?}");
+}
+
+#[tokio::test]
+async fn the_agents_start_stops_a_copy_back_nobody_waits_for() {
+    let host = checkpoint_host().await;
+    let running = host.path(&format!("active-zendiloos-sandbox-{ID}-undo.service"));
+    fs::write(&running, "").unwrap();
+    fs::write(
+        host.path("units.list"),
+        format!(
+            "zendiloos-sandbox-{ID}-undo.service loaded active running zendiloOS: the folder of sandbox {ID} copied back\n\
+             zendiloos-sandbox-0a1b2c3d4e6f-undo.service loaded inactive dead zendiloOS: done\n\
+             zendiloos-sandbox-{ID}.service loaded active running zendiloOS: its run directory\n"
+        ),
+    )
+    .unwrap();
+    host.operations.recover().await;
+    for _ in 0..200 {
+        if !running.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!running.exists(), "the copy back still runs");
+    let calls = host.calls();
+    assert!(calls.contains(&format!("systemctl stop zendiloos-sandbox-{ID}-undo.service")), "{calls:#?}");
+    // Neither one that ended nor the sandbox's other units.
+    assert!(
+        !calls.iter().any(|call| call.contains("stop zendiloos-sandbox-0a1b2c3d4e6f-undo")),
+        "{calls:#?}"
+    );
+    assert!(!calls.contains(&format!("systemctl stop zendiloos-sandbox-{ID}.service")), "{calls:#?}");
 }
 
 #[tokio::test]

@@ -704,6 +704,9 @@ mod tests {
             (changes.name(), changes.is_long(), changes.only_reads()),
             ("sandbox_changes", true, true)
         );
+        // Places of their own, never the general long ones'.
+        assert!(changes.is_sandbox_changes() && !changes.is_sandbox_undo() && !changes.is_count());
+        assert!(!changes.is_volume_work() && !changes.is_backup_work() && !changes.is_walk());
         let listed = Request::SandboxCheckpoints { share: share.clone() };
         assert_eq!((listed.is_long(), listed.only_reads()), (false, true));
         let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
@@ -714,6 +717,10 @@ mod tests {
             folder: AppFolder::parse("web").unwrap(),
         };
         assert_eq!((undo.name(), undo.is_long(), undo.only_reads()), ("undo_sandbox_folder", true, false));
+        assert!(undo.is_sandbox_undo() && !undo.is_sandbox_changes() && !undo.is_volume_work());
+        let start = Request::StartSandbox { spec: serde_json::from_value(spec_json(|_| {})).unwrap() };
+        assert!(!start.is_sandbox_undo() && !start.is_sandbox_changes());
+        assert!(!Request::SandboxCheckpoints { share: share.clone() }.is_sandbox_changes());
         let release = Request::ReleaseSandboxCheckpoint { sandbox: id, share, label };
         assert_eq!((release.name(), release.only_reads()), ("release_sandbox_checkpoint", false));
         let json = r#"{"op":"checkpoint_sandbox","sandbox":"0a1b2c3d4e5f","share":{"pool":"tank","volume":1,"share":"projects"},"why":"hand","note":"sandbox website"}"#;

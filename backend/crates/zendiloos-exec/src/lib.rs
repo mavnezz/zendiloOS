@@ -320,6 +320,125 @@ where
     }
 }
 
+/// What [`run_stdout_lines`] answers.
+#[derive(Debug)]
+pub struct LinesRead {
+    pub status: ExitStatus,
+    /// What the program wrote to stderr, its first 16 KiB, lossily
+    /// decoded: never among the lines.
+    pub stderr: String,
+    /// Lines longer than the most the caller takes, passed by whole.
+    pub skipped: u64,
+}
+
+/// Runs `program` with `args` and passes each line it writes to stdout to
+/// `line` as it comes, whole: ended by `\n` alone, without it, lossily
+/// decoded, empty ones left out. stderr is read apart, never mixed in. A
+/// line longer than `max_line` bytes is never passed on, neither in pieces
+/// nor cut: it is counted in [`LinesRead::skipped`]. Lines are passed on,
+/// not kept, so `limits.max_stdout` does not apply.
+pub async fn run_stdout_lines<I, A>(
+    program: &Program,
+    args: I,
+    limits: Limits,
+    max_line: usize,
+    line: &mut (dyn FnMut(&str) + Send),
+) -> Result<LinesRead, ExecError>
+where
+    I: IntoIterator<Item = A>,
+    A: AsRef<OsStr>,
+{
+    let name = program.name();
+    let io_error = |source| ExecError::Io { program: name.clone(), source };
+    let mut command = Command::new(program.path());
+    command
+        .args(args)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut child =
+        spawn(&mut command).await.map_err(|source| ExecError::Spawn { program: name.clone(), source })?;
+    let mut group = Group::of(&child);
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+
+    let finished = async {
+        let lines = async {
+            let mut whole = WholeLines { pending: Vec::new(), max_line, over: false, skipped: 0 };
+            let mut chunk = [0u8; 8192];
+            loop {
+                let read = stdout.read(&mut chunk).await?;
+                if read == 0 {
+                    break;
+                }
+                whole.take(&chunk[..read], line);
+            }
+            whole.end(line);
+            Ok::<_, io::Error>(whole.skipped)
+        };
+        let (skipped, stderr) =
+            tokio::try_join!(lines, read_draining(stderr, MAX_STDERR)).map_err(io_error)?;
+        let status = child.wait().await.map_err(io_error)?;
+        group.ended();
+        let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
+        stderr.truncate(stderr.floor_char_boundary(MAX_STDERR));
+        Ok(LinesRead { status, stderr, skipped })
+    };
+    match tokio::time::timeout(limits.timeout, finished).await {
+        Ok(result) => result,
+        Err(_) => Err(ExecError::Timeout { program: name.clone(), after: limits.timeout }),
+    }
+}
+
+/// Splits stdout into whole lines of at most `max_line` bytes; a longer one
+/// is passed by up to its end and counted.
+struct WholeLines {
+    pending: Vec<u8>,
+    max_line: usize,
+    /// The line read now is longer than `max_line`.
+    over: bool,
+    skipped: u64,
+}
+
+impl WholeLines {
+    fn take(&mut self, bytes: &[u8], line: &mut (dyn FnMut(&str) + Send)) {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let (part, ended) = match rest.iter().position(|&byte| byte == b'\n') {
+                Some(end) => (&rest[..end], true),
+                None => (rest, false),
+            };
+            if !self.over {
+                if self.pending.len() + part.len() > self.max_line {
+                    self.over = true;
+                    self.pending.clear();
+                } else {
+                    self.pending.extend_from_slice(part);
+                }
+            }
+            rest = if ended { &rest[part.len() + 1..] } else { &[] };
+            if ended {
+                self.end(line);
+            }
+        }
+    }
+
+    /// The line read so far is done.
+    fn end(&mut self, line: &mut (dyn FnMut(&str) + Send)) {
+        if self.over {
+            self.skipped += 1;
+        } else if !self.pending.is_empty() {
+            line(&String::from_utf8_lossy(&self.pending));
+        }
+        self.pending.clear();
+        self.over = false;
+    }
+}
+
 /// Splits what a program writes into lines, keeping the last bytes.
 #[derive(Default)]
 struct Lines {
@@ -798,6 +917,43 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(output.stderr.len(), MAX_STDERR, "only the last bytes are kept");
+    }
+
+    #[tokio::test]
+    async fn stdout_lines_come_whole_and_stderr_apart() {
+        // A line many times the pieces run_lines passes on, a warning on
+        // stderr between lines, a last line without its end.
+        let script = format!(
+            r#"echo first; echo 'a warning' >&2; printf 'R\t'; head -c {} /dev/zero | tr '\0' x; printf '\tend\n\nlast'"#,
+            MAX_LINE * 5
+        );
+        let mut seen: Vec<String> = Vec::new();
+        let read =
+            run_stdout_lines(&sh(), ["-c", script.as_str()], Limits::default(), 64 * 1024, &mut |line| {
+                seen.push(line.to_owned())
+            })
+            .await
+            .unwrap();
+        assert!(read.status.success());
+        assert_eq!(seen.len(), 3, "{:?}", seen.iter().map(String::len).collect::<Vec<_>>());
+        assert_eq!(seen[0], "first");
+        assert!(seen[1].starts_with("R\txxx") && seen[1].ends_with("x\tend"), "cut or mixed");
+        assert_eq!(seen[1].len(), MAX_LINE * 5 + 6);
+        assert_eq!(seen[2], "last");
+        assert_eq!((read.stderr.as_str(), read.skipped), ("a warning\n", 0));
+
+        // Longer than the most taken: passed by whole and counted, the next
+        // line read as it is; the status and stderr of a failure kept.
+        let script =
+            r#"echo short; head -c 100 /dev/zero | tr '\0' y; echo; echo after; echo broken >&2; exit 2"#;
+        let mut seen: Vec<String> = Vec::new();
+        let read = run_stdout_lines(&sh(), ["-c", script], Limits::default(), 50, &mut |line| {
+            seen.push(line.to_owned())
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen, ["short", "after"]);
+        assert_eq!((read.skipped, read.status.code(), read.stderr.as_str()), (1, Some(2), "broken\n"));
     }
 
     #[tokio::test]

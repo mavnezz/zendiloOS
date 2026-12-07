@@ -641,6 +641,11 @@ impl Sandboxes {
         if self.is_on(&spec.id).await? {
             return Err(refused("the sandbox runs already"));
         }
+        // A copy back the agent no longer waits for (it restarted while one
+        // ran) would go on rewriting the folder virtiofsd serves.
+        if self.undo_runs(&spec.id).await? {
+            return Err(OperationError::Busy("its folder is being copied back from a checkpoint".into()));
+        }
         let dataset = Self::dataset(&spec.storage);
         for zvol in [spec.id.system_disk(), spec.id.home_disk()] {
             let zvol = format!("{dataset}/{zvol}");
@@ -774,12 +779,18 @@ impl Sandboxes {
     }
 
     /// Stops the sandbox's virtiofsd and run unit, the pin and the run
-    /// directory with them; what is not there is passed by. A run directory
-    /// left without its unit is cleared by `sandbox-down` in a unit with the
-    /// run unit's capabilities.
+    /// directory with them, and a copy back of its folder still running;
+    /// what is not there is passed by. A run directory left without its
+    /// unit is cleared by `sandbox-down` in a unit with the run unit's
+    /// capabilities.
     async fn stop_units(&self, id: &SandboxId) {
         let folder = folder_unit(id.as_str());
-        let units = [format!("{folder}.socket"), format!("{folder}.service"), run_unit(id.as_str())];
+        let units = [
+            format!("{folder}.socket"),
+            format!("{folder}.service"),
+            run_unit(id.as_str()),
+            super::undo::undo_unit(id.as_str()),
+        ];
         for unit in &units {
             let _ = zendiloos_exec::run(&self.tools.systemctl, ["stop", unit.as_str()], SLOW).await;
             let _ = zendiloos_exec::run(&self.tools.systemctl, ["reset-failed", unit.as_str()], QUICK).await;
