@@ -10,7 +10,8 @@
 //! gives none, and a truncated one when an answer is too long for the UDP
 //! client that asked (it then asks again over TCP). What the relay asks the
 //! host's resolver is made anew from the question ([`Query::upstream`]):
-//! nothing else the guest put in its message reaches the resolver.
+//! nothing else the guest put in its message reaches the resolver but its
+//! flags RD, CD and DO, which a client that validates DNSSEC needs.
 
 /// A message's header: id, flags and the four counts.
 pub const HEADER: usize = 12;
@@ -99,6 +100,11 @@ pub struct Query<'a> {
     pub udp_limit: usize,
     /// Whether it asks for recursion (RD).
     recursion: bool,
+    /// Whether it asks the resolver not to validate DNSSEC (CD): a client
+    /// that validates itself.
+    checking_disabled: bool,
+    /// Whether its EDNS record asks for DNSSEC's records (DO).
+    dnssec_ok: bool,
     /// The question section as sent.
     question: &'a [u8],
 }
@@ -125,11 +131,15 @@ pub fn parse_query(message: &[u8]) -> Result<Query<'_>, DnsError> {
     let qtype = u16::from_be_bytes([fixed[0], fixed[1]]);
     let qclass = u16::from_be_bytes([fixed[2], fixed[3]]);
     let mut udp_limit = UDP_MIN;
+    let mut dnssec_ok = false;
     let mut at = end;
     for _ in 0..header.additional {
         let record = read_record(message, at)?;
         if record.rtype == TYPE_OPT {
             udp_limit = usize::from(record.class).max(UDP_MIN);
+            // The TTL is the extended code, the version and the flags, DO
+            // their first bit.
+            dnssec_ok = record.ttl & 0x8000 != 0;
         }
         at = record.end;
     }
@@ -143,6 +153,8 @@ pub fn parse_query(message: &[u8]) -> Result<Query<'_>, DnsError> {
         qclass,
         udp_limit,
         recursion: header.flags & 0x0100 != 0,
+        checking_disabled: header.flags & 0x0010 != 0,
+        dnssec_ok,
         question: &message[HEADER..end],
     })
 }
@@ -164,15 +176,22 @@ impl Query<'_> {
     }
 
     /// The query as the relay asks it of the host's resolver, made anew
-    /// from the question alone: the id, RD as asked, the name as sent, the
-    /// type, class IN, and an EDNS record of its own (UDP size
-    /// [`UPSTREAM_UDP`], no flags, no options). The guest's other records
-    /// and EDNS options (a client subnet, cookies, padding, a signature)
-    /// stay behind. The answer to it answers this query
+    /// from the question alone: the id, RD and CD as asked, the name as
+    /// sent, the type, class IN, and an EDNS record of its own (UDP size
+    /// [`UPSTREAM_UDP`], the DO flag as asked, no options), so a client that
+    /// validates DNSSEC itself gets the records it needs. The guest's other
+    /// records and EDNS options (a client subnet, cookies, padding, a
+    /// signature) stay behind. The answer to it answers this query
     /// ([`Query::answered_by`]) as long as the class is IN, which the relay
     /// checks first.
     pub fn upstream(&self) -> Vec<u8> {
-        let flags: u16 = if self.recursion { 0x0100 } else { 0 };
+        let mut flags: u16 = 0;
+        if self.recursion {
+            flags |= 0x0100;
+        }
+        if self.checking_disabled {
+            flags |= 0x0010;
+        }
         let name_and_type = &self.question[..self.question.len() - 2];
         let mut out = Vec::with_capacity(HEADER + self.question.len() + 11);
         out.extend_from_slice(&self.id.to_be_bytes());
@@ -180,12 +199,12 @@ impl Query<'_> {
         out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 1]);
         out.extend_from_slice(name_and_type);
         out.extend_from_slice(&CLASS_IN.to_be_bytes());
-        // OPT: the root as owner, the UDP size as class, a TTL of 0 (no
-        // extended code, version 0, no DO) and no data.
+        // OPT: the root as owner, the UDP size as class, as TTL no extended
+        // code, version 0 and DO as asked, and no data.
         out.push(0);
         out.extend_from_slice(&TYPE_OPT.to_be_bytes());
         out.extend_from_slice(&UPSTREAM_UDP.to_be_bytes());
-        out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&[0, 0, if self.dnssec_ok { 0x80 } else { 0 }, 0, 0, 0]);
         out
     }
 
@@ -196,21 +215,28 @@ impl Query<'_> {
     }
 
     /// Whether `answer` answers this query: a response with its id and its
-    /// question (the name's case may differ).
+    /// question, the name's case aside (a resolver may answer `ExAmPlE`),
+    /// type and class exactly.
     pub fn answered_by(&self, answer: &[u8]) -> bool {
         let Ok(header) = Header::read(answer) else { return false };
-        let question = answer.get(HEADER..HEADER + self.question.len());
+        let Some(question) = answer.get(HEADER..HEADER + self.question.len()) else { return false };
+        let (name, type_and_class) = question.split_at(question.len() - 4);
+        let (own_name, own_type_and_class) = self.question.split_at(self.question.len() - 4);
         header.id == self.id
             && header.flags & 0x8000 != 0
             && header.questions == 1
-            && question.is_some_and(|question| question.eq_ignore_ascii_case(self.question))
+            && name.eq_ignore_ascii_case(own_name)
+            && type_and_class == own_type_and_class
     }
 
     fn answer(&self, rcode: u8, truncated: bool) -> Vec<u8> {
-        // QR, opcode QUERY, RD as asked, RA; TC if truncated.
+        // QR, opcode QUERY, RD and CD as asked, RA; TC if truncated.
         let mut flags: u16 = 0x8000 | 0x0080 | u16::from(rcode & 0x0f);
         if self.recursion {
             flags |= 0x0100;
+        }
+        if self.checking_disabled {
+            flags |= 0x0010;
         }
         if truncated {
             flags |= 0x0200;
@@ -345,6 +371,7 @@ fn label_text(label: &[u8]) -> String {
 struct Record {
     rtype: u16,
     class: u16,
+    ttl: u32,
     end: usize,
 }
 
@@ -374,12 +401,13 @@ fn read_record(message: &[u8], mut at: usize) -> Result<Record, DnsError> {
     let fixed = message.get(at..at + 10).ok_or(DnsError::Truncated)?;
     let rtype = u16::from_be_bytes([fixed[0], fixed[1]]);
     let class = u16::from_be_bytes([fixed[2], fixed[3]]);
+    let ttl = u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
     let data = usize::from(u16::from_be_bytes([fixed[8], fixed[9]]));
     let end = at + 10 + data;
     if end > message.len() {
         return Err(DnsError::Truncated);
     }
-    Ok(Record { rtype, class, end })
+    Ok(Record { rtype, class, ttl, end })
 }
 
 #[cfg(test)]
@@ -518,7 +546,7 @@ pub(crate) mod tests {
     #[test]
     fn the_resolver_is_asked_the_question_alone() {
         // EDNS with a client subnet option and the DO flag, and a record
-        // after it: none of it goes on.
+        // after it: none of it goes on but DO.
         let mut message = query(0x4242, "Example.com", TYPE_A, None);
         message[11] = 2;
         message.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, 0x80, 0, 0, 8, 0, 8, 0, 4, 0, 1, 24, 0]);
@@ -529,7 +557,7 @@ pub(crate) mod tests {
         let mut expected = vec![0x42, 0x42, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
         expected.extend_from_slice(&[7, b'E', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
         expected.extend_from_slice(&[0, 1, 0, 1]);
-        expected.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
         assert_eq!(upstream, expected);
         // What is asked reads as a query, and its answer answers the guest's.
         let asked = parse_query(&upstream).unwrap();
@@ -541,6 +569,40 @@ pub(crate) mod tests {
         let mut plain = super::tests::query(1, "a", TYPE_A, None);
         plain[2] = 0;
         assert_eq!(parse_query(&plain).unwrap().upstream()[2], 0);
+    }
+
+    /// A client that validates DNSSEC itself asks for its records (DO) and
+    /// that the resolver not withhold what does not validate (CD): both go
+    /// on, and nothing else of its EDNS record.
+    #[test]
+    fn a_validating_clients_do_and_cd_go_on() {
+        let mut validating = query(0x5151, "example.com", TYPE_A, Some(4096));
+        validating[3] |= 0x10;
+        let at = validating.len() - 2;
+        // The TTL's flags: DO, and a bit no flag yet, which stays behind;
+        // an extended code and version 1 stay behind too.
+        validating[at - 4..at].copy_from_slice(&[5, 1, 0x80, 0x01]);
+        let query = parse_query(&validating).unwrap();
+        let upstream = query.upstream();
+        assert_eq!(&upstream[2..4], &[0x01, 0x10], "RD and CD");
+        let opt = &upstream[upstream.len() - 11..];
+        assert_eq!(opt, &[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
+        let asked = parse_query(&upstream).unwrap();
+        assert_eq!(asked.upstream(), upstream);
+        // CD comes back in the answers made here, as RD does.
+        assert_eq!(query.empty_answer()[3] & 0x10, 0x10);
+        assert_eq!(query.servfail()[3] & 0x10, 0x10);
+        // Neither asked: neither sent.
+        let plain = super::tests::query(1, "example.com", TYPE_A, Some(1232));
+        let plain = parse_query(&plain).unwrap();
+        let upstream = plain.upstream();
+        assert_eq!(&upstream[2..4], &[0x01, 0x00]);
+        assert_eq!(upstream[upstream.len() - 4], 0, "no DO");
+        assert_eq!(plain.empty_answer()[3] & 0x10, 0);
+        // DO without EDNS cannot be: a query without OPT asks for none.
+        let bare = super::tests::query(1, "example.com", TYPE_A, None);
+        let upstream = parse_query(&bare).unwrap().upstream();
+        assert_eq!(upstream[upstream.len() - 4], 0);
     }
 
     #[test]
@@ -571,6 +633,24 @@ pub(crate) mod tests {
         let mut renamed = answer.clone();
         renamed[14] = b'z';
         assert!(!query.answered_by(&renamed), "another name");
+        // Type and class are numbers: no case folded there.
+        let type_at = message.len() - 4;
+        let https = super::tests::query(5, "example.com", 65, None);
+        let https = parse_query(&https).unwrap();
+        let mut svcb_ish = https.empty_answer();
+        assert!(https.answered_by(&svcb_ish));
+        svcb_ish[type_at + 1] = 97;
+        assert!(!https.answered_by(&svcb_ish), "type 97 for 65");
+        let mut chaos = answer.clone();
+        chaos[type_at + 3] = 3;
+        assert!(!query.answered_by(&chaos), "another class");
+        let mut odd = super::tests::query(5, "example.com", TYPE_A, None);
+        odd[type_at + 3] = 65;
+        let odd = parse_query(&odd).unwrap();
+        let mut folded = odd.empty_answer();
+        assert!(odd.answered_by(&folded));
+        folded[type_at + 3] = 97;
+        assert!(!odd.answered_by(&folded), "class 97 for 65");
         assert!(!query.answered_by(&answer[..14]));
         assert!(!query.answered_by(&[0; 4]));
     }

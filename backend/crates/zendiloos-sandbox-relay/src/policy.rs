@@ -1,7 +1,8 @@
 //! Where a sandbox may connect to: a public IPv4 address, never one of the
-//! host's own or in a network the host is on or has a route to, never port
-//! 0, never IPv6 (an IPv4-mapped address is its IPv4 address). Until the
-//! host's addresses and routes were read once, nothing at all. Decided
+//! host's own or in a network the host is on or has a route or routing rule
+//! to, never port 0, never IPv6 (an IPv4-mapped address is its IPv4
+//! address). Until the host's addresses, routes and rules were read once,
+//! nothing at all. Decided
 //! here for every connection; what the guest's nftables refuse early is
 //! only a courtesy.
 
@@ -14,7 +15,7 @@ use zendiloos_sandbox_proto::connect::Reason;
 #[derive(Debug, Default)]
 pub struct Policy {
     /// The host's addresses with their networks and the networks it has
-    /// routes to, refreshed while the relay runs: the NAS itself and its
+    /// routes or routing rules to, refreshed while the relay runs: the NAS itself and its
     /// LAN, also where they are public. `None` until they were first read.
     host: RwLock<Option<Vec<Network>>>,
     /// Open despite the rules: for tests, which have no public server to

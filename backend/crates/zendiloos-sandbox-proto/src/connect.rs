@@ -26,7 +26,8 @@ pub enum Reason {
     /// address: the sandboxes have no IPv6 path yet.
     ClosedAddress,
     /// An address of the host itself, or in a network it is on or has a
-    /// route to (other than its default route).
+    /// route or routing rule to (other than a default route, or one wider
+    /// than a /8).
     HostAddress,
     /// The relay does not know the host's addresses and routes yet, so it
     /// lets nothing through.

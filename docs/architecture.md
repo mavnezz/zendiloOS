@@ -4848,7 +4848,10 @@ the log (`unknown_peer`): once a minute per CID and service, the next one
 saying how many were left out (`suppressed`), so a peer that keeps trying
 floods neither the journal nor the clients. Each sandbox may have 1024 TCP
 connections, 128 DNS streams and 64 gateway connections open at once
-(`too_many` beyond), so one sandbox never takes every descriptor.
+(`too_many` beyond), so one sandbox never takes every descriptor. A
+sandbox's `too_many` and the gateway's refused methods and paths
+(`no_route`) are logged the same way, once a minute per CID, service and
+reason.
 
 The CID is the sandbox's identity here, so the mapping is only as safe as
 the order in which zendiloosd changes it. **A requirement for the part
@@ -4871,18 +4874,25 @@ internet, as an address from DHCPv6 is a `/128` while its whole `/64` is
 on the link, and the LAN beside it is often another `/64` of the same
 delegated prefix. An IPv4-mapped address is judged, and connected to, as
 its IPv4 address. Port 0 is refused. Closed besides: every address of the
-host, **every network it is on, and every network it has a route to**
-other than a default route (a LAN behind a router reached by a static
-route, a VPN's networks, Docker's), in every routing table, read over
-rtnetlink (`RTM_GETADDR` and `RTM_GETROUTE`, as `ip address` and `ip route
-show table all` do, without running them): at the start, again at once
-whenever the kernel reports a change of an IPv4 address or route
-(`RTMGRP_IPV4_IFADDR`, `RTMGRP_IPV4_ROUTE`), and every 30 seconds besides.
-So the NAS's own public address is closed, and a LAN of public addresses
-is as closed as a private one. Until the first reading succeeded the relay
-lets nothing through (`not_ready`); a later reading that fails keeps the
-last one. (A VPN that sends everything through two half routes, `0/1` and
-`128/1`, instead of a default route closes everything with it.)
+host, **every network it is on, and every network it has a route or a
+routing rule to** other than a default route (a LAN behind a router
+reached by a static route, a VPN's networks, Docker's, a destination
+policy routing sends elsewhere, `ip rule add to …`), in every routing
+table, read over rtnetlink (`RTM_GETADDR`, `RTM_GETROUTE` and
+`RTM_GETRULE`, as `ip address`, `ip route show table all` and `ip rule`
+do, without running them): at the start, again at once whenever the kernel
+reports a change of an IPv4 address, route or rule (`RTMGRP_IPV4_IFADDR`,
+`RTMGRP_IPV4_ROUTE`, `RTMGRP_IPV4_RULE`, where it can be heard), and every
+30 seconds besides. So the NAS's own public address is closed, and a LAN of
+public addresses is as closed as a private one. A route or rule wider than
+`/8` counts as a default route: a VPN that sends everything through two
+half routes, `0/1` and `128/1` (OpenVPN's `redirect-gateway def1`), is the
+way to the internet then, not a network to close (which would close
+everything); what such a route covers that is not public is closed by the
+list anyway. A dump the kernel ends with an error is no reading, and one it
+marks as changed under way (`NLM_F_DUMP_INTR`) is read again, four times
+at most. Until the first reading succeeded the relay lets nothing through
+(`not_ready`); a later reading that fails keeps the last one.
 
 What the relay cannot see: a connection to the router's own public IPv4
 address can come back into the LAN, even to the NAS, through the router's
@@ -4908,12 +4918,14 @@ itself: the sandboxes have no IPv6 path, and an empty answer makes clients
 use IPv4 at once instead of trying in vain. A class other than IN is
 REFUSED. Everything else is asked of the host's resolver (the first
 `nameserver` of `/etc/resolv.conf`, read again every 30 seconds) as a query
-made anew from the question alone: the id, RD as asked, the name, the type,
-class IN and an EDNS record of the relay's own (1232 bytes, no flags, no
-options), so nothing else the guest put in its message (EDNS options such
-as a client subnet or cookies, further records) reaches the resolver. Over
-UDP, twice for two seconds, an answer counted only with the query's id and
-question; a truncated answer is asked again over TCP. No answer is
+made anew from the question alone: the id, RD and CD as asked, the name,
+the type, class IN and an EDNS record of the relay's own (1232 bytes, the
+DO flag as asked, no options), so nothing else the guest put in its message
+(EDNS options such as a client subnet or cookies, further records) reaches
+the resolver, while a client that validates DNSSEC itself still gets its
+records. Over UDP, twice for two seconds, an answer counted only with the
+query's id and question (the name's case aside, type and class exactly); a
+truncated answer is asked again over TCP. No answer is
 SERVFAIL; a message that is no standard query (or has more than one
 question) FORMERR or NOTIMP. Names that resolve only to closed addresses
 still resolve (the prototype's `10.0.2.2.nip.io`): the connection is what
@@ -4927,9 +4939,12 @@ answers anything else 404. Only what the agents' clients send is passed
 on: `GET`, `POST` and `HEAD`, below `/v1/` (both) and `/api/hello`
 (Anthropic); any other method (`TRACE`, whose answer a server may fill
 with the request, key and all; `CONNECT`, `OPTIONS`, `PUT`, `DELETE`) or
-path, and a path with a `.` or `..` segment or an encoded dot, slash or
-backslash, is answered 403 without the provider being asked
-(`no_route`). Nothing the guest sends changes where a route goes (a path,
+path is answered 403 without the provider being asked (`no_route`). The
+path (the query aside, which passes as it came) may hold only letters,
+digits, `.`, `_`, `~`, `-` and single slashes, no segment `.` or `..` and
+no percent-escape at all, so no server reads another path into it (`..;`
+cut at the semicolon, an escape decoded twice or as overlong UTF-8, a
+NUL). Nothing the guest sends changes where a route goes (a path,
 an absolute URL or a `Host` of its own are the request's, not the
 destination's), so a key reaches its provider's host only. The
 credential the guest sent is replaced with the sandbox's key, as the
@@ -4977,7 +4992,7 @@ JSON object per line, each with the protocol's version `"v"` and a
 | `hello` | relay → | first, with the relay's version; it means the vsock ports listen |
 | `set_sandboxes` | → relay | the whole set of running sandboxes: CID (3 or more, each once), id (twelve hex digits), keys per provider (`api_key` or `token`, a token for Anthropic only) |
 | `ok`, `error` | relay → | a request carried out, or refused and why |
-| `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a peer that is no running sandbox, how many like it were left out since its last entry (`suppressed`) |
+| `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a refusal logged once a minute (`unknown_peer`, `too_many`, `no_route`), how many like it were left out since its last entry (`suppressed`) |
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
 
 Every client gets every entry (refused ones go to the journal too).
@@ -5064,7 +5079,11 @@ client asked (from a socket of every address the kernel would answer from
 `198.18.0.1`, and the client would drop it); a container's arrive at its
 bridge's address, which the kernel answers from. UDP queries and TCP
 connections share 128 streams to the relay, its limit per sandbox: a UDP
-query beyond is dropped, a TCP client waits up to 8 seconds. An answer
+query beyond is dropped, a TCP client waits up to 8 seconds. A stream's
+place is given back only once the relay closed its end (the guest tools
+close theirs after the answer and wait, 15 seconds at most), and the relay
+frees a stream's place before it closes it, so the next stream never finds
+the relay at its limit. An answer
 longer than the UDP client takes (512 bytes, or what its EDNS record says)
 is sent truncated, so it asks again over TCP. Without a relay the answer is
 SERVFAIL; a query the relay took but did not answer (at its limit, or in
@@ -5125,10 +5144,13 @@ an answer, an error or the control socket, methods and paths refused,
 `Content-Length` with `Transfer-Encoding`, server-sent events and request
 bodies streamed, an oversized head refused, a provider's closed connection
 opened again, each service's limit per sandbox. The rtnetlink parser reads
-fabricated and mutated dumps, and the loop that follows the kernel runs on
-a script of changes. Where the kernel has `vsock_loopback`, a real vsock
-peer arrives as CID 1. The guest tools run against a stand-in relay on Unix
-sockets, with fake `ip` and `nft`, and their windows on real pseudo
+fabricated and mutated dumps (routes, rules, a VPN's half routes, dumps that
+failed or changed under way, 50 000 routes merged in time), and the loop
+that follows the kernel runs on a script of changes. Where the kernel has
+`vsock_loopback`, a real vsock peer arrives as CID 1. The guest tools run
+against a stand-in relay on Unix sockets (one that keeps the relay's DNS
+limit, which 160 clients at once never meet), with fake `ip` and `nft`,
+and their windows on real pseudo
 terminals with `sh`: one flooded window beside a live one, a session killed
 whole. A window's way in is run with a stand-in for runuser (and, as root,
 with the real one). The units are read in the tests: the relay's hardening,

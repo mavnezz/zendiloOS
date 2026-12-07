@@ -7,7 +7,8 @@
 //! - DNS: a stub on UDP port 53 (and TCP on 127.0.0.1:53, for clients that
 //!   ask again after a truncated answer), each query on to the relay, at
 //!   most as many at once as the relay takes from one sandbox
-//!   ([`dns::MAX_STREAMS`]);
+//!   ([`dns::MAX_STREAMS`]), each one's place freed only once the relay
+//!   closed its end ([`close`]);
 //! - the gateway: `127.0.0.1:3129` passed through to the relay's gateway.
 
 use std::io;
@@ -16,9 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use socket2::{Domain, SockRef, Socket, Type};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout_at};
 use zendiloos_sandbox_proto::connect::{self, MAX_REPLY, Reply};
 use zendiloos_sandbox_proto::{CONNECT_PORT, DNS_PORT, dns};
 
@@ -31,6 +33,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a DNS query may take, the relay's tries included; also how
 /// long a DNS client over TCP waits for a stream to the relay.
 const DNS_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the relay may take to close a DNS stream once the guest tools
+/// closed theirs: the query it may still be asking (UDP twice for two
+/// seconds, then TCP for five), and a margin.
+const DNS_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Where a redirected connection was going: the original destination
 /// nftables' redirect keeps for it.
@@ -98,7 +104,8 @@ fn reset(stream: TcpStream) {
 /// Passes every connection to the relay's `port` as it is: the gateway,
 /// and DNS over TCP (whose framing is the relay's). With `streams`, each
 /// connection to the relay takes one of them first, waiting for one for
-/// [`DNS_TIMEOUT`] at most.
+/// [`DNS_TIMEOUT`] at most, and gives it back once the relay closed its end
+/// ([`close`]).
 pub async fn serve_spliced<C: Connector>(
     listener: TcpListener,
     connector: Arc<C>,
@@ -109,7 +116,7 @@ pub async fn serve_spliced<C: Connector>(
         let Some(mut stream) = accept(&listener).await else { continue };
         let (connector, streams) = (Arc::clone(&connector), streams.clone());
         tokio::spawn(async move {
-            let _permit = match streams {
+            let permit = match streams {
                 Some(streams) => match tokio::time::timeout(DNS_TIMEOUT, streams.acquire_owned()).await {
                     Ok(Ok(permit)) => Some(permit),
                     _ => return reset(stream),
@@ -119,12 +126,19 @@ pub async fn serve_spliced<C: Connector>(
             match connector.connect(port).await {
                 Ok(mut relay) => {
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut relay).await;
+                    // Mostly the relay closed already; not when the client
+                    // went first (a reset).
+                    if permit.is_some() {
+                        drop(stream);
+                        close(relay).await;
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(%error, port, "the relay cannot be reached");
                     reset(stream);
                 }
             }
+            drop(permit);
         });
     }
 }
@@ -199,11 +213,14 @@ async fn serve_dns_on<C: Connector>(socket: UdpSocket, connector: Arc<C>, stream
         let query = buffer[..length].to_vec();
         let (socket, connector) = (Arc::clone(&socket), Arc::clone(&connector));
         tokio::spawn(async move {
-            let asked = tokio::time::timeout(DNS_TIMEOUT, ask(connector.as_ref(), &query, permit)).await;
-            let answer = asked.unwrap_or(Asked::Unanswered);
-            if let Some(reply) = udp_reply(&query, answer) {
+            let (asked, relay) = ask(connector.as_ref(), &query).await;
+            if let Some(reply) = udp_reply(&query, asked) {
                 let _ = socket.send_to(&reply, client).await;
             }
+            if let Some(relay) = relay {
+                close(relay).await;
+            }
+            drop(permit);
         });
     }
 }
@@ -232,8 +249,15 @@ fn udp_reply(query: &[u8], asked: Asked) -> Option<Vec<u8>> {
     }
 }
 
-async fn ask<C: Connector>(connector: &C, query: &[u8], _permit: OwnedSemaphorePermit) -> Asked {
-    let Ok(mut relay) = connector.connect(DNS_PORT).await else { return Asked::NoRelay };
+/// Asks the relay on a stream of its own, within [`DNS_TIMEOUT`]; the
+/// stream, if one was opened, comes back to be closed ([`close`]).
+async fn ask<C: Connector>(connector: &C, query: &[u8]) -> (Asked, Option<C::Stream>) {
+    let deadline = Instant::now() + DNS_TIMEOUT;
+    let mut relay = match timeout_at(deadline, connector.connect(DNS_PORT)).await {
+        Ok(Ok(relay)) => relay,
+        Ok(Err(_)) => return (Asked::NoRelay, None),
+        Err(_) => return (Asked::Unanswered, None),
+    };
     let answered = async {
         relay.write_all(&dns::frame(query).ok()?).await.ok()?;
         let mut prefix = [0u8; 2];
@@ -242,7 +266,22 @@ async fn ask<C: Connector>(connector: &C, query: &[u8], _permit: OwnedSemaphoreP
         relay.read_exact(&mut answer).await.ok()?;
         Some(answer)
     };
-    answered.await.map_or(Asked::Unanswered, Asked::Answer)
+    let asked = timeout_at(deadline, answered).await.ok().flatten().map_or(Asked::Unanswered, Asked::Answer);
+    (asked, Some(relay))
+}
+
+/// Closes a stream to the relay's DNS port and waits, [`DNS_CLOSE_TIMEOUT`]
+/// at most, until the relay closed its end too: the relay gives a stream's
+/// place back before it closes it, so after that end of file the stream no
+/// longer counts there, and the stream opened next is never one too many.
+/// What the relay still sends (an answer that came too late) is dropped.
+async fn close<S: AsyncRead + AsyncWrite + Unpin>(mut relay: S) {
+    let closed = async {
+        let _ = relay.shutdown().await;
+        let mut rest = [0u8; 512];
+        while matches!(relay.read(&mut rest).await, Ok(length) if length > 0) {}
+    };
+    let _ = tokio::time::timeout(DNS_CLOSE_TIMEOUT, closed).await;
 }
 
 #[cfg(test)]

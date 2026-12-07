@@ -1,10 +1,12 @@
 //! The connection log: an entry per connection, query and gateway request
 //! of every sandbox, to every control client (zendiloosd keeps it) and,
 //! refused ones, to the journal. Never with a key: the entries have no
-//! field one could be in. A peer that is no running sandbox (a process on
-//! the host, another VM) is logged once a minute per service, the next
-//! entry saying how many were left out, so it cannot flood the journal or
-//! the clients.
+//! field one could be in. Refusals a peer can repeat as fast as it likes
+//! are logged once a minute per CID, service and reason, the next entry
+//! saying how many were left out, so they cannot flood the journal or the
+//! clients: a peer that is no running sandbox (a process on the host,
+//! another VM), a sandbox at its limit (`too_many`), and the gateway's
+//! refused methods and paths (`no_route`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -16,18 +18,25 @@ use zendiloos_sandbox_proto::control::{Connection, Outcome, Reason, Service};
 /// Entries kept for a control client that reads slowly; older ones are
 /// counted as lost.
 const BACKLOG: usize = 4096;
-/// How often an unknown peer's refusals of one service are logged.
-const UNKNOWN_EVERY: Duration = Duration::from_secs(60);
-/// Unknown peers remembered for that at most; the ones not heard of for a
-/// minute go first.
-const UNKNOWN_PEERS: usize = 1024;
+/// How often refusals of one kind ([`throttled`]) of one CID and service
+/// are logged.
+const EVERY: Duration = Duration::from_secs(60);
+/// Kinds of refusal remembered for that at most; the ones not heard of for
+/// a minute go first.
+const REMEMBERED: usize = 1024;
+
+/// Whether refusals for `reason` are logged once a minute only: those a
+/// peer can repeat at will, and that say nothing new the second time.
+fn throttled(reason: Reason) -> bool {
+    matches!(reason, Reason::UnknownPeer | Reason::TooMany | Reason::NoRoute)
+}
 
 #[derive(Debug)]
 pub struct ConnectionLog {
     sender: broadcast::Sender<Connection>,
-    /// When an unknown peer's refusal of a service was last logged, and how
-    /// many were left out since.
-    unknown: Mutex<HashMap<(u32, Service), Shown>>,
+    /// When a throttled refusal of a CID, service and reason was last
+    /// logged, and how many were left out since.
+    shown: Mutex<HashMap<(u32, Service, Reason), Shown>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -38,14 +47,16 @@ struct Shown {
 
 impl Default for ConnectionLog {
     fn default() -> Self {
-        Self { sender: broadcast::channel(BACKLOG).0, unknown: Mutex::default() }
+        Self { sender: broadcast::channel(BACKLOG).0, shown: Mutex::default() }
     }
 }
 
 impl ConnectionLog {
     pub fn record(&self, mut entry: Connection) {
-        if entry.reason == Some(Reason::UnknownPeer) {
-            match self.admit(entry.cid, entry.service, Instant::now()) {
+        if let Some(reason) = entry.reason
+            && throttled(reason)
+        {
+            match self.admit(entry.cid, entry.service, reason, Instant::now()) {
                 Some(left_out) => entry.suppressed = left_out,
                 None => return,
             }
@@ -72,13 +83,13 @@ impl ConnectionLog {
         self.sender.subscribe()
     }
 
-    /// Whether an unknown peer's refusal of `service` is logged at `now`,
-    /// with how many like it were left out since the last one; `None` if
-    /// it is left out itself.
-    fn admit(&self, cid: u32, service: Service, now: Instant) -> Option<u64> {
-        let mut shown = self.unknown.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(last) = shown.get_mut(&(cid, service)) {
-            if now.saturating_duration_since(last.at) < UNKNOWN_EVERY {
+    /// Whether a refusal of `cid`'s `service` for `reason` is logged at
+    /// `now`, with how many like it were left out since the last one;
+    /// `None` if it is left out itself.
+    fn admit(&self, cid: u32, service: Service, reason: Reason, now: Instant) -> Option<u64> {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = shown.get_mut(&(cid, service, reason)) {
+            if now.saturating_duration_since(last.at) < EVERY {
                 last.left_out += 1;
                 return None;
             }
@@ -86,13 +97,13 @@ impl ConnectionLog {
             *last = Shown { at: now, left_out: 0 };
             return Some(left_out);
         }
-        if shown.len() >= UNKNOWN_PEERS {
-            shown.retain(|_, last| now.saturating_duration_since(last.at) < UNKNOWN_EVERY);
-            if shown.len() >= UNKNOWN_PEERS {
+        if shown.len() >= REMEMBERED {
+            shown.retain(|_, last| now.saturating_duration_since(last.at) < EVERY);
+            if shown.len() >= REMEMBERED {
                 shown.clear();
             }
         }
-        shown.insert((cid, service), Shown { at: now, left_out: 0 });
+        shown.insert((cid, service, reason), Shown { at: now, left_out: 0 });
         Some(0)
     }
 }
@@ -170,28 +181,30 @@ mod tests {
     }
 
     #[test]
-    fn unknown_peers_are_logged_once_a_minute_per_service_with_a_count() {
+    fn refusals_are_logged_once_a_minute_per_service_and_reason_with_a_count() {
         let log = ConnectionLog::default();
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        assert_eq!(log.admit(1, Service::Tcp, at(0)), Some(0));
-        assert_eq!(log.admit(1, Service::Tcp, at(1)), None);
-        assert_eq!(log.admit(1, Service::Tcp, at(59)), None);
-        // Another service, another peer: their own minute.
-        assert_eq!(log.admit(1, Service::Dns, at(1)), Some(0));
-        assert_eq!(log.admit(7, Service::Tcp, at(1)), Some(0));
-        assert_eq!(log.admit(1, Service::Tcp, at(60)), Some(2));
-        assert_eq!(log.admit(1, Service::Tcp, at(61)), None);
-        assert_eq!(log.admit(1, Service::Tcp, at(200)), Some(1));
-        // Remembered peers are bounded: those quiet for a minute go first.
-        for cid in 100..100 + UNKNOWN_PEERS as u32 {
-            log.admit(cid, Service::Gateway, at(300));
+        let unknown = Reason::UnknownPeer;
+        assert_eq!(log.admit(1, Service::Tcp, unknown, at(0)), Some(0));
+        assert_eq!(log.admit(1, Service::Tcp, unknown, at(1)), None);
+        assert_eq!(log.admit(1, Service::Tcp, unknown, at(59)), None);
+        // Another service, another peer, another reason: their own minute.
+        assert_eq!(log.admit(1, Service::Dns, unknown, at(1)), Some(0));
+        assert_eq!(log.admit(7, Service::Tcp, unknown, at(1)), Some(0));
+        assert_eq!(log.admit(1, Service::Tcp, Reason::TooMany, at(1)), Some(0));
+        assert_eq!(log.admit(1, Service::Tcp, unknown, at(60)), Some(2));
+        assert_eq!(log.admit(1, Service::Tcp, unknown, at(61)), None);
+        assert_eq!(log.admit(1, Service::Tcp, unknown, at(200)), Some(1));
+        // What is remembered is bounded: those quiet for a minute go first.
+        for cid in 100..100 + REMEMBERED as u32 {
+            log.admit(cid, Service::Gateway, unknown, at(300));
         }
-        assert!(log.unknown.lock().unwrap().len() <= UNKNOWN_PEERS);
-        log.admit(5, Service::Gateway, at(300));
-        assert!(log.unknown.lock().unwrap().len() <= UNKNOWN_PEERS);
-        log.admit(6, Service::Gateway, at(301));
-        assert!(log.unknown.lock().unwrap().len() <= UNKNOWN_PEERS);
+        assert!(log.shown.lock().unwrap().len() <= REMEMBERED);
+        log.admit(5, Service::Gateway, unknown, at(300));
+        assert!(log.shown.lock().unwrap().len() <= REMEMBERED);
+        log.admit(6, Service::Gateway, unknown, at(301));
+        assert!(log.shown.lock().unwrap().len() <= REMEMBERED);
     }
 
     #[test]
@@ -202,21 +215,53 @@ mod tests {
         for _ in 0..50 {
             log.record(began.refused(None, 9, Service::Tcp, Outcome::Refused, Reason::UnknownPeer));
         }
-        // A sandbox's own refusals are never left out.
+        // A sandbox's refusals of a destination are never left out.
         for _ in 0..3 {
             log.record(began.refused(
                 Some("0123456789ab"),
                 42,
                 Service::Tcp,
                 Outcome::Refused,
-                Reason::TooMany,
+                Reason::ClosedAddress,
             ));
         }
         let first = client.try_recv().unwrap();
         assert_eq!((first.cid, first.suppressed), (9, 0));
         for _ in 0..3 {
-            assert_eq!(client.try_recv().unwrap().reason, Some(Reason::TooMany));
+            assert_eq!(client.try_recv().unwrap().reason, Some(Reason::ClosedAddress));
         }
         assert!(client.try_recv().is_err());
+    }
+
+    /// A sandbox at its limit, or asking the gateway for what it does not
+    /// pass, again and again: once a minute per service and reason.
+    #[test]
+    fn a_sandboxs_floods_of_refusals_reach_the_clients_once() {
+        let log = ConnectionLog::default();
+        let mut client = log.subscribe();
+        let began = Began::now();
+        for (service, reason) in [
+            (Service::Dns, Reason::TooMany),
+            (Service::Gateway, Reason::TooMany),
+            (Service::Gateway, Reason::NoRoute),
+        ] {
+            for _ in 0..50 {
+                log.record(began.refused(Some("0123456789ab"), 42, service, Outcome::Refused, reason));
+            }
+        }
+        for (service, reason) in [
+            (Service::Dns, Reason::TooMany),
+            (Service::Gateway, Reason::TooMany),
+            (Service::Gateway, Reason::NoRoute),
+        ] {
+            let entry = client.try_recv().unwrap();
+            assert_eq!((entry.service, entry.reason, entry.suppressed), (service, Some(reason), 0));
+            assert_eq!(entry.sandbox.as_deref(), Some("0123456789ab"));
+        }
+        assert!(client.try_recv().is_err());
+        assert!(throttled(Reason::UnknownPeer));
+        for reason in [Reason::ClosedAddress, Reason::HostAddress, Reason::Unreachable, Reason::BadRequest] {
+            assert!(!throttled(reason), "{reason:?}");
+        }
     }
 }

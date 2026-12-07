@@ -1,11 +1,13 @@
 //! The host's own addresses, the networks they are in and the networks it
-//! has routes to, asked of the kernel over rtnetlink (`RTM_GETADDR` and
-//! `RTM_GETROUTE`, as `ip address` and `ip route show table all` do),
-//! without running anything; and the kernel's word when they change
-//! ([`Watcher`]), so the relay reads them again at once.
+//! has routes or routing rules to, asked of the kernel over rtnetlink
+//! (`RTM_GETADDR`, `RTM_GETROUTE` and `RTM_GETRULE`, as `ip address`, `ip
+//! route show table all` and `ip rule` do), without running anything; and
+//! the kernel's word when they change ([`Watcher`]), so the relay reads
+//! them again at once.
 //!
 //! IPv4 only: the relay refuses every IPv6 destination anyway.
 
+use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::OwnedFd;
@@ -24,18 +26,36 @@ const RTM_NEWADDR: u16 = 20;
 const RTM_GETADDR: u16 = 22;
 const RTM_NEWROUTE: u16 = 24;
 const RTM_GETROUTE: u16 = 26;
+const RTM_NEWRULE: u16 = 32;
+const RTM_GETRULE: u16 = 34;
 const NLM_F_REQUEST: u16 = 0x1;
+/// The kernel's list changed while it was dumped: it may lack something.
+const NLM_F_DUMP_INTR: u16 = 0x10;
 const NLM_F_DUMP: u16 = 0x300;
 const IFADDRMSG: usize = 8;
 const RTMSG: usize = 12;
+const FIB_RULE_HDR: usize = 12;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const RTA_DST: u16 = 1;
+const FRA_DST: u16 = 1;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
-/// The multicast groups of IPv4 addresses and routes coming and going.
+/// The multicast groups of IPv4 addresses, routes and routing rules coming
+/// and going.
 const RTMGRP_IPV4_IFADDR: u32 = 0x10;
 const RTMGRP_IPV4_ROUTE: u32 = 0x40;
+const RTMGRP_IPV4_RULE: u32 = 0x80;
+
+/// The shortest prefix of a route or rule whose destination is closed. A
+/// wider one is a way to the internet, as a default route is: a VPN that
+/// takes everything sends it through two halves, `0/1` and `128/1`
+/// (OpenVPN's `redirect-gateway def1`), rather than a default route. What
+/// such a route covers that is not public is closed by the list anyway
+/// ([`zendiloos_sandbox_proto::address::CLOSED_V4`]).
+pub const SHORTEST_ROUTE: u8 = 8;
+/// How often a dump the kernel says changed under way is read again.
+const DUMP_TRIES: u32 = 4;
 
 /// How often the host's addresses and routes are read again besides, in
 /// case a change was not reported.
@@ -54,6 +74,8 @@ pub enum Dump {
     Addresses,
     /// The IPv4 routes of every routing table.
     Routes,
+    /// The IPv4 routing rules (policy routing).
+    Rules,
 }
 
 /// What one datagram of the dump held.
@@ -62,6 +84,9 @@ pub struct Batch {
     pub networks: Vec<Network>,
     /// The dump ended.
     pub done: bool,
+    /// The kernel's list changed while it was dumped (`NLM_F_DUMP_INTR`):
+    /// the dump may lack something, and is read again.
+    pub interrupted: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -78,12 +103,14 @@ impl From<NetlinkError> for io::Error {
     }
 }
 
-/// The request to dump every IPv4 address, or every IPv4 route of every
-/// table (a dump with no table named lists them all).
+/// The request to dump every IPv4 address, every IPv4 route of every
+/// table (a dump with no table named lists them all), or every IPv4
+/// routing rule.
 pub fn request(dump: Dump, seq: u32) -> Vec<u8> {
     let (kind, body) = match dump {
         Dump::Addresses => (RTM_GETADDR, IFADDRMSG),
         Dump::Routes => (RTM_GETROUTE, RTMSG),
+        Dump::Rules => (RTM_GETRULE, FIB_RULE_HDR),
     };
     let length = (NLMSG_HEADER + body) as u32;
     let mut out = Vec::with_capacity(NLMSG_HEADER + body);
@@ -99,29 +126,40 @@ pub fn request(dump: Dump, seq: u32) -> Vec<u8> {
 
 /// The networks in one datagram of the answer to [`request`]`(_, seq)`:
 /// each address with its prefix, which is the network it is in, and each
-/// route's destination but a default route's.
+/// route's and rule's destination but those of default routes, rules for
+/// every destination, and ones wider than [`SHORTEST_ROUTE`]. An error the
+/// kernel reports, also at the end of a dump that failed under way, is an
+/// error here.
 pub fn parse(datagram: &[u8], seq: u32) -> Result<Batch, NetlinkError> {
     let mut batch = Batch::default();
     let mut at = 0;
     while at + NLMSG_HEADER <= datagram.len() {
         let length = read_u32(datagram, at)? as usize;
         let kind = read_u16(datagram, at + 4)?;
+        let flags = read_u16(datagram, at + 6)?;
         let message_seq = read_u32(datagram, at + 8)?;
         if length < NLMSG_HEADER || at + length > datagram.len() {
             return Err(NetlinkError::Malformed);
         }
         let payload = &datagram[at + NLMSG_HEADER..at + length];
         if message_seq == seq {
+            if flags & NLM_F_DUMP_INTR != 0 {
+                batch.interrupted = true;
+            }
             match kind {
-                NLMSG_DONE => batch.done = true,
+                NLMSG_DONE => {
+                    // The dump's own error, if it failed under way; an old
+                    // kernel sends none.
+                    if payload.len() >= 4 {
+                        let code = read_i32(payload, 0)?;
+                        if code != 0 {
+                            return Err(NetlinkError::Refused(-code));
+                        }
+                    }
+                    batch.done = true;
+                }
                 NLMSG_ERROR => {
-                    let code = i32::from_ne_bytes(
-                        payload
-                            .get(..4)
-                            .ok_or(NetlinkError::Malformed)?
-                            .try_into()
-                            .map_err(|_| NetlinkError::Malformed)?,
-                    );
+                    let code = read_i32(payload, 0)?;
                     if code != 0 {
                         return Err(NetlinkError::Refused(-code));
                     }
@@ -129,6 +167,7 @@ pub fn parse(datagram: &[u8], seq: u32) -> Result<Batch, NetlinkError> {
                 }
                 RTM_NEWADDR => batch.networks.extend(addresses(payload)?),
                 RTM_NEWROUTE => batch.networks.extend(route(payload)?),
+                RTM_NEWRULE => batch.networks.extend(rule(payload)?),
                 _ => {}
             }
         }
@@ -156,8 +195,8 @@ fn addresses(payload: &[u8]) -> Result<Vec<Network>, NetlinkError> {
 
 /// An `rtmsg` and its destination: a network the host has a route to,
 /// whatever kind of route (a LAN behind a router, a VPN's, a local or a
-/// blackhole one); `None` for a default route (no destination bits),
-/// which is the way to the internet.
+/// blackhole one); `None` for a default route (no destination bits) or one
+/// wider than [`SHORTEST_ROUTE`], which are the way to the internet.
 fn route(payload: &[u8]) -> Result<Option<Network>, NetlinkError> {
     let header = payload.get(..RTMSG).ok_or(NetlinkError::Malformed)?;
     let (family, prefix) = (header[0], header[1]);
@@ -167,10 +206,31 @@ fn route(payload: &[u8]) -> Result<Option<Network>, NetlinkError> {
             found = ip(family, data);
         }
     }
-    if prefix == 0 {
-        return Ok(None);
+    Ok(destination(found, prefix))
+}
+
+/// A `fib_rule_hdr` and its destination: a network the host routes by a
+/// rule of its own (`ip rule add to 198.51.0.0/22 lookup 100`), whatever
+/// the rule does with it; `None` for a rule of every destination (`from
+/// all`, a source, a mark), or one wider than [`SHORTEST_ROUTE`].
+fn rule(payload: &[u8]) -> Result<Option<Network>, NetlinkError> {
+    let header = payload.get(..FIB_RULE_HDR).ok_or(NetlinkError::Malformed)?;
+    let (family, prefix) = (header[0], header[1]);
+    let mut found = None;
+    for (kind, data) in attributes(payload, FIB_RULE_HDR)? {
+        if kind == FRA_DST {
+            found = ip(family, data);
+        }
     }
-    Ok(found.and_then(|ip| Network::new(ip, prefix)))
+    Ok(destination(found, prefix))
+}
+
+/// The network a route or rule leads to, if it is closed.
+fn destination(ip: Option<IpAddr>, prefix: u8) -> Option<Network> {
+    if prefix < SHORTEST_ROUTE {
+        return None;
+    }
+    ip.and_then(|ip| Network::new(ip, prefix))
 }
 
 /// The attributes after a message's fixed part, each its kind and data.
@@ -214,31 +274,58 @@ fn read_u32(bytes: &[u8], at: usize) -> Result<u32, NetlinkError> {
     Ok(u32::from_ne_bytes([field[0], field[1], field[2], field[3]]))
 }
 
+fn read_i32(bytes: &[u8], at: usize) -> Result<i32, NetlinkError> {
+    read_u32(bytes, at).map(|word| word as i32)
+}
+
 fn socket() -> io::Result<OwnedFd> {
     Ok(rustix::net::socket_with(AddressFamily::NETLINK, SocketType::RAW, SocketFlags::CLOEXEC, None)?)
 }
 
 /// The host's IPv4 addresses with their networks, and the networks of its
-/// IPv4 routes but the default ones, asked of the kernel now. Blocking,
-/// two seconds at most per answer.
+/// IPv4 routes and routing rules but those to every destination, asked of
+/// the kernel now, each once. Blocking, two seconds at most per answer.
 pub fn host_networks() -> io::Result<Vec<Network>> {
     let socket = socket()?;
     rustix::net::sockopt::set_socket_timeout(&socket, Timeout::Recv, Some(Duration::from_secs(2)))?;
-    let mut networks = Vec::new();
-    for (seq, dump) in [(1, Dump::Addresses), (2, Dump::Routes)] {
-        for network in dump_of(&socket, dump, seq)? {
-            if !networks.contains(&network) {
-                networks.push(network);
-            }
-        }
+    let mut dumps = Vec::new();
+    for (number, dump) in [Dump::Addresses, Dump::Routes, Dump::Rules].into_iter().enumerate() {
+        let first_seq = number as u32 * DUMP_TRIES + 1;
+        dumps.push(whole(|seq| dump_of(&socket, dump, seq), first_seq)?);
     }
-    Ok(networks)
+    Ok(merged(dumps))
 }
 
-fn dump_of(socket: &OwnedFd, dump: Dump, seq: u32) -> io::Result<Vec<Network>> {
+/// What one dump held, and whether the kernel's list changed under way.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Dumped {
+    pub networks: Vec<Network>,
+    pub interrupted: bool,
+}
+
+/// A dump read by `dump(seq)` from `first_seq` on, read again while the
+/// kernel says its list changed under way, [`DUMP_TRIES`] times at most; an
+/// error if it never came whole, so the last reading stays.
+pub fn whole(mut dump: impl FnMut(u32) -> io::Result<Dumped>, first_seq: u32) -> io::Result<Vec<Network>> {
+    for attempt in 0..DUMP_TRIES {
+        let dumped = dump(first_seq + attempt)?;
+        if !dumped.interrupted {
+            return Ok(dumped.networks);
+        }
+    }
+    Err(io::Error::other("the kernel's list kept changing while it was read"))
+}
+
+/// The networks of several dumps, each once, in the order first seen.
+pub fn merged(dumps: impl IntoIterator<Item = Vec<Network>>) -> Vec<Network> {
+    let mut seen = HashSet::new();
+    dumps.into_iter().flatten().filter(|network| seen.insert(*network)).collect()
+}
+
+fn dump_of(socket: &OwnedFd, dump: Dump, seq: u32) -> io::Result<Dumped> {
     rustix::net::sendto(socket, &request(dump, seq), SendFlags::empty(), &SocketAddrNetlink::new(0, 0))?;
     let mut buffer = vec![0u8; 64 * 1024];
-    let mut networks = Vec::new();
+    let mut dumped = Dumped::default();
     // A dump of a few thousand addresses or routes comes in a few dozen
     // datagrams.
     for _ in 0..10_000 {
@@ -247,9 +334,10 @@ fn dump_of(socket: &OwnedFd, dump: Dump, seq: u32) -> io::Result<Vec<Network>> {
             break;
         }
         let batch = parse(&buffer[..length], seq)?;
-        networks.extend(batch.networks);
+        dumped.networks.extend(batch.networks);
+        dumped.interrupted |= batch.interrupted;
         if batch.done {
-            return Ok(networks);
+            return Ok(dumped);
         }
     }
     Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the kernel's list did not end"))
@@ -263,8 +351,9 @@ pub trait Changes {
     fn wait(&mut self, timeout: Duration) -> bool;
 }
 
-/// The kernel's word when an IPv4 address or route comes or goes
-/// (`RTMGRP_IPV4_IFADDR`, `RTMGRP_IPV4_ROUTE`); any account may listen.
+/// The kernel's word when an IPv4 address, route or routing rule comes or
+/// goes (`RTMGRP_IPV4_IFADDR`, `RTMGRP_IPV4_ROUTE`, `RTMGRP_IPV4_RULE`);
+/// any account may listen.
 #[derive(Debug)]
 pub struct Watcher {
     socket: OwnedFd,
@@ -272,10 +361,22 @@ pub struct Watcher {
 
 impl Watcher {
     /// Listens from now on: subscribe before the first reading, so no
-    /// change after it goes unnoticed.
+    /// change after it goes unnoticed. Where the rules' group cannot be
+    /// heard, the rules are read with the rest, at every other change and
+    /// every [`BACKSTOP`].
     pub fn subscribe() -> io::Result<Self> {
-        let socket = socket()?;
-        rustix::net::bind(&socket, &SocketAddrNetlink::new(0, RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE))?;
+        let listen = |groups| -> io::Result<OwnedFd> {
+            let socket = socket()?;
+            rustix::net::bind(&socket, &SocketAddrNetlink::new(0, groups))?;
+            Ok(socket)
+        };
+        let socket = match listen(RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE | RTMGRP_IPV4_RULE) {
+            Ok(socket) => socket,
+            Err(error) => {
+                tracing::warn!(%error, "cannot hear of the host's routing rules changing; they are read with the rest");
+                listen(RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE)?
+            }
+        };
         Ok(Self { socket })
     }
 
@@ -345,10 +446,15 @@ mod tests {
     use super::*;
 
     fn message(kind: u16, seq: u32, payload: &[u8]) -> Vec<u8> {
+        // NLM_F_MULTI, as a dump's messages are.
+        flagged(kind, 2, seq, payload)
+    }
+
+    fn flagged(kind: u16, flags: u16, seq: u32, payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&((NLMSG_HEADER + payload.len()) as u32).to_ne_bytes());
         out.extend_from_slice(&kind.to_ne_bytes());
-        out.extend_from_slice(&2u16.to_ne_bytes());
+        out.extend_from_slice(&flags.to_ne_bytes());
         out.extend_from_slice(&seq.to_ne_bytes());
         out.extend_from_slice(&0u32.to_ne_bytes());
         out.extend_from_slice(payload);
@@ -390,6 +496,11 @@ mod tests {
         assert_eq!(u16::from_ne_bytes([routes[4], routes[5]]), RTM_GETROUTE);
         // No table named: every table's routes.
         assert_eq!(&routes[16..], &[AF_INET, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let rules = request(Dump::Rules, 9);
+        assert_eq!(rules.len(), 28);
+        assert_eq!(u16::from_ne_bytes([rules[4], rules[5]]), RTM_GETRULE);
+        assert_eq!(u16::from_ne_bytes([rules[6], rules[7]]), 0x301);
+        assert_eq!(&rules[16..], &[AF_INET, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     /// An `rtmsg` (table main, static, universe, unicast) with attributes.
@@ -436,6 +547,186 @@ mod tests {
         let mut broken = rtmsg(AF_INET, 24, &[(RTA_DST, &[1, 2, 3, 0])]);
         broken[12] = 40;
         assert_eq!(parse(&message(RTM_NEWROUTE, 2, &broken), 2), Err(NetlinkError::Malformed));
+    }
+
+    /// A VPN that takes everything by two half routes (OpenVPN's
+    /// `redirect-gateway def1`), beside the default route or without one:
+    /// the internet stays open, the LAN closed.
+    #[test]
+    fn routes_wider_than_a_slash_8_are_ways_to_the_internet() {
+        const RTA_GATEWAY: u16 = 5;
+        let tunnel: (u16, &[u8]) = (RTA_GATEWAY, &[10, 8, 0, 1]);
+        let halves = [
+            message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 1, &[(RTA_DST, &[0, 0, 0, 0]), tunnel])),
+            message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 1, &[(RTA_DST, &[128, 0, 0, 0]), tunnel])),
+        ]
+        .concat();
+        let default = message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 0, &[(RTA_GATEWAY, &[192, 168, 1, 1])]));
+        let lan = message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 24, &[(RTA_DST, &[192, 168, 1, 0])]));
+        // The widest that still counts, and one just wider.
+        let wide = message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 8, &[(RTA_DST, &[44, 0, 0, 0])]));
+        let wider = message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 7, &[(RTA_DST, &[46, 0, 0, 0])]));
+        let with_default = [halves.clone(), default, lan.clone(), wide, wider].concat();
+        let batch = parse(&with_default, 2).unwrap();
+        assert_eq!(batch.networks, vec![network("192.168.1.0", 24), network("44.0.0.0", 8)]);
+        let only_halves = [halves, lan].concat();
+        for networks in [batch.networks, parse(&only_halves, 2).unwrap().networks] {
+            let policy = crate::policy::Policy::default();
+            policy.set_host_networks(networks);
+            let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
+            for open in ["1.1.1.1:443", "140.82.121.4:443", "200.1.1.1:80", "46.1.1.1:80"] {
+                assert_eq!(policy.check(at(open)), Ok(at(open)), "{open}");
+            }
+            assert!(policy.check(at("192.168.1.20:445")).is_err());
+            assert!(policy.check(at("10.8.0.1:22")).is_err());
+        }
+    }
+
+    /// A `fib_rule_hdr` (to `dst_len` bits, from `src_len` bits, looking up
+    /// table 100) with attributes.
+    fn rule_message(dst_len: u8, src_len: u8, attributes: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut out = vec![AF_INET, dst_len, src_len, 0, 100, 0, 0, 1, 0, 0, 0, 0];
+        for (kind, data) in attributes {
+            out.extend_from_slice(&((4 + data.len()) as u16).to_ne_bytes());
+            out.extend_from_slice(&kind.to_ne_bytes());
+            out.extend_from_slice(data);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    /// `ip rule add to 198.51.0.0/22 lookup 100` sends that network
+    /// elsewhere than the main table: closed. Rules of every destination
+    /// (the three the kernel starts with, one by source or by mark) and
+    /// ones wider than a /8 are not.
+    #[test]
+    fn routing_rules_to_a_destination_are_networks_of_the_host() {
+        const FRA_SRC: u16 = 2;
+        const FRA_TABLE: u16 = 15;
+        const FRA_PRIORITY: u16 = 6;
+        const FRA_FWMARK: u16 = 10;
+        let table: (u16, &[u8]) = (FRA_TABLE, &100u32.to_ne_bytes());
+        let mut datagram = message(
+            RTM_NEWRULE,
+            3,
+            &rule_message(22, 0, &[(FRA_DST, &[198, 51, 0, 0]), table, (FRA_PRIORITY, &[0, 1, 0, 0])]),
+        );
+        datagram.extend(message(
+            RTM_NEWRULE,
+            3,
+            &rule_message(32, 24, &[(FRA_DST, &[203, 0, 114, 9]), table]),
+        ));
+        datagram.extend(message(RTM_NEWRULE, 3, &rule_message(0, 0, &[(FRA_TABLE, &255u32.to_ne_bytes())])));
+        datagram.extend(message(
+            RTM_NEWRULE,
+            3,
+            &rule_message(0, 24, &[(FRA_SRC, &[192, 168, 5, 0]), table]),
+        ));
+        datagram.extend(message(RTM_NEWRULE, 3, &rule_message(0, 0, &[(FRA_FWMARK, &[1, 0, 0, 0]), table])));
+        datagram.extend(message(RTM_NEWRULE, 3, &rule_message(1, 0, &[(FRA_DST, &[128, 0, 0, 0]), table])));
+        datagram.extend(flagged(NLMSG_DONE, 2, 3, &0i32.to_ne_bytes()));
+        let batch = parse(&datagram, 3).unwrap();
+        assert_eq!(batch.networks, vec![network("198.51.0.0", 22), network("203.0.114.9", 32)]);
+        assert!(batch.done && !batch.interrupted);
+        assert_eq!(parse(&message(RTM_NEWRULE, 3, &[2, 24, 0, 0]), 3), Err(NetlinkError::Malformed));
+        let mut broken = rule_message(24, 0, &[(FRA_DST, &[1, 2, 3, 0])]);
+        broken[12] = 40;
+        assert_eq!(parse(&message(RTM_NEWRULE, 3, &broken), 3), Err(NetlinkError::Malformed));
+    }
+
+    /// A dump that failed under way says so at its end; one the kernel's
+    /// changes cut into is read again, and given up on if it never comes
+    /// whole, so the last reading stays.
+    #[test]
+    fn a_dump_that_failed_or_changed_under_way_is_no_reading() {
+        const EINTR: i32 = 4;
+        const EBUSY: i32 = 16;
+        let route = message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 24, &[(RTA_DST, &[192, 168, 1, 0])]));
+        let failed = [route.clone(), message(NLMSG_DONE, 2, &(-EINTR).to_ne_bytes())].concat();
+        assert_eq!(parse(&failed, 2), Err(NetlinkError::Refused(EINTR)));
+        // An old kernel's end without a code is an end.
+        assert!(parse(&message(NLMSG_DONE, 2, &[]), 2).unwrap().done);
+        let cut = [
+            flagged(RTM_NEWROUTE, 2 | NLM_F_DUMP_INTR, 2, &rtmsg(AF_INET, 24, &[(RTA_DST, &[10, 1, 0, 0])])),
+            message(NLMSG_DONE, 2, &0i32.to_ne_bytes()),
+        ]
+        .concat();
+        let batch = parse(&cut, 2).unwrap();
+        assert!(batch.done && batch.interrupted);
+        // Another dump's mark is not this one's.
+        assert!(!parse(&cut, 3).unwrap().interrupted);
+        assert!(parse(&flagged(NLMSG_DONE, NLM_F_DUMP_INTR, 2, &[0; 4]), 2).unwrap().interrupted);
+
+        let dumped = |networks: Vec<Network>, interrupted| Ok(Dumped { networks, interrupted });
+        // Cut into twice, then whole: read three times, each anew.
+        let mut seqs = Vec::new();
+        let read = whole(
+            |seq| {
+                seqs.push(seq);
+                dumped(vec![network("10.0.0.0", 8)], seqs.len() < 3)
+            },
+            5,
+        );
+        assert_eq!(read.unwrap(), vec![network("10.0.0.0", 8)]);
+        assert_eq!(seqs, vec![5, 6, 7]);
+        // Never whole: no reading.
+        let mut tries = 0;
+        assert!(
+            whole(
+                |_| {
+                    tries += 1;
+                    dumped(Vec::new(), true)
+                },
+                1
+            )
+            .is_err()
+        );
+        assert_eq!(tries, DUMP_TRIES);
+        // An error ends it at once.
+        let mut tries = 0;
+        let error = whole(
+            |_| {
+                tries += 1;
+                Err(NetlinkError::Refused(EBUSY).into())
+            },
+            1,
+        )
+        .unwrap_err();
+        assert_eq!((tries, error.kind()), (1, io::ErrorKind::InvalidData));
+
+        // Following: the first reading never came whole, so none is set
+        // (the relay stays not ready); a later one that does not come whole
+        // leaves the last in place.
+        let mut script = Script { timeouts: Vec::new(), left: 3 };
+        let mut readings = [
+            Err(io::Error::other("cut")),
+            Ok(vec![network("192.168.1.0", 24)]),
+            Err(io::Error::other("cut")),
+        ]
+        .into_iter();
+        let mut set = Vec::new();
+        follow(&mut script, || readings.next().unwrap(), |networks| set.push(networks));
+        assert_eq!(set, vec![vec![network("192.168.1.0", 24)]]);
+    }
+
+    /// A host with tens of thousands of routes (a full table learnt by BGP)
+    /// is read in time: each network once, without comparing every pair.
+    #[test]
+    fn many_routes_are_merged_in_time() {
+        let routes: Vec<Network> = (0..50_000u32)
+            .map(|n| Network::new(std::net::Ipv4Addr::from((44 << 24) | (n << 8)).into(), 24).unwrap())
+            .collect();
+        let addresses = vec![network("192.168.1.10", 24), network("44.0.0.0", 24)];
+        let started = Instant::now();
+        let merged = merged([addresses, routes.clone(), routes.clone(), routes]);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(merged.len(), 50_001);
+        assert_eq!(
+            merged[..3],
+            [network("192.168.1.10", 24), network("44.0.0.0", 24), network("44.0.1.0", 24)]
+        );
     }
 
     /// A script of the kernel's words: each `wait` takes the next, until
@@ -516,7 +807,7 @@ mod tests {
         assert!(!batch.done);
         assert_eq!(
             parse(&message(NLMSG_DONE, 1, &[0; 4]), 1).unwrap(),
-            Batch { networks: vec![], done: true }
+            Batch { networks: vec![], done: true, interrupted: false }
         );
     }
 
@@ -559,7 +850,8 @@ mod tests {
     }
 
     /// The machine the tests run on has at least its loopback address,
-    /// and its local routes; never a default route, never IPv6.
+    /// and its local routes; never a default route, never IPv6. Its routing
+    /// rules are read too (the kernel's three are of every destination).
     #[test]
     fn the_kernel_lists_the_loopback() {
         let networks = host_networks().unwrap();

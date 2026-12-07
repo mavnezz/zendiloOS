@@ -79,20 +79,24 @@ impl Provider {
         }
     }
 
-    /// Whether the provider's clients use `path` (what follows the route):
-    /// version 1 of the API, and `/api/hello` (Claude Code's first
-    /// request). A segment `.` or `..`, or an encoded dot, slash or
-    /// backslash, which a server could read as a path outside these, is
-    /// never passed on.
+    /// Whether the provider's clients use `path` (what follows the route,
+    /// without the query): version 1 of the API, and `/api/hello` (Claude
+    /// Code's first request). Only what such paths are made of passes:
+    /// segments of letters, digits, `.`, `_`, `~` and `-` between single
+    /// slashes, none of them `.` or `..`, and no percent-escape at all, so
+    /// that no server reads another path into it than the one checked here
+    /// (a `..;` a Java server cuts at the semicolon, an escape decoded twice
+    /// or as overlong UTF-8, a NUL).
     fn allows(self, path: &str) -> bool {
         let used = match self {
             Self::Anthropic => path.starts_with("/v1/") || path == "/api/hello",
             Self::Openai => path.starts_with("/v1/"),
         };
-        let lower = path.to_ascii_lowercase();
-        let tricky = ["%2e", "%2f", "%5c", "\\"].iter().any(|bad| lower.contains(bad))
-            || path.split('/').any(|segment| segment == "." || segment == "..");
-        used && !tricky
+        let plain = path.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._~-/".contains(&byte));
+        let segments = path
+            .strip_prefix('/')
+            .is_some_and(|rest| rest.split('/').all(|segment| !matches!(segment, "" | "." | "..")));
+        used && plain && segments
     }
 
     fn key(self, keys: &Keys) -> Option<&Key> {
@@ -230,14 +234,17 @@ async fn forward(
         entry.destination = destination;
         entry
     };
+    // Looked up first, so that the refusals below name the sandbox.
+    let sandbox = relay.registry.get(cid);
+    let id = sandbox.as_ref().map(|sandbox| sandbox.id.as_str());
     let route = Provider::route(request.uri().path());
     if !matches!(*request.method(), Method::GET | Method::POST | Method::HEAD) {
-        relay.log.record(refused(None, Outcome::Refused, Reason::NoRoute, None));
+        relay.log.record(refused(id, Outcome::Refused, Reason::NoRoute, None));
         let provider = route.map(|(provider, _)| provider);
         return Ok(error(StatusCode::FORBIDDEN, provider, "the gateway passes GET, POST and HEAD only"));
     }
     let Some((provider, rest)) = route else {
-        relay.log.record(refused(None, Outcome::Refused, Reason::NoRoute, None));
+        relay.log.record(refused(id, Outcome::Refused, Reason::NoRoute, None));
         return Ok(error(
             StatusCode::NOT_FOUND,
             None,
@@ -245,14 +252,13 @@ async fn forward(
         ));
     };
     if !provider.allows(rest) {
-        relay.log.record(refused(None, Outcome::Refused, Reason::NoRoute, None));
+        relay.log.record(refused(id, Outcome::Refused, Reason::NoRoute, None));
         return Ok(error(StatusCode::FORBIDDEN, Some(provider), "not a path of the provider's API"));
     }
-    let Some(sandbox) = relay.registry.get(cid) else {
+    let Some(sandbox) = sandbox.as_deref() else {
         relay.log.record(refused(None, Outcome::Refused, Reason::UnknownPeer, None));
         return Ok(error(StatusCode::FORBIDDEN, Some(provider), "this sandbox is not running"));
     };
-    let id = Some(sandbox.id.as_str());
     let upstream = relay.upstreams.of(provider);
     let destination = Some(upstream.destination());
     let Some(target) = upstream.target(rest, request.uri().query()) else {
@@ -595,10 +601,48 @@ mod tests {
             "/v1/..%2fadmin",
             "/v1/..%5cadmin",
             "/v1/..\\admin",
+            // A Java server cuts a segment at its semicolon.
+            "/v1/..;/admin",
+            "/v1/.;/x",
+            // Escapes decoded twice, or overlong UTF-8 for a dot, or a NUL.
+            "/v1/%252e%252e/admin",
+            "/v1/%c0%ae%c0%ae/admin",
+            "/v1/x/..%00/y",
+            "/v1/messages%3fbeta=true",
+            // Empty segments, and what no path of theirs has.
+            "/v1//messages",
+            "/v1/messages/",
+            "//v1/messages",
+            "/v1/a:b",
+            "/v1/a@b",
+            "/v1/a+b",
+            "/v1/a,b",
+            "/v1/\u{e4}",
+            "/v1/a b",
         ] {
             assert!(!Provider::Anthropic.allows(path), "{path}");
+            assert!(!Provider::Openai.allows(path), "{path}");
         }
         assert!(!Provider::Openai.allows("/api/hello"));
+    }
+
+    /// The requests Claude Code and Codex send, as hyper hands them over:
+    /// the query is not the path's.
+    #[test]
+    fn what_claude_code_and_codex_send_passes() {
+        for target in [
+            "/anthropic/v1/messages?beta=true",
+            "/anthropic/v1/messages/count_tokens?beta=true",
+            "/anthropic/v1/models?limit=1000",
+            "/anthropic/api/hello",
+            "/openai/v1/responses",
+            "/openai/v1/models",
+            "/openai/v1/models/gpt-5.1-codex",
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            let (provider, rest) = Provider::route(uri.path()).unwrap();
+            assert!(provider.allows(rest), "{target}");
+        }
     }
 
     #[test]

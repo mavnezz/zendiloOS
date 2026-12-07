@@ -41,10 +41,10 @@ async fn main() -> anyhow::Result<()> {
         tls: system_tls(),
         open_for_tests: Vec::new(),
     });
-    // The host's addresses and routes, kept current on a thread of its own;
-    // until they were read once, the relay lets nothing through.
+    // The host's addresses, routes and rules, kept current on a thread of its
+    // own; until they were read once, the relay lets nothing through.
     let mut watcher =
-        netlink::Watcher::subscribe().context("cannot follow the host's addresses and routes")?;
+        netlink::Watcher::subscribe().context("cannot follow the host's addresses, routes and rules")?;
     let following = Arc::clone(&relay);
     std::thread::Builder::new().name("host-networks".to_owned()).spawn(move || {
         netlink::follow(&mut watcher, netlink::host_networks, |networks| {

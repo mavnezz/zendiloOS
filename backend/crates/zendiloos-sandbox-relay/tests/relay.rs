@@ -470,14 +470,16 @@ async fn dns_is_answered_and_aaaa_empty() {
 }
 
 /// The resolver is asked the question alone: the guest's EDNS options and
-/// other records stay behind, and a class other than IN is refused here.
+/// other records stay behind (its DO flag goes on), and a class other than
+/// IN is refused here.
 #[tokio::test]
 async fn the_resolver_is_asked_the_question_alone() {
     let (resolver, asked) = resolver().await;
     let (harness, mut control) = Harness::with_sandbox(resolver, local_upstreams(1), false).await;
     let mut guest = harness.guest(&harness.dns, CID).await;
     let mut sent = query(0x3333, "github.com", dns::TYPE_A);
-    // EDNS with a client subnet and padding, and a signature-like record.
+    // EDNS with DO, a client subnet and padding, and a signature-like
+    // record.
     sent[11] = 2;
     sent.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, 0x80, 0, 0, 12, 0, 8, 0, 4, 0, 1, 24, 0, 0, 12, 0, 0]);
     sent.extend_from_slice(&[0xc0, 12, 0, 250, 0, 255, 0, 0, 0, 0, 0, 2, 1, 2]);
@@ -487,7 +489,7 @@ async fn the_resolver_is_asked_the_question_alone() {
     let question = &query(0x3333, "github.com", dns::TYPE_A)[12..];
     let mut expected = vec![0x33, 0x33, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
     expected.extend_from_slice(question);
-    expected.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+    expected.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
     assert_eq!(got, expected);
     assert_eq!(control.entry(Service::Dns).await.outcome, Outcome::Ok);
     // CHAOS: refused, not asked.
@@ -526,9 +528,11 @@ async fn too_many_dns_streams_are_refused() {
             break;
         }
     }
-    // One closed, one place free again.
-    drop(open.pop());
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // One closed as the guest tools close it: once the relay closed its end
+    // too, the place is free again, without waiting a moment more.
+    let mut closing = open.pop().unwrap();
+    closing.shutdown().await.unwrap();
+    assert!(read_all(&mut closing).await.is_empty());
     let mut again = harness.guest(&harness.dns, CID).await;
     assert_eq!(&ask(&mut again, &query(7, "example.com", dns::TYPE_A)).await[..2], &[0, 7]);
 }
@@ -896,6 +900,12 @@ async fn only_the_methods_and_paths_the_agents_use_reach_the_provider() {
         ("GET /anthropic/", 403),
         ("POST /anthropic/v1/../admin", 403),
         ("POST /anthropic/v1/%2e%2e/admin", 403),
+        ("POST /anthropic/v1/..;/admin", 403),
+        ("POST /anthropic/v1/.;/x", 403),
+        ("POST /anthropic/v1/%252e%252e/admin", 403),
+        ("GET /anthropic/v1/%c0%ae%c0%ae/admin", 403),
+        ("POST /anthropic/v1/x/..%00/y", 403),
+        ("POST /openai/v1//responses", 403),
         ("GET /openai/api/hello", 403),
         ("GET /github/x", 404),
     ] {
@@ -904,15 +914,33 @@ async fn only_the_methods_and_paths_the_agents_use_reach_the_provider() {
         let answer = raw(&harness, &request).await;
         assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{line}: {answer}");
         assert_no_key(&answer);
-        let entry = control.entry(Service::Gateway).await;
-        assert_eq!((entry.outcome, entry.reason), (Outcome::Refused, Some(Reason::NoRoute)), "{line}");
     }
     assert!(seen.lock().unwrap().is_empty(), "the provider was asked");
-    // What the agents send still passes, with the key.
-    let answer =
-        raw(&harness, "GET /anthropic/v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await;
-    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    // Refused again and again: logged once a minute, naming the sandbox.
+    let entry = control.entry(Service::Gateway).await;
+    assert_eq!((entry.outcome, entry.reason, entry.suppressed), (Outcome::Refused, Some(Reason::NoRoute), 0));
+    assert_eq!(entry.sandbox.as_deref(), Some(SANDBOX));
+    assert_eq!(entry.name.as_deref(), Some("TRACE /anthropic/v1/messages"));
+    // What Claude Code and Codex send still passes, with the key; the
+    // refusals above left out.
+    for (line, target) in [
+        ("GET /anthropic/v1/models", "/fake/v1/models"),
+        ("POST /anthropic/v1/messages?beta=true", "/fake/v1/messages?beta=true"),
+        ("HEAD /anthropic/api/hello", "/fake/api/hello"),
+        ("POST /openai/v1/responses", "/fake/v1/responses"),
+    ] {
+        let request = format!("{line} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let answer = raw(&harness, &request).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{line}: {answer}");
+        let entry = control.entry(Service::Gateway).await;
+        assert_eq!((entry.outcome, entry.status), (Outcome::Ok, Some(200)), "{line}");
+        assert_eq!(seen.lock().unwrap().last().unwrap().target, target);
+    }
     assert_eq!(seen.lock().unwrap()[0].header("x-api-key"), Some(ANTHROPIC_KEY));
+    assert_eq!(
+        seen.lock().unwrap()[3].header("authorization"),
+        Some(format!("Bearer {OPENAI_KEY}").as_str())
+    );
 }
 
 /// Content-Length and Transfer-Encoding together, in either order: the

@@ -323,6 +323,92 @@ async fn the_stub_keeps_to_the_relays_limit() {
     assert_eq!(most.load(Ordering::SeqCst), dns::MAX_STREAMS);
 }
 
+/// The relay's DNS port as the relay keeps its limit: each stream takes a
+/// place of the sandbox's [`dns::MAX_STREAMS`] as it is taken (or is refused
+/// and counted), answers its queries until the guest closes its end, and
+/// gives the place back a moment later, before it closes its own end.
+fn limited_dns_port(dir: &std::path::Path) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (open, refused) = (Arc::new(std::sync::Mutex::new(0usize)), Arc::new(AtomicUsize::new(0)));
+    let answered = Arc::new(AtomicUsize::new(0));
+    let (counted, answers) = (Arc::clone(&refused), Arc::clone(&answered));
+    relay_port(dir, DNS_PORT, move |mut stream| {
+        let (open, refused, answered) = (Arc::clone(&open), Arc::clone(&counted), Arc::clone(&answers));
+        async move {
+            {
+                let mut open = open.lock().unwrap();
+                if *open >= dns::MAX_STREAMS {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                *open += 1;
+            }
+            loop {
+                let mut prefix = [0u8; 2];
+                if stream.read_exact(&mut prefix).await.is_err() {
+                    break;
+                }
+                let mut query = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                if stream.read_exact(&mut query).await.is_err() {
+                    break;
+                }
+                query[2] |= 0x80;
+                if stream.write_all(&dns::frame(&query).unwrap()).await.is_err() {
+                    break;
+                }
+                answered.fetch_add(1, Ordering::SeqCst);
+            }
+            // The relay notices the end a moment later, then gives the
+            // place back, and closes its end last.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            *open.lock().unwrap() -= 1;
+            drop(stream);
+        }
+    });
+    (refused, answered)
+}
+
+/// Many clients at once, more than the relay takes streams from one
+/// sandbox: the stub opens a stream only once the relay gave the last one's
+/// place back, so the relay never refuses one (queries beyond the limit wait
+/// in the stub or are dropped there, and their clients ask again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_relay_never_refuses_a_stream_of_the_stubs() {
+    const CLIENTS: u16 = 160;
+    const EACH: u16 = 16;
+    let dir = tempfile::tempdir().unwrap();
+    let (refused, answered) = limited_dns_port(dir.path());
+    let sockets = forward::dns_sockets(0).unwrap();
+    let address = sockets[0].local_addr().unwrap();
+    tokio::spawn(forward::serve_dns(sockets, Arc::new(Relay(dir.path().to_owned())), forward::dns_streams()));
+    let mut clients = tokio::task::JoinSet::new();
+    for client in 0..CLIENTS {
+        clients.spawn(async move {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            socket.connect(address).await.unwrap();
+            for n in 0..EACH {
+                let id = client * EACH + n;
+                let mut buffer = [0u8; 2048];
+                // A query the stub dropped is asked again, as a client does.
+                loop {
+                    socket.send(&query(id, "example.com")).await.unwrap();
+                    match tokio::time::timeout(Duration::from_millis(500), socket.recv(&mut buffer)).await {
+                        Ok(Ok(length)) if length >= 2 && buffer[..2] == id.to_be_bytes() => break,
+                        _ => continue,
+                    }
+                }
+            }
+        });
+    }
+    let all = tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(done) = clients.join_next().await {
+            done.unwrap();
+        }
+    });
+    all.await.expect("every query answered in time");
+    assert!(answered.load(Ordering::SeqCst) >= usize::from(CLIENTS * EACH));
+    assert_eq!(refused.load(Ordering::SeqCst), 0, "streams the relay refused");
+}
+
 // --- the terminal -------------------------------------------------------------------
 
 /// Windows running `sh`, a script per name; `fail` cannot start.

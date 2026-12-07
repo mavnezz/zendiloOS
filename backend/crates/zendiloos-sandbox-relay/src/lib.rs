@@ -5,7 +5,7 @@
 //!
 //! - TCP ([`zendiloos_sandbox_proto::CONNECT_PORT`]): to public IPv4
 //!   addresses only, never the host's own, its networks or those it has
-//!   routes to, bytes carried as they are (TLS is never opened);
+//!   routes or routing rules to, bytes carried as they are (TLS is never opened);
 //! - DNS ([`zendiloos_sandbox_proto::DNS_PORT`]): the question asked of the
 //!   host's resolver, AAAA answered empty;
 //! - the gateway ([`zendiloos_sandbox_proto::GATEWAY_PORT`]): plain HTTP
@@ -100,8 +100,8 @@ impl Relay {
         })
     }
 
-    /// The host's addresses and networks and the networks it has routes
-    /// to, which no sandbox reaches. Until they are set once, the relay
+    /// The host's addresses and networks and the networks it has routes or
+    /// routing rules to, which no sandbox reaches. Until they are set once, the relay
     /// lets no connection through.
     pub fn set_host_networks(&self, networks: Vec<Network>) {
         self.policy.set_host_networks(networks);

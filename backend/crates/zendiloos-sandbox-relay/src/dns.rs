@@ -1,7 +1,7 @@
 //! The guests' DNS queries ([`zendiloos_sandbox_proto::dns`]), asked of the
 //! host's resolver as a query made anew from the question alone (class IN
 //! only; other classes are REFUSED), so nothing else the guest put in its
-//! message reaches the resolver. AAAA is answered empty here: the sandboxes
+//! message reaches the resolver but its flags RD, CD and DO. AAAA is answered empty here: the sandboxes
 //! have no IPv6 path, and an empty answer makes clients use IPv4 at once.
 //! Names that resolve only to closed addresses still resolve; the
 //! connection is what is refused, so a tool says "connection refused"
@@ -40,10 +40,23 @@ where
         return;
     };
     let id = Some(sandbox.id.as_str());
-    let Some(_permit) = relay.dns_limit.take(cid) else {
+    let Some(permit) = relay.dns_limit.take(cid) else {
         relay.log.record(began.refused(id, cid, Service::Dns, Outcome::Refused, Reason::TooMany));
         return;
     };
+    queries(&relay, &mut stream, id, cid).await;
+    // The place first, then the stream: the guest tools open their next
+    // stream only once this one's end came, and it must find the place free.
+    drop(permit);
+    drop(stream);
+}
+
+/// The queries on one stream, until the guest closes it, sends what is no
+/// query, or idles.
+async fn queries<S>(relay: &Relay, stream: &mut S, id: Option<&str>, cid: u32)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
     loop {
         let mut prefix = [0u8; 2];
         if !matches!(timeout(IDLE, stream.read_exact(&mut prefix)).await, Ok(Ok(_))) {
@@ -58,7 +71,7 @@ where
         if !matches!(timeout(IDLE, stream.read_exact(&mut message)).await, Ok(Ok(_))) {
             return;
         }
-        let answered = answer(&relay, &message).await;
+        let answered = answer(relay, &message).await;
         let mut entry = began.entry(id, cid, Service::Dns);
         entry.name = answered.name;
         entry.outcome = answered.outcome;
