@@ -14,7 +14,9 @@ use zendiloos_agent_proto::{ARCHITECTURE, SANDBOX_NAS_RESERVE, SandboxId, Sandbo
 
 use super::domain_xml::{Places, domain_xml, tools_of};
 use super::run::{FilesJob, PinJob, UpJob, run_directory};
-use super::units::{FolderUnit, folder_unit, folder_unit_args, home_mkfs_args, run_unit, run_unit_args};
+use super::units::{
+    FolderUnit, down_unit_args, folder_unit, folder_unit_args, home_mkfs_args, run_unit, run_unit_args,
+};
 use super::*;
 use crate::accounts::FILES_GROUP;
 use crate::passwd;
@@ -36,11 +38,11 @@ fn virsh<'a>(args: &[&'a str]) -> Vec<&'a str> {
     CONNECT.iter().copied().chain(args.iter().copied()).collect()
 }
 
-/// The QEMU account's numbers: its UID, `kvm`, and its own group.
+/// The QEMU account's numbers: its UID and its own group, the domain's DAC
+/// label.
 #[derive(Debug, Clone, Copy)]
 struct QemuIds {
     uid: u32,
-    kvm: u32,
     group: u32,
 }
 
@@ -223,7 +225,9 @@ impl Sandboxes {
 
     /// The sandbox's QEMU account `zdl-sbx-<id>`, made where it is missing:
     /// a system account in `kvm` (`/dev/kvm`), with a group of its own it is
-    /// a member of (the run directory's).
+    /// a member of, which its domain's label names: what libvirt makes or
+    /// gives the domain is that group's, never `kvm`'s, which every QEMU is
+    /// in.
     async fn qemu_account(&self, id: &SandboxId) -> Result<QemuIds, OperationError> {
         let name = id.account();
         let (passwd_text, group_text) = self.read_accounts().await?;
@@ -253,12 +257,11 @@ impl Sandboxes {
         let (passwd_text, group_text) = self.read_accounts().await?;
         let missing = |what: &str| OperationError::Failed(format!("{what} is missing after it was made"));
         let (uid, _) = passwd::lookup(&passwd_text, &name).ok_or_else(|| missing(&name))?;
-        let kvm = passwd::group_id(&group_text, "kvm").ok_or_else(|| missing("the group kvm"))?;
         let group = passwd::group_id(&group_text, &name).ok_or_else(|| missing(&name))?;
         if !passwd::members(&group_text, &name).contains(&name.as_str()) {
             return Err(OperationError::Failed(format!("{name} is not in its own group")));
         }
-        Ok(QemuIds { uid, kvm, group })
+        Ok(QemuIds { uid, group })
     }
 
     /// The sandbox's QEMU account and its group go; gone already is no
@@ -403,7 +406,7 @@ impl Sandboxes {
             emulator: self.tools.qemu.clone(),
             qboot: self.paths.qboot.clone(),
             uid: ids.uid,
-            kvm_gid: ids.kvm,
+            gid: ids.group,
             architecture: ARCHITECTURE,
         };
         let xml = domain_xml(spec, &places);
@@ -658,7 +661,6 @@ impl Sandboxes {
             let job = UpJob {
                 id: spec.id.clone(),
                 run: self.paths.run.clone(),
-                owner: ids.uid,
                 group: ids.group,
                 folder: pin.clone(),
                 config: spec.guest.as_str().to_owned(),
@@ -669,6 +671,7 @@ impl Sandboxes {
             if let Some(folder) = &spec.folder {
                 let directory = run_directory(&self.paths.run, &spec.id);
                 let qemu = spec.id.account();
+                let hidden = self.pools_folders();
                 let unit = FolderUnit {
                     id: spec.id.as_str(),
                     qemu_account: &qemu,
@@ -679,6 +682,7 @@ impl Sandboxes {
                     pin: &directory.join("folder"),
                     read_only: folder.read_only,
                     virtiofsd: &self.tools.virtiofsd,
+                    hidden: &hidden,
                 };
                 let args = folder_unit_args(&unit);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -698,9 +702,30 @@ impl Sandboxes {
         Ok(Response::Done)
     }
 
+    /// The pools' folders `/volume<N>` there are now: what virtiofsd never
+    /// sees.
+    fn pools_folders(&self) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = fs::read_dir(&self.host.volumes)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry.file_name().to_str().and_then(|name| name.strip_prefix("volume")).is_some_and(
+                            |number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()),
+                        ) && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    })
+                    .map(|entry| entry.path())
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort();
+        found
+    }
+
     /// Stops the sandbox's virtiofsd and run unit, the pin and the run
     /// directory with them; what is not there is passed by. A run directory
-    /// left without its unit is cleared by `sandbox-down` in a unit.
+    /// left without its unit is cleared by `sandbox-down` in a unit with the
+    /// run unit's capabilities.
     async fn stop_units(&self, id: &SandboxId) {
         let folder = folder_unit(id.as_str());
         let units = [format!("{folder}.socket"), format!("{folder}.service"), run_unit(id.as_str())];
@@ -710,20 +735,8 @@ impl Sandboxes {
         }
         let directory = run_directory(&self.paths.run, id);
         if fs::symlink_metadata(&directory).is_ok() {
-            let agent = self.host.agent.to_string_lossy().into_owned();
-            let args = [
-                "--wait",
-                "--pipe",
-                "--collect",
-                "--quiet",
-                "--description=zendiloOS: what a sandbox's run left",
-                "--property=NoNewPrivileges=yes",
-                "--property=CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH",
-                "--property=RestrictAddressFamilies=AF_UNIX",
-                agent.as_str(),
-                "sandbox-down",
-                id.as_str(),
-            ];
+            let args = down_unit_args(id.as_str(), &self.host.agent);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
             if let Err(error) = run(&self.tools.systemd_run, &args, QUICK).await {
                 tracing::warn!(%error, sandbox = id.as_str(), "sandboxes: what a run left stays");
             }
@@ -866,8 +879,10 @@ impl Sandboxes {
     }
 
     /// Connects to a running sandbox's terminal channel. The socket is
-    /// opened without following a link and must be one; the run directory
-    /// is root's, and QEMU's account cannot put anything there.
+    /// libvirt's, root's (never labelled for the sandbox's QEMU), in the
+    /// run directory, which is root's too: no QEMU can put anything there.
+    /// It is opened without following a link all the same, must be a
+    /// socket, and is connected to as the very file looked at.
     pub(crate) async fn open_terminal(&self, id: &SandboxId) -> Result<(Response, OwnedFd), OperationError> {
         use rustix::fs::{FileType, Mode, OFlags};
 

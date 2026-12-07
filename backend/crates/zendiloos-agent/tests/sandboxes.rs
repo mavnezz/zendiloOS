@@ -825,7 +825,8 @@ async fn a_sandbox_is_made_with_its_account_disks_kernel_and_domain() {
         mkfs.contains("root_owner=1000:1000") && mkfs.contains("--property=DeviceAllow=/zd16 rw"),
         "{mkfs}"
     );
-    // Its QEMU's account, in kvm and its own group.
+    // Its QEMU's account, in kvm and its own group, which the domain's label
+    // names.
     let passwd = fs::read_to_string(host.path("passwd")).unwrap();
     assert!(passwd.contains("zdl-sbx-0a1b2c3d4e5f:x:995:992:"), "{passwd}");
     let group = fs::read_to_string(host.path("group")).unwrap();
@@ -839,7 +840,7 @@ async fn a_sandbox_is_made_with_its_account_disks_kernel_and_domain() {
     // The domain, defined and kept with its spec.
     let xml = fs::read_to_string(host.path("defined.zendiloos-sandbox-0a1b2c3d4e5f.xml")).unwrap();
     assert!(
-        xml.contains("<label>+995:+992</label>") && xml.contains("<cid auto='no' address='1000'/>"),
+        xml.contains("<label>+995:+996</label>") && xml.contains("<cid auto='no' address='1000'/>"),
         "{xml}"
     );
     assert!(xml.contains("/volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz"));
@@ -882,8 +883,8 @@ async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_the
     assert!(run.join("serial.log").is_file());
     let config = fs::read_to_string(run.join("config.json")).unwrap();
     assert_eq!(config, "{\"version\":1,\"name\":\"website\"}", "the guest's configuration, for fw_cfg");
-    let mode = fs::metadata(&run).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o750);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&run), mode(&run.join("config.json"))), (0o711, 0o440), "root's, entered by name");
     let calls = host.calls();
     assert!(calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f.service")));
     assert!(
@@ -950,6 +951,9 @@ async fn a_folder_is_served_by_virtiofsd_and_a_failed_start_leaves_no_units() {
             && folder.contains("--translate-gid=map:1000:990:1")
     );
     assert!(folder.contains("--socket-property=SocketUser=zdl-sbx-0a1b2c3d4e5f"));
+    // The pools' folders are hidden from it; the pin is in the run directory.
+    assert!(folder.contains("--property=InaccessiblePaths=-/volume1 "), "{folder}");
+    assert!(folder.contains("--property=SupplementaryGroups= "), "{folder}");
     assert!(calls.iter().any(|call| call == "systemctl stop zendiloos-sandbox-0a1b2c3d4e5f-folder.socket"));
     assert!(!host.path(&format!("run/{ID}")).exists(), "nothing of the start is left");
     let xml = fs::read_to_string(host.path("defined.zendiloos-sandbox-0a1b2c3d4e5f.xml")).unwrap();

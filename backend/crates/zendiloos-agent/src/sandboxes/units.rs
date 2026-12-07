@@ -1,17 +1,25 @@
 //! The transient units a running sandbox has (docs/architecture.md, 4.17):
 //!
 //! - `zendiloos-sandbox-<id>.service`, its run directory: this binary as
-//!   `sandbox-up` makes `/run/zendiloos-sandboxes/<id>/` (root's, the group
-//!   of the sandbox's QEMU account, 0750) and pins the folder there, and as
-//!   `sandbox-down` when it stops unpins it and removes the directory. In
-//!   the host's mount namespace, or nobody else would see the pin.
+//!   `sandbox-up` makes `/run/zendiloos-sandboxes/<id>/` (root's, 0711) and
+//!   pins the folder there, and as `sandbox-down` when it stops unpins it
+//!   and removes the directory. In the host's mount namespace, or nobody
+//!   else would see the pin.
 //! - `zendiloos-sandbox-<id>-folder.socket` and `.service`: virtiofsd,
 //!   started on QEMU's connect as the account the sandbox works for and the
 //!   group `zendiloos-files`, no capabilities, with the faithful map of
-//!   accounts (amendments 5 and 6 of the concept). Bound to the run unit,
-//!   so it stops with it.
+//!   accounts (amendments 5 and 6 of the concept), the pools' folders
+//!   hidden from it. Bound to the run unit, so it stops with it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// What `sandbox-up` and `sandbox-down` may do besides what root may on
+/// its own files: mount the pin and unmount it (`CAP_SYS_ADMIN`), walk the
+/// share to it (`CAP_DAC_READ_SEARCH`), give `config.json` the QEMU
+/// account's group (`CAP_CHOWN`). The run unit and the agent's unit for
+/// what a run left both have this set, so either may do all `sandbox-down`
+/// does.
+pub(crate) const RUN_CAPABILITIES: &str = "CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN";
 
 /// `zendiloos-sandbox-<id>.service`.
 pub(crate) fn run_unit(id: &str) -> String {
@@ -51,7 +59,9 @@ pub(crate) fn translate(kind: &str, host: u32) -> Vec<String> {
 
 /// What virtiofsd's unit is: the folder's pin `pin` served as `account`
 /// (`uid`) and `zendiloos-files` (`files_gid`) to the sandbox's QEMU
-/// account alone, through the socket `socket`.
+/// account alone, through the socket `socket`; `hidden` are the pools'
+/// folders (`/volume<N>`) mounted as the unit is made, which it never
+/// needs: the pin is a mount of its own in the run directory.
 pub(crate) struct FolderUnit<'a> {
     pub id: &'a str,
     pub qemu_account: &'a str,
@@ -62,6 +72,7 @@ pub(crate) struct FolderUnit<'a> {
     pub pin: &'a Path,
     pub read_only: bool,
     pub virtiofsd: &'a Path,
+    pub hidden: &'a [PathBuf],
 }
 
 /// `systemd-run` for virtiofsd: a socket unit made by systemd as root,
@@ -72,8 +83,10 @@ pub(crate) struct FolderUnit<'a> {
 /// a share, nor `ProtectKernelTunables`, `ProtectKernelLogs`,
 /// `ProtectHostname`, `RestrictNamespaces` or `ProcSubset=pid`, which keep
 /// its own namespaces from working); the pin is its one writable place, or
-/// none for a folder read only. Its supplementary group, that of the
-/// sandbox's QEMU account, lets it into the run directory.
+/// none for a folder read only. It reaches the pin through the run
+/// directory by name (0711) and needs no group but `zendiloos-files`. The
+/// pools' folders are inaccessible in its namespace, so a virtiofsd that
+/// got out of its own namespace still finds no share but the pin.
 pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
     let run = run_unit(unit.id);
     let mut args = vec![
@@ -95,7 +108,7 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
     let mut properties = vec![
         format!("User={}", unit.account),
         "Group=zendiloos-files".to_owned(),
-        format!("SupplementaryGroups={}", unit.qemu_account),
+        "SupplementaryGroups=".to_owned(),
         "CapabilityBoundingSet=".to_owned(),
         "AmbientCapabilities=".to_owned(),
         "NoNewPrivileges=yes".to_owned(),
@@ -104,6 +117,8 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
     if !unit.read_only {
         properties.push(format!("ReadWritePaths={}", unit.pin.display()));
     }
+    // "-": a pool exported meanwhile is no failure.
+    properties.extend(unit.hidden.iter().map(|path| format!("InaccessiblePaths=-{}", path.display())));
     properties.extend(
         [
             "ProtectHome=yes",
@@ -144,8 +159,8 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
 
 /// `systemd-run` for the run unit: `sandbox-up` with the job `hex`, and
 /// `sandbox-down <id>` when it stops. In the host's mount namespace (the
-/// pin must be seen by virtiofsd's unit), with the capabilities to mount
-/// and to give the directory its group, nothing else.
+/// pin must be seen by virtiofsd's unit), with [`RUN_CAPABILITIES`] and
+/// nothing else.
 pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str) -> Vec<String> {
     let agent = agent.display();
     let mut args = vec![
@@ -159,7 +174,7 @@ pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str) -> Vec<String> {
         "RemainAfterExit=yes".to_owned(),
         format!("ExecStop={agent} sandbox-down {id}"),
         "NoNewPrivileges=yes".to_owned(),
-        "CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER".to_owned(),
+        format!("CapabilityBoundingSet={RUN_CAPABILITIES}"),
         "RestrictAddressFamilies=AF_UNIX".to_owned(),
         "LockPersonality=yes".to_owned(),
         "MemoryDenyWriteExecute=yes".to_owned(),
@@ -169,6 +184,30 @@ pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str) -> Vec<String> {
         args.push(format!("--property={property}"));
     }
     args.extend([agent.to_string(), "sandbox-up".to_owned(), hex.to_owned()]);
+    args
+}
+
+/// `systemd-run` for `sandbox-down <id>` where a run directory is left
+/// without its run unit (cut off, or its unit gone): waited for, with the
+/// run unit's capabilities, so it does all its stop does.
+pub(crate) fn down_unit_args(id: &str, agent: &Path) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--wait",
+        "--pipe",
+        "--collect",
+        "--quiet",
+        "--description=zendiloOS: what a sandbox's run left",
+        "--property=NoNewPrivileges=yes",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.extend([
+        format!("--property=CapabilityBoundingSet={RUN_CAPABILITIES}"),
+        "--property=RestrictAddressFamilies=AF_UNIX".to_owned(),
+        agent.display().to_string(),
+        "sandbox-down".to_owned(),
+        id.to_owned(),
+    ]);
     args
 }
 
@@ -259,6 +298,7 @@ mod tests {
             pin: Path::new("/run/zendiloos-sandboxes/0a1b2c3d4e5f/folder"),
             read_only: false,
             virtiofsd: Path::new("/usr/libexec/virtiofsd"),
+            hidden: &[PathBuf::from("/volume1"), PathBuf::from("/volume2")],
         };
         let args = folder_unit_args(&unit);
         let has = |wanted: &str| args.iter().any(|arg| arg == wanted);
@@ -273,6 +313,9 @@ mod tests {
             "--property=CapabilityBoundingSet=",
             "--property=ProtectSystem=strict",
             "--property=ReadWritePaths=/run/zendiloos-sandboxes/0a1b2c3d4e5f/folder",
+            "--property=SupplementaryGroups=",
+            "--property=InaccessiblePaths=-/volume1",
+            "--property=InaccessiblePaths=-/volume2",
             "--property=PrivateNetwork=yes",
             "--property=RestrictAddressFamilies=AF_UNIX",
             "--property=SystemCallFilter=@system-service",
@@ -299,6 +342,8 @@ mod tests {
             assert!(!args.iter().any(|arg| arg.contains(never)), "{never}");
         }
         assert!(!has("--readonly"));
+        // No QEMU's group: the run directory is entered by name.
+        assert!(!args.iter().any(|arg| arg.contains("zdl-sbx-") && !arg.starts_with("--socket-property=")));
         let read_only = folder_unit_args(&FolderUnit { read_only: true, ..unit });
         assert!(read_only.iter().any(|arg| arg == "--readonly"));
         assert!(!read_only.iter().any(|arg| arg.starts_with("--property=ReadWritePaths=")));
@@ -316,6 +361,22 @@ mod tests {
         );
         assert!(args.contains(&"--property=RemainAfterExit=yes".to_owned()));
         assert_eq!(args[args.len() - 2..], ["sandbox-up", "7b7d"]);
+        // What a run left is cleared by the agent with the very capabilities
+        // of the run unit's stop.
+        let bounding = |args: &[String]| -> Vec<String> {
+            args.iter()
+                .filter_map(|arg| arg.strip_prefix("--property=CapabilityBoundingSet="))
+                .map(str::to_owned)
+                .collect()
+        };
+        let down = down_unit_args("0a1b2c3d4e5f", Path::new("/usr/libexec/zendiloos/zendiloos-agent"));
+        assert_eq!(bounding(&args), [RUN_CAPABILITIES]);
+        assert_eq!(bounding(&down), bounding(&args));
+        assert!(down.contains(&"--wait".to_owned()));
+        assert_eq!(
+            down[down.len() - 3..],
+            ["/usr/libexec/zendiloos/zendiloos-agent", "sandbox-down", "0a1b2c3d4e5f"]
+        );
         let mkfs = home_mkfs_args(Path::new("/usr/sbin/mkfs.ext4"), Path::new("/dev/zd32"));
         assert!(mkfs.contains(&"--property=DeviceAllow=/dev/zd32 rw".to_owned()));
         assert!(mkfs.contains(&"root_owner=1000:1000,lazy_itable_init=1,discard".to_owned()));

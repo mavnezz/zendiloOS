@@ -25,14 +25,17 @@
 #      docker-cli, a small initramfs (MODULES=list), Debian's sources
 #   4. a sandbox on a folder of a share, made from the base in a job: its
 #      QEMU account in kvm, its zvols (a clone of base and a home disk), its
-#      kernel, its domain; started, its guest ready, its run directory
-#      the account's alone, QEMU and virtiofsd as their
-#      accounts; through its terminal (the API's WebSocket, as the browser
+#      kernel, its domain; started, its guest ready, its serial log read;
+#      its run directory root's, which the sandbox's account cannot add to,
+#      rename in or remove from, its terminal's socket root's alone, QEMU as
+#      its account and group, virtiofsd as its account with the pools'
+#      folders hidden; through its terminal (the API's WebSocket, as the browser
 #      opens it): a file written in /workspace as agent appears in the
 #      share as the sandbox's account and zendiloos-files with 0660; a
 #      public host is reached, the NAS's address and one of the LAN's are
-#      refused; a second sandbox's QEMU account cannot open the first's
-#      sockets; the base is not removed while the sandbox uses it; stopped,
+#      refused; neither the sandbox's own account nor a second sandbox's
+#      nor libvirt-qemu connects to its terminal's socket, and only its own
+#      to its folder's; the base is not removed while the sandbox uses it; stopped,
 #      its run directory, pin and units gone; reset, its home disk kept and
 #      its system disk new; removed, nothing of it left (account, zvols,
 #      kernel, run directory, units, domain)
@@ -372,13 +375,37 @@ fi
 note "ready $((SECONDS - started)) s after the start"
 [[ $(call GET "/sandboxes/$id" | jq -r .power) == running ]] || fail "not running: $(call GET "/sandboxes/$id")"
 run=/run/zendiloos-sandboxes/$id
-[[ $(vm "sudo stat -c '%U:%G %a' $run") == "$account:$account 750" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
+[[ $(vm "sudo stat -c '%U:%G %a' $run") == "root:root 711" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
+# The guest's configuration the QEMU's (libvirt labels it while the domain
+# runs), the log root's, the folder's socket the QEMU's, the terminal's
+# socket root's and closed to others.
+entries=$(vm "sudo stat -c '%n %U:%G %a' $run/config.json $run/serial.log $run/folder.sock $run/term.sock" | sed "s#$run/##")
+grep -qx "config.json $account:$account 440" <<<"$entries" || fail "the run directory's entries: $entries"
+grep -qx 'serial.log root:root 600' <<<"$entries" || fail "the run directory's entries: $entries"
+grep -qx "folder.sock $account:root 600" <<<"$entries" || fail "the run directory's entries: $entries"
+grep -Eqx 'term.sock root:root [0-7][0-7][0145]' <<<"$entries" || fail "the run directory's entries: $entries"
+before=$(vm "sudo ls -A $run")
+tried=$(vm "sudo -u $account sh -c 'touch $run/x; ln -s /etc/passwd $run/serial.log.1; mv $run/serial.log $run/s; rm -f $run/config.json; mv $run/folder.sock $run/f' 2>&1" || true)
+[[ $(grep -c 'Permission denied' <<<"$tried") -ge 5 ]] || fail "$account in its run directory: $tried"
+[[ $(vm "sudo ls -A $run") == "$before" ]] || fail "$account changed its run directory: $(vm "sudo ls -A $run")"
 processes=$(vm "ps -eo user:32=,group:32=,args=")
-qemu_user=$(awk -v d="guest=zendiloos-sandbox-$id" 'index($0, d) { print $1 }' <<<"$processes" | sort -u)
-[[ $qemu_user == "$account" ]] || fail "QEMU runs as $qemu_user"
+qemu_user=$(awk -v d="guest=zendiloos-sandbox-$id" 'index($0, d) { print $1 ":" $2 }' <<<"$processes" | sort -u)
+[[ $qemu_user == "$account:$account" ]] || fail "QEMU runs as $qemu_user"
 virtiofsd=$(awk -v r="--shared-dir=$run/folder" 'index($0, r) { print $1 ":" $2 }' <<<"$processes" | sort -u)
 [[ $virtiofsd == "$user:zendiloos-files" ]] || fail "virtiofsd runs as $virtiofsd"
+hidden=$(vm "systemctl show -p InaccessiblePaths --value zendiloos-sandbox-$id-folder.service")
+[[ " $hidden " == *" -/volume$volume "* ]] || fail "virtiofsd sees the pools' folders: $hidden"
 [[ -n $(vm "findmnt -n $run/folder" || true) ]] || fail "the folder is not pinned"
+# virtlogd writes the log as root, the agent reads it (the guest's getty
+# says its greeting there at the latest).
+log=""
+for _ in $(seq 60); do
+    log=$(call GET "/sandboxes/$id/serial-log" | jq -r .text)
+    [[ -n ${log//[[:space:]]/} ]] && break
+    sleep 2
+done
+[[ -n ${log//[[:space:]]/} ]] || fail "the serial log stays empty"
+note "the run directory is root's, QEMU $qemu_user, virtiofsd $virtiofsd without $hidden"
 
 session_cookie=$(awk '$6 ~ /zendiloos_session$/ { print $6 "=" $7 }' "$work/admin.jar")
 probes=0
@@ -414,7 +441,7 @@ other=$(jq -r '.sandbox.id // empty' <<<"$created")
 [[ $other =~ ^[0-9a-f]{12}$ ]] || fail "no second sandbox: $created"
 sandboxes+=("$other")
 job_succeeded "$(jq -r .job.id <<<"$created")" 600
-for intruder in "zdl-sbx-$other" libvirt-qemu; do
+for intruder in "$account" "zdl-sbx-$other" libvirt-qemu; do
     if [[ -z $(vm "getent passwd $intruder" || true) ]]; then
         [[ $intruder == libvirt-qemu ]] && { note "there is no account libvirt-qemu"; continue; }
         fail "no account $intruder"
@@ -430,9 +457,14 @@ for name in (\"term.sock\", \"folder.sock\"):
     except OSError as error:
         print(\"refused\", name, error.errno)
 '" || true)
-    [[ $reached != *reached* && $reached == *refused* ]] || fail "$intruder: $reached"
+    if [[ $intruder == "$account" ]]; then
+        # Its own QEMU: its folder's socket, never the terminal's.
+        [[ $reached == *'reached folder.sock'* && $reached == *'refused term.sock'* ]] || fail "$intruder: $reached"
+    else
+        [[ $reached != *reached* && $reached == *refused* ]] || fail "$intruder: $reached"
+    fi
 done
-note "neither zdl-sbx-$other nor libvirt-qemu opens the first sandbox's sockets"
+note "the terminal's socket is root's alone; neither zdl-sbx-$other nor libvirt-qemu opens the first sandbox's sockets"
 
 job=$(call POST "/sandboxes/$id/stop" '{"force":false}' | jq -r .id)
 job_succeeded "$job" 300

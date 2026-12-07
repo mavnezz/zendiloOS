@@ -89,7 +89,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/apps/`, `/etc/zendiloos/projects/` | what the agent checked and runs, root's alone: apps installed the earlier way and administrators' Compose projects (4.9) |
 | `/etc/zendiloos/vms/`, `/etc/tmpfiles.d/zendiloos-vms.conf`, `/run/zendiloos-vms/` | virtual machines (4.13): each domain's XML as the agent defined it; the consoles' folder, made at every boot, with QEMU's VNC sockets; their disks and the image library on a pool (`/volume<N>/@vms`) |
 | `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols, each sandbox's own copy of its base's kernel (`@sandboxes/<id>/`) and the guest tools' disk of the release (`tools-<version>.img`; libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
-| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (the QEMU account's and its group's, 0750) with its terminal's and its folder's sockets, its serial log and its folder pinned (4.17) |
+| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (root's, 0711) with its terminal's and its folder's sockets, its serial log, its guest's configuration and its folder pinned (4.17) |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
@@ -5031,13 +5031,26 @@ UUID (kept for good, so a domain defined anew is the same machine), the
 base its system disk is a clone of, and when it was made, last started and
 stopped. Each has on the host:
 
-- *its QEMU's account* `zdl-sbx-<id>`, a system account in `kvm` with a
-  group of its own it is a member of, made at its making (and again at a
-  start where a restore lacks it) and removed with it. Its domain names it
-  in a static DAC label (`+uid:+gid` of `kvm`), so its QEMU runs as it,
-  not as `libvirt-qemu`: Debian 13's kernel has no AppArmor mediation of
-  Unix sockets' connects, so file permissions are the only wall between
-  QEMUs, and each sandbox's sockets are its account's alone.
+- *its QEMU's account* `zdl-sbx-<id>`, a system account whose primary
+  group is `kvm` (for `/dev/kvm`), with a group of its own it is a member
+  of, made at its making (and again at a start where a restore lacks it)
+  and removed with it. Its domain names it and its own group in a static
+  DAC label (`+uid:+gid`), so its QEMU runs as that account and group, not
+  as `libvirt-qemu`: libvirt gives that QEMU the account's own groups (its
+  group and `kvm`, never `libvirt-qemu`'s), and what it makes or labels for
+  the domain (the folder in `/var/lib/libvirt/qemu`, the kernel, the
+  disks' nodes in the QEMU's own `/dev`, `config.json`) belongs to that
+  account and group, so no other QEMU, being in `kvm` too, reaches it.
+  Debian 13's kernel has no AppArmor mediation of Unix sockets' connects,
+  so what keeps QEMUs apart is this: each runs as an account of its own,
+  in a mount namespace of its own whose `/dev` holds only its own devices
+  (libvirt's default), and the modes of what lies on the host (a sandbox's
+  run directory root's, its terminal's socket root's, its folder's socket
+  its own QEMU's alone). A VM's QEMU runs as `libvirt-qemu` with that
+  account's groups; its folders are `libvirt-qemu`'s and its group's, not
+  `kvm`'s. `kvm` itself owns only the devices `/dev/kvm`, `/dev/vhost-net`,
+  `/dev/vhost-vsock` and `/dev/udmabuf` on the host, of which a QEMU's own
+  `/dev` holds `/dev/kvm` (libvirt opens vsock's for it).
 - *its disks*: `<pool>/zendiloos.sandboxes/<id>-system`, a clone of the
   newest ready base's `@ready` (`volmode=dev`, lz4), its `volsize` set to
   the system disk's size (thin; the guest grows its file system at boot),
@@ -5094,8 +5107,8 @@ socket unit `zendiloos-sandbox-<id>-folder.socket` made by systemd as root
 (`ListenStream=…/folder.sock`, `SocketUser=` the sandbox's QEMU account,
 `SocketMode=0600`) starts the service on QEMU's connect with
 `--fd=3`, as the account the sandbox works for and the group
-`zendiloos-files` (its supplementary group the QEMU account's, which lets
-it into the run directory), no capabilities, `--sandbox=namespace`,
+`zendiloos-files` (and the account's own groups; it reaches the pin
+through the run directory by name), no capabilities, `--sandbox=namespace`,
 `--cache=auto` (the folder is also changed over SMB), read-only folders
 with `--readonly` and no writable path, and exactly the unit options the
 prototype found working (`ProtectSystem=strict` with the pin its one
@@ -5103,8 +5116,11 @@ writable place, `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`,
 `SystemCallFilter=@system-service @mount unshare`, …; never
 `RestrictSUIDSGID`, which fails a plain `chmod 755` of a folder in a share,
 nor `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectHostname`,
-`RestrictNamespaces` or `ProcSubset=pid`, which break its own namespaces).
-Its map of accounts is the faithful one: the account is the guest's 1000
+`RestrictNamespaces` or `ProcSubset=pid`, which break its own namespaces);
+the pools' folders `/volume<N>` mounted when the unit is made are
+inaccessible in its namespace (`InaccessiblePaths=`), so a virtiofsd that
+got out of its own namespace finds no share there but the pin, a mount of
+its own in the run directory. Its map of accounts is the faithful one: the account is the guest's 1000
 (`agent`) and back, `zendiloos-files` the guest's group 1000, every other
 host ID the guest's `nobody`/`nogroup`, every other guest ID the account
 or the group, in ranges that never meet; so the guest's own checks match
@@ -5118,23 +5134,30 @@ sandbox's run unit and stops with it.
 (`/run/zendiloos-sandboxes` root's, 0711), is made at every start by a
 transient unit of its own, `zendiloos-sandbox-<id>.service` (oneshot,
 this binary as `sandbox-up`, in the host's mount namespace so the pin is
-seen, with the capabilities to mount and to give an owner): its serial
-log (root's: libvirt opens it and hands QEMU the descriptor), the guest's
-configuration and the pin made in it first, then the directory given to the
-sandbox's QEMU account and its group, 0750. That QEMU enters as its owner
-(it connects to its folder's socket by path; libvirt opens the log and
-makes the channel's socket itself), the sandbox's virtiofsd by the group,
-the agent by `CAP_DAC_READ_SEARCH`; no other QEMU (nor
-`libvirt-qemu`) enters it. What the QEMU may put there is its own: the
-agent opens the channel and reads the log without following a link, and
-only a socket and a regular file count. Stopping that unit runs
-`sandbox-down`: the pin unmounted, the directory given back to root, then
-its entries removed one by one, never recursively, so a pin that would
-not go never leads into the share. The terminal's channel socket there is the
-QEMU account's with the group `kvm` (as libvirt makes it): the system
-agent, which connects to it and hands it to zendiloosd as it hands a VM's
-console, has `kvm` as a supplementary group for this (`/dev/kvm` itself
-stays closed to it by its device rules).
+seen, with the capabilities to mount, to walk the share and to give a file
+a group, `CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN`). It is root's and
+0711: what a sandbox's QEMU or virtiofsd opens there it reaches by name,
+and nobody but root lists it or puts, renames or removes anything in it.
+That matters for the serial log: virtlogd, which writes it as root (QEMU
+writes into a pipe to it), rotates it by its name (renames it, then opens
+the name again, creating it and following a link), so a directory the
+QEMU's account could write would let a guest that broke out into QEMU have
+virtlogd append its bytes to any file of the host. In it:
+`config.json`, the guest's configuration, root's with the QEMU account's
+own group and 0440 (libvirt gives it to the QEMU account while the domain
+runs, as it labels any fw_cfg file); `serial.log`, root's and 0600,
+never labelled for the QEMU (`<seclabel model='dac' relabel='no'/>` on the
+serial port and the console); the pin; `folder.sock`, made by systemd as
+the QEMU account's, 0600, which that QEMU connects to by name; and
+`term.sock`, which libvirt makes as root and hands QEMU as a descriptor,
+never labelled for it either, so it stays root's and closed to any other
+account (0775 as libvirt makes it: connecting needs write access). Stopping
+that unit runs `sandbox-down`: the pin unmounted, then the directory's
+entries removed one by one, never recursively, so a pin that would not go
+never leads into the share. Where a run directory is left without its unit,
+the agent runs `sandbox-down` in a unit of its own with the same
+capabilities. The system agent opens the terminal's socket as its owner
+and reads the log as root; it has no supplementary group.
 
 **Life.** Each of these is a job of its own, one at a time per sandbox
 (`sandbox_busy` meanwhile), and audited:
@@ -5564,7 +5587,8 @@ than written into the next connection. `Ready` carries the tools' version,
 so zendiloosd can tell when a sandbox runs an older tools disk.
 
 **The terminal's host side.** The channel's socket is in the sandbox's run
-directory, the QEMU account's with the group `kvm` (4.17). The system
+directory, root's: libvirt makes it and hands QEMU its descriptor, and it is
+never labelled for the sandbox's QEMU (4.17). The system
 agent (`OpenSandboxTerminal`) opens it without following a link
 (`O_PATH|O_NOFOLLOW`), checks that it is a socket, connects through
 `/proc/self/fd` (the very socket looked at) and hands the connected socket

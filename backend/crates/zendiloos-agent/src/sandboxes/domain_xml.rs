@@ -2,7 +2,9 @@
 //! prototype found it best: KVM, `q35` with qboot on amd64 and `virt` with
 //! no firmware on arm64, the base's kernel started directly, memory shared
 //! through `memfd` (virtiofs needs it), QEMU as the sandbox's own account
-//! (a static DAC label), the system, home and tools disks, the folder
+//! and group (a static DAC label: libvirt gives QEMU that account's groups,
+//! `kvm` among them for `/dev/kvm`, and whatever it labels for the domain
+//! that account's and group's), the system, home and tools disks, the folder
 //! through virtiofs, vsock with a fixed CID, the terminal's channel, a
 //! serial console into a file, virtio-rng and the balloon. No network
 //! card, no USB, no graphics, no TPM. Built from the checked spec alone,
@@ -12,6 +14,12 @@
 //! directory (`config.json`, written at every start), not inline: libvirt
 //! hands an inline entry to QEMU as `string=` without doubling its commas,
 //! and QEMU would read a JSON document's commas as its own.
+//!
+//! The serial log and the terminal's socket are never labelled for the
+//! sandbox's QEMU (`<seclabel model='dac' relabel='no'/>`): virtlogd writes
+//! the log as root and QEMU writes into a pipe to it; libvirt makes the
+//! socket and hands QEMU its descriptor, so it stays root's and only root
+//! (the system agent) connects to it, never a QEMU.
 
 use std::path::{Path, PathBuf};
 
@@ -43,15 +51,16 @@ pub(crate) struct Places {
     pub initrd: PathBuf,
     /// The guest tools' read-only disk of this release.
     pub tools: PathBuf,
-    /// The run directory: `term.sock`, `folder.sock`, `serial.log`.
+    /// The run directory: `term.sock`, `folder.sock`, `serial.log`,
+    /// `config.json`.
     pub run: PathBuf,
     /// QEMU's program.
     pub emulator: PathBuf,
     /// qboot, on amd64.
     pub qboot: PathBuf,
-    /// The sandbox's QEMU account and `kvm`, by number.
+    /// The sandbox's QEMU account and its own group, by number.
     pub uid: u32,
-    pub kvm_gid: u32,
+    pub gid: u32,
     /// Debian's name of the machine's architecture.
     pub architecture: &'static str,
 }
@@ -129,9 +138,11 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
 <target dev='vdc' bus='virtio'/>\n      <readonly/>\n    </disk>\n\
 {folder}\
     <controller type='usb' model='none'/>\n\
-    <serial type='file'>\n      <source path='{serial}' append='off'/>{serial_target}\n    </serial>\n\
-    <console type='file'>\n      <source path='{serial}' append='off'/>\n      <target type='serial' port='0'/>\n    </console>\n\
-    <channel type='unix'>\n      <source mode='bind' path='{terminal}'/>\n      <target type='virtio' name='{TERMINAL_CHANNEL}'/>\n    </channel>\n\
+    <serial type='file'>\n      <source path='{serial}' append='off'>\n        <seclabel model='dac' relabel='no'/>\n      </source>{serial_target}\n    </serial>\n\
+    <console type='file'>\n      <source path='{serial}' append='off'>\n        <seclabel model='dac' relabel='no'/>\n      </source>\n      \
+<target type='serial' port='0'/>\n    </console>\n\
+    <channel type='unix'>\n      <source mode='bind' path='{terminal}'>\n        <seclabel model='dac' relabel='no'/>\n      </source>\n      \
+<target type='virtio' name='{TERMINAL_CHANNEL}'/>\n    </channel>\n\
     <rng model='virtio'>\n      <backend model='random'>/dev/urandom</backend>\n    </rng>\n\
     <memballoon model='virtio' freePageReporting='on'>\n      <stats period='5'/>\n    </memballoon>\n\
     <vsock model='virtio'>\n      <cid auto='no' address='{cid}'/>\n    </vsock>\n\
@@ -144,7 +155,7 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
         kernel = path(&places.kernel),
         initrd = path(&places.initrd),
         uid = places.uid,
-        gid = places.kvm_gid,
+        gid = places.gid,
         emulator = path(&places.emulator),
         system = disk(spec.id.system_disk()),
         home = disk(spec.id.home_disk()),
@@ -200,7 +211,7 @@ mod tests {
             emulator: PathBuf::from("/usr/bin/qemu-system-x86_64"),
             qboot: PathBuf::from("/usr/share/qemu/qboot.rom"),
             uid: 995,
-            kvm_gid: 992,
+            gid: 980,
             architecture,
         }
     }
@@ -221,7 +232,7 @@ mod tests {
             "<kernel>/volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz</kernel>",
             "console=ttyS0",
             "<cpu mode='host-passthrough' check='none' migratable='off'/>",
-            "<seclabel type='static' model='dac' relabel='yes'>\n    <label>+995:+992</label>",
+            "<seclabel type='static' model='dac' relabel='yes'>\n    <label>+995:+980</label>",
             "<source dev='/dev/zvol/tank/zendiloos.sandboxes/0a1b2c3d4e5f-system'/>",
             "<source dev='/dev/zvol/tank/zendiloos.sandboxes/0a1b2c3d4e5f-home'/>",
             "cache='none' io='native' discard='unmap'",
@@ -230,8 +241,12 @@ mod tests {
             "<source socket='/run/zendiloos-sandboxes/0a1b2c3d4e5f/folder.sock'/>",
             "<target dir='workspace'/>",
             "<controller type='usb' model='none'/>",
-            "<source path='/run/zendiloos-sandboxes/0a1b2c3d4e5f/serial.log' append='off'/>",
-            "<source mode='bind' path='/run/zendiloos-sandboxes/0a1b2c3d4e5f/term.sock'/>",
+            "<source path='/run/zendiloos-sandboxes/0a1b2c3d4e5f/serial.log' append='off'>\n        \
+             <seclabel model='dac' relabel='no'/>\n      </source>\n      <target type='isa-serial' port='0'/>",
+            "<console type='file'>\n      <source path='/run/zendiloos-sandboxes/0a1b2c3d4e5f/serial.log' append='off'>\n        \
+             <seclabel model='dac' relabel='no'/>",
+            "<source mode='bind' path='/run/zendiloos-sandboxes/0a1b2c3d4e5f/term.sock'>\n        \
+             <seclabel model='dac' relabel='no'/>\n      </source>",
             "<target type='virtio' name='org.zendiloos.terminal'/>",
             "<memballoon model='virtio' freePageReporting='on'>",
             "<cid auto='no' address='1000'/>",

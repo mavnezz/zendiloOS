@@ -2,18 +2,20 @@
 //! own sandbox (docs/architecture.md, 4.17):
 //!
 //! - `sandbox-up <job>` (the run unit's start): the run directory
-//!   `/run/zendiloos-sandboxes/<id>/`, the sandbox's QEMU account's with
-//!   that account's own group, 0750, so that only that QEMU (whatever
-//!   supplementary groups libvirt gives it), virtiofsd (given that group)
-//!   and root (the agent, by `CAP_DAC_READ_SEARCH`) may enter it; its
-//!   serial log; and the
-//!   folder pinned at `folder`, walked to from the share's root name by name
-//!   without following a link or leaving the share's file system, then
-//!   cloned as a mount (`open_tree` + `move_mount`), as projects' folders
-//!   are (4.9).
-//! - `sandbox-down <id>` (the run unit's stop): the pin unmounted, the
-//!   directory given back to root, then removed entry by entry, never
-//!   recursively, so a pin that would not go never leads into the share.
+//!   `/run/zendiloos-sandboxes/<id>/`, root's and 0711, so that its QEMU and
+//!   virtiofsd reach what they open there by name (QEMU its folder's socket
+//!   and `config.json`, virtiofsd the pin) while nobody but root lists it or
+//!   puts, renames or removes anything in it: virtlogd, as root, writes and
+//!   rotates the serial log by its name there. In it the guest's
+//!   configuration (`config.json`, root's with the QEMU account's own group,
+//!   0440), the serial log (root's, 0600) and the folder pinned at
+//!   `folder`, walked to from the share's root name by name without
+//!   following a link or leaving the share's file system, then cloned as a
+//!   mount (`open_tree` + `move_mount`), as projects' folders are (4.9).
+//! - `sandbox-down <id>` (the run unit's stop, and the agent's unit for what
+//!   a run left): the pin unmounted, then the directory's entries removed
+//!   one by one, never recursively, so a pin that would not go never leads
+//!   into the share.
 //! - `sandbox-files <job>`: a sandbox's own copies of its base's kernel and
 //!   initramfs, and the tools disk of this release, made from the package's
 //!   folder of the guest tools with `mkfs.ext4 -d`.
@@ -39,8 +41,8 @@ pub(crate) struct UpJob {
     pub id: SandboxId,
     /// `/run/zendiloos-sandboxes`.
     pub run: PathBuf,
-    /// The sandbox's QEMU account and its own group.
-    pub owner: u32,
+    /// The sandbox's QEMU account's own group, which alone may read
+    /// `config.json`.
     pub group: u32,
     pub folder: Option<PinJob>,
     /// The guest's configuration, which the domain hands the guest through
@@ -87,7 +89,7 @@ pub fn sandbox_up(hex: &str) -> Result<(), String> {
 /// `sandbox-down <id>`.
 pub fn sandbox_down(run: &Path, id: &str) -> Result<(), String> {
     let id = SandboxId::parse(id).map_err(|_| format!("{id:?} is no sandbox"))?;
-    down(&run_directory(run, &id), rustix::process::geteuid().is_root())
+    down(&run_directory(run, &id))
 }
 
 /// `sandbox-files <job>`.
@@ -98,30 +100,36 @@ pub fn sandbox_files(hex: &str) -> Result<(), String> {
     }
 }
 
-/// The run directory, its log and its pin, made as root's and then given
-/// to the sandbox's QEMU account. `as_root` gives it its owner; tests,
-/// which are no root, leave it.
+/// The run directory, root's, with the guest's configuration, the serial
+/// log and the pin. `as_root` gives the configuration the QEMU account's
+/// group; tests, which are no root, leave it.
 pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
     own_folder(&job.run, 0o711)?;
     let directory = run_directory(&job.run, &job.id);
     // What a run cut off left: a pin and files of an earlier start.
     if fs::symlink_metadata(&directory).is_ok() {
-        down(&directory, as_root)?;
+        down(&directory)?;
     }
     fs::DirBuilder::new().mode(0o700).create(&directory).map_err(|e| failed(directory.display(), e))?;
-    // QEMU reads it as the guest starts; it holds no secret.
+    // QEMU reads it as the guest starts (libvirt gives it to the QEMU
+    // account while the domain runs); nobody else needs it.
     let config = directory.join("config.json");
     let mut written = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o644)
+        .mode(0o400)
         .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(&config)
         .map_err(|e| failed(config.display(), e))?;
     written.write_all(job.config.as_bytes()).map_err(|e| failed(config.display(), e))?;
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o644))
-        .map_err(|e| failed(config.display(), e))?;
-    // libvirt opens it and hands QEMU the descriptor; it stays root's.
+    if as_root {
+        std::os::unix::fs::fchown(&written, None, Some(job.group))
+            .map_err(|e| failed(config.display(), e))?;
+    }
+    written.set_permissions(fs::Permissions::from_mode(0o440)).map_err(|e| failed(config.display(), e))?;
+    // virtlogd opens it as root and QEMU writes into a pipe: it stays
+    // root's, and only root may replace it, so its rotation never follows a
+    // link put there.
     let log = directory.join("serial.log");
     fs::OpenOptions::new()
         .write(true)
@@ -154,28 +162,17 @@ pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
         )
         .map_err(|e| failed(at.display(), e))?;
     }
-    if as_root {
-        std::os::unix::fs::chown(&directory, Some(job.owner), Some(job.group))
-            .map_err(|e| failed(directory.display(), e))?;
-    }
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o750))
+    // Entered by name, never listed nor written by any but root.
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o711))
         .map_err(|e| failed(directory.display(), e))
 }
 
-/// Unmounts the pin, gives the directory back to root (`as_root`), then
-/// removes its entries one by one and the directory: a folder that is
-/// still a mount point (or holds anything) is never removed, so nothing of
-/// the share goes.
-pub(crate) fn down(directory: &Path, as_root: bool) -> Result<(), String> {
-    if as_root {
-        match std::os::unix::fs::lchown(directory, Some(0), Some(0)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(failed(directory.display(), error)),
-        }
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
-            .map_err(|e| failed(directory.display(), e))?;
-    }
+/// Unmounts the pin, then removes the directory's entries one by one and
+/// the directory: a folder that is still a mount point (or holds anything)
+/// is never removed, so nothing of the share goes. The directory is root's,
+/// so this needs no more than to unmount (`CAP_SYS_ADMIN`) and to look into
+/// the pin (`CAP_DAC_READ_SEARCH`).
+pub(crate) fn down(directory: &Path) -> Result<(), String> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -347,13 +344,15 @@ mod tests {
         let run = dir.path().join("run");
         let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
         let config = "{\"version\":1,\"name\":\"a\"}".to_owned();
-        let job = UpJob { id: id.clone(), run: run.clone(), owner: 0, group: 0, folder: None, config };
+        let job = UpJob { id: id.clone(), run: run.clone(), group: 0, folder: None, config };
         up(&job, false).unwrap();
         let directory = run_directory(&run, &id);
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!((mode(&run), mode(&directory)), (0o711, 0o750));
+        // Entered by name alone; the log root's, the configuration its
+        // group's to read.
+        assert_eq!((mode(&run), mode(&directory)), (0o711, 0o711));
         assert_eq!(mode(&directory.join("serial.log")), 0o600);
-        assert_eq!(mode(&directory.join("config.json")), 0o644);
+        assert_eq!(mode(&directory.join("config.json")), 0o440);
         assert_eq!(
             fs::read_to_string(directory.join("config.json")).unwrap(),
             "{\"version\":1,\"name\":\"a\"}"
@@ -365,12 +364,14 @@ mod tests {
         // A folder with something in it is never removed: down stops there.
         fs::create_dir(directory.join("folder")).unwrap();
         fs::write(directory.join("folder/precious"), "").unwrap();
-        assert!(down(&directory, false).is_err());
+        assert!(down(&directory).is_err());
         assert!(directory.join("folder/precious").exists());
         fs::remove_file(directory.join("folder/precious")).unwrap();
-        down(&directory, false).unwrap();
+        // What virtlogd's rotation leaves goes too.
+        fs::write(directory.join("serial.log.0"), "").unwrap();
+        down(&directory).unwrap();
         assert!(!directory.exists());
-        down(&directory, false).unwrap();
+        down(&directory).unwrap();
     }
 
     #[test]

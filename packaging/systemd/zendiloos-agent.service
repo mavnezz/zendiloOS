@@ -193,10 +193,9 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   /run and the pin of its folder are made by a transient unit of its own
 #   (this binary as sandbox-up and sandbox-down) in the host's namespace,
 #   virtiofsd by a socket unit as the sandbox's account; libvirt starts
-#   QEMU. The terminal's channel, a socket QEMU's account owns with the
-#   group kvm, is connected to here and handed to zendiloosd: hence the
-#   supplementary group kvm (/dev/kvm itself stays closed by the device
-#   rules below);
+#   QEMU. The terminal's channel, a socket libvirt makes as root (never
+#   given to the sandbox's QEMU), is connected to here as its owner and
+#   handed to zendiloosd;
 # - a UPS: Network UPS Tools' files go to /etc/nut, with the group of that
 #   folder (CAP_CHOWN), which NUT's programs run in; its driver, server and
 #   monitor are enabled, started and stopped by systemd, outside this
@@ -208,7 +207,6 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 # The contents of volumes are the files agent's (zendiloos-files.service).
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_READ_SEARCH
-SupplementaryGroups=kvm
 PrivateNetwork=yes
 # Of /etc only the folders named here may be written, never /etc itself:
 # what lies directly in it (the account databases, /etc/hosts,
