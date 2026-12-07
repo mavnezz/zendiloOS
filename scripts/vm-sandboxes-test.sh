@@ -492,12 +492,14 @@ if [[ $installed != installed ]]; then
     in_sandbox "$id" 'tail -n 60 /var/log/zendiloos-sandbox/agent.log' 60 || true
     fail "Claude Code was not installed ($installed: $(call GET "/sandboxes/$id" | jq -c .agent_status)): $(cat "$work/probe")"
 fi
-in_sandbox "$id" 'id -un; readlink -f ~/.local/bin/claude; ~/.local/bin/claude --version; findmnt -n -o TARGET --target "$(readlink -f ~/.local/bin/claude)"' 120 \
+# Each value behind a marker of its own: tmux may draw its status line
+# onto the same line of the probe's output.
+in_sandbox "$id" 'program=$(readlink -f ~/.local/bin/claude); echo "ZDLUSER=$(id -un)"; echo "ZDLPATH=$program"; echo "ZDLVERSION=$(~/.local/bin/claude --version)"; echo "ZDLMOUNT=$(findmnt -n -o TARGET --target "$program")"' 120 \
     || fail "claude --version: $(cat "$work/probe")"
-grep -Eq '^agent[[:space:]]*$' "$work/probe" || fail "claude ran as someone else: $(cat "$work/probe")"
-grep -Eq '^/home/agent/' "$work/probe" || fail "claude is not on the home disk: $(cat "$work/probe")"
-grep -Eq '\(Claude Code\)' "$work/probe" || fail "claude --version: $(cat "$work/probe")"
-grep -Eq '^/home/agent[[:space:]]*$' "$work/probe" || fail "claude is not on the home disk's mount: $(cat "$work/probe")"
+grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "claude ran as someone else: $(cat "$work/probe")"
+grep -Eq 'ZDLPATH=/home/agent/' "$work/probe" || fail "claude is not on the home disk: $(cat "$work/probe")"
+grep -Eq 'ZDLVERSION=[0-9][0-9.]* \(Claude Code\)' "$work/probe" || fail "claude --version: $(cat "$work/probe")"
+grep -Eq 'ZDLMOUNT=/home/agent([^/a-zA-Z0-9]|$)' "$work/probe" || fail "claude is not on the home disk's mount: $(cat "$work/probe")"
 note "Claude Code $(call GET "/sandboxes/$id" | jq -r .agent_status.detail) installed into the home disk, run as agent"
 # The relay restarted (once the agent is installed: a restart cuts what
 # goes through it, its installer's downloads too): zendiloosd names the
