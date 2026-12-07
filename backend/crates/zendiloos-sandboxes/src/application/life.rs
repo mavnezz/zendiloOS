@@ -285,6 +285,9 @@ pub(super) struct LifeState {
     windows: Arc<Mutex<BTreeMap<String, usize>>>,
     /// One CID given at a time.
     cids: tokio::sync::Mutex<()>,
+    /// One running set taken and told the relay at a time, so the relay
+    /// never ends with an older one.
+    told: tokio::sync::Mutex<()>,
 }
 
 /// A sandbox a job works on: no other job meanwhile.
@@ -587,8 +590,11 @@ impl Sandboxes {
         Ok((stats.power(id), stats))
     }
 
-    /// Tells the relay the set of running sandboxes as it is now.
+    /// Tells the relay the set of running sandboxes as it is now: taken and
+    /// told by one caller at a time, so a set taken later is never sent
+    /// before one taken earlier.
     async fn tell_relay(&self) -> Result<(), RelayError> {
+        let _told = self.life().told.lock().await;
         let running: Vec<(u32, String)> =
             lock(&self.life().running).iter().map(|(id, cid)| (*cid, id.clone())).collect();
         self.ports.relay.set_running(&running).await

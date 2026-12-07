@@ -399,12 +399,14 @@ impl SandboxRuntime for FakeRuntime {
 }
 
 /// The relay: connected or not, the sets it was told, refusing them while
-/// `refuses` holds a reason.
+/// `refuses` holds a reason; the next set taken only after `slow_next`
+/// where it is set.
 #[derive(Default)]
 pub struct FakeRelay {
     pub absent: std::sync::atomic::AtomicBool,
     pub sets: Mutex<Vec<Vec<(u32, String)>>>,
     pub refuses: Mutex<Option<String>>,
+    pub slow_next: Mutex<Option<std::time::Duration>>,
 }
 
 impl FakeRelay {
@@ -420,6 +422,10 @@ impl RelayControl for FakeRelay {
     }
 
     async fn set_running(&self, running: &[(u32, String)]) -> Result<(), RelayError> {
+        let slow = self.slow_next.lock().unwrap().take();
+        if let Some(slow) = slow {
+            tokio::time::sleep(slow).await;
+        }
         if !self.connected() {
             return Err(RelayError::Absent);
         }

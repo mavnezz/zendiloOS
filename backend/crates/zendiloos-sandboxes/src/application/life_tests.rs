@@ -219,6 +219,25 @@ async fn a_stop_leaves_the_relays_set_and_ends_the_terminal() {
 }
 
 #[tokio::test]
+async fn the_relay_ends_with_the_set_taken_last() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    lock(&use_cases.life().running).insert("0a1b2c3d4e5f".into(), 1000);
+    // The first set is slow to reach the relay; the sandbox stops meanwhile.
+    *fakes.relay.slow_next.lock().unwrap() = Some(Duration::from_millis(100));
+    let first = {
+        let use_cases = use_cases.clone();
+        tokio::spawn(async move { use_cases.tell_relay().await })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    lock(&use_cases.life().running).clear();
+    use_cases.tell_relay().await.unwrap();
+    first.await.unwrap().unwrap();
+    assert_eq!(*fakes.relay.sets.lock().unwrap(), [vec![(1000, "0a1b2c3d4e5f".to_owned())], vec![]]);
+    assert_eq!(fakes.relay.last(), []);
+}
+
+#[tokio::test]
 async fn a_cid_the_relay_may_still_hold_is_never_given_again() {
     let fakes = ready();
     let use_cases = sandboxes(&fakes);
