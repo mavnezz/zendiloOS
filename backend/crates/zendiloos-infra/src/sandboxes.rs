@@ -1,19 +1,69 @@
 //! Adapters of the Sandboxes context besides the agent's and the
 //! database's: the relay's control connection ([`RelayClient`]; in the
 //! simulation [`SimulatedRelay`]), its connection log kept ([`log`]), the
-//! terminals' channels ([`TerminalHub`]) and new ids.
+//! terminals' channels ([`TerminalHub`]), new ids, and, for the Storage
+//! context, the sandboxes defined again once a volume's mounts came back
+//! ([`SandboxesFollowVolumes`]).
 
 pub mod log;
 mod relay;
 mod terminals;
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use async_trait::async_trait;
 pub use relay::{CONTROL_SOCKET, RelayClient};
 pub use terminals::TerminalHub;
-use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox, SandboxIds};
+use zendiloos_kernel::RequestContext;
+use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes};
+use zendiloos_storage::application::ports::VolumeObserver;
+use zendiloos_storage::domain::VolumeNumber;
+
+/// [`VolumeObserver`] for the Sandboxes context: once a volume's mounts
+/// came back (a pool of the old installation imported after a
+/// configuration was restored, its mounts made at the start), the
+/// sandboxes libvirt has no domain for are defined again where their disks
+/// are now, and a base image missing is built again (docs/architecture.md,
+/// 4.17). Sandboxes is made after Storage, so it is handed over once it is
+/// there ([`SandboxesFollowVolumes::follow`]); before, nothing follows, and
+/// the start looks at them itself.
+#[derive(Clone, Default)]
+pub struct SandboxesFollowVolumes {
+    sandboxes: Arc<OnceLock<Sandboxes>>,
+}
+
+impl SandboxesFollowVolumes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn follow(&self, sandboxes: Sandboxes) {
+        let _ = self.sandboxes.set(sandboxes);
+    }
+}
+
+#[async_trait]
+impl VolumeObserver for SandboxesFollowVolumes {
+    async fn volume_back(&self, volume: VolumeNumber, context: &RequestContext) {
+        let Some(sandboxes) = self.sandboxes.get() else { return };
+        match sandboxes.define_missing(context).await {
+            Ok(done) if !done.defined.is_empty() => tracing::info!(
+                volume = volume.get(),
+                defined = done.defined.join(", "),
+                "sandboxes: defined again once the volume was back"
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(volume = volume.get(), %error, "sandboxes: cannot follow a volume back")
+            }
+        }
+    }
+
+    /// The sandboxes wait for the volume's mounts: their disks are zvols of
+    /// the pool and their storage is mounted with it.
+    async fn pool_imported(&self, _: &str, _: &RequestContext) {}
+}
 
 /// The relay of the simulated agent's NAS, for development: always
 /// there, taking every set.

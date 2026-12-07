@@ -26,6 +26,8 @@ import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { useShareList } from '@/shared/ui/folder-picker'
 import { InfoList, type InfoItem } from '@/shared/ui/info-list'
+import { Input } from '@/shared/ui/input'
+import { Label } from '@/shared/ui/label'
 import { Meter } from '@/shared/ui/meter'
 import { PageTabs } from '@/shared/ui/page'
 import { SplitButton } from '@/shared/ui/split-button'
@@ -47,8 +49,11 @@ import {
   stateVariant,
   type SandboxForm,
 } from '../lib/sandboxes'
+import { MAX_KEEP } from '../lib/checkpoints'
 import AgentIcon from './AgentIcon.vue'
+import CheckpointsSection from './CheckpointsSection.vue'
 import ConnectionList from './ConnectionList.vue'
+import MissingNotice from './MissingNotice.vue'
 import RemoveSandboxDialog from './RemoveSandboxDialog.vue'
 import SandboxFields from './SandboxFields.vue'
 
@@ -80,6 +85,7 @@ const forcing = ref(false)
 
 const tabs = computed(() => [
   { id: 'overview', label: t('sandboxes.page.tabs.overview') },
+  { id: 'checkpoints', label: t('sandboxes.page.tabs.checkpoints') },
   { id: 'network', label: t('sandboxes.page.tabs.network') },
   { id: 'settings', label: t('sandboxes.page.tabs.settings') },
 ])
@@ -307,9 +313,13 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
       {{ t('sandboxes.relayAbsent') }}
     </Alert>
 
+    <MissingNotice v-if="sandbox.missing" :missing="sandbox.missing" />
+
     <PageTabs v-model="tab" :tabs="tabs" :label="sandbox.name" />
 
-    <template v-if="tab === 'overview'">
+    <CheckpointsSection v-if="tab === 'checkpoints'" :sandbox="sandbox" />
+
+    <template v-else-if="tab === 'overview'">
       <section
         v-if="sandbox.problem"
         class="grid gap-3 rounded-lg border border-warning/40 bg-warning/5 p-4 text-sm"
@@ -459,6 +469,28 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
           :fixed="fixed"
           prefix="sandbox-settings"
         />
+        <div class="grid max-w-xs gap-2">
+          <Label for="sandbox-settings-keep">{{ t('sandboxes.checkpoints.keep') }}</Label>
+          <Input
+            id="sandbox-settings-keep"
+            v-model.number="form.checkpointsKeep"
+            type="number"
+            min="1"
+            :max="MAX_KEEP"
+            step="1"
+            :aria-invalid="found.includes('keep') || undefined"
+          />
+          <p
+            class="text-xs"
+            :class="found.includes('keep') ? 'text-destructive' : 'text-muted-foreground'"
+          >
+            {{
+              found.includes('keep')
+                ? t('sandboxes.form.invalid.keep', { max: MAX_KEEP })
+                : t('sandboxes.checkpoints.keepHint')
+            }}
+          </p>
+        </div>
         <div class="flex flex-wrap items-center gap-3">
           <Button type="submit" :disabled="!canSave">
             {{ pending ? t('sandboxes.page.saving') : t('sandboxes.page.save') }}

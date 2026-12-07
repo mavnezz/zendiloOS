@@ -83,7 +83,7 @@ pub struct Operations {
     accounts: Accounts,
     apps: Apps,
     packages: Packages,
-    pools: Pools,
+    pools: std::sync::Arc<Pools>,
     sharing: Sharing,
     files: Files,
     network: std::sync::Arc<Network>,
@@ -138,7 +138,7 @@ impl Operations {
             projects: paths.host.projects.clone(),
             vm_domains: paths.vms.domains.clone(),
         };
-        let pools = Pools::new(tools, erasable, paths.host.clone())?;
+        let pools = std::sync::Arc::new(Pools::new(tools, erasable, paths.host.clone())?);
         // What lies directly in `/etc` is changed in units of its own.
         let etc = EtcUnits::new(Program::new(&tools.systemd_run)?, paths.host.agent.clone());
         Ok(Self {
@@ -232,6 +232,7 @@ impl Operations {
                 paths.sandboxes.clone(),
                 paths.host.clone(),
                 paths.accounts.clone(),
+                std::sync::Arc::clone(&pools),
             )),
             backups: Backups::new(
                 BackupTools {
@@ -396,6 +397,22 @@ impl Operations {
             Request::RemoveSandbox { id, storage } => self.sandboxes.remove_sandbox(id, storage).await,
             Request::SandboxStats {} => self.sandboxes.sandbox_stats().await,
             Request::SandboxSerialLog { id } => self.sandboxes.serial_log(id),
+            Request::CheckpointSandbox { sandbox, share, why, note } => self
+                .pools
+                .checkpoint(sandbox, share, *why, note)
+                .await
+                .map(|label| Response::SandboxCheckpoint { label }),
+            Request::SandboxCheckpoints { share } => self.pools.checkpoints(share).await,
+            Request::ReleaseSandboxCheckpoint { sandbox, share, label } => {
+                self.pools.release_checkpoint(sandbox, share, label).await
+            }
+            Request::SandboxChanges { share, label, folder, limit } => {
+                self.pools.folder_changes(share, label, folder, *limit).await
+            }
+            Request::UndoSandboxFolder { sandbox, share, label, folder } => {
+                self.sandboxes.undo_folder(sandbox, share, label, folder).await
+            }
+            Request::DefineSandboxAgain { spec } => self.sandboxes.define_again(spec).await,
             Request::VmStorageUsage {} => self.vms.storage_usage().await,
             Request::CopyVmImage { image, volume, source } => {
                 self.vms.copy_image(image, *volume, source).await

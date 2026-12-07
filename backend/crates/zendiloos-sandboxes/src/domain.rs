@@ -4,10 +4,12 @@
 
 use zendiloos_kernel::Timestamp;
 
+mod checkpoint;
 mod keys;
 mod network;
 mod sandbox;
 
+pub use checkpoint::*;
 pub use keys::*;
 pub use network::*;
 pub use sandbox::*;

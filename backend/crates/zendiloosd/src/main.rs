@@ -26,9 +26,9 @@ use zendiloos_identity::application::commands::{PendingSetup, PurgeExpiredSessio
 use zendiloos_identity::application::{IdentityConfig, IdentityPorts, IdentityUseCases};
 use zendiloos_infra::SystemClock;
 use zendiloos_infra::agent::{
-    AgentAcme, AgentApps, AgentBackup, AgentDockerData, AgentDockerEngine, AgentFiles, AgentFirewall,
-    AgentHostName, AgentNetwork, AgentPowerControl, AgentSandboxRuntime, AgentSandboxes, AgentSharing,
-    AgentSsh, AgentStorage, AgentSystemAccounts, AgentTime, AgentUpdates, AgentUps, AgentVms,
+    AgentAcme, AgentApps, AgentBackup, AgentCheckpoints, AgentDockerData, AgentDockerEngine, AgentFiles,
+    AgentFirewall, AgentHostName, AgentNetwork, AgentPowerControl, AgentSandboxRuntime, AgentSandboxes,
+    AgentSharing, AgentSsh, AgentStorage, AgentSystemAccounts, AgentTime, AgentUpdates, AgentUps, AgentVms,
     AgentVolumeArchiver, AgentWebTls, ChannelsFollowHostName, RandomPlanTokens, RandomVmIds, agent_version,
 };
 use zendiloos_infra::apps::{
@@ -237,6 +237,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // plugin and the VMs are made below.
     let drive_users = DriveUsersElsewhere::new();
     let vms_followed = zendiloos_infra::vms::VmsFollowVolumes::new();
+    let sandboxes_followed = zendiloos_infra::sandboxes::SandboxesFollowVolumes::new();
     let storage = StorageUseCases::new(StoragePorts {
         devices: agent_storage.clone(),
         smart: agent_storage.clone(),
@@ -247,6 +248,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         volumes: Arc::new(zendiloos_storage::application::ports::VolumeObservers(vec![
             Arc::new(volumes_followed.clone()),
             Arc::new(vms_followed.clone()),
+            Arc::new(sandboxes_followed.clone()),
         ])),
         removable: agent_storage.clone(),
         machine: agent_storage.clone(),
@@ -502,10 +504,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         removed: Arc::new(NothingWithIt),
         keys: sandbox_keys,
         connections: Arc::new(SqliteSandboxConnections::new(database.clone())),
+        checkpoints: Arc::new(AgentCheckpoints::new(agent.clone())),
         jobs: jobs.clone(),
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
+    sandboxes_followed.follow(sandboxes.clone());
     // The relay told the running set every half minute, sandboxes that
     // stopped by themselves tidied up after.
     let following = sandboxes.clone();
@@ -525,7 +529,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     vms_followed.follow(vms.clone());
     // VMs libvirt has no domain for (a restore onto a system disk installed
     // afresh) are defined again once the volumes' mounts were looked at.
-    spawn_vm_domains(volumes_reconciled, vms.clone());
+    let vm_domains = spawn_vm_domains(volumes_reconciled, vms.clone());
+    // Then the sandboxes' (a configuration restored onto a NAS installed
+    // afresh), and a base image the storage lacks built again.
+    let restored = sandboxes.clone();
+    tokio::spawn(async move {
+        let _ = vm_domains.await;
+        restored.define_missing_at_start().await;
+    });
     // Images being copied or uploaded when zendiloosd stopped were cut off,
     // and so were VMs being made or restored as new ones: what of them is
     // on the host goes, with their records.

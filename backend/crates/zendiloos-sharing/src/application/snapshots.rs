@@ -9,6 +9,10 @@ use zendiloos_notify::{Level, NewNotification};
 
 use super::ports::HostError;
 use super::{SharingError, SharingUseCases};
+
+/// The labels a schedule's snapshot tries: this second's, then the next
+/// two's.
+const CONFLICT_TRIES: u64 = 3;
 use crate::domain::{self, Share, ShareId, Snapshot, SnapshotSchedule};
 
 impl SharingUseCases {
@@ -198,12 +202,21 @@ impl SharingUseCases {
         let now = self.ports.clock.now();
         let due = domain::due(schedules, &taken, now);
         if !due.is_empty() {
-            let label = domain::label_at(now);
             let host = &self.ports.host;
-            match host
-                .create_snapshot(&share.pool, share.volume, &share.name, &label, &due, None, request)
-                .await
-            {
+            // Labels name the second: where one of this second is there (a
+            // sandbox's checkpoint, one by hand), the next second's.
+            let mut label = domain::label_at(now);
+            let mut created = Err(HostError::Conflict);
+            for later in 0..CONFLICT_TRIES {
+                label = domain::label_at(now.saturating_add(std::time::Duration::from_secs(later)));
+                created = host
+                    .create_snapshot(&share.pool, share.volume, &share.name, &label, &due, None, request)
+                    .await;
+                if !matches!(created, Err(HostError::Conflict)) {
+                    break;
+                }
+            }
+            match created {
                 Ok(()) => {
                     tracing::info!(share = share.name.as_str(), label, "snapshots: taken on schedule");
                     self.snapshot_failures

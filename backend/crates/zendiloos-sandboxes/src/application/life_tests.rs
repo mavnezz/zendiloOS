@@ -338,6 +338,7 @@ async fn resources_and_the_folder_change_only_while_stopped() {
         autostart: true,
         keys: Default::default(),
         run_at_start: String::new(),
+        checkpoints_keep: 10,
     };
     let mut bigger = sandbox.resources;
     bigger.home_gib = 16;
@@ -456,4 +457,293 @@ async fn the_load_comes_from_two_looks() {
     assert_eq!((first.cpu_percent, first.memory_used_bytes), (None, Some(1 << 30)));
     assert_eq!(use_cases.using_share(7).await.unwrap(), ["website"]);
     assert!(use_cases.using_share(8).await.unwrap().is_empty());
+}
+
+// Checkpoints.
+
+/// A sandbox on a read-write folder, made and started once (its start's
+/// checkpoint taken), then stopped.
+async fn with_checkpoint(fakes: &Fakes, use_cases: &Sandboxes) -> String {
+    let id = made(fakes, use_cases, "website").await;
+    assert_eq!(started(fakes, use_cases, &id).await.state, JobState::Succeeded);
+    let job = use_cases.stop(&id, true, &alice(), &context()).await.unwrap();
+    assert_eq!(finished(fakes, &job).await.state, JobState::Succeeded);
+    id
+}
+
+#[tokio::test]
+async fn a_start_takes_a_checkpoint_of_a_read_write_folder_and_keeps_the_newest() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    let view = use_cases.checkpoints(&id, &context()).await.unwrap();
+    assert_eq!(view.checkpoints.len(), 1);
+    assert_eq!(view.checkpoints[0].why, Some(crate::domain::CheckpointWhy::Start));
+    assert!(view.at_start && view.keep == 10);
+    assert_eq!(view.folder.as_deref(), Some("website"));
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    let checkpoint = audit.iter().find(|entry| entry.action == "sandboxes.checkpoint").unwrap();
+    assert_eq!(checkpoint.target.as_deref(), Some(format!("website@{}", view.checkpoints[0].label).as_str()));
+    // For whom started it.
+    assert_eq!(checkpoint.actor.as_deref(), Some("alice"));
+    // Another sandbox's and the share's own stay whatever this one keeps.
+    let other = fakes.runtime.checkpoints.add("0a1b2c3d4e6f", Some(crate::domain::CheckpointWhy::Hand));
+    // Kept: 3; a fourth by hand lets go of the oldest of its own alone.
+    let sandbox = fakes.sandboxes.0.lock().unwrap()[&id].clone();
+    let change = SandboxChange {
+        name: sandbox.name.clone(),
+        agent: sandbox.agent,
+        account: sandbox.account.clone(),
+        folder: sandbox.folder.clone(),
+        resources: sandbox.resources,
+        autostart: false,
+        keys: Default::default(),
+        run_at_start: String::new(),
+        checkpoints_keep: 3,
+    };
+    use_cases.edit(&id, change.clone(), &alice(), &context()).await.unwrap();
+    let first = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    for _ in 0..3 {
+        use_cases.checkpoint_now(&id, &alice(), &context()).await.unwrap();
+    }
+    let mine = fakes.runtime.checkpoints.labels(&id);
+    assert_eq!(mine.len(), 3);
+    assert!(!mine.contains(&first), "the oldest went");
+    assert!(fakes.runtime.checkpoints.labels("0a1b2c3d4e6f").contains(&other), "never another's");
+    // Fewer kept: the oldest go at once.
+    use_cases
+        .edit(&id, SandboxChange { checkpoints_keep: 1, ..change.clone() }, &alice(), &context())
+        .await
+        .unwrap();
+    assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 1);
+    assert!(matches!(
+        use_cases.edit(&id, SandboxChange { checkpoints_keep: 0, ..change }, &alice(), &context()).await,
+        Err(SandboxesError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_checkpoint_of_a_start_that_then_failed_is_audited_and_its_old_ones_go() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    for _ in 0..9 {
+        fakes.runtime.checkpoints.add(&id, Some(crate::domain::CheckpointWhy::Hand));
+    }
+    let oldest = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    // The agent took the start's checkpoint; then libvirt refused.
+    fakes.runtime.fails.lock().unwrap().insert("after-checkpoint", "libvirt refused".into());
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Failed);
+    let mine = fakes.runtime.checkpoints.labels(&id);
+    let taken = mine.last().unwrap().clone();
+    assert_eq!(mine.len(), 10, "kept as after any checkpoint");
+    assert!(!mine.contains(&oldest), "the oldest went");
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    let entries: Vec<_> = audit.iter().filter(|entry| entry.action == "sandboxes.checkpoint").collect();
+    assert_eq!(entries.len(), 2, "the first start's and the failed one's alone");
+    assert_eq!(entries[1].target.as_deref(), Some(format!("website@{taken}").as_str()));
+    assert_eq!(entries[1].actor.as_deref(), Some("alice"));
+    // A start that failed before its checkpoint audits none.
+    fakes.runtime.fails.lock().unwrap().insert("start", "no memory".into());
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Failed);
+    assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(), 2);
+}
+
+#[tokio::test]
+async fn a_read_only_folder_takes_none_at_start_and_a_sandbox_without_one_has_none() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let mut request = new_sandbox("reader");
+    request.folder.as_mut().unwrap().read_only = true;
+    let (view, job) = use_cases.create(request, &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    assert_eq!(started(&fakes, &use_cases, &view.sandbox.id).await.state, JobState::Succeeded);
+    let listed = use_cases.checkpoints(&view.sandbox.id, &context()).await.unwrap();
+    assert!(listed.checkpoints.is_empty() && !listed.at_start);
+    let mut request = new_sandbox("nothing");
+    request.folder = None;
+    let (view, job) = use_cases.create(request, &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    assert!(use_cases.checkpoints(&view.sandbox.id, &context()).await.unwrap().share.is_none());
+    assert!(matches!(
+        use_cases.checkpoint_now(&view.sandbox.id, &alice(), &context()).await,
+        Err(SandboxesError::NoFolder)
+    ));
+}
+
+#[tokio::test]
+async fn changes_are_of_its_own_checkpoints_capped() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    let label = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    let changes = use_cases.changes(&id, &label, 2, &context()).await.unwrap();
+    assert_eq!((changes.changes.len(), changes.total, changes.more), (2, 3, true));
+    let all = use_cases.changes(&id, &label, 50_000, &context()).await.unwrap();
+    assert_eq!(all.changes.len(), 3);
+    assert!(fakes.runtime.checkpoints.calls().contains(&format!("changes {label} 1000")), "capped");
+    let other = fakes.runtime.checkpoints.add("0a1b2c3d4e6f", None);
+    assert!(matches!(use_cases.changes(&id, &other, 10, &context()).await, Err(SandboxesError::NotFound)));
+}
+
+#[tokio::test]
+async fn undo_is_a_job_while_stopped_after_its_name_and_a_checkpoint_first() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    let label = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    assert!(matches!(
+        use_cases.undo(&id, &label, "wrong", &alice(), &context()).await,
+        Err(SandboxesError::ConfirmationMismatch)
+    ));
+    let other = fakes.runtime.checkpoints.add("0a1b2c3d4e6f", None);
+    assert!(matches!(
+        use_cases.undo(&id, &other, "website", &alice(), &context()).await,
+        Err(SandboxesError::NotFound)
+    ));
+    // Running: refused.
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Succeeded);
+    let label = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    assert!(matches!(
+        use_cases.undo(&id, &label, "website", &alice(), &context()).await,
+        Err(SandboxesError::Running)
+    ));
+    let job = use_cases.stop(&id, true, &alice(), &context()).await.unwrap();
+    finished(&fakes, &job).await;
+    let job = use_cases.undo(&id, &label, " website ", &alice(), &context()).await.unwrap();
+    assert_eq!((job.kind.as_str(), job.target.as_deref()), ("sandboxes.undo", Some("website")));
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    let calls = fakes.runtime.checkpoints.calls();
+    let before = calls.iter().position(|call| call == &format!("take {id} undo")).unwrap();
+    let undo = calls.iter().position(|call| call == &format!("undo {id} {label}")).unwrap();
+    assert!(before < undo, "{calls:?}");
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    let undone = audit.iter().find(|entry| entry.action == "sandboxes.undo").unwrap();
+    assert_eq!(undone.target.as_deref(), Some(format!("website@{label}").as_str()));
+    // A failed copy back fails the job and is audited so.
+    fakes.runtime.checkpoints.fails.lock().unwrap().insert("undo", "no space".into());
+    let job = use_cases.undo(&id, &label, "website", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    assert_eq!(
+        audit.last().map(|entry| (entry.action, entry.outcome)),
+        Some(("sandboxes.undo", zendiloos_kernel::Outcome::Failure))
+    );
+}
+
+#[tokio::test]
+async fn an_undo_the_agent_refuses_leaves_no_checkpoint_behind() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    let label = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    let before = fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count();
+    // Another copy back of its folder still runs (the agent restarted).
+    fakes
+        .runtime
+        .checkpoints
+        .refuses
+        .lock()
+        .unwrap()
+        .insert("undo", "its folder is being copied back".into());
+    let job = use_cases.undo(&id, &label, "website", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    assert_eq!(fakes.runtime.checkpoints.labels(&id), [label.as_str()], "the undo's checkpoint went again");
+    let calls = fakes.runtime.checkpoints.calls();
+    assert!(calls.iter().any(|call| call.starts_with(&format!("release {id} "))), "{calls:?}");
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    assert_eq!(audit.iter().filter(|entry| entry.action == "sandboxes.checkpoint").count(), before);
+    assert_eq!(
+        audit.last().map(|entry| (entry.action, entry.outcome)),
+        Some(("sandboxes.undo", zendiloos_kernel::Outcome::Failure))
+    );
+    // One that failed on the way may have changed the folder: its
+    // checkpoint stays, audited.
+    fakes.runtime.checkpoints.fails.lock().unwrap().insert("undo", "no space".into());
+    let job = use_cases.undo(&id, &label, "website", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 2);
+    assert_eq!(
+        fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(),
+        before + 1
+    );
+}
+
+// A configuration restored onto a NAS installed afresh.
+
+#[tokio::test]
+async fn sandboxes_are_defined_again_where_their_disks_are_and_otherwise_can_only_be_removed() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let kept = made(&fakes, &use_cases, "website").await;
+    let gone = made(&fakes, &use_cases, "scripts").await;
+    // libvirt knows neither; the disks of one are on another pool.
+    fakes.runtime.states.lock().unwrap().clear();
+    fakes.runtime.disks_gone.lock().unwrap().insert(gone.clone());
+    let done = use_cases.define_missing(&context()).await.unwrap();
+    assert_eq!((done.defined, done.missing, done.building), (vec!["website".to_owned()], 1, None));
+    assert_eq!(fakes.runtime.state(&kept).as_deref(), Some("shut off"));
+    assert!(fakes.audit.actions().contains(&"sandboxes.define_again"));
+    let view = use_cases.get(&gone, &context()).await.unwrap();
+    assert!(matches!(view.missing, Some(DomainMissing::Disks(_))), "{:?}", view.missing);
+    assert!(use_cases.get(&kept, &context()).await.unwrap().missing.is_none());
+    assert!(matches!(use_cases.start(&gone, &alice(), &context()).await, Err(SandboxesError::DisksMissing)));
+    assert!(matches!(use_cases.reset(&gone, &alice(), &context()).await, Err(SandboxesError::DisksMissing)));
+    // Only removed.
+    let job = use_cases.remove(&gone, "scripts", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    // Again: what is there is left as it is.
+    let done = use_cases.define_missing(&context()).await.unwrap();
+    assert!(done.defined.is_empty() && done.missing == 0);
+}
+
+#[tokio::test]
+async fn a_base_the_configuration_had_is_built_again_once_the_storage_lacks_it() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    // The records know base 1; the storage (on another pool now) has none.
+    use_cases.plugin(&context()).await.unwrap();
+    fakes.host.facts.lock().unwrap().bases.clear();
+    let done = use_cases.define_missing(&context()).await.unwrap();
+    assert_eq!(done.building, Some(2));
+    let job = fakes.jobs.all().into_iter().find(|job| job.kind == "sandboxes.image").unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    // Built: not again.
+    assert_eq!(use_cases.define_missing(&context()).await.unwrap().building, None);
+    // No storage at all (its pool not imported): each says so, nothing built.
+    let id = made(&fakes, &use_cases, "website").await;
+    fakes.host.facts.lock().unwrap().storage = None;
+    let done = use_cases.define_missing(&context()).await.unwrap();
+    assert_eq!((done.missing, done.building), (1, None));
+    assert!(matches!(use_cases.get(&id, &context()).await.unwrap().missing, Some(DomainMissing::Storage(_))));
+}
+
+#[tokio::test]
+async fn one_started_with_the_nas_has_its_old_checkpoints_let_go_once_seen_running() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = made(&fakes, &use_cases, "website").await;
+    for _ in 0..12 {
+        fakes.runtime.checkpoints.add(&id, Some(crate::domain::CheckpointWhy::Start));
+    }
+    // The agent started it as the NAS started: no job of zendiloosd's.
+    fakes.runtime.states.lock().unwrap().insert(id.clone(), "running".into());
+    use_cases.follow_once(&context()).await;
+    assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 10);
+    // Its start's checkpoint audited, as the system's, and the start kept.
+    let newest = fakes.runtime.checkpoints.found.lock().unwrap().last().cloned().unwrap();
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    let entries: Vec<_> = audit.iter().filter(|entry| entry.action == "sandboxes.checkpoint").collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].target.as_deref(), Some(format!("website@{}", newest.label).as_str()));
+    assert_eq!((entries[0].actor.as_deref(), entries[0].at), (None, newest.taken_at));
+    assert_eq!(fakes.sandboxes.0.lock().unwrap()[&id].started_at, Some(newest.taken_at));
+    // Seen again: nothing more to let go of, nothing asked again.
+    let released = fakes.runtime.checkpoints.calls().len();
+    use_cases.follow_once(&context()).await;
+    assert_eq!(fakes.runtime.checkpoints.calls().len(), released);
+    // zendiloosd started again: seen running anew, its start audited once.
+    let again = sandboxes(&fakes);
+    again.follow_once(&context()).await;
+    assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(), 1);
 }

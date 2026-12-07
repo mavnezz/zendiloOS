@@ -217,6 +217,8 @@ pub struct Sandbox {
     pub keys: SandboxKeys,
     /// Started in a tmux session of its own at every start.
     pub run_at_start: Option<String>,
+    /// How many of its checkpoints it keeps.
+    pub checkpoints_keep: u32,
     /// Its vsock address, fixed in its domain.
     pub cid: u32,
     /// Its domain's UUID, kept for good.

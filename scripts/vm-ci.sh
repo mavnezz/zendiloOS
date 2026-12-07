@@ -380,6 +380,8 @@ run_test() {
     local name=$1 began=$SECONDS env=(ZENDILOOS_VM="$main_vm") args=() refused
     case $name in
         config-backup) env+=(ZENDILOOS_SOURCE_VM="$main_vm" ZENDILOOS_TARGET_VM="$second_vm") ;;
+        # The VM is the test's own: it restarts it for the start with the NAS.
+        sandboxes) env+=(ZENDILOOS_SANDBOXES_REBOOT=1) ;;
         pool-import) env=(ZENDILOOS_VM="$second_vm" ZENDILOOS_DEB="$deb") ;;
         upgrade) args=("$old_deb" "$deb") ;;
         update) args=("$next_deb" "$deb") ;;

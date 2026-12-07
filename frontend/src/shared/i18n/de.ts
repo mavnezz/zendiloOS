@@ -3028,6 +3028,7 @@ const de: Messages = {
       sandboxes_restart: 'Sandbox neu starten',
       sandboxes_reset: 'System der Sandbox zurücksetzen',
       sandboxes_remove: 'Sandbox entfernen',
+      sandboxes_undo: 'Ordner einer Sandbox zurückholen',
       vms_create: 'Virtuelle Maschine anlegen',
       vms_backup: 'Virtuelle Maschine sichern',
       vms_restore: 'Virtuelle Maschine wiederherstellen',
@@ -4114,6 +4115,8 @@ const de: Messages = {
       resetting: 'Wird zurückgesetzt',
       removing: 'Wird entfernt',
       changing: 'Wird geändert',
+      undoing: 'Ordner wird zurückgeholt',
+      defining: 'Wird neu definiert',
       working: 'Beschäftigt',
     },
     folder: { readWrite: 'Lesen und Schreiben', readOnly: 'nur Lesen', none: 'Kein Ordner' },
@@ -4202,13 +4205,19 @@ const de: Messages = {
         disk: 'Mindestens {min} GiB: Eine Festplatte wächst nur.',
         account: 'Nennen Sie das Konto, dem die Dateien des Ordners gehören.',
         runAtStart: 'Eine Zeile mit höchstens 1024 Zeichen.',
+        keep: 'Von 1 bis {max}.',
       },
       submit: 'Anlegen',
       creating: 'Wird angelegt …',
     },
     page: {
       back: 'Zurück zu den Sandboxen',
-      tabs: { overview: 'Übersicht', network: 'Netzwerk', settings: 'Einstellungen' },
+      tabs: {
+        overview: 'Übersicht',
+        checkpoints: 'Prüfpunkte',
+        network: 'Netzwerk',
+        settings: 'Einstellungen',
+      },
       key: 'Schlüssel für {provider}',
       noKey: 'Keiner',
       runAtStart: 'Beim Start ausführen',
@@ -4244,7 +4253,58 @@ const de: Messages = {
       resetHint:
         'Eine neue System-Festplatte aus dem neuesten Basis-Image; Home-Festplatte und Ordner bleiben. Nur, während sie gestoppt ist.',
       removeHint:
-        'Ausgeschaltet, ihre Festplatten gelöscht. Der Ordner in der Freigabe bleibt, wie er ist.',
+        'Ausgeschaltet, ihre Festplatten gelöscht. Der Ordner in der Freigabe bleibt, wie er ist, und ebenso ihre Prüfpunkte, als Snapshots der Freigabe.',
+    },
+    checkpoints: {
+      title: 'Prüfpunkte von',
+      description:
+        'Ein Snapshot der Freigabe des Ordners, aufgenommen vor jedem Start, von Hand und vor dem Zurückholen. Die neuesten {keep} bleiben; ältere dieser Sandbox werden gelöscht. Sie erscheinen auch unter den Snapshots der Freigabe.',
+      readOnly:
+        'Der Ordner ist nur lesbar, daher wird beim Start kein Prüfpunkt aufgenommen; von Hand weiterhin. Die neuesten {keep} bleiben.',
+      noFolder: 'Diese Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
+      now: 'Jetzt Prüfpunkt',
+      empty: 'Noch kein Prüfpunkt: Beim nächsten Start wird einer aufgenommen.',
+      emptyByHand: 'Noch kein Prüfpunkt: Nehmen Sie einen von Hand auf.',
+      why: {
+        start: 'Beim Start',
+        hand: 'Von Hand',
+        undo: 'Vor dem Zurückholen',
+        unknown: 'Prüfpunkt',
+      },
+      changed:
+        'Seitdem keine Datei geändert | Seitdem {n} Datei oder Ordner geändert | Seitdem {n} Dateien oder Ordner geändert',
+      unchanged: 'Seitdem nichts geändert',
+      changes: 'Änderungen',
+      undo: 'Zurückholen…',
+      stopFirst: 'Stoppen Sie die Sandbox, um ihren Ordner auf einen Prüfpunkt zurückzuholen.',
+      changesTitle: 'Änderungen seit {at}',
+      changesDescription:
+        'Was im Ordner seit diesem Prüfpunkt hinzukam, geändert, gelöscht oder umbenannt wurde.',
+      reading: 'Die Änderungen werden gelesen …',
+      noChanges: 'Im Ordner hat sich seit diesem Prüfpunkt nichts geändert.',
+      more: '{shown} von {total} angezeigt.',
+      kinds: {
+        added: 'Hinzugefügt',
+        changed: 'Geändert',
+        removed: 'Gelöscht',
+        renamed: 'Umbenannt',
+      },
+      keep: 'Aufbewahrte Prüfpunkte',
+      keepHint:
+        'Ältere Prüfpunkte dieser Sandbox werden gelöscht; die eigenen Snapshots der Freigabe nie.',
+    },
+    undoDialog: {
+      title: 'Ordner auf {at} zurückholen?',
+      description:
+        'Der Ordner bekommt zurück, was er damals hatte, und was er damals nicht hatte, wird gelöscht; vorher wird ein Prüfpunkt seines jetzigen Stands aufgenommen. Die übrigen Ordner und Snapshots der Freigabe bleiben, wie sie sind.',
+      submit: 'Zurückholen',
+    },
+    missing: {
+      disks:
+        'Ihre Festplatten sind nicht auf dem Speicher der Sandboxen (eine Konfiguration, wiederhergestellt auf einem neu installierten NAS): Sie lässt sich nur noch entfernen.',
+      storage:
+        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein.',
+      failed: 'Ihre virtuelle Maschine konnte nicht neu definiert werden: {detail}',
     },
     resetDialog: {
       title: 'System von {name} zurücksetzen?',
@@ -4259,7 +4319,7 @@ const de: Messages = {
     removeDialog: {
       title: '{name} entfernen?',
       description:
-        'Die Sandbox wird ausgeschaltet, ihre System- und Home-Festplatte werden gelöscht. Der Ordner in der Freigabe bleibt, wie er ist.',
+        'Die Sandbox wird ausgeschaltet, ihre System- und Home-Festplatte werden gelöscht. Der Ordner in der Freigabe bleibt, wie er ist; ihre Prüfpunkte bleiben ebenfalls, als gewöhnliche Snapshots der Freigabe.',
       confirm: 'Geben Sie zur Bestätigung {name} ein',
       submit: 'Entfernen',
     },
@@ -4280,6 +4340,9 @@ const de: Messages = {
         reset: 'System zurückgesetzt',
         remove: 'Entfernt',
         terminal: 'Terminal geöffnet',
+        checkpoint: 'Prüfpunkt aufgenommen',
+        undo: 'Ordner auf einen Prüfpunkt zurückgeholt',
+        define_again: 'Nach einer Wiederherstellung neu definiert',
         key_add: 'Schlüssel hinzugefügt',
         key_rename: 'Schlüssel umbenannt',
         key_replace: 'Schlüssel ersetzt',
@@ -5286,6 +5349,9 @@ const de: Messages = {
       'Das Relay, der einzige Weg der Sandboxen nach draußen, läuft nicht: Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
     sandbox_memory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher',
     sandbox_no_base: 'Es gibt noch kein Basis-Image: Bauen Sie eines im App Center.',
+    sandbox_no_folder: 'Die Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
+    sandbox_disks_missing:
+      'Die Festplatten der Sandbox sind nicht da: Sie lässt sich nur noch entfernen.',
     sandbox_account_unknown: 'zendiloOS verwaltet kein solches Konto',
     share_not_found: 'Die Freigabe gibt es nicht mehr.',
     share_used_by_sandboxes:

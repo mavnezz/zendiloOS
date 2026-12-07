@@ -1467,6 +1467,30 @@ async fn schedules_take_snapshots_when_due_and_let_go_of_their_own_old_ones() {
 }
 
 #[tokio::test]
+async fn a_schedule_takes_the_next_second_where_a_snapshot_of_this_one_is_there() {
+    use crate::domain::{Frequency, SnapshotSchedule};
+    let s = setup();
+    let request = RequestContext::default();
+    let id = photos(&s).await;
+    // Taken by hand this very second (a sandbox's checkpoint, say).
+    let by_hand = s.sharing.take_snapshot(id, "sandbox website", &alice(), &request).await.unwrap();
+    let hourly = vec![SnapshotSchedule { frequency: Frequency::Hourly, keep: 3 }];
+    s.sharing.set_snapshot_schedules(id, hourly, &alice(), &request).await.unwrap();
+
+    s.sharing.take_due_snapshots().await;
+
+    let calls: Vec<String> = s.host.calls().into_iter().filter(|c| c.contains("[hourly]")).collect();
+    assert_eq!(
+        calls,
+        [
+            format!("snapshot tank/photos@{} [hourly]", by_hand.label),
+            "snapshot tank/photos@zdl-2026-11-05_00.00.01 [hourly]".to_owned(),
+        ]
+    );
+    assert!(s.notices.all().is_empty(), "no failure to report");
+}
+
+#[tokio::test]
 async fn a_failing_schedule_is_reported_once_until_it_works_again() {
     use crate::domain::{Frequency, SnapshotSchedule};
     let s = setup();

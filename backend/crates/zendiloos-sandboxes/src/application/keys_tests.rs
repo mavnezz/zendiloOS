@@ -76,6 +76,7 @@ fn change(use_cases_sandbox: &crate::domain::Sandbox, keys: SandboxKeys) -> Sand
         autostart: use_cases_sandbox.autostart,
         keys,
         run_at_start: String::new(),
+        checkpoints_keep: use_cases_sandbox.checkpoints_keep,
     }
 }
 

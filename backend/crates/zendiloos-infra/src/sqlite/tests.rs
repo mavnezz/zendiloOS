@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 74,
-            applied: (1..=74).collect(),
+            schema_after: 75,
+            applied: (1..=75).collect(),
             backup: None
         }
     );
@@ -192,8 +192,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(74),
-            schema_after: 74,
+            schema_before: Some(75),
+            schema_after: 75,
             applied: vec![],
             backup: None
         }
@@ -511,10 +511,11 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // restored backup brought after it, the UPS's, the pools' GUIDs, the
     // configuration backups written, the shares' datasets, the sessions'
     // link tokens, HSTS and since when it is off, the VMs' UUIDs, and the
-    // sandboxes' storage, bases, sandboxes, keys and connection log.
+    // sandboxes' storage, bases, sandboxes, keys and connection log, and how
+    // many checkpoints each keeps.
     assert_eq!(
         report.applied,
-        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74]
+        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75]
     );
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
@@ -558,7 +559,7 @@ async fn the_sandboxes_of_before_keep_everything_and_get_no_keys() {
     db.close().await;
 
     let (db, report) = open(&env).await;
-    assert_eq!(report.applied, [73, 74]);
+    assert_eq!(report.applied, [73, 74, 75]);
     let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
     assert_eq!(kept.len(), 1);
     let website = &kept[0];
@@ -570,4 +571,5 @@ async fn the_sandboxes_of_before_keep_everything_and_get_no_keys() {
     assert!(website.autostart && website.record == Record::Ready);
     assert_eq!(website.started_at.map(|at| at.unix_seconds()), Some(200));
     assert_eq!((website.keys, website.run_at_start.as_deref()), (SandboxKeys::default(), None));
+    assert_eq!(website.checkpoints_keep, 10);
 }

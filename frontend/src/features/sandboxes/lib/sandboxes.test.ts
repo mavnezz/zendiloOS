@@ -50,6 +50,8 @@ function sandbox(extra: Partial<Sandbox> = {}): Sandbox {
     keys: { anthropic: null, openai: null },
     run_at_start: null,
     agent_status: null,
+    missing: null,
+    checkpoints_keep: 10,
     base: 2,
     created_at: 1_790_000_000,
     started_at: null,
@@ -282,7 +284,9 @@ describe('the form', () => {
       autostart: true,
       keys: { anthropic: null, openai: null },
       run_at_start: null,
+      checkpoints_keep: 10,
     })
+    expect(problems({ ...form, checkpointsKeep: 0 }, changing)).toContain('keep')
     expect(fromSandbox(sandbox({ folder: null })).mode).toBe('none')
     expect(fromSandbox(sandbox({ folder: { share_id: 3, path: 'a', read_only: true } })).mode).toBe(
       'read_only',
