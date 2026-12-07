@@ -713,14 +713,15 @@ async fn what_a_cut_off_build_left_goes_at_the_start_and_before_the_next_build()
         // A removal cut off before the kernel's folder went.
         fs::create_dir_all(host.path("volume1/@sandboxes/base-2")).unwrap();
     };
+    let left = [
+        "state/zvols/tank+zendiloos.sandboxes+base-3",
+        "state/tank+zendiloos.sandboxes+build",
+        "volume1/@sandboxes/base-3",
+        "volume1/@sandboxes/base-2",
+        "volume1/@sandboxes/build",
+    ];
     let gone = |host: &Host| {
-        for left in [
-            "state/zvols/tank+zendiloos.sandboxes+base-3",
-            "state/tank+zendiloos.sandboxes+build",
-            "volume1/@sandboxes/base-3",
-            "volume1/@sandboxes/base-2",
-            "volume1/@sandboxes/build",
-        ] {
+        for left in left {
             assert!(!host.path(left).exists(), "{left}: {:?}", host.calls());
         }
     };
@@ -734,13 +735,14 @@ async fn what_a_cut_off_build_left_goes_at_the_start_and_before_the_next_build()
     leave(&host);
     fs::write(host.path("active"), "").unwrap();
     host.operations.recover().await;
-    for _ in 0..100 {
-        if !host.path("state/zvols/tank+zendiloos.sandboxes+base-3").exists() {
+    // The recovery goes on in the background: everything it removes is
+    // waited for, not only the zvol (the folders go last, in a unit).
+    for _ in 0..200 {
+        if left.iter().all(|left| !host.path(left).exists()) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
     gone(&host);
     assert!(host.calls().contains(&"systemctl stop zendiloos-sandbox-base.service".to_owned()));
     assert!(host.path("state/zvols/tank+zendiloos.sandboxes+base-1@ready").exists(), "a ready one stays");
