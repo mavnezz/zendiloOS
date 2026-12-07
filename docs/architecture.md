@@ -89,7 +89,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/apps/`, `/etc/zendiloos/projects/` | what the agent checked and runs, root's alone: apps installed the earlier way and administrators' Compose projects (4.9) |
 | `/etc/zendiloos/vms/`, `/etc/tmpfiles.d/zendiloos-vms.conf`, `/run/zendiloos-vms/` | virtual machines (4.13): each domain's XML as the agent defined it; the consoles' folder, made at every boot, with QEMU's VNC sockets; their disks and the image library on a pool (`/volume<N>/@vms`) |
 | `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols, each sandbox's own copy of its base's kernel (`@sandboxes/<id>/`) and the guest tools' disk of the release (`tools-<version>.img`; libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
-| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (`root:zdl-sbx-<id> 0750`) with its terminal's and its folder's sockets, its serial log and its folder pinned (4.17) |
+| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (the QEMU account's and its group's, 0750) with its terminal's and its folder's sockets, its serial log and its folder pinned (4.17) |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
@@ -5112,13 +5112,18 @@ sandbox's run unit and stops with it.
 (`/run/zendiloos-sandboxes` root's, 0711), is made at every start by a
 transient unit of its own, `zendiloos-sandbox-<id>.service` (oneshot,
 this binary as `sandbox-up`, in the host's mount namespace so the pin is
-seen, with the capabilities to mount and to give a group): root's, the
-group of the sandbox's QEMU account, 0750, so only that QEMU, root and the
-sandbox's virtiofsd enter it, and no QEMU can put anything there; its
-serial log made in it (libvirt gives it to the QEMU account). Stopping
-that unit runs `sandbox-down`: the pin unmounted, then the directory's
-entries removed one by one, never recursively, so a pin that would not go
-never leads into the share. The terminal's channel socket there is the
+seen, with the capabilities to mount and to give an owner): its serial
+log and the pin made in it first, then the directory given to the
+sandbox's QEMU account and its group, 0750. That QEMU enters as its owner
+(libvirt gives a QEMU with a static label the supplementary groups of its
+own default account, not this one's), the sandbox's virtiofsd by the
+group, the agent by `CAP_DAC_READ_SEARCH`; no other QEMU (nor
+`libvirt-qemu`) enters it. What the QEMU may put there is its own: the
+agent opens the channel and reads the log without following a link, and
+only a socket and a regular file count. Stopping that unit runs
+`sandbox-down`: the pin unmounted, the directory given back to root, then
+its entries removed one by one, never recursively, so a pin that would
+not go never leads into the share. The terminal's channel socket there is the
 QEMU account's with the group `kvm` (as libvirt makes it): the system
 agent, which connects to it and hands it to zendiloosd as it hands a VM's
 console, has `kvm` as a supplementary group for this (`/dev/kvm` itself

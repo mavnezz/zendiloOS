@@ -26,7 +26,7 @@
 #   4. a sandbox on a folder of a share, made from the base in a job: its
 #      QEMU account in kvm, its zvols (a clone of base and a home disk), its
 #      kernel, its domain; started, its guest ready, its run directory
-#      root's with the account's group, QEMU and virtiofsd as their
+#      the account's alone, QEMU and virtiofsd as their
 #      accounts; through its terminal (the API's WebSocket, as the browser
 #      opens it): a file written in /workspace as agent appears in the
 #      share as the sandbox's account and zendiloos-files with 0660; a
@@ -372,7 +372,7 @@ fi
 note "ready $((SECONDS - started)) s after the start"
 [[ $(call GET "/sandboxes/$id" | jq -r .power) == running ]] || fail "not running: $(call GET "/sandboxes/$id")"
 run=/run/zendiloos-sandboxes/$id
-[[ $(vm "sudo stat -c '%U:%G %a' $run") == "root:$account 750" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
+[[ $(vm "sudo stat -c '%U:%G %a' $run") == "$account:$account 750" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
 processes=$(vm "ps -eo user:32=,group:32=,args=")
 qemu_user=$(awk -v d="guest=zendiloos-sandbox-$id" 'index($0, d) { print $1 }' <<<"$processes" | sort -u)
 [[ $qemu_user == "$account" ]] || fail "QEMU runs as $qemu_user"

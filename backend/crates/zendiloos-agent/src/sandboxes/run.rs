@@ -2,16 +2,18 @@
 //! own sandbox (docs/architecture.md, 4.17):
 //!
 //! - `sandbox-up <job>` (the run unit's start): the run directory
-//!   `/run/zendiloos-sandboxes/<id>/`, root's with the group of the
-//!   sandbox's QEMU account, 0750, so that only that QEMU and root (and
-//!   virtiofsd, given that group) may enter it; its serial log; and the
+//!   `/run/zendiloos-sandboxes/<id>/`, the sandbox's QEMU account's with
+//!   that account's own group, 0750, so that only that QEMU (whatever
+//!   supplementary groups libvirt gives it), virtiofsd (given that group)
+//!   and root (the agent, by `CAP_DAC_READ_SEARCH`) may enter it; its
+//!   serial log; and the
 //!   folder pinned at `folder`, walked to from the share's root name by name
 //!   without following a link or leaving the share's file system, then
 //!   cloned as a mount (`open_tree` + `move_mount`), as projects' folders
 //!   are (4.9).
-//! - `sandbox-down <id>` (the run unit's stop): the pin unmounted, then the
-//!   run directory removed entry by entry, never recursively, so a pin that
-//!   would not go never leads into the share.
+//! - `sandbox-down <id>` (the run unit's stop): the pin unmounted, the
+//!   directory given back to root, then removed entry by entry, never
+//!   recursively, so a pin that would not go never leads into the share.
 //! - `sandbox-files <job>`: a sandbox's own copies of its base's kernel and
 //!   initramfs, and the tools disk of this release, made from the package's
 //!   folder of the guest tools with `mkfs.ext4 -d`.
@@ -37,7 +39,8 @@ pub(crate) struct UpJob {
     pub id: SandboxId,
     /// `/run/zendiloos-sandboxes`.
     pub run: PathBuf,
-    /// The group of the sandbox's QEMU account.
+    /// The sandbox's QEMU account and its own group.
+    pub owner: u32,
     pub group: u32,
     pub folder: Option<PinJob>,
 }
@@ -81,7 +84,7 @@ pub fn sandbox_up(hex: &str) -> Result<(), String> {
 /// `sandbox-down <id>`.
 pub fn sandbox_down(run: &Path, id: &str) -> Result<(), String> {
     let id = SandboxId::parse(id).map_err(|_| format!("{id:?} is no sandbox"))?;
-    down(&run_directory(run, &id))
+    down(&run_directory(run, &id), rustix::process::geteuid().is_root())
 }
 
 /// `sandbox-files <job>`.
@@ -92,22 +95,17 @@ pub fn sandbox_files(hex: &str) -> Result<(), String> {
     }
 }
 
-/// The run directory, its log and its pin. `as_root` gives the directory
-/// its group; tests, which are no root, leave it.
+/// The run directory, its log and its pin, made as root's and then given
+/// to the sandbox's QEMU account. `as_root` gives it its owner; tests,
+/// which are no root, leave it.
 pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
     own_folder(&job.run, 0o711)?;
     let directory = run_directory(&job.run, &job.id);
     // What a run cut off left: a pin and files of an earlier start.
     if fs::symlink_metadata(&directory).is_ok() {
-        down(&directory)?;
+        down(&directory, as_root)?;
     }
     fs::DirBuilder::new().mode(0o700).create(&directory).map_err(|e| failed(directory.display(), e))?;
-    if as_root {
-        std::os::unix::fs::chown(&directory, Some(0), Some(job.group))
-            .map_err(|e| failed(directory.display(), e))?;
-    }
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o750))
-        .map_err(|e| failed(directory.display(), e))?;
     // libvirt gives it to the sandbox's QEMU account as it starts.
     let log = directory.join("serial.log");
     fs::OpenOptions::new()
@@ -141,13 +139,28 @@ pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
         )
         .map_err(|e| failed(at.display(), e))?;
     }
-    Ok(())
+    if as_root {
+        std::os::unix::fs::chown(&directory, Some(job.owner), Some(job.group))
+            .map_err(|e| failed(directory.display(), e))?;
+    }
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o750))
+        .map_err(|e| failed(directory.display(), e))
 }
 
-/// Unmounts the pin, then removes the run directory's entries one by one
-/// and the directory: a folder that is still a mount point (or holds
-/// anything) is never removed, so nothing of the share goes.
-pub(crate) fn down(directory: &Path) -> Result<(), String> {
+/// Unmounts the pin, gives the directory back to root (`as_root`), then
+/// removes its entries one by one and the directory: a folder that is
+/// still a mount point (or holds anything) is never removed, so nothing of
+/// the share goes.
+pub(crate) fn down(directory: &Path, as_root: bool) -> Result<(), String> {
+    if as_root {
+        match std::os::unix::fs::lchown(directory, Some(0), Some(0)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(failed(directory.display(), error)),
+        }
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+            .map_err(|e| failed(directory.display(), e))?;
+    }
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -318,7 +331,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("run");
         let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
-        let job = UpJob { id: id.clone(), run: run.clone(), group: 0, folder: None };
+        let job = UpJob { id: id.clone(), run: run.clone(), owner: 0, group: 0, folder: None };
         up(&job, false).unwrap();
         let directory = run_directory(&run, &id);
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
@@ -331,12 +344,12 @@ mod tests {
         // A folder with something in it is never removed: down stops there.
         fs::create_dir(directory.join("folder")).unwrap();
         fs::write(directory.join("folder/precious"), "").unwrap();
-        assert!(down(&directory).is_err());
+        assert!(down(&directory, false).is_err());
         assert!(directory.join("folder/precious").exists());
         fs::remove_file(directory.join("folder/precious")).unwrap();
-        down(&directory).unwrap();
+        down(&directory, false).unwrap();
         assert!(!directory.exists());
-        down(&directory).unwrap();
+        down(&directory, false).unwrap();
     }
 
     #[test]

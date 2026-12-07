@@ -645,6 +645,7 @@ impl Sandboxes {
             let job = UpJob {
                 id: spec.id.clone(),
                 run: self.paths.run.clone(),
+                owner: ids.uid,
                 group: ids.group,
                 folder: pin.clone(),
             };

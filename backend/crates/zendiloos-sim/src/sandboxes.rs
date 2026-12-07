@@ -446,9 +446,12 @@ mod tests {
         let (answer, socket) = sim.terminal(&spec.id);
         assert_eq!(answer, Response::SandboxTerminal {});
         let mut socket = UnixStream::from(socket.unwrap());
-        let mut ready = [0_u8; 11];
+        let mut ready = [0_u8; 9];
         socket.read_exact(&mut ready).unwrap();
         assert_eq!(ready[0], 1);
+        let mut version = vec![0_u8; u32::from_be_bytes([ready[5], ready[6], ready[7], ready[8]]) as usize];
+        socket.read_exact(&mut version).unwrap();
+        assert_eq!(version[..2], 1_u16.to_be_bytes());
         let mut open = 80_u16.to_be_bytes().to_vec();
         open.extend_from_slice(&24_u16.to_be_bytes());
         open.extend_from_slice(b"main");

@@ -58,6 +58,17 @@ fn the_files_agent_may_connect_to_no_socket() {
 }
 
 /// The values of the unit's `DeviceAllow=` lines.
+#[test]
+fn the_agent_is_in_kvm_alone_besides_root() {
+    // For the sandboxes' terminal channels, QEMU's account's with the group
+    // kvm (docs/architecture.md, 4.17); /dev/kvm stays closed to it.
+    let text = fs::read_to_string(units().join("zendiloos-agent.service")).expect("the agent's unit");
+    let groups: Vec<&str> =
+        text.lines().filter_map(|line| line.trim().strip_prefix("SupplementaryGroups=")).collect();
+    assert_eq!(groups, ["kvm"]);
+    assert!(!devices_allowed("zendiloos-agent.service").iter().any(|device| device.contains("kvm")));
+}
+
 fn devices_allowed(unit: &str) -> Vec<String> {
     let text = fs::read_to_string(units().join(unit)).expect("a unit the package ships");
     text.lines().filter_map(|line| line.trim().strip_prefix("DeviceAllow=")).map(str::to_owned).collect()
