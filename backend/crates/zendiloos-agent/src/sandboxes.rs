@@ -946,24 +946,38 @@ impl Sandboxes {
 
     /// The device node of a zvol (`/dev/zdN`), once udev made its link.
     async fn zvol_device(&self, zvol: &str) -> Result<PathBuf, OperationError> {
-        self.zvol_device_within(zvol, 1).await
+        self.zvol_device_within(zvol, Duration::from_secs(30)).await
     }
 
-    /// [`Sandboxes::zvol_device`], waiting up to `rounds` times five
-    /// seconds: ZFS makes a clone's device in the background, which takes
-    /// its time on a busy or nested machine, and udev its link after.
-    async fn zvol_device_within(&self, zvol: &str, rounds: u32) -> Result<PathBuf, OperationError> {
+    /// [`Sandboxes::zvol_device`], waiting up to `within` in all: ZFS makes
+    /// a clone's device in the background, which takes its time on a busy or
+    /// nested machine, and udev its link after. udev is let settle for at
+    /// most what is left of it, then the link looked for half a second at a
+    /// time for up to five seconds, again and again.
+    async fn zvol_device_within(&self, zvol: &str, within: Duration) -> Result<PathBuf, OperationError> {
         let link = self.paths.zvols.join(zvol);
-        for round in 0..rounds {
-            let _ = zendiloos_exec::run(&self.tools.udevadm, ["settle", "--timeout=30"], QUICK).await;
-            for _ in 0..50 {
+        let started = Instant::now();
+        let until = started + within;
+        loop {
+            let left = until.saturating_duration_since(Instant::now()).as_secs().clamp(1, 30);
+            let settle = format!("--timeout={left}");
+            let _ = zendiloos_exec::run(&self.tools.udevadm, ["settle", settle.as_str()], QUICK).await;
+            let round = Instant::now() + Duration::from_secs(5);
+            loop {
                 if let Ok(node) = fs::canonicalize(&link) {
-                    if round > 0 {
-                        tracing::info!(zvol, seconds = round * 5, "sandboxes: a zvol's device came late");
+                    let waited = started.elapsed().as_secs();
+                    if waited > 0 {
+                        tracing::info!(zvol, seconds = waited, "sandboxes: a zvol's device came late");
                     }
                     return Ok(node);
                 }
+                if Instant::now() >= round.min(until) {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if Instant::now() >= until {
+                break;
             }
         }
         // What is there instead, for whoever looks into why.
@@ -976,8 +990,9 @@ impl Sandboxes {
             .unwrap_or_default();
         there.sort();
         Err(OperationError::Failed(format!(
-            "{} did not show up (there: {})",
+            "{} did not show up within {} s (there: {})",
             link.display(),
+            within.as_secs(),
             there.join(", ")
         )))
     }

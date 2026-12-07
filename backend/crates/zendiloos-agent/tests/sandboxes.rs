@@ -750,6 +750,7 @@ fn fake_virsh(root: &Path) {
              shutdown) [ -e $root/guest-ignores-shutdown ] || echo 'shut off' > \"$states/$last\" ;;\n\
              destroy) [ -f \"$states/$last\" ] && echo 'shut off' > \"$states/$last\" ;;\n\
              undefine) rm -f \"$states/$last\" ;;\n\
+             dumpxml) if [ -f \"$root/running.$last.xml\" ]; then cat \"$root/running.$last.xml\"; else cat \"$root/defined.$last.xml\"; fi ;;\n\
              domstats) for f in \"$states\"/*; do [ -e \"$f\" ] || continue; [ \"$(cat \"$f\")\" = running ] || continue; \
                echo \"Domain: '$(basename \"$f\")'\"; echo '  cpu.time=1000'; echo '  balloon.maximum=4194304'; echo; done; \
                [ -f $root/vm-running ] && {{ echo \"Domain: 'zendiloos-0a1b2c3d4e6f'\"; echo '  balloon.maximum=2097152'; }}; true ;;\n\
@@ -1091,4 +1092,38 @@ async fn sandboxes_marked_start_with_the_machine_once_a_boot() {
     again.recover().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(state(&host), "shut off\n");
+}
+
+#[tokio::test]
+async fn an_older_tools_disk_stays_while_a_running_sandbox_started_with_it() {
+    let host = life_host().await;
+    let other = "0a1b2c3d4e6f";
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    let second = || {
+        spec(other, |json| {
+            json["cid"] = 1001.into();
+            json["memory_mib"] = 1024.into();
+        })
+    };
+    assert_eq!(host.run(Request::CreateSandbox { spec: second() }).await, Response::Done);
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    // It started before an update, with the tools of 0.0.1; an edit since
+    // pointed its kept XML at this release's.
+    let old = host.path("volume1/@sandboxes/tools-0.0.1.img");
+    fs::write(&old, "").unwrap();
+    let defined = fs::read_to_string(host.path(&format!("defined.zendiloos-sandbox-{ID}.xml"))).unwrap();
+    let current = format!("tools-{}.img", env!("CARGO_PKG_VERSION"));
+    assert!(defined.contains(&current));
+    let running = defined.replace(&format!("{current}'"), "tools-0.0.1.img' index='3'");
+    fs::write(host.path(&format!("running.zendiloos-sandbox-{ID}.xml")), running).unwrap();
+    // Another sandbox's start and stop look for old ones: this one stays.
+    assert_eq!(host.run(Request::StartSandbox { spec: second() }).await, Response::Done);
+    let other_id = SandboxId::parse(other).unwrap();
+    assert_eq!(host.run(Request::StopSandbox { id: other_id, force: true }).await, Response::Done);
+    assert!(old.exists(), "the running sandbox's tools disk went");
+    // Once it stopped, none uses it.
+    fs::remove_file(host.path(&format!("running.zendiloos-sandbox-{ID}.xml"))).unwrap();
+    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert!(!old.exists(), "the old tools disk stays");
+    assert!(host.path(&format!("volume1/@sandboxes/{current}")).exists());
 }

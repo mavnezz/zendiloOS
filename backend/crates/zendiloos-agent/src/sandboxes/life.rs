@@ -12,7 +12,7 @@ use std::os::fd::OwnedFd;
 
 use zendiloos_agent_proto::{ARCHITECTURE, SANDBOX_NAS_RESERVE, SandboxId, SandboxSpec, SandboxStorage};
 
-use super::domain_xml::{Places, domain_xml, tools_of};
+use super::domain_xml::{Places, domain_xml, tools_in};
 use super::run::{FilesJob, PinJob, UpJob, run_directory};
 use super::units::{
     FolderUnit, down_unit_args, folder_unit, folder_unit_args, home_mkfs_args, run_unit, run_unit_args,
@@ -31,8 +31,8 @@ const ON: [&str; 6] = ["running", "idle", "blocked", "paused", "in shutdown", "p
 const MAX_LOG: u64 = 64 * 1024;
 /// Most of `/proc/spl/kstat/zfs/arcstats` read.
 const MAX_ARCSTATS: u64 = 64 * 1024;
-/// How long a sandbox's zvol's device is waited for: rounds of five seconds.
-const DEVICE_ROUNDS: u32 = 12;
+/// How long a sandbox's zvol's device is waited for, at most.
+const DEVICE_WAIT: Duration = Duration::from_secs(60);
 
 fn virsh<'a>(args: &[&'a str]) -> Vec<&'a str> {
     CONNECT.iter().copied().chain(args.iter().copied()).collect()
@@ -329,7 +329,19 @@ impl Sandboxes {
         Ok(image)
     }
 
-    /// Tools disks of earlier releases no running sandbox uses any more go.
+    /// The XML of a domain as it runs, not as it was defined last: what it
+    /// started with. None where libvirt does not say.
+    async fn running_xml(&self, id: &SandboxId) -> Option<String> {
+        let domain = id.domain();
+        let output =
+            zendiloos_exec::run(&self.tools.run_virsh, virsh(&["dumpxml", &domain]), QUICK).await.ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Tools disks of earlier releases no running sandbox uses any more go:
+    /// neither as it runs (an edit after an update points its kept XML at
+    /// this release's already) nor as it was defined last. Where libvirt
+    /// does not say what one runs with, all stay.
     async fn forget_old_tools(&self, storage: &SandboxStorage) {
         let root = sandboxes_root(&self.host, storage.volume);
         let current = tools_name(crate::VERSION);
@@ -351,11 +363,15 @@ impl Sandboxes {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let Some(id) = name.strip_suffix(".xml").and_then(SandboxId::of_domain) else { continue };
-                if self.is_on(&id).await.unwrap_or(true)
-                    && let Ok(xml) = fs::read_to_string(entry.path())
-                    && let Some(tools) = tools_of(&xml)
-                {
-                    used.push(PathBuf::from(tools));
+                if !self.is_on(&id).await.unwrap_or(true) {
+                    continue;
+                }
+                if let Ok(xml) = fs::read_to_string(entry.path()) {
+                    used.extend(tools_in(&xml).map(PathBuf::from));
+                }
+                match self.running_xml(&id).await {
+                    Some(xml) => used.extend(tools_in(&xml).map(PathBuf::from)),
+                    None => return,
                 }
             }
         }
@@ -446,7 +462,7 @@ impl Sandboxes {
         run(&self.tools.zfs, &args, QUICK).await?;
         run(&self.tools.zfs, &["set", &format!("volsize={}G", spec.system_gib), &system], QUICK).await?;
         // ZFS makes a zvol's device in the background; libvirt wants it there.
-        self.zvol_device_within(&system, DEVICE_ROUNDS).await.map(drop)
+        self.zvol_device_within(&system, DEVICE_WAIT).await.map(drop)
     }
 
     /// The base is there to clone: its `@ready` and its kernel.
@@ -496,7 +512,7 @@ impl Sandboxes {
                 &home,
             ];
             run(&self.tools.zfs, &args, QUICK).await?;
-            let device = self.zvol_device_within(&home, DEVICE_ROUNDS).await?;
+            let device = self.zvol_device_within(&home, DEVICE_WAIT).await?;
             let mkfs = home_mkfs_args(&self.tools.mkfs_ext4, &device);
             let mkfs: Vec<&str> = mkfs.iter().map(String::as_str).collect();
             run(&self.tools.systemd_run, &mkfs, SLOW).await?;
@@ -612,7 +628,7 @@ impl Sandboxes {
             }
             // Its device, which ZFS makes in the background after a clone,
             // a change of size or the pool's import.
-            self.zvol_device_within(&zvol, DEVICE_ROUNDS).await?;
+            self.zvol_device_within(&zvol, DEVICE_WAIT).await?;
         }
         let own = self.own_folder(&spec.storage, &spec.id);
         if !own.join("vmlinuz").is_file() || !own.join("initrd.img").is_file() {

@@ -166,12 +166,17 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
     )
 }
 
-/// The tools disk a domain's XML names, if any: whether a running sandbox
-/// still uses an older release's.
-pub(crate) fn tools_of(xml: &str) -> Option<&str> {
-    let start = xml.find("<source file='")? + "<source file='".len();
-    let end = xml[start..].find('\'')?;
-    Some(&xml[start..start + end])
+/// The tools disks a domain's XML names: whether a running sandbox still
+/// uses an older release's. Read in ours and in libvirt's own (`virsh
+/// dumpxml`, which adds attributes after the file's name): every file a
+/// `<source file=…>` names whose name is `tools-….img`.
+pub(crate) fn tools_in(xml: &str) -> impl Iterator<Item = &str> {
+    xml.split("<source file=").skip(1).filter_map(|rest| {
+        let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let path = &rest[1..1 + rest[1..].find(quote)?];
+        let name = path.rsplit('/').next()?;
+        (name.starts_with("tools-") && name.ends_with(".img")).then_some(path)
+    })
 }
 
 #[cfg(test)]
@@ -257,7 +262,12 @@ mod tests {
         for never in ["<interface", "<graphics", "<video", "<tpm", "<hostdev", "autostart"] {
             assert!(!xml.contains(never), "{never}");
         }
-        assert_eq!(tools_of(&xml), Some("/volume1/@sandboxes/tools-0.6.0.img"));
+        assert_eq!(tools_in(&xml).collect::<Vec<_>>(), ["/volume1/@sandboxes/tools-0.6.0.img"]);
+        // As libvirt writes a running domain's: double quotes or attributes
+        // after the name, and other files beside it.
+        let live = "<disk type=\"file\"><source file=\"/volume1/@sandboxes/tools-0.5.9.img\" index=\"1\"/></disk>\n\
+                    <disk><source file='/volume1/@sandboxes/0a1b2c3d4e5f/other.img'/></disk>";
+        assert_eq!(tools_in(live).collect::<Vec<_>>(), ["/volume1/@sandboxes/tools-0.5.9.img"]);
     }
 
     #[test]
