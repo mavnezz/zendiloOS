@@ -511,8 +511,8 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // restored backup brought after it, the UPS's, the pools' GUIDs, the
     // configuration backups written, the shares' datasets, the sessions'
     // link tokens, HSTS and since when it is off, the VMs' UUIDs, and the
-    // sandboxes' storage, bases, sandboxes, keys and connection log, and how
-    // many checkpoints each keeps.
+    // sandboxes' storage, bases, sandboxes, how many checkpoints each keeps,
+    // keys and connection log.
     assert_eq!(
         report.applied,
         [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75]
@@ -572,4 +572,118 @@ async fn the_sandboxes_of_before_keep_everything_and_get_no_keys() {
     assert_eq!(website.started_at.map(|at| at.unix_seconds()), Some(200));
     assert_eq!((website.keys, website.run_at_start.as_deref()), (SandboxKeys::default(), None));
     assert_eq!(website.checkpoints_keep, 10);
+}
+
+/// How many checkpoints a sandbox keeps (0073) stays when its table is made
+/// anew for OpenCode (0074).
+#[tokio::test]
+async fn the_checkpoints_a_sandbox_keeps_stay_when_its_table_is_made_anew() {
+    use zendiloos_sandboxes::application::SandboxRepository;
+
+    let env = Env::new();
+    let before = migrations_up_to(73);
+    let pairs: Vec<(&str, &str)> = before.iter().map(|(name, sql)| (name.as_str(), sql.as_str())).collect();
+    let v73 = env.migrator("v73", &pairs).await;
+    let (db, _) = Database::open_with(&env.db(), &env.backups(), &v73, SystemTime::now()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO sandboxes (id, name, agent, account, vcpus, memory_mib, system_gib, home_gib, autostart, cid,
+             uuid, base, record, created_at, checkpoints_keep)
+         VALUES ('0a1b2c3d4e5f', 'website', 'claude-code', 'alice', 2, 4096, 32, 8, 0, 1000,
+             '8b45cec4-586f-4885-973a-9e24c63b82fe', 3, 'ready', 100, 3)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.close().await;
+
+    let (db, report) = open(&env).await;
+    assert_eq!(report.applied, [74, 75]);
+    let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
+    assert_eq!((kept[0].name.as_str(), kept[0].checkpoints_keep), ("website", 3));
+}
+
+/// The migrations are numbered from 1 without a gap, each number once, so
+/// none is applied out of its order on a database that has a later one.
+#[test]
+fn the_migrations_are_numbered_without_a_gap() {
+    let numbers: Vec<i64> = migrations_up_to(i64::MAX)
+        .iter()
+        .map(|(name, _)| name.split('_').next().unwrap().parse().unwrap())
+        .collect();
+    let expected: Vec<i64> = (1..=numbers.len() as i64).collect();
+    assert_eq!(numbers, expected);
+    assert_eq!(*numbers.last().unwrap(), Database::supported_schema());
+}
+
+/// Applied in order on an empty database, the sandboxes' migrations leave
+/// every column of each part: checkpoints (0073), keys and the command run
+/// at start (0074), the connection log (0075).
+#[tokio::test]
+async fn every_column_of_the_sandboxes_parts_is_there_after_all_migrations() {
+    let (_dir, db) = temporary_database().await;
+    let columns = |table: &'static str| {
+        let pool = db.pool().clone();
+        async move {
+            let names: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+                .bind(table)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            names
+        }
+    };
+    assert_eq!(
+        columns("sandboxes").await,
+        [
+            "id",
+            "name",
+            "agent",
+            "account",
+            "folder_share",
+            "folder_path",
+            "folder_read_only",
+            "vcpus",
+            "memory_mib",
+            "system_gib",
+            "home_gib",
+            "autostart",
+            "cid",
+            "uuid",
+            "base",
+            "record",
+            "created_at",
+            "started_at",
+            "stopped_at",
+            "checkpoints_keep",
+            "anthropic_key",
+            "openai_key",
+            "run_at_start",
+        ]
+    );
+    assert_eq!(columns("sandbox_keys").await, ["id", "name", "kind", "secret", "created_at", "replaced_at"]);
+    assert_eq!(
+        columns("sandbox_connections").await,
+        [
+            "id",
+            "at_ms",
+            "sandbox",
+            "cid",
+            "service",
+            "duration_ms",
+            "destination",
+            "name",
+            "status",
+            "up",
+            "down",
+            "outcome",
+            "reason",
+            "count",
+        ]
+    );
+    // OpenCode is an agent, and a key a sandbox uses stays.
+    let check: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'sandboxes'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(check.contains("'opencode'") && check.contains("ON DELETE RESTRICT"), "{check}");
 }

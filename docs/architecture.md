@@ -5025,7 +5025,7 @@ read-only and libvirt never gives it to a sandbox's QEMU account
 root's, 0644, so no QEMU can change what the others boot). Those of older
 releases go at a start or stop once no running sandbox's domain names them.
 
-**A sandbox** is a record (`sandboxes`, migrations 0072, 0073 and 0075): twelve
+**A sandbox** is a record (`sandboxes`, migrations 0072, 0073 and 0074): twelve
 hex digits, a name that is its guest's host name (1 to 63 of `a-z`, `0-9`,
 `-`), the agent it is made for (Claude Code, Codex, OpenCode or a shell
 only: written into its guest's configuration, whose guest tools install it,
@@ -5396,7 +5396,7 @@ every few seconds while it is open.
 
 **Keys.** The gateway (4.18) adds a key to an agent's requests to its
 provider, so the key never enters a sandbox. A key is a row of
-`sandbox_keys` (migration 0073): a name (1 to 64 characters), its kind (an
+`sandbox_keys` (migration 0074): a name (1 to 64 characters), its kind (an
 Anthropic API key, a Claude subscription token from `claude setup-token`,
 or an OpenAI API key; GitHub tokens are not there yet) and its secret, 1
 to 4096 visible ASCII characters, kept in its row as the Backup plugin
@@ -5436,7 +5436,7 @@ runs in the session `run-at-start` once the agent is installed or brought
 up to date, once a boot.
 
 **The connection log.** What the relay says of each connection (4.18) is
-kept in `sandbox_connections` (migration 0074): its sandbox (by id; its
+kept in `sandbox_connections` (migration 0075): its sandbox (by id; its
 entries stay after it is removed, until they are old enough), CID,
 service, when it began and how long it took, destination, name, the
 provider's status, bytes each way, the outcome and the relay's reason,

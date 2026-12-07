@@ -19,7 +19,9 @@ CREATE TABLE sandbox_keys (
 ) STRICT;
 
 -- The sandboxes anew, to let their agent be OpenCode too (a CHECK changes
--- only with its table); a key a sandbox uses is not removed.
+-- only with its table), every column of before carried over (how many
+-- checkpoints each keeps, 0073, among them); a key a sandbox uses is not
+-- removed.
 CREATE TABLE sandboxes_new (
     id               TEXT    PRIMARY KEY CHECK (length(id) = 12 AND id NOT GLOB '*[^0-9a-f]*'),
     -- The guest's host name too.
@@ -42,6 +44,7 @@ CREATE TABLE sandboxes_new (
     created_at       INTEGER NOT NULL,
     started_at       INTEGER,
     stopped_at       INTEGER,
+    checkpoints_keep INTEGER NOT NULL DEFAULT 10 CHECK (checkpoints_keep BETWEEN 1 AND 100),
     -- The key the gateway adds for each provider; none: the guest's own
     -- credentials pass unchanged.
     anthropic_key    INTEGER REFERENCES sandbox_keys (id) ON DELETE RESTRICT,
@@ -52,9 +55,10 @@ CREATE TABLE sandboxes_new (
 ) STRICT;
 
 INSERT INTO sandboxes_new (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,
-    memory_mib, system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at)
+    memory_mib, system_gib, home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at,
+    checkpoints_keep)
 SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib, system_gib,
-    home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at
+    home_gib, autostart, cid, uuid, base, record, created_at, started_at, stopped_at, checkpoints_keep
 FROM sandboxes;
 
 DROP TABLE sandboxes;
