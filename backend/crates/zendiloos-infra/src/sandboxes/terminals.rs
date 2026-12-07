@@ -1,8 +1,9 @@
 //! The sandboxes' terminals on zendiloosd's side (docs/architecture.md,
 //! 4.18): QEMU's channel takes one client at a time, so zendiloosd keeps
 //! one connection per running sandbox (its socket opened by the agent and
-//! handed over) and carries every window over it in the guest tools'
-//! frames: `Open` with the window's size and tmux session, `Data` both
+//! handed over), opened by one caller at a time (a second connection would
+//! wait behind the first for good), and carries every window over it in the
+//! guest tools' frames: `Open` with the window's size and tmux session, `Data` both
 //! ways, `Resize`, `Close`. The guest says `Ready` first on every
 //! connection; a second `Ready` means its tools started again, which ends
 //! the windows.
@@ -52,6 +53,9 @@ impl Connection {
 pub struct TerminalHub {
     transport: Arc<dyn AgentTransport>,
     connections: Arc<Mutex<BTreeMap<String, Arc<Connection>>>>,
+    /// Held by whoever opens a sandbox's connection, so two windows opened
+    /// at once never make two.
+    opening: Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 fn windows_of(
@@ -70,17 +74,30 @@ fn close_all(windows: &Mutex<BTreeMap<u32, mpsc::Sender<WindowOutput>>>, why: &s
 
 impl TerminalHub {
     pub fn new(transport: Arc<dyn AgentTransport>) -> Self {
-        Self { transport, connections: Arc::default() }
+        Self { transport, connections: Arc::default(), opening: Arc::default() }
     }
 
     fn connections(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Connection>>> {
         self.connections.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The sandbox's connection, opened if there is none (or it ended).
+    /// The sandbox's connection while it has one that has not ended.
+    fn open_connection(&self, id: &str) -> Option<Arc<Connection>> {
+        self.connections().get(id).filter(|connection| !connection.is_ended()).map(Arc::clone)
+    }
+
+    /// The sandbox's connection, opened if there is none (or it ended): by
+    /// one caller at a time, the others then take the one it opened.
     async fn connection(&self, id: &str) -> Result<Arc<Connection>, TerminalError> {
-        if let Some(connection) = self.connections().get(id).filter(|connection| !connection.is_ended()) {
-            return Ok(Arc::clone(connection));
+        if let Some(connection) = self.open_connection(id) {
+            return Ok(connection);
+        }
+        let gate = Arc::clone(
+            self.opening.lock().unwrap_or_else(PoisonError::into_inner).entry(id.to_owned()).or_default(),
+        );
+        let _opening = gate.lock().await;
+        if let Some(connection) = self.open_connection(id) {
+            return Ok(connection);
         }
         let sandbox = SandboxId::parse(id).map_err(|_| TerminalError::Refused("not a sandbox".into()))?;
         let request_id =
@@ -101,7 +118,6 @@ impl TerminalHub {
         socket.set_nonblocking(true).map_err(|e| PortError::new(WHAT, e))?;
         let socket = tokio::net::UnixStream::from_std(socket).map_err(|e| PortError::new(WHAT, e))?;
         let connection = self.serve(id, socket);
-        // Another may have connected meanwhile: the newest counts.
         self.connections().insert(id.to_owned(), Arc::clone(&connection));
         Ok(connection)
     }
@@ -292,6 +308,12 @@ impl SandboxTerminals for TerminalHub {
     }
 
     fn forget(&self, id: &str) {
+        // Its gate goes where nobody opens meanwhile.
+        let mut opening = self.opening.lock().unwrap_or_else(PoisonError::into_inner);
+        if opening.get(id).is_some_and(|gate| Arc::strong_count(gate) == 1) {
+            opening.remove(id);
+        }
+        drop(opening);
         if let Some(connection) = self.connections().remove(id) {
             connection.ended.send_replace(true);
             close_all(&connection.windows, "the sandbox stopped");
@@ -463,5 +485,81 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the connection stayed");
+    }
+
+    /// An agent that connects to a channel as QEMU has it: a listening
+    /// socket whose guest serves one client at a time; the hand-over takes
+    /// a moment, as the agent's does.
+    struct OneClientAtATime {
+        socket: std::path::PathBuf,
+        opened: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AgentTransport for OneClientAtATime {
+        async fn call(&self, _: Request, _: Option<RequestId>) -> Result<Response, TransportError> {
+            unreachable!("the terminal is opened with its file")
+        }
+
+        async fn call_with_file(
+            &self,
+            _: Request,
+            _: Option<RequestId>,
+        ) -> Result<(Response, Option<OwnedFd>), TransportError> {
+            self.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let stream = std::os::unix::net::UnixStream::connect(&self.socket).unwrap();
+            Ok((Response::SandboxTerminal {}, Some(OwnedFd::from(stream))))
+        }
+    }
+
+    #[tokio::test]
+    async fn two_windows_opened_at_once_share_the_one_connection_the_channel_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("term.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let named = Arc::new(Mutex::new(Vec::new()));
+        let (guest_served, guest_named) = (Arc::clone(&served), Arc::clone(&named));
+        // The guest: one client at a time, Ready first, the windows it is
+        // asked to open; the next client only once this one went.
+        tokio::spawn(async move {
+            loop {
+                let (mut guest, _) = listener.accept().await.unwrap();
+                guest_served.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ready(&mut guest).await;
+                let mut decoder = Decoder::new();
+                let mut buffer = [0_u8; 4096];
+                loop {
+                    while let Ok(Some(frame)) = decoder.next_frame() {
+                        if let Frame::Open { name, .. } = frame {
+                            guest_named.lock().unwrap().push(name);
+                        }
+                    }
+                    match guest.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => decoder.push(&buffer[..count]),
+                    }
+                }
+            }
+        });
+        let agent = Arc::new(OneClientAtATime { socket, opened: 0.into() });
+        let hub = TerminalHub::new(agent.clone());
+        let (one, two) = tokio::join!(hub.open_window(ID, 80, 24, "one"), hub.open_window(ID, 80, 24, "two"));
+        let (_one, _two) = (one.unwrap(), two.unwrap());
+        for _ in 0..200 {
+            if named.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut names = named.lock().unwrap().clone();
+        names.sort();
+        assert_eq!(names, ["one", "two"]);
+        assert_eq!(agent.opened.load(std::sync::atomic::Ordering::SeqCst), 1, "one hand-over");
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1, "one client");
+        // Stopped: its gate goes with it.
+        hub.forget(ID);
+        assert!(hub.opening.lock().unwrap().is_empty());
     }
 }
