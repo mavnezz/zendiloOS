@@ -5049,6 +5049,8 @@ const en = {
     share_not_found: 'The share is not there any more.',
     share_used_by_sandboxes:
       'Sandboxes work on folders of this share; remove them or change their folders first',
+    account_used_by_sandboxes:
+      'Sandboxes work for this account; remove them or have them work for another account first',
     vm_creating: 'The virtual machine is still being created.',
     vm_not_running: 'The virtual machine is not running.',
     vm_running: 'Shut the virtual machine down first: its hardware changes only while it is off.',

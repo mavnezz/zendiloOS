@@ -11312,7 +11312,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `last_admin`, `own_account` */
+            /** @description `last_admin`, `own_account`; `account_used_by_sandboxes`: sandboxes work for it, the detail names them */
             409: {
                 headers: {
                     [name: string]: unknown;

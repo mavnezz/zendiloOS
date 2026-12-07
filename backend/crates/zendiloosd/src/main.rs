@@ -840,6 +840,7 @@ fn identity(
         groups: Arc::new(SqliteGroups::new(database.clone())),
         group_observer: Arc::new(SharingFollowsGroups::new(sharing.clone())),
         account_observer: Arc::new(SharingFollowsAccounts::new(sharing)),
+        sandboxes: Arc::new(SqliteSandboxes::new(database.clone())),
         sessions: Arc::new(SqliteSessions::new(database.clone())),
         security: Arc::new(SqliteSecurity::new(database.clone())),
         preferences: Arc::new(SqlitePreferences::new(database.clone())),

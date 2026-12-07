@@ -44,6 +44,9 @@ pub enum IdentityError {
     NameTaken,
     #[error("at least one enabled administrator must remain")]
     LastAdmin,
+    /// Sandboxes work for the account; they are named.
+    #[error("sandboxes work for this account: {0}")]
+    UsedBySandboxes(String),
     #[error("use your own settings to change your own account")]
     OwnAccount,
     #[error("an administrator sets this account's password")]

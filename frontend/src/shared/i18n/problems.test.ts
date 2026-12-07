@@ -81,6 +81,7 @@ const CODES = [
   'sandbox_account_unknown',
   'share_not_found',
   'share_used_by_sandboxes',
+  'account_used_by_sandboxes',
   'name_taken',
   'confirmation_mismatch',
 ]
@@ -100,6 +101,9 @@ describe('problem messages', () => {
     expect(problemMessage(new ApiProblem(422, 'sandbox_account_unknown', 'bob'))).toContain('(bob)')
     expect(problemMessage(new ApiProblem(409, 'share_used_by_sandboxes', 'web, api'))).toContain(
       '(web, api)',
+    )
+    expect(problemMessage(new ApiProblem(409, 'account_used_by_sandboxes', 'web'))).toContain(
+      '(web)',
     )
   })
 

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use zendiloos_identity::application::ports::AccountSandboxes;
 use zendiloos_kernel::{PortError, Timestamp};
 use zendiloos_sandboxes::application::{
     BaseRepository, BaseUsers, SandboxAccounts, SandboxRepository, SandboxShares, SettingsRepository,
@@ -404,6 +405,16 @@ impl ShareSandboxes for SqliteSandboxes {
 }
 
 #[async_trait]
+impl AccountSandboxes for SqliteSandboxes {
+    async fn working_for(&self, account: &str) -> Result<Vec<String>, PortError> {
+        sqlx::query_scalar!("SELECT name FROM sandboxes WHERE account = ? ORDER BY name", account)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(db_error)
+    }
+}
+
+#[async_trait]
 impl BaseUsers for SqliteSandboxes {
     async fn users(&self, number: u32) -> Result<Vec<String>, PortError> {
         let number = i64::from(number);
@@ -578,6 +589,9 @@ mod tests {
         assert_eq!(sandboxes.users(2).await.unwrap(), ["website"]);
         assert_eq!(sandboxes.users(1).await.unwrap(), ["abc"]);
         assert_eq!(sandboxes.using_share(7).await.unwrap(), ["abc"]);
+        // Who works for an account.
+        assert_eq!(sandboxes.working_for("alice").await.unwrap(), ["abc", "website"]);
+        assert!(sandboxes.working_for("bob").await.unwrap().is_empty());
         assert!(sandboxes.delete("0a1b2c3d4e5f").await.unwrap());
         assert!(!sandboxes.delete("0a1b2c3d4e5f").await.unwrap());
         assert_eq!(sandboxes.find("0a1b2c3d4e5f").await.unwrap(), None);

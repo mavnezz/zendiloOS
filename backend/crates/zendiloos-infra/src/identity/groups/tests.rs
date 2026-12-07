@@ -107,6 +107,7 @@ fn world() -> World {
             groups: groups.clone(),
             group_observer: Arc::new(SharingFollowsGroups::new(sharing.clone())),
             account_observer: Arc::new(SharingFollowsAccounts::new(sharing.clone())),
+            sandboxes: Arc::new(zendiloos_identity::testing::FakeAccountSandboxes::default()),
             sessions: Arc::new(InMemorySessions::default()),
             security: Arc::new(InMemorySecurity::default()),
             preferences: Arc::new(InMemoryPreferences::default()),

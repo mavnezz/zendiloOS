@@ -201,6 +201,7 @@ const KNOWN_PROBLEMS = [
   'sandbox_account_unknown',
   'share_not_found',
   'share_used_by_sandboxes',
+  'account_used_by_sandboxes',
 ] as const
 
 function isKnown(code: string): code is (typeof KNOWN_PROBLEMS)[number] {
@@ -277,11 +278,13 @@ export function problemMessage(error: unknown): string {
     'sandbox_base_in_use',
     'sandboxes_storage_in_use',
     // What is being done with a sandbox; how much memory a start would
-    // take and leave; the account it names; the sandboxes on a share.
+    // take and leave; the account it names; the sandboxes on a share or
+    // working for an account.
     'sandbox_busy',
     'sandbox_memory',
     'sandbox_account_unknown',
     'share_used_by_sandboxes',
+    'account_used_by_sandboxes',
   ]
   if (isKnown(error.code)) {
     const message = t(`errors.${error.code}`)

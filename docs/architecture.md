@@ -5023,8 +5023,10 @@ releases go at a start or stop once no running sandbox's domain names them.
 a name that is its guest's host name (1 to 63 of `a-z`, `0-9`, `-`), the
 agent it is made for (Claude Code, Codex or a shell only: written into its
 guest's configuration; the agents' installers come later), the account
-zendiloOS manages it works for (by default the administrator who made it),
-its folder or none, its resources (vCPUs, 2 by default; memory, 4 GiB, at
+zendiloOS manages it works for (by default the administrator who made it;
+such an account is not deleted while a sandbox works for it,
+`account_used_by_sandboxes` naming them: its folder is served as that
+account), its folder or none, its resources (vCPUs, 2 by default; memory, 4 GiB, at
 least 1; a system disk of 32 GiB, at least 8; a home disk of 8 GiB, at
 least 1), whether it starts with the NAS, its vsock address, its domain's
 UUID (kept for good, so a domain defined anew is the same machine), the

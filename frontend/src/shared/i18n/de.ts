@@ -5158,6 +5158,8 @@ const de: Messages = {
     share_not_found: 'Die Freigabe gibt es nicht mehr.',
     share_used_by_sandboxes:
       'Sandboxen arbeiten an Ordnern dieser Freigabe; entfernen Sie sie oder ändern Sie zuerst ihre Ordner',
+    account_used_by_sandboxes:
+      'Sandboxen arbeiten für dieses Konto; entfernen Sie sie oder lassen Sie sie zuerst für ein anderes Konto arbeiten',
     vm_creating: 'Die virtuelle Maschine wird noch angelegt.',
     vm_not_running: 'Die virtuelle Maschine läuft nicht.',
     vm_running:

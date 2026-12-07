@@ -144,7 +144,7 @@
             }
           },
           "409": {
-            "description": "`last_admin`, `own_account`",
+            "description": "`last_admin`, `own_account`; `account_used_by_sandboxes`: sandboxes work for it, the detail names them",
             "content": {
               "application/json": {
                 "schema": {

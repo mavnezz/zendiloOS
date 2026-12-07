@@ -11,9 +11,9 @@ use zendiloos_kernel::{AuditEntry, AuditLog, Clock, PortError, Secret, Timestamp
 use zendiloos_kernel::RequestContext;
 
 use crate::application::ports::{
-    AccessChange, AccountObserver, AccountRepository, Creation, GroupObserver, GroupRepository, IssuedToken,
-    LocalNetworks, OneTimeCodes, PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository,
-    SessionTokens, SetupCodes, SystemAccounts, TwoFactorRepository,
+    AccessChange, AccountObserver, AccountRepository, AccountSandboxes, Creation, GroupObserver,
+    GroupRepository, IssuedToken, LocalNetworks, OneTimeCodes, PasswordHasher, PreferenceRepository,
+    SecurityRepository, SessionRepository, SessionTokens, SetupCodes, SystemAccounts, TwoFactorRepository,
 };
 use crate::application::{IdentityConfig, IdentityPorts, IdentityUseCases};
 use crate::domain::{
@@ -849,6 +849,24 @@ impl AccountObserver for RecordingAccountObserver {
     }
 }
 
+/// The sandboxes and the accounts they work for, by account's name.
+#[derive(Default)]
+pub struct FakeAccountSandboxes(pub Mutex<Vec<(String, String)>>);
+
+#[async_trait]
+impl AccountSandboxes for FakeAccountSandboxes {
+    async fn working_for(&self, account: &str) -> Result<Vec<String>, PortError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == account)
+            .map(|(_, sandbox)| sandbox.clone())
+            .collect())
+    }
+}
+
 /// The use cases wired to in-memory ports, with handles to inspect them.
 pub struct TestIdentity {
     pub use_cases: IdentityUseCases,
@@ -856,6 +874,7 @@ pub struct TestIdentity {
     pub groups: Arc<InMemoryGroups>,
     pub group_observer: Arc<RecordingGroupObserver>,
     pub account_observer: Arc<RecordingAccountObserver>,
+    pub sandboxes: Arc<FakeAccountSandboxes>,
     pub sessions: Arc<InMemorySessions>,
     pub security: Arc<InMemorySecurity>,
     pub system: Arc<FakeSystemAccounts>,
@@ -884,6 +903,7 @@ impl TestIdentity {
         let clock = Arc::new(ManualClock::default());
         let group_observer = Arc::new(RecordingGroupObserver::default());
         let account_observer = Arc::new(RecordingAccountObserver::default());
+        let sandboxes = Arc::new(FakeAccountSandboxes::default());
         let hasher = Arc::new(FakeHasher::default());
         let two_factor = Arc::new(InMemoryTwoFactor::default());
         let networks = Arc::new(FixedNetworks::default());
@@ -892,6 +912,7 @@ impl TestIdentity {
             groups: groups.clone(),
             group_observer: group_observer.clone(),
             account_observer: account_observer.clone(),
+            sandboxes: sandboxes.clone(),
             sessions: sessions.clone(),
             security: security.clone(),
             preferences: Arc::new(InMemoryPreferences::default()),
@@ -911,6 +932,7 @@ impl TestIdentity {
             groups,
             group_observer,
             account_observer,
+            sandboxes,
             sessions,
             security,
             system,

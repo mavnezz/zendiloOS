@@ -17,9 +17,9 @@ use crate::domain::{AccountId, AccountName, Permission, Role, SessionId, Session
 use context::Context;
 pub use error::IdentityError;
 use ports::{
-    AccountObserver, AccountRepository, GroupObserver, GroupRepository, LocalNetworks, OneTimeCodes,
-    PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens, SetupCodes,
-    SystemAccounts, TwoFactorRepository,
+    AccountObserver, AccountRepository, AccountSandboxes, GroupObserver, GroupRepository, LocalNetworks,
+    OneTimeCodes, PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens,
+    SetupCodes, SystemAccounts, TwoFactorRepository,
 };
 
 /// Adapters for every port of this context, plugged in by the composition
@@ -33,6 +33,8 @@ pub struct IdentityPorts {
     /// Others following accounts disabled, enabled again or deleted, e.g.
     /// the shares' open connections.
     pub account_observer: Arc<dyn AccountObserver>,
+    /// Sandboxes working for an account, which keep it from being deleted.
+    pub sandboxes: Arc<dyn AccountSandboxes>,
     pub sessions: Arc<dyn SessionRepository>,
     pub security: Arc<dyn SecurityRepository>,
     pub preferences: Arc<dyn PreferenceRepository>,

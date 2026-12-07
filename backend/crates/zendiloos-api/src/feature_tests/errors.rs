@@ -208,6 +208,18 @@ async fn update_network_channel_and_system_errors() {
 }
 
 #[tokio::test]
+async fn an_account_a_sandbox_works_for() {
+    use zendiloos_identity::application::IdentityError;
+    let detail = assert_maps(
+        IdentityError::UsedBySandboxes("website, api".into()),
+        StatusCode::CONFLICT,
+        "account_used_by_sandboxes",
+    )
+    .await;
+    assert_eq!(detail.as_deref(), Some("website, api"));
+}
+
+#[tokio::test]
 async fn sandbox_errors() {
     use zendiloos_sandboxes::application::SandboxesError;
     let (conflict, unprocessable) = (StatusCode::CONFLICT, StatusCode::UNPROCESSABLE_ENTITY);
