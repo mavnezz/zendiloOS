@@ -20,9 +20,9 @@ Allowed: 0BSD, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-C
 
 ## The programs
 
-zendiloosd and zendiloos-agent, built for x86-64 and arm64 Linux, hold 325 crates of
-others (build scripts and what only they use aside), and 28 of zendiloOS's
-own (Apache-2.0).
+zendiloosd, zendiloos-agent, zendiloos-sandbox-relay and zendiloos-sandbox-guest, built
+for x86-64 and arm64 Linux, hold 325 crates of others (build scripts and what only
+they use aside), and 31 of zendiloOS's own (Apache-2.0).
 core_detect 1.0.0 is in the build for x86-64 only.
 curve25519-dalek-derive 0.1.1 is in the build for x86-64 only.
 

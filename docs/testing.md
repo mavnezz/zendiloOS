@@ -13,6 +13,7 @@ the [issues](https://github.com/mavnezz/zendiloOS/issues).
 | API tests | endpoints, authentication, permissions | `zendiloosd` in-process with a temporary SQLite database and `zendiloos-sim`; `just check` |
 | Frontend tests | components and pages | Vitest with the API answered in the test; `just check` |
 | Architecture tests | module boundaries | `zendiloos-architecture`; `just check` |
+| Sandbox tests | the sandboxes' relay, guest tools and protocol | the relay's services over Unix sockets standing in for vsock, against a stand-in resolver and stand-in providers (plain and TLS); the guest tools against a stand-in relay, with fake `ip` and `nft` and windows on real pseudo terminals; every decoder fed 20 000 random and mutated inputs (architecture.md, 4.18); `just check` |
 | Development on a workstation | interface and API without root | `just dev` with the simulated agent: fake disks, arrays, users |
 | Debian 13 test VMs | the real agent, real tools, destructive operations | QEMU/KVM with Debian's cloud image, 4 SATA and 1 NVMe disk; `just vm-*-test` below |
 | Installation ISO | the installer and the first setup | a fresh QEMU machine installed from the ISO, unattended (`just iso-test`, for arm64 `just iso-test arm64`; on GitHub the workflow *ISO test*, by hand) |
@@ -200,6 +201,10 @@ arm64 release first).
   no Windows or macOS machine has used a share yet.
 - **The bay order of the built-in NAS models** (the UGREEN DXP4800 Plus
   first) has not been confirmed on the real machine.
+- **The sandboxes' relay and guest tools in a real sandbox.** vsock, the
+  terminal's virtio-serial port and the guest's nftables were tried by hand
+  in the phase 0 prototype only; the VM test group `sandboxes` comes with
+  the plugin.
 - **Backups to Google Drive and OneDrive.** Their sign-in and rclone's
   backends are tested against fakes only; no backup has gone to a real
   account yet.

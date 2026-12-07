@@ -11,3 +11,6 @@ g zendiloos-users -
 u zendiloos-files - "zendiloOS files on shares" / /usr/sbin/nologin
 # acme.sh runs as this account, never as root (docs/architecture.md, 4.11).
 u zendiloos-acme - "zendiloOS ACME client (acme.sh)" /var/lib/zendiloos-acme
+# The sandbox relay (docs/architecture.md, 4.18): the sandboxes' traffic
+# and their keys, apart from zendiloosd; no home, no files.
+u zendiloos-sandbox-relay - "zendiloOS sandbox relay" / /usr/sbin/nologin

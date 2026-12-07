@@ -61,4 +61,6 @@ Description: web-managed NAS operating system
  .
  This package contains the management service (zendiloosd), the
  privileged agent that carries out root operations on its behalf, the web
- interface and its nginx configuration.
+ interface and its nginx configuration; for the Sandboxes plugin, the
+ relay that is the sandboxes' one way out and the guest tools every
+ sandbox runs.

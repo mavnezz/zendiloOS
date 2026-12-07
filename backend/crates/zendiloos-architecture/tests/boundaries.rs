@@ -8,6 +8,8 @@
 //!   errors, async ports, tokio and tracing, and does no I/O
 //! - domain layers know neither their application layer nor tokio
 //! - the agent side knows no database and no HTTP
+//! - the sandboxes' crates know nothing of zendiloosd's, and their protocol
+//!   does no I/O
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,21 @@ const AGENT_SIDE: &[&str] = &[
     "zendiloos-sim",
     "zendiloos-logging",
 ];
+
+/// What runs for the sandboxes (docs/architecture.md, 4.18): their wire
+/// formats, the relay with its own account on the host, and the guest tools
+/// in every sandbox. None knows zendiloosd's contexts, database or web
+/// server; the guest tools speak no HTTP at all.
+const SANDBOX_SIDE: &[&str] =
+    &["zendiloos-sandbox-proto", "zendiloos-sandbox-relay", "zendiloos-sandbox-guest"];
+
+/// Never on the sandbox side.
+const NOT_ON_SANDBOX_SIDE: &[&str] =
+    &["sqlx", "axum", "axum-extra", "tower-http", "utoipa", "utoipa-axum", "lettre", "sysinfo"];
+
+/// Never in the guest tools, beyond those: they hand bytes on, the relay
+/// speaks HTTP and TLS.
+const NOT_IN_THE_GUEST: &[&str] = &["hyper", "hyper-util", "rustls", "tokio-rustls"];
 
 /// The only outside crates the core uses: errors, async ports, tokio's locks,
 /// tasks and timers, and logging.
@@ -105,6 +122,7 @@ fn allowed(name: &str, members: &BTreeSet<String>) -> Option<BTreeSet<String>> {
     Some(match name {
         "zendiloos-kernel"
         | "zendiloos-agent-proto"
+        | "zendiloos-sandbox-proto"
         | "zendiloos-exec"
         | "zendiloos-logging"
         | "zendiloos-architecture" => BTreeSet::new(),
@@ -128,14 +146,25 @@ fn allowed(name: &str, members: &BTreeSet<String>) -> Option<BTreeSet<String>> {
         "zendiloos-api" => core(),
         "zendiloos-infra" => {
             let mut infra = core();
-            infra.extend(set(&["zendiloos-agent-proto", "zendiloos-exec"]));
+            infra.extend(set(&["zendiloos-agent-proto", "zendiloos-sandbox-proto", "zendiloos-exec"]));
             infra
         }
         "zendiloosd" => members
             .iter()
-            .filter(|m| !matches!(m.as_str(), "zendiloosd" | "zendiloos-agent" | "zendiloos-architecture"))
+            .filter(|m| {
+                !matches!(
+                    m.as_str(),
+                    "zendiloosd"
+                        | "zendiloos-agent"
+                        | "zendiloos-sandbox-relay"
+                        | "zendiloos-sandbox-guest"
+                        | "zendiloos-architecture"
+                )
+            })
             .cloned()
             .collect(),
+        "zendiloos-sandbox-relay" => set(&["zendiloos-sandbox-proto", "zendiloos-logging"]),
+        "zendiloos-sandbox-guest" => set(&["zendiloos-sandbox-proto", "zendiloos-exec", "zendiloos-logging"]),
         "zendiloos-fileops" => set(&["zendiloos-agent-proto"]),
         "zendiloos-agent" => {
             set(&["zendiloos-agent-proto", "zendiloos-exec", "zendiloos-fileops", "zendiloos-logging"])
@@ -270,6 +299,43 @@ fn the_agent_side_knows_no_database_or_http() {
         })
         .collect();
     verdict(&problems, "database or HTTP on the agent side");
+}
+
+#[test]
+fn the_sandbox_side_knows_nothing_of_zendiloosd() {
+    let crates = workspace();
+    let sandbox_side = set(SANDBOX_SIDE);
+    let mut problems = Vec::new();
+    for krate in crates.iter().filter(|c| sandbox_side.contains(&c.name)) {
+        let forbidden: Vec<&str> = if krate.name == "zendiloos-sandbox-guest" {
+            NOT_ON_SANDBOX_SIDE.iter().chain(NOT_IN_THE_GUEST).copied().collect()
+        } else {
+            NOT_ON_SANDBOX_SIDE.to_vec()
+        };
+        for dep in krate.deps.iter().filter(|d| forbidden.contains(&d.name.as_str())) {
+            problems.push(format!("{} depends on {}", krate.name, dep.name));
+        }
+    }
+    assert_eq!(
+        crates.iter().filter(|c| sandbox_side.contains(&c.name)).count(),
+        SANDBOX_SIDE.len(),
+        "every sandbox crate is in the workspace"
+    );
+    verdict(&problems, "zendiloosd's database, web server or HTTP on the sandbox side");
+}
+
+#[test]
+fn the_sandbox_protocol_does_no_io() {
+    let krate =
+        workspace().into_iter().find(|c| c.name == "zendiloos-sandbox-proto").expect("the protocol crate");
+    let mut problems = Vec::new();
+    for (file, path) in names(&krate) {
+        let io = IO.iter().any(|p| within(&path, p)) || within(&path, "tokio");
+        if io && !NOT_IO.iter().any(|p| within(&path, p)) {
+            problems.push(format!("{} names {path}", shown(&krate, &file)));
+        }
+    }
+    verdict(&problems, "I/O in the sandboxes' protocol");
 }
 
 #[test]

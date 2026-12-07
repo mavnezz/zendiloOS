@@ -16,7 +16,12 @@ use std::path::{Path, PathBuf};
 use zendiloos_agent::{ETC_FILES, Paths};
 
 /// The services with a system call filter.
-const FILTERED: [&str; 3] = ["zendiloosd.service", "zendiloos-agent.service", "zendiloos-files.service"];
+const FILTERED: [&str; 4] = [
+    "zendiloosd.service",
+    "zendiloos-agent.service",
+    "zendiloos-files.service",
+    "zendiloos-sandbox-relay.service",
+];
 
 fn units() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packaging/systemd")
