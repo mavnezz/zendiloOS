@@ -415,6 +415,10 @@ other=$(jq -r '.sandbox.id // empty' <<<"$created")
 sandboxes+=("$other")
 job_succeeded "$(jq -r .job.id <<<"$created")" 600
 for intruder in "zdl-sbx-$other" libvirt-qemu; do
+    if [[ -z $(vm "getent passwd $intruder" || true) ]]; then
+        [[ $intruder == libvirt-qemu ]] && { note "there is no account libvirt-qemu"; continue; }
+        fail "no account $intruder"
+    fi
     if vm "sudo -u $intruder ls $run" >/dev/null 2>&1; then fail "$intruder lists $run"; fi
     reached=$(vm "sudo -u $intruder python3 -c '
 import socket, sys

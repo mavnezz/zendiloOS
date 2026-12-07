@@ -2995,7 +2995,7 @@ const en = {
       partly_moved:
         'Moved in part: {example} stayed where it was, as it changed during the move or cannot be moved. What of it was copied is in the target too. | Moved in part: {count} entries stayed where they were, such as {example}, as they changed during the move or cannot be moved. What of them was copied is in the target too.',
       sandbox_not_ready:
-        'The sandbox runs, but its system did not say it was ready within three minutes: its serial log tells why.',
+        'The sandbox runs, but its system did not say it was ready within five minutes: its serial log tells why.',
       sandbox_relay_absent:
         'The relay is not running, so the sandbox has no way out; it was stopped again.',
       copied_not_moved:

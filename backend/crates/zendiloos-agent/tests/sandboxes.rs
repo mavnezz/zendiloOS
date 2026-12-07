@@ -844,6 +844,10 @@ async fn a_sandbox_is_made_with_its_account_disks_kernel_and_domain() {
     );
     assert!(xml.contains("/volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz"));
     assert!(host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.json").is_file());
+    // libvirt's schema would refuse the I/O weight below cgroup v1's 100.
+    let define =
+        calls.iter().find(|call| call.starts_with("virsh --connect qemu:///system define ")).unwrap();
+    assert!(!define.contains("--validate"), "{define}");
     assert!(!host.path("domains/zendiloos-sandbox-0a1b2c3d4e5f.autostart").exists());
     assert_eq!(state(&host), "shut off\n");
     // Twice: refused.

@@ -731,7 +731,7 @@ async fn edit_sandbox(
 }
 
 /// Starts a sandbox as a job (`sandboxes.start`): its folder pinned, its
-/// domain started, the relay told, its guest's ready waited for (three
+/// domain started, the relay told, its guest's ready waited for (five
 /// minutes at most; then the job fails with `sandbox_not_ready` and the
 /// sandbox runs on, its serial log to look at). Needs `sandboxes.manage`.
 #[utoipa::path(

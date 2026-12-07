@@ -263,10 +263,12 @@ impl Sandboxes {
     /// failure.
     async fn remove_qemu_account(&self, id: &SandboxId) -> Result<(), OperationError> {
         let name = id.account();
-        let (passwd_text, group_text) = self.read_accounts().await?;
+        let (passwd_text, _) = self.read_accounts().await?;
         if passwd::lookup(&passwd_text, &name).is_some() {
             self.tools.etc.shadow_tool(&self.tools.userdel, &["--", &name]).await?;
         }
+        // userdel may have taken the group of the account's name along.
+        let (_, group_text) = self.read_accounts().await?;
         if passwd::group_id(&group_text, &name).is_some() {
             self.tools.etc.shadow_tool(&self.tools.groupdel, &["--", &name]).await?;
         }
@@ -409,8 +411,11 @@ impl Sandboxes {
         let new = self.kept(&spec.id, "xml.new");
         crate::durable::replace(&new, xml.as_bytes())?;
         let path = new.to_string_lossy().into_owned();
-        if let Err(error) = run(&self.tools.run_virsh, &virsh(&["define", "--validate", &path]), QUICK).await
-        {
+        // Not `--validate`: libvirt's schema still holds cgroup v1's range of
+        // 100 to 1000 for `<blkiotune><weight>`, while it writes the weight
+        // as cgroup v2's `io.weight` (1 to 10 000, 100 by default), where a
+        // sandbox's 50 belongs. libvirt reads the XML strictly all the same.
+        if let Err(error) = run(&self.tools.run_virsh, &virsh(&["define", &path]), QUICK).await {
             let _ = fs::remove_file(&new);
             return Err(error);
         }

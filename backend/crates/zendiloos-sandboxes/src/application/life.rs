@@ -22,8 +22,9 @@ use crate::domain::{
 };
 
 /// How long a start waits for the guest tools' `Ready` on the terminal's
-/// channel: a shell is there in seconds on a NAS, half a minute nested.
-pub const READY_WAIT: Duration = Duration::from_secs(180);
+/// channel: a shell is there in seconds on a NAS, half a minute nested, and
+/// a slow disk or a busy machine may take minutes at the first boot.
+pub const READY_WAIT: Duration = Duration::from_secs(300);
 /// How often the relay is told the running set again, and sandboxes that
 /// stopped by themselves are tidied up after.
 pub const FOLLOW_EVERY: Duration = Duration::from_secs(30);

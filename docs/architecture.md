@@ -5067,7 +5067,10 @@ stopped. Each has on the host:
   `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic` and
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), which zendiloosd writes
   with `zendiloos-sandbox-proto` and the agent only checks as one printable
-  JSON object. libvirt's own autostart stays off.
+  JSON object. libvirt's own autostart stays off. It is defined without
+  `--validate`: libvirt's schema still holds cgroup v1's range (100 to
+  1000) for the I/O weight, which libvirt writes as cgroup v2's
+  `io.weight` (100 by default), where 50 belongs.
 - *its vsock address*, given by zendiloosd from 1000 up (libvirt counts its
   automatic ones from 3) and kept for the sandbox's life: never one another
   sandbox has, nor one the relay may still hold, which is any CID of the
@@ -5150,7 +5153,7 @@ stays closed to it by its device rules).
   (so the tools disk of this release and the NAS's time zone are in it)
   and starts it; a failure leaves no unit. Once its domain runs, the relay
   is told the running set with its CID (4.18), and the guest's `Ready` on
-  the terminal's channel is waited for, three minutes at most: otherwise
+  the terminal's channel is waited for, five minutes at most: otherwise
   the job fails (`sandbox_not_ready`), the sandbox runs on and its page
   shows its serial log (`GET /sandboxes/{id}/serial-log`, the end of it,
   printable, read by the agent without following a link).

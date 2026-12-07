@@ -14,7 +14,9 @@ use zendiloos_agent_proto::{SANDBOX_FOLDER_TAG, SANDBOXES_DATASET, SandboxSpec};
 
 /// libvirt's `<shares>` and `<blkiotune><weight>`: half of the default
 /// (cgroup v2's `cpu.weight` and `io.weight` of 100), so Samba and the NAS
-/// stay responsive while an agent compiles.
+/// stay responsive while an agent compiles. libvirt's schema knows only
+/// cgroup v1's weights of 100 and more: the domain is defined without
+/// validating against it.
 pub(crate) const CPU_SHARES: u32 = 50;
 pub(crate) const IO_WEIGHT: u32 = 50;
 

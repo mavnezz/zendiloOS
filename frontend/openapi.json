@@ -11489,7 +11489,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Starts a sandbox as a job (`sandboxes.start`): its folder pinned, its\ndomain started, the relay told, its guest's ready waited for (three\nminutes at most; then the job fails with `sandbox_not_ready` and the\nsandbox runs on, its serial log to look at). Needs `sandboxes.manage`.",
+        "summary": "Starts a sandbox as a job (`sandboxes.start`): its folder pinned, its\ndomain started, the relay told, its guest's ready waited for (five\nminutes at most; then the job fails with `sandbox_not_ready` and the\nsandbox runs on, its serial log to look at). Needs `sandboxes.manage`.",
         "operationId": "start_sandbox",
         "parameters": [
           {

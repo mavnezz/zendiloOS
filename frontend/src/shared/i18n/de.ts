@@ -3052,7 +3052,7 @@ const de: Messages = {
       partly_moved:
         'Zum Teil verschoben: {example} ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann. Was davon kopiert wurde, liegt auch im Ziel. |Zum Teil verschoben: {count} Einträge sind geblieben, wo sie waren, etwa {example}, da sie sich während des Verschiebens geändert haben oder nicht verschoben werden können. Was davon kopiert wurde, liegt auch im Ziel.',
       sandbox_not_ready:
-        'Die Sandbox läuft, aber ihr System hat sich nicht binnen drei Minuten bereit gemeldet: Ihr serielles Protokoll sagt, warum.',
+        'Die Sandbox läuft, aber ihr System hat sich nicht binnen fünf Minuten bereit gemeldet: Ihr serielles Protokoll sagt, warum.',
       sandbox_relay_absent:
         'Das Relay läuft nicht, die Sandbox hätte also keinen Weg nach draußen; sie wurde wieder gestoppt.',
       copied_not_moved:
