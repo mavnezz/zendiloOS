@@ -176,6 +176,14 @@ describe('a sandbox’s page', () => {
     expect(wrapper.emitted('terminal')).toHaveLength(1)
     await press(t('sandboxes.page.back'))
     expect(wrapper.emitted('back')).toHaveLength(1)
+    wrapper.unmount()
+
+    // Its start waits for its guest: it may be stopped, nothing else.
+    await mountPage({ ...RUNNING, busy: 'booting' })
+    expect(page()).toContain(t('sandboxes.busy.booting'))
+    expect(button(new RegExp(t('sandboxes.terminal'))).disabled).toBe(true)
+    await click(t('sandboxes.stop'))
+    expect(called('POST', '/api/v1/sandboxes/sb-web/stop')[2]?.body).toEqual({ force: false })
   })
 
   it('says why a start was refused, and that nothing starts without the relay', async () => {

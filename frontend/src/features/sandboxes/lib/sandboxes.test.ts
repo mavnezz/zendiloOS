@@ -134,6 +134,21 @@ describe('a sandbox’s state', () => {
     expect(allowed(sandbox({ power: 'running', busy: 'stopping' })).terminal).toBe(false)
   })
 
+  it('stops one whose start waits for its guest, and nothing else', () => {
+    const booting = sandbox({ power: 'running', busy: 'booting' })
+    expect(stateKey(booting)).toBe('busy.booting')
+    expect(allowed(booting)).toMatchObject({
+      start: false,
+      stop: true,
+      restart: false,
+      terminal: false,
+      edit: false,
+      reset: false,
+      remove: false,
+    })
+    expect(allowed(sandbox({ power: 'running', busy: 'starting' })).stop).toBe(false)
+  })
+
   it('is asked for often while one is busy or runs', () => {
     expect(pollInterval(undefined)).toBe(30_000)
     expect(pollInterval(overview())).toBe(30_000)

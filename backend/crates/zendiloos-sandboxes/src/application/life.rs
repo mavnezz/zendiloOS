@@ -30,6 +30,11 @@ pub const READY_WAIT: Duration = Duration::from_secs(300);
 pub const FOLLOW_EVERY: Duration = Duration::from_secs(30);
 /// Windows open at once on one sandbox: the guest takes 16.
 pub const WINDOWS_PER_SANDBOX: usize = 16;
+/// What a sandbox's job is doing while its start waits for the guest's
+/// `Ready`: its domain runs, and a stop may end the wait.
+pub const BOOTING: &str = "booting";
+/// How long a stop waits for a start that waits for its guest to let go.
+const GIVE_WAY_WITHIN: Duration = Duration::from_secs(10);
 
 /// The sandboxes as zendiloosd keeps them.
 #[async_trait]
@@ -244,8 +249,9 @@ pub struct SandboxChange {
 pub struct SandboxView {
     pub sandbox: Sandbox,
     pub power: Power,
-    /// What a job does with it now: `creating`, `starting`, `stopping`,
-    /// `resetting`, `removing`.
+    /// What a job does with it now: `creating`, `starting`, `booting` (its
+    /// domain runs, its start waits for the guest; it may be stopped),
+    /// `stopping`, `resetting`, `removing`, `changing`.
     pub busy: Option<&'static str>,
     pub load: Option<Load>,
     /// The share its folder is in, by name.
@@ -288,17 +294,24 @@ pub(super) struct LifeState {
     /// One running set taken and told the relay at a time, so the relay
     /// never ends with an older one.
     told: tokio::sync::Mutex<()>,
+    /// The starts waiting for their guest's `Ready`, each with what ends
+    /// its wait.
+    booting: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
+    /// Told whenever a job lets go of a sandbox.
+    released: Arc<tokio::sync::Notify>,
 }
 
 /// A sandbox a job works on: no other job meanwhile.
 struct Busy {
     busy: Arc<Mutex<BTreeMap<String, &'static str>>>,
+    released: Arc<tokio::sync::Notify>,
     id: String,
 }
 
 impl Drop for Busy {
     fn drop(&mut self) {
         self.busy.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+        self.released.notify_waiters();
     }
 }
 
@@ -347,7 +360,11 @@ impl Sandboxes {
             return Err(SandboxesError::Busy(doing));
         }
         busy.insert(id.to_owned(), what);
-        Ok(Busy { busy: Arc::clone(&self.life().busy), id: id.to_owned() })
+        Ok(Busy {
+            busy: Arc::clone(&self.life().busy),
+            released: Arc::clone(&self.life().released),
+            id: id.to_owned(),
+        })
     }
 
     fn busy_with(&self, id: &str) -> Option<&'static str> {
@@ -674,18 +691,53 @@ impl Sandboxes {
             tracing::warn!(%error, "sandboxes: when a sandbox started is not kept");
         }
         progress.step("ready", Some(0.3)).await;
-        match self.ports.terminals.wait_ready(&sandbox.id, READY_WAIT).await {
-            Ok(()) => Ok(()),
-            Err(error) => {
+        // Its domain runs: a stop may end the wait, and stops it itself.
+        lock(&self.life().busy).insert(sandbox.id.clone(), BOOTING);
+        let stop = Arc::new(tokio::sync::Notify::new());
+        lock(&self.life().booting).insert(sandbox.id.clone(), Arc::clone(&stop));
+        let waited = tokio::select! {
+            waited = self.ports.terminals.wait_ready(&sandbox.id, READY_WAIT) => Some(waited),
+            () = stop.notified() => None,
+        };
+        lock(&self.life().booting).remove(&sandbox.id);
+        match waited {
+            Some(Ok(())) => Ok(()),
+            Some(Err(error)) => {
                 lock(&self.life().problems).insert(sandbox.id.clone(), error.to_string());
                 Err(JobError::new("sandbox_not_ready", Some(error.to_string())))
+            }
+            None => Err(JobError::new(
+                "sandbox_stopped",
+                Some("it was stopped before its guest was ready".into()),
+            )),
+        }
+    }
+
+    /// A start that waits for its guest's `Ready` ends its wait for a stop
+    /// and lets go of the sandbox, within [`GIVE_WAY_WITHIN`]; the stop
+    /// then takes it. Nothing to do where no start waits.
+    async fn give_way(&self, id: &str) -> Result<(), SandboxesError> {
+        let Some(stop) = lock(&self.life().booting).get(id).cloned() else { return Ok(()) };
+        stop.notify_one();
+        let until = tokio::time::Instant::now() + GIVE_WAY_WITHIN;
+        loop {
+            // Told of every release from here on, also before it is polled.
+            let released = self.life().released.notified();
+            match self.busy_with(id) {
+                None => return Ok(()),
+                Some(BOOTING) => {}
+                Some(doing) => return Err(SandboxesError::Busy(doing)),
+            }
+            if tokio::time::timeout_at(until, released).await.is_err() {
+                return Err(SandboxesError::Busy(BOOTING));
             }
         }
     }
 
     /// Stops a sandbox in a job (`sandboxes.stop`): its guest shut down (a
     /// minute at most, then its domain destroyed; at once with `force`),
-    /// the relay told.
+    /// the relay told. A start that waits for its guest ends first (failed
+    /// as `sandbox_stopped`), and the stop takes what it left.
     pub async fn stop(
         &self,
         id: &str,
@@ -693,6 +745,8 @@ impl Sandboxes {
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
+        self.find(id).await?;
+        self.give_way(id).await?;
         let sandbox = self.ready(id).await?;
         let busy = self.take(id, "stopping")?;
         let this = self.clone();

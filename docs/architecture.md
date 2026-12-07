@@ -5183,7 +5183,10 @@ and reads the log as root; it has no supplementary group.
   the terminal's channel is waited for, five minutes at most: otherwise
   the job fails (`sandbox_not_ready`), the sandbox runs on and its page
   shows its serial log (`GET /sandboxes/{id}/serial-log`, the end of it,
-  printable, read by the agent without following a link).
+  printable, read by the agent without following a link). While it waits
+  (`booting`), the sandbox may be stopped: the stop ends the wait, the
+  start job fails as `sandbox_stopped`, and the stop job takes the
+  sandbox down as any stop does.
 - *Stopped* (`sandboxes.stop`): an ACPI shutdown, the domain destroyed a
   minute later (at once with `force`), then virtiofsd, the pin and the run
   directory go; its terminal's connection closes and the relay is told the

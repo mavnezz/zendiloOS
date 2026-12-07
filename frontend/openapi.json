@@ -27897,7 +27897,7 @@
               "string",
               "null"
             ],
-            "description": "What a job does with it now: `creating`, `starting`, `stopping`,\n`resetting`, `removing`, `changing`."
+            "description": "What a job does with it now: `creating`, `starting`, `booting` (its\ndomain runs and its start waits for the guest's tools; it may be\nstopped), `stopping`, `resetting`, `removing`, `changing`."
           },
           "created_at": {
             "type": "integer",

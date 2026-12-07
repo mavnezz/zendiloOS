@@ -9148,8 +9148,9 @@ export interface components {
              */
             base: number;
             /**
-             * @description What a job does with it now: `creating`, `starting`, `stopping`,
-             *     `resetting`, `removing`, `changing`.
+             * @description What a job does with it now: `creating`, `starting`, `booting` (its
+             *     domain runs and its start waits for the guest's tools; it may be
+             *     stopped), `stopping`, `resetting`, `removing`, `changing`.
              */
             busy?: string | null;
             /**

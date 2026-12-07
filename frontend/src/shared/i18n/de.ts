@@ -3055,6 +3055,7 @@ const de: Messages = {
         'Die Sandbox läuft, aber ihr System hat sich nicht binnen fünf Minuten bereit gemeldet: Ihr serielles Protokoll sagt, warum.',
       sandbox_relay_absent:
         'Das Relay läuft nicht, die Sandbox hätte also keinen Weg nach draußen; sie wurde wieder gestoppt.',
+      sandbox_stopped: 'Die Sandbox wurde gestoppt, bevor ihr System sich bereit gemeldet hat.',
       copied_not_moved:
         'Kopiert, nicht verschoben: {count} Einträge sind zu viele, um jeden vor dem Entfernen zu prüfen, daher sind die Originale geblieben, etwa {example}. Löschen Sie sie, sobald Sie die Kopie geprüft haben.',
     },
@@ -4097,6 +4098,7 @@ const de: Messages = {
     busy: {
       creating: 'Wird angelegt',
       starting: 'Startet',
+      booting: 'Fährt hoch',
       stopping: 'Stoppt',
       resetting: 'Wird zurückgesetzt',
       removing: 'Wird entfernt',

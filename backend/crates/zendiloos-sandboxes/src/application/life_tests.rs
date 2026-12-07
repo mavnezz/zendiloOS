@@ -219,6 +219,47 @@ async fn a_stop_leaves_the_relays_set_and_ends_the_terminal() {
 }
 
 #[tokio::test]
+async fn a_start_that_waits_for_its_guest_gives_way_to_a_stop() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = made(&fakes, &use_cases, "website").await;
+    let other = made(&fakes, &use_cases, "other").await;
+    assert_eq!(started(&fakes, &use_cases, &other).await.state, JobState::Succeeded);
+    fakes.terminals.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    let starting = use_cases.start(&id, &alice(), &context()).await.unwrap();
+    for _ in 0..1000 {
+        if use_cases.get(&id, &context()).await.unwrap().busy == Some(BOOTING) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let view = use_cases.get(&id, &context()).await.unwrap();
+    assert_eq!(
+        (view.power, view.busy),
+        (Power::Running, Some(BOOTING)),
+        "its domain runs, its guest not yet"
+    );
+    assert_eq!(fakes.relay.last().len(), 2);
+    // Neither a start, a restart nor a reset meanwhile; a stop, also forced.
+    assert!(matches!(use_cases.restart(&id, &alice(), &context()).await, Err(SandboxesError::Busy(BOOTING))));
+    let stopping = use_cases.stop(&id, true, &alice(), &context()).await.unwrap();
+    let start = finished(&fakes, &starting).await;
+    assert_eq!((start.state, start.error.unwrap().code.as_str()), (JobState::Failed, "sandbox_stopped"));
+    assert_eq!(finished(&fakes, &stopping).await.state, JobState::Succeeded);
+    // Nothing of the start is left: its domain and units, its CID in the
+    // relay's set, its terminal, a problem shown.
+    assert!(fakes.runtime.calls().contains(&format!("force-stop {id}")));
+    assert_eq!(fakes.runtime.state(&id).as_deref(), Some("shut off"));
+    assert_eq!(fakes.relay.last(), [(1001, other)]);
+    assert!(fakes.terminals.forgotten.lock().unwrap().contains(&id));
+    let view = use_cases.get(&id, &context()).await.unwrap();
+    assert_eq!((view.power, view.busy, view.problem), (Power::Stopped, None, None));
+    // Started again, it waits again and may be stopped again.
+    fakes.terminals.slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Succeeded);
+}
+
+#[tokio::test]
 async fn the_relay_ends_with_the_set_taken_last() {
     let fakes = ready();
     let use_cases = sandboxes(&fakes);

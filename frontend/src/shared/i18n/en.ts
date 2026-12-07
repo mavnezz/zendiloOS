@@ -2998,6 +2998,7 @@ const en = {
         'The sandbox runs, but its system did not say it was ready within five minutes: its serial log tells why.',
       sandbox_relay_absent:
         'The relay is not running, so the sandbox has no way out; it was stopped again.',
+      sandbox_stopped: 'The sandbox was stopped before its system said it was ready.',
       copied_not_moved:
         'Copied, not moved: {count} entries are too many to check one by one before removing them, so the originals stayed, such as {example}. Delete them once you have checked the copy.',
     },
@@ -4017,6 +4018,7 @@ const en = {
     busy: {
       creating: 'Being created',
       starting: 'Starting',
+      booting: 'Booting',
       stopping: 'Stopping',
       resetting: 'Being reset',
       removing: 'Being removed',

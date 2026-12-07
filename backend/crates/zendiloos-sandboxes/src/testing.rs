@@ -441,18 +441,24 @@ impl RelayControl for FakeRelay {
     }
 }
 
-/// The terminals: ready at once unless `not_ready`; a window echoes what is
-/// typed and says its size on a resize.
+/// The terminals: ready at once unless `not_ready` (or, with `slow`, after
+/// all the time waited, not); a window echoes what is typed and says its
+/// size on a resize.
 #[derive(Default)]
 pub struct FakeTerminals {
     pub not_ready: std::sync::atomic::AtomicBool,
+    pub slow: std::sync::atomic::AtomicBool,
     pub forgotten: Mutex<Vec<String>>,
     pub opened: Mutex<Vec<(String, u16, u16, String)>>,
 }
 
 #[async_trait]
 impl SandboxTerminals for FakeTerminals {
-    async fn wait_ready(&self, _: &str, _: std::time::Duration) -> Result<(), TerminalError> {
+    async fn wait_ready(&self, _: &str, within: std::time::Duration) -> Result<(), TerminalError> {
+        if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(within).await;
+            return Err(TerminalError::NotReady);
+        }
         if self.not_ready.load(std::sync::atomic::Ordering::SeqCst) {
             Err(TerminalError::NotReady)
         } else {

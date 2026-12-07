@@ -39,7 +39,15 @@ export function nameValid(name: string): boolean {
 }
 
 /** What a job may be doing with a sandbox, as the server names it. */
-export const BUSY = ['creating', 'starting', 'stopping', 'resetting', 'removing', 'changing']
+export const BUSY = [
+  'creating',
+  'starting',
+  'booting',
+  'stopping',
+  'resetting',
+  'removing',
+  'changing',
+]
 
 /**
  * What a sandbox does, as its badge says it (a key under `sandboxes.`):
@@ -93,9 +101,11 @@ export function allowed(sandbox: Sandbox, relay = true): Allowed {
   const idle = !sandbox.busy
   const running = sandbox.power === 'running'
   const stopped = sandbox.power === 'stopped'
+  // Its start waits for the guest: a stop ends the wait.
+  const booting = sandbox.busy === 'booting'
   return {
     start: stopped && idle && relay,
-    stop: running && idle,
+    stop: running && (idle || booting),
     restart: running && idle && relay,
     terminal: running && idle,
     edit: idle && sandbox.power !== 'creating',

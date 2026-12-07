@@ -509,8 +509,9 @@ pub struct Sandbox {
     /// Started by the NAS as it starts.
     pub autostart: bool,
     pub power: SandboxPower,
-    /// What a job does with it now: `creating`, `starting`, `stopping`,
-    /// `resetting`, `removing`, `changing`.
+    /// What a job does with it now: `creating`, `starting`, `booting` (its
+    /// domain runs and its start waits for the guest's tools; it may be
+    /// stopped), `stopping`, `resetting`, `removing`, `changing`.
     pub busy: Option<String>,
     pub load: Option<SandboxLoad>,
     /// Why its last start did not come to a ready guest: its serial log
