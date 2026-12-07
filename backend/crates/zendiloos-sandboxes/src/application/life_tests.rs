@@ -480,6 +480,8 @@ async fn a_start_takes_a_checkpoint_of_a_read_write_folder_and_keeps_the_newest(
     let audit = fakes.audit.0.lock().unwrap().clone();
     let checkpoint = audit.iter().find(|entry| entry.action == "sandboxes.checkpoint").unwrap();
     assert_eq!(checkpoint.target.as_deref(), Some(format!("website@{}", view.checkpoints[0].label).as_str()));
+    // For whom started it.
+    assert_eq!(checkpoint.actor.as_deref(), Some("alice"));
     // Another sandbox's and the share's own stay whatever this one keeps.
     let other = fakes.runtime.checkpoints.add("0a1b2c3d4e6f", Some(crate::domain::CheckpointWhy::Hand));
     // Kept: 3; a fourth by hand lets go of the oldest of its own alone.
@@ -512,6 +514,33 @@ async fn a_start_takes_a_checkpoint_of_a_read_write_folder_and_keeps_the_newest(
         use_cases.edit(&id, SandboxChange { checkpoints_keep: 0, ..change }, &alice(), &context()).await,
         Err(SandboxesError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn a_checkpoint_of_a_start_that_then_failed_is_audited_and_its_old_ones_go() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    for _ in 0..9 {
+        fakes.runtime.checkpoints.add(&id, Some(crate::domain::CheckpointWhy::Hand));
+    }
+    let oldest = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    // The agent took the start's checkpoint; then libvirt refused.
+    fakes.runtime.fails.lock().unwrap().insert("after-checkpoint", "libvirt refused".into());
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Failed);
+    let mine = fakes.runtime.checkpoints.labels(&id);
+    let taken = mine.last().unwrap().clone();
+    assert_eq!(mine.len(), 10, "kept as after any checkpoint");
+    assert!(!mine.contains(&oldest), "the oldest went");
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    let entries: Vec<_> = audit.iter().filter(|entry| entry.action == "sandboxes.checkpoint").collect();
+    assert_eq!(entries.len(), 2, "the first start's and the failed one's alone");
+    assert_eq!(entries[1].target.as_deref(), Some(format!("website@{taken}").as_str()));
+    assert_eq!(entries[1].actor.as_deref(), Some("alice"));
+    // A start that failed before its checkpoint audits none.
+    fakes.runtime.fails.lock().unwrap().insert("start", "no memory".into());
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Failed);
+    assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(), 2);
 }
 
 #[tokio::test]
@@ -596,6 +625,44 @@ async fn undo_is_a_job_while_stopped_after_its_name_and_a_checkpoint_first() {
     );
 }
 
+#[tokio::test]
+async fn an_undo_the_agent_refuses_leaves_no_checkpoint_behind() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    let label = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    let before = fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count();
+    // Another copy back of its folder still runs (the agent restarted).
+    fakes
+        .runtime
+        .checkpoints
+        .refuses
+        .lock()
+        .unwrap()
+        .insert("undo", "its folder is being copied back".into());
+    let job = use_cases.undo(&id, &label, "website", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    assert_eq!(fakes.runtime.checkpoints.labels(&id), [label.as_str()], "the undo's checkpoint went again");
+    let calls = fakes.runtime.checkpoints.calls();
+    assert!(calls.iter().any(|call| call.starts_with(&format!("release {id} "))), "{calls:?}");
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    assert_eq!(audit.iter().filter(|entry| entry.action == "sandboxes.checkpoint").count(), before);
+    assert_eq!(
+        audit.last().map(|entry| (entry.action, entry.outcome)),
+        Some(("sandboxes.undo", zendiloos_kernel::Outcome::Failure))
+    );
+    // One that failed on the way may have changed the folder: its
+    // checkpoint stays, audited.
+    fakes.runtime.checkpoints.fails.lock().unwrap().insert("undo", "no space".into());
+    let job = use_cases.undo(&id, &label, "website", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 2);
+    assert_eq!(
+        fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(),
+        before + 1
+    );
+}
+
 // A configuration restored onto a NAS installed afresh.
 
 #[tokio::test]
@@ -657,8 +724,20 @@ async fn one_started_with_the_nas_has_its_old_checkpoints_let_go_once_seen_runni
     fakes.runtime.states.lock().unwrap().insert(id.clone(), "running".into());
     use_cases.follow_once(&context()).await;
     assert_eq!(fakes.runtime.checkpoints.labels(&id).len(), 10);
+    // Its start's checkpoint audited, as the system's, and the start kept.
+    let newest = fakes.runtime.checkpoints.found.lock().unwrap().last().cloned().unwrap();
+    let audit = fakes.audit.0.lock().unwrap().clone();
+    let entries: Vec<_> = audit.iter().filter(|entry| entry.action == "sandboxes.checkpoint").collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].target.as_deref(), Some(format!("website@{}", newest.label).as_str()));
+    assert_eq!((entries[0].actor.as_deref(), entries[0].at), (None, newest.taken_at));
+    assert_eq!(fakes.sandboxes.0.lock().unwrap()[&id].started_at, Some(newest.taken_at));
     // Seen again: nothing more to let go of, nothing asked again.
     let released = fakes.runtime.checkpoints.calls().len();
     use_cases.follow_once(&context()).await;
     assert_eq!(fakes.runtime.checkpoints.calls().len(), released);
+    // zendiloosd started again: seen running anew, its start audited once.
+    let again = sandboxes(&fakes);
+    again.follow_once(&context()).await;
+    assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(), 1);
 }

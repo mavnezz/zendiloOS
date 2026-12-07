@@ -695,7 +695,7 @@ impl Sandboxes {
             .jobs
             .start("sandboxes.start", Some(sandbox.name.clone()), Some(actor), move |progress| async move {
                 let _busy = busy;
-                let done = this.start_now(&sandbox, &storage, &progress, &context).await;
+                let done = this.start_now(&sandbox, &storage, &progress, &who, &context).await;
                 this.audit_sandbox("sandboxes.start", outcome(&done), &sandbox, &who, &context).await;
                 done
             })
@@ -708,13 +708,23 @@ impl Sandboxes {
         sandbox: &Sandbox,
         storage: &Storage,
         progress: &zendiloos_jobs::Progress,
+        who: &Actor,
         context: &RequestContext,
     ) -> Result<(), JobError> {
         lock(&self.life().problems).remove(&sandbox.id);
         progress.step("domain", Some(0.1)).await;
-        let checkpoint = self.ports.runtime.start(sandbox, storage, context).await.map_err(job_error)?;
+        // Its start's checkpoints before, to tell one the agent took for a
+        // start that then failed.
+        let before = self.start_checkpoints(sandbox, context).await;
+        let checkpoint = match self.ports.runtime.start(sandbox, storage, context).await {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                self.start_failed(sandbox, before, who, context).await;
+                return Err(job_error(error));
+            }
+        };
         if let Some(label) = checkpoint {
-            self.checkpointed(sandbox, &label, context).await;
+            self.checkpointed(sandbox, &label, Some(who), context).await;
         }
         // Its CID joins the relay's set now that its domain runs.
         lock(&self.life().running).insert(sandbox.id.clone(), sandbox.cid);
@@ -859,7 +869,7 @@ impl Sandboxes {
                 let stopped = this.stop_now(&sandbox, false, &context).await;
                 this.audit_sandbox("sandboxes.stop", outcome(&stopped), &sandbox, &who, &context).await;
                 stopped.map_err(job_error)?;
-                let done = this.start_now(&sandbox, &storage, &progress, &context).await;
+                let done = this.start_now(&sandbox, &storage, &progress, &who, &context).await;
                 this.audit_sandbox("sandboxes.start", outcome(&done), &sandbox, &who, &context).await;
                 done
             })
@@ -1095,9 +1105,9 @@ impl Sandboxes {
             tracing::debug!(%error, "sandboxes: the relay is told the running set when it is back");
         }
         // Started without a job (with the NAS, by the agent, which took its
-        // checkpoint): its retention follows.
+        // checkpoint): that checkpoint is audited and its retention follows.
         for sandbox in joined {
-            self.prune(&sandbox, context).await;
+            self.joined(&sandbox, context).await;
         }
         for sandbox in ended {
             tracing::info!(sandbox = %sandbox.id, "sandboxes: a sandbox stopped by itself");

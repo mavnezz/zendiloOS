@@ -220,16 +220,122 @@ impl Sandboxes {
         })
     }
 
-    /// A checkpoint was taken for `sandbox`: audited, and its older ones
-    /// beyond what it keeps go.
-    pub(super) async fn checkpointed(&self, sandbox: &Sandbox, label: &str, context: &RequestContext) {
-        let entry =
-            AuditEntry::new(self.ports.clock.now(), "sandboxes.checkpoint", Outcome::Success, context)
-                .target(format!("{}@{label}", sandbox.name));
+    /// A checkpoint taken for `sandbox`, audited: for `who`, or for the
+    /// system (one the agent took at a start with the NAS).
+    async fn audit_checkpoint(
+        &self,
+        sandbox: &Sandbox,
+        label: &str,
+        who: Option<&Actor>,
+        at: Timestamp,
+        context: &RequestContext,
+    ) {
+        let mut entry = AuditEntry::new(at, "sandboxes.checkpoint", Outcome::Success, context)
+            .target(format!("{}@{label}", sandbox.name));
+        if let Some(who) = who {
+            entry = entry.by(who);
+        }
         if let Err(error) = self.ports.audit.record(entry).await {
             tracing::error!(%error, "sandboxes: cannot write the audit log");
         }
+    }
+
+    /// A checkpoint was taken for `sandbox` (at a start `who` asked for):
+    /// audited, and its older ones beyond what it keeps go.
+    pub(super) async fn checkpointed(
+        &self,
+        sandbox: &Sandbox,
+        label: &str,
+        who: Option<&Actor>,
+        context: &RequestContext,
+    ) {
+        self.audit_checkpoint(sandbox, label, who, self.ports.clock.now(), context).await;
         self.prune(sandbox, context).await;
+    }
+
+    /// The labels of the checkpoints a start of `sandbox` takes that are
+    /// there now: none where its folder is not read-write, which a start
+    /// takes none of.
+    pub(super) async fn start_checkpoints(
+        &self,
+        sandbox: &Sandbox,
+        context: &RequestContext,
+    ) -> Option<Vec<String>> {
+        if !sandbox.folder.as_ref().is_some_and(|folder| !folder.read_only) {
+            return None;
+        }
+        let place = self.place(sandbox).await.ok()??.0;
+        let own = self.own(sandbox, &place, context).await.ok()?;
+        Some(
+            own.into_iter()
+                .filter(|checkpoint| checkpoint.why == Some(CheckpointWhy::Start))
+                .map(|checkpoint| checkpoint.label)
+                .collect(),
+        )
+    }
+
+    /// A start `who` asked for failed: a checkpoint the agent took for it
+    /// before what failed (one not among `before`) is audited and the
+    /// older ones beyond what it keeps go, as after any checkpoint.
+    pub(super) async fn start_failed(
+        &self,
+        sandbox: &Sandbox,
+        before: Option<Vec<String>>,
+        who: &Actor,
+        context: &RequestContext,
+    ) {
+        let Some(before) = before else { return };
+        let Some(now) = self.start_checkpoints(sandbox, context).await else { return };
+        let taken: Vec<String> = now.into_iter().filter(|label| !before.contains(label)).collect();
+        for label in &taken {
+            self.audit_checkpoint(sandbox, label, Some(who), self.ports.clock.now(), context).await;
+        }
+        if !taken.is_empty() {
+            self.prune(sandbox, context).await;
+        }
+    }
+
+    /// zendiloosd sees `sandbox` run that no job of its started: the agent
+    /// started it with the NAS. The checkpoint it took at that start (its
+    /// newest of a start, newer than the start its record knows of) is
+    /// audited as the system's, and the record keeps that start, so a
+    /// later look (zendiloosd started again) does not audit it twice; then
+    /// its older ones beyond what it keeps go.
+    pub(super) async fn joined(&self, sandbox: &Sandbox, context: &RequestContext) {
+        self.audit_start_with_nas(sandbox, context).await;
+        self.prune(sandbox, context).await;
+    }
+
+    async fn audit_start_with_nas(&self, sandbox: &Sandbox, context: &RequestContext) {
+        if !sandbox.folder.as_ref().is_some_and(|folder| !folder.read_only) {
+            return;
+        }
+        let Ok(Some((place, _))) = self.place(sandbox).await else { return };
+        let Ok(own) = self.own(sandbox, &place, context).await else { return };
+        // Newest first.
+        let Some(newest) = own.into_iter().find(|checkpoint| checkpoint.why == Some(CheckpointWhy::Start))
+        else {
+            return;
+        };
+        let newer = |kept: &Sandbox| kept.started_at.is_none_or(|since| newest.taken_at > since);
+        if !newer(sandbox) {
+            return;
+        }
+        // No job changes its record meanwhile; one that runs now has it.
+        let Ok(_busy) = self.take(&sandbox.id, "following") else { return };
+        let Ok(Some(mut kept)) = self.ports.sandboxes.find(&sandbox.id).await else { return };
+        if !newer(&kept) {
+            return;
+        }
+        kept.started_at = Some(newest.taken_at);
+        match self.ports.sandboxes.update(&kept).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                return tracing::warn!(%error, sandbox = %kept.id, "sandboxes: its start with the NAS is not kept");
+            }
+        }
+        self.audit_checkpoint(&kept, &newest.label, None, newest.taken_at, context).await;
     }
 
     /// Lets go of the sandbox's checkpoints beyond the newest it keeps, as
@@ -380,19 +486,28 @@ impl Sandboxes {
                         return Err(job_error(error));
                     }
                 };
-                let entry = AuditEntry::new(
-                    this.ports.clock.now(),
-                    "sandboxes.checkpoint",
-                    Outcome::Success,
-                    &context,
-                )
-                .by(&who)
-                .target(format!("{}@{before}", sandbox.name));
-                if let Err(error) = this.ports.audit.record(entry).await {
-                    tracing::error!(%error, "sandboxes: cannot write the audit log");
-                }
+                let taken_at = this.ports.clock.now();
                 progress.step("copying", Some(0.1)).await;
                 let done = this.ports.checkpoints.undo(&sandbox.id, &place, &label, &context).await;
+                // Refused, the agent changed nothing (the sandbox ran after
+                // all, another copy back still ran): the checkpoint taken
+                // for it goes again. Any other end may have changed the
+                // folder, and it stays.
+                let released = match &done {
+                    Err(HostError::Refused(_)) => {
+                        match this.ports.checkpoints.release(&sandbox.id, &place, &before, &context).await {
+                            Ok(()) => true,
+                            Err(error) => {
+                                tracing::warn!(%error, sandbox = %sandbox.id, label = before, "sandboxes: the checkpoint of an undo refused stays");
+                                false
+                            }
+                        }
+                    }
+                    _ => false,
+                };
+                if !released {
+                    this.audit_checkpoint(&sandbox, &before, Some(&who), taken_at, &context).await;
+                }
                 let entry =
                     AuditEntry::new(this.ports.clock.now(), "sandboxes.undo", outcome(&done), &context)
                         .by(&who)

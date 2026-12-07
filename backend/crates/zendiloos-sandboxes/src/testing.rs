@@ -362,6 +362,10 @@ impl SandboxRuntime for FakeRuntime {
             .as_ref()
             .filter(|folder| !folder.read_only)
             .map(|_| self.checkpoints.add(&sandbox.id, Some(CheckpointWhy::Start)));
+        // A start that fails once its checkpoint was taken (libvirt refused).
+        if let Some(reason) = self.fails.lock().unwrap().remove("after-checkpoint") {
+            return Err(HostError::Failed(reason));
+        }
         self.states.lock().unwrap().insert(sandbox.id.clone(), "running".into());
         Ok(checkpoint)
     }
@@ -441,6 +445,8 @@ pub struct FakeCheckpoints {
     pub found: Mutex<Vec<CheckpointFound>>,
     pub calls: Mutex<Vec<String>>,
     pub fails: Mutex<BTreeMap<&'static str, String>>,
+    /// A refusal (before anything changed) for the next call of a kind.
+    pub refuses: Mutex<BTreeMap<&'static str, String>>,
     taken: Mutex<i64>,
 }
 
@@ -477,6 +483,9 @@ impl FakeCheckpoints {
 
     fn called(&self, kind: &'static str, what: String) -> Result<(), HostError> {
         self.calls.lock().unwrap().push(format!("{kind} {what}"));
+        if let Some(reason) = self.refuses.lock().unwrap().remove(kind) {
+            return Err(HostError::Refused(reason));
+        }
         match self.fails.lock().unwrap().remove(kind) {
             Some(reason) => Err(HostError::Failed(reason)),
             None => Ok(()),
