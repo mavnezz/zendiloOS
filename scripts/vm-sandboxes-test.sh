@@ -617,8 +617,12 @@ in_sandbox "$id" "GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o Ba
 git_said=$(cat "$work/probe")
 [[ $git_said == *'Permission denied (publickey)'* ]] \
     || fail "git over SSH did not reach github.com: $git_said"
-in_sandbox "$id" 'docker pull hello-world 2>&1 || docker pull public.ecr.aws/docker/library/hello-world:latest 2>&1; docker images --format "ZDLIMAGE={{.Repository}}"' 420 \
-    || fail "docker pull: $(cat "$work/probe")"
+if ! in_sandbox "$id" 'docker pull hello-world 2>&1 || docker pull public.ecr.aws/docker/library/hello-world:latest 2>&1; docker images --format "ZDLIMAGE={{.Repository}}"' 420; then
+    pulled=$(cat "$work/probe")
+    in_sandbox "$id" 'systemctl status --no-pager docker.socket docker.service containerd.service 2>&1 | tail -n 40; sudo journalctl -b --no-pager -u docker -u containerd -u docker.socket | tail -n 60; free -m; df -h / /home/agent' 90 || true
+    fail "docker pull: $pulled
+$(cat "$work/probe")"
+fi
 pulled=$(cat "$work/probe")
 [[ $pulled == *'ZDLIMAGE='*hello-world* ]] || fail "docker pull: $pulled"
 note "github.com refused our key over SSH (so it was reached); Docker pulled hello-world"
