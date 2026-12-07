@@ -4069,6 +4069,8 @@ const en = {
         read_only: 'A folder of a share, not the share itself: the agent only reads its files.',
         none: 'The agent works in the sandbox’s own home disk only.',
       },
+      folderSpeed:
+        'Many small files, as npm install writes them, take several times longer in the folder than on the sandbox’s own disk: keep dependencies and builds in its home.',
       folderPlaceholder: 'share/folder',
       browse: 'Browse',
       account: 'Account',

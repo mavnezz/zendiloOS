@@ -118,12 +118,14 @@ describe('making a sandbox', () => {
   it('may work on no folder at all', async () => {
     await mountDialog()
     await type('#sandbox-new-name', 'scratch')
+    expect(page()).toContain(t('sandboxes.form.folderSpeed'))
     document
       .querySelector<HTMLInputElement>('input[name="sandbox-new-mode"][value="none"]')!
       .click()
     await settle()
     expect(document.querySelector('#sandbox-new-folder')).toBeNull()
     expect(page()).toContain(t('sandboxes.form.modeHints.none'))
+    expect(page()).not.toContain(t('sandboxes.form.folderSpeed'))
     await submit('#sandbox-new')
     expect(created()).toMatchObject({ name: 'scratch', folder: null })
   })

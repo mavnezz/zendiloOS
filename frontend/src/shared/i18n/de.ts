@@ -4151,6 +4151,8 @@ const de: Messages = {
           'Ein Ordner einer Freigabe, nicht die Freigabe selbst: Der Agent liest seine Dateien nur.',
         none: 'Der Agent arbeitet nur auf der eigenen Home-Festplatte der Sandbox.',
       },
+      folderSpeed:
+        'Viele kleine Dateien, wie npm install sie schreibt, brauchen im Ordner ein Mehrfaches der Zeit wie auf der eigenen Festplatte der Sandbox: Abhängigkeiten und Builds gehören in ihr Home.',
       folderPlaceholder: 'freigabe/ordner',
       browse: 'Durchsuchen',
       account: 'Konto',

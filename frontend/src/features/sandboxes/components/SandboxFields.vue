@@ -198,6 +198,7 @@ const leastHome = computed(() => Math.max(MIN_HOME_GIB, props.before?.resources.
               : t(`sandboxes.form.modeHints.${form.mode}`)
           }}
         </p>
+        <p class="text-xs text-muted-foreground">{{ t('sandboxes.form.folderSpeed') }}</p>
       </template>
       <p v-else class="text-xs text-muted-foreground">{{ t('sandboxes.form.modeHints.none') }}</p>
     </fieldset>

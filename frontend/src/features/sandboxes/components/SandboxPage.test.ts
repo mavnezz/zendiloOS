@@ -206,6 +206,8 @@ describe('a sandbox’s page', () => {
     expect(save.disabled).toBe(true)
     expect(input('sandbox-settings-name').value).toBe('api')
     expect(input('sandbox-settings-folder').value).toBe('projects/api/src')
+    // The folder is slow for many small files: the page says so, quietly.
+    expect(page()).toContain(t('sandboxes.form.folderSpeed'))
     // The account it works for is chosen among the accounts; none is "yours".
     expect(
       [...input('sandbox-settings-account').querySelectorAll('option')].map((o) => o.value),
