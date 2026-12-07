@@ -26,7 +26,8 @@
 #   4. a sandbox on a folder of a share, made from the base in a job: its
 #      QEMU account in kvm, its zvols (a clone of base and a home disk), its
 #      kernel, its domain; started, its guest ready, its serial log read;
-#      its run directory root's, which the sandbox's account cannot add to,
+#      its run directory root's (0700, passed through by its QEMU's group
+#      and zendiloos-files alone), which the sandbox's account cannot add to,
 #      rename in or remove from, its terminal's socket root's alone, QEMU as
 #      its account and group, virtiofsd as its account with the pools'
 #      folders hidden; through its terminal (the API's WebSocket, as the browser
@@ -375,7 +376,12 @@ fi
 note "ready $((SECONDS - started)) s after the start"
 [[ $(call GET "/sandboxes/$id" | jq -r .power) == running ]] || fail "not running: $(call GET "/sandboxes/$id")"
 run=/run/zendiloos-sandboxes/$id
-[[ $(vm "sudo stat -c '%U:%G %a' $run") == "root:root 711" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
+[[ $(vm "sudo stat -c '%U:%G %a' $run") == "root:root 710" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
+# Its ACL: execute for the QEMU's own group and zendiloos-files, nobody else.
+acl=$(vm "sudo getfacl -cnE $run" | grep -E '^(group|mask|other):' | sort)
+expected=$(printf '%s\n' "group::---" "group:$(vm "getent group $account | cut -d: -f3"):--x" \
+    "group:$(vm "getent group zendiloos-files | cut -d: -f3"):--x" "mask::--x" "other::---" | sort)
+[[ $acl == "$expected" ]] || fail "the run directory's ACL: $acl"
 # The guest's configuration the QEMU's (libvirt labels it while the domain
 # runs), the log root's, the folder's socket the QEMU's, the terminal's
 # socket root's and closed to others.
@@ -447,6 +453,10 @@ for intruder in "$account" "zdl-sbx-$other" libvirt-qemu; do
         fail "no account $intruder"
     fi
     if vm "sudo -u $intruder ls $run" >/dev/null 2>&1; then fail "$intruder lists $run"; fi
+    # Nobody but its own QEMU (and virtiofsd) passes through it to the pin.
+    if [[ $intruder != "$account" ]] && vm "sudo -u $intruder stat $run/folder" >/dev/null 2>&1; then
+        fail "$intruder passes through $run to the pin"
+    fi
     reached=$(vm "sudo -u $intruder python3 -c '
 import socket, sys
 for name in (\"term.sock\", \"folder.sock\"):

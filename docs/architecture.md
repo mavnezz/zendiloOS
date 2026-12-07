@@ -89,7 +89,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/apps/`, `/etc/zendiloos/projects/` | what the agent checked and runs, root's alone: apps installed the earlier way and administrators' Compose projects (4.9) |
 | `/etc/zendiloos/vms/`, `/etc/tmpfiles.d/zendiloos-vms.conf`, `/run/zendiloos-vms/` | virtual machines (4.13): each domain's XML as the agent defined it; the consoles' folder, made at every boot, with QEMU's VNC sockets; their disks and the image library on a pool (`/volume<N>/@vms`) |
 | `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols, each sandbox's own copy of its base's kernel (`@sandboxes/<id>/`) and the guest tools' disk of the release (`tools-<version>.img`; libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
-| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (root's, 0711) with its terminal's and its folder's sockets, its serial log, its guest's configuration and its folder pinned (4.17) |
+| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (root's, 0700, passed through by its QEMU's group and `zendiloos-files` by ACL) with its terminal's and its folder's sockets, its serial log, its guest's configuration and its folder pinned (4.17) |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
@@ -5138,8 +5138,13 @@ transient unit of its own, `zendiloos-sandbox-<id>.service` (oneshot,
 this binary as `sandbox-up`, in the host's mount namespace so the pin is
 seen, with the capabilities to mount, to walk the share and to give a file
 a group, `CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN`). It is root's and
-0711: what a sandbox's QEMU or virtiofsd opens there it reaches by name,
-and nobody but root lists it or puts, renames or removes anything in it.
+0700, with an ACL that lets the QEMU account's own group and
+`zendiloos-files` pass through it (execute only; its mode reads 0710):
+what a sandbox's QEMU or virtiofsd opens there it reaches by name, no
+other account passes through it, and nobody but root lists it or puts,
+renames or removes anything in it. Not 0711: the pin's root has the
+folder's own mode, and the share's root (2770), which keeps other
+accounts out of the folder in its place, is not on the way to the pin.
 That matters for the serial log: virtlogd, which writes it as root (QEMU
 writes into a pipe to it), rotates it by its name (renames it, then opens
 the name again, creating it and following a link), so a directory the

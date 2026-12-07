@@ -678,6 +678,7 @@ impl Sandboxes {
                 id: spec.id.clone(),
                 run: self.paths.run.clone(),
                 group: ids.group,
+                files_group: files,
                 folder: pin.clone(),
                 config: spec.guest.as_str().to_owned(),
             };

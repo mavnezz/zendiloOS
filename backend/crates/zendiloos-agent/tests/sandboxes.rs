@@ -885,7 +885,11 @@ async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_the
     let config = fs::read_to_string(run.join("config.json")).unwrap();
     assert_eq!(config, "{\"version\":1,\"name\":\"website\"}", "the guest's configuration, for fw_cfg");
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode(&run), mode(&run.join("config.json"))), (0o711, 0o440), "root's, entered by name");
+    assert_eq!(
+        (mode(&run), mode(&run.join("config.json"))),
+        (0o710, 0o440),
+        "root's, passed through by its QEMU's group and zendiloos-files (ACL)"
+    );
     let calls = host.calls();
     assert!(calls.iter().any(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f.service")));
     assert!(

@@ -2,11 +2,14 @@
 //! own sandbox (docs/architecture.md, 4.17):
 //!
 //! - `sandbox-up <job>` (the run unit's start): the run directory
-//!   `/run/zendiloos-sandboxes/<id>/`, root's and 0711, so that its QEMU and
-//!   virtiofsd reach what they open there by name (QEMU its folder's socket
-//!   and `config.json`, virtiofsd the pin) while nobody but root lists it or
-//!   puts, renames or removes anything in it: virtlogd, as root, writes and
-//!   rotates the serial log by its name there. In it the guest's
+//!   `/run/zendiloos-sandboxes/<id>/`, root's and 0700, with an ACL that
+//!   lets the QEMU account's own group and `zendiloos-files` pass through it
+//!   (execute only), so that its QEMU and virtiofsd reach what they open
+//!   there by name (QEMU its folder's socket and `config.json`, virtiofsd
+//!   the pin) while no other account even passes through it to the pin,
+//!   and nobody but root lists it or puts, renames or removes anything in
+//!   it: virtlogd, as root, writes and rotates the serial log by its name
+//!   there. In it the guest's
 //!   configuration (`config.json`, root's with the QEMU account's own group,
 //!   0440), the serial log (root's, 0600) and the folder pinned at
 //!   `folder`, walked to from the share's root name by name without
@@ -26,11 +29,12 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+use rustix::fs::{FileType, Mode, OFlags, XattrFlags, fstat, lsetxattr, open};
 use rustix::mount::{MoveMountFlags, OpenTreeFlags, UnmountFlags, move_mount, open_tree, unmount};
 use serde::{Deserialize, Serialize};
 use zendiloos_agent_proto::{AppFolder, SANDBOX_TOOLS_LABEL, SandboxId};
 
+use crate::acl::{self, Acl, Who};
 use crate::app_shares;
 use crate::volume_archive::decode;
 
@@ -42,8 +46,11 @@ pub(crate) struct UpJob {
     /// `/run/zendiloos-sandboxes`.
     pub run: PathBuf,
     /// The sandbox's QEMU account's own group, which alone may read
-    /// `config.json`.
+    /// `config.json`, and which may pass through the directory.
     pub group: u32,
+    /// `zendiloos-files`, virtiofsd's group, which may pass through the
+    /// directory to the pin.
+    pub files_group: u32,
     pub folder: Option<PinJob>,
     /// The guest's configuration, which the domain hands the guest through
     /// fw_cfg from `config.json`.
@@ -101,8 +108,9 @@ pub fn sandbox_files(hex: &str) -> Result<(), String> {
 }
 
 /// The run directory, root's, with the guest's configuration, the serial
-/// log and the pin. `as_root` gives the configuration the QEMU account's
-/// group; tests, which are no root, leave it.
+/// log and the pin, passed through by the QEMU account's group and
+/// `zendiloos-files` alone. `as_root` gives the configuration the QEMU
+/// account's group; tests, which are no root, leave it.
 pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
     own_folder(&job.run, 0o711)?;
     let directory = run_directory(&job.run, &job.id);
@@ -162,8 +170,17 @@ pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
         )
         .map_err(|e| failed(at.display(), e))?;
     }
-    // Entered by name, never listed nor written by any but root.
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o711))
+    // Entered by name by its QEMU and virtiofsd alone, never listed nor
+    // written by any but root: 0700 and, by ACL, execute for the QEMU
+    // account's group and `zendiloos-files` (its mode reads 0710). Not
+    // 0711: the pin's root has the folder's own mode, and the share's root
+    // (2770), which keeps others out of the folder in its place, is not on
+    // the way to the pin.
+    let mut acl = Acl::from_mode(0o700);
+    acl.set(Who::Group(job.group), 0o1);
+    acl.set(Who::Group(job.files_group), 0o1);
+    acl.fix_mask();
+    lsetxattr(&directory, acl::ACCESS, &acl.to_bytes(), XattrFlags::empty())
         .map_err(|e| failed(directory.display(), e))
 }
 
@@ -344,13 +361,20 @@ mod tests {
         let run = dir.path().join("run");
         let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
         let config = "{\"version\":1,\"name\":\"a\"}".to_owned();
-        let job = UpJob { id: id.clone(), run: run.clone(), group: 0, folder: None, config };
+        let job =
+            UpJob { id: id.clone(), run: run.clone(), group: 980, files_group: 995, folder: None, config };
         up(&job, false).unwrap();
         let directory = run_directory(&run, &id);
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        // Entered by name alone; the log root's, the configuration its
-        // group's to read.
-        assert_eq!((mode(&run), mode(&directory)), (0o711, 0o711));
+        // Passed through by the QEMU's group and zendiloos-files alone (the
+        // ACL's mask is the group class); the log root's, the configuration
+        // its group's to read.
+        assert_eq!((mode(&run), mode(&directory)), (0o711, 0o710));
+        let mut value = vec![0_u8; 256];
+        let length = rustix::fs::getxattr(&directory, acl::ACCESS, &mut value).unwrap();
+        let acl = Acl::parse(&value[..length]).unwrap();
+        assert_eq!((acl.named(Who::Group(980)), acl.named(Who::Group(995))), (Some(0o1), Some(0o1)));
+        assert_eq!(acl.mask(), Some(0o1));
         assert_eq!(mode(&directory.join("serial.log")), 0o600);
         assert_eq!(mode(&directory.join("config.json")), 0o440);
         assert_eq!(
@@ -398,16 +422,26 @@ mod tests {
         let mkfs = dir.path().join("mkfs.ext4");
         fs::write(&mkfs, "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/mkfs.args\"\n").unwrap();
         fs::set_permissions(&mkfs, fs::Permissions::from_mode(0o755)).unwrap();
+        // A script just written can be held open for a moment by a process
+        // another test forks meanwhile: exec then fails with ETXTBSY.
+        let make = |image: &Path| loop {
+            match make_tools(&source, image, &mkfs) {
+                Err(error) if error.contains("Text file busy") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                outcome => break outcome,
+            }
+        };
         let image = dir.path().join("tools-0.6.0.img");
-        make_tools(&source, &image, &mkfs).unwrap();
+        make(&image).unwrap();
         assert!(image.is_file() && !dir.path().join("tools-0.6.0.img.new").exists());
         let args = fs::read_to_string(dir.path().join("mkfs.args")).unwrap();
         assert!(args.starts_with("-q -F -t ext4 -L zendiloos-tools -d "), "{args}");
         assert_eq!(fs::metadata(&image).unwrap().len(), 25 << 20);
         fs::write(&mkfs, "#!/bin/sh\necho no space >&2\nexit 1\n").unwrap();
-        make_tools(&source, &image, &mkfs).unwrap();
+        make(&image).unwrap();
         let other = dir.path().join("tools-0.7.0.img");
-        assert!(make_tools(&source, &other, &mkfs).unwrap_err().contains("no space"));
+        assert!(make(&other).unwrap_err().contains("no space"));
         assert!(!other.exists() && !dir.path().join("tools-0.7.0.img.new").exists());
         assert!(make_tools(&dir.path().join("none"), &other, &mkfs).is_err());
     }

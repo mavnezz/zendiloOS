@@ -1,7 +1,8 @@
 //! The transient units a running sandbox has (docs/architecture.md, 4.17):
 //!
 //! - `zendiloos-sandbox-<id>.service`, its run directory: this binary as
-//!   `sandbox-up` makes `/run/zendiloos-sandboxes/<id>/` (root's, 0711) and
+//!   `sandbox-up` makes `/run/zendiloos-sandboxes/<id>/` (root's, 0700,
+//!   passed through by its QEMU's group and `zendiloos-files` by ACL) and
 //!   pins the folder there, and as `sandbox-down` when it stops unpins it
 //!   and removes the directory. In the host's mount namespace, or nobody
 //!   else would see the pin.
@@ -84,9 +85,10 @@ pub(crate) struct FolderUnit<'a> {
 /// `ProtectHostname`, `RestrictNamespaces` or `ProcSubset=pid`, which keep
 /// its own namespaces from working); the pin is its one writable place, or
 /// none for a folder read only. It reaches the pin through the run
-/// directory by name (0711) and needs no group but `zendiloos-files`. The
-/// pools' folders are inaccessible in its namespace, so a virtiofsd that
-/// got out of its own namespace still finds no share but the pin.
+/// directory by name (its ACL lets `zendiloos-files` pass) and needs no
+/// group but that one. The pools' folders are inaccessible in its
+/// namespace, so a virtiofsd that got out of its own namespace still finds
+/// no share but the pin.
 pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
     let run = run_unit(unit.id);
     let mut args = vec![
