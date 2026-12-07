@@ -4418,7 +4418,7 @@ const de: Messages = {
       open: 'Offen',
       closed: 'Gesperrt',
       logged:
-        'Jede Verbindung wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge, 25.000 einer Sandbox.',
+        'Jede Verbindung, die das Relay erreicht, wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge, 25.000 einer Sandbox. Eine Verbindung zu einer privaten Adresse, etwa zu diesem NAS oder einem Gerät im lokalen Netz, wird schon in der Sandbox sofort abgewiesen und erscheint hier nicht.',
       filter: 'Sandbox',
       everySandbox: 'Jede Sandbox',
       refusedTitle: 'Abgewiesen',

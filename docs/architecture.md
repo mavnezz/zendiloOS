@@ -5456,7 +5456,10 @@ kept in `sandbox_connections` (migration 0075): its sandbox (by id; its
 entries stay after it is removed, until they are old enough), CID,
 service, when it began and how long it took, destination, name, the
 provider's status, bytes each way, the outcome and the relay's reason,
-and how many refusals like it the relay left out. zendiloosd gathers what
+and how many refusals like it the relay left out. A connection a program
+in the guest makes to a private address (this NAS, the local network)
+never reaches the relay: the guest's own rules refuse it at once (4.18),
+so it is not in the log, and the Network page says so. zendiloosd gathers what
 comes for a second, or 512 entries, and writes them in one transaction,
 so a busy `npm install`'s thousands of connections cost a few writes;
 what it read too slowly, and what the relay says it lost (`lost`), is kept

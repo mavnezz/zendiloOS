@@ -4326,7 +4326,7 @@ const en = {
       open: 'Open',
       closed: 'Closed',
       logged:
-        'Each connection is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries, 25,000 of one sandbox’s.',
+        'Each connection that reaches the relay is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries, 25,000 of one sandbox’s. A connection to a private address, such as this NAS or a device in the local network, is refused inside the sandbox at once and is not listed.',
       filter: 'Sandbox',
       everySandbox: 'Every sandbox',
       refusedTitle: 'Refused',
