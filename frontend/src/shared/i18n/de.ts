@@ -4224,6 +4224,7 @@ const de: Messages = {
       noFolder: 'Diese Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
       now: 'Jetzt Prüfpunkt',
       empty: 'Noch kein Prüfpunkt: Beim nächsten Start wird einer aufgenommen.',
+      emptyByHand: 'Noch kein Prüfpunkt: Nehmen Sie einen von Hand auf.',
       why: {
         start: 'Beim Start',
         hand: 'Von Hand',

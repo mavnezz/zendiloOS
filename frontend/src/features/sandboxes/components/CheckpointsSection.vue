@@ -112,7 +112,11 @@ function undo(checkpoint: SandboxCheckpoint): void {
         class="text-sm text-muted-foreground"
         data-testid="checkpoints-empty"
       >
-        {{ t('sandboxes.checkpoints.empty') }}
+        {{
+          data?.at_start === false
+            ? t('sandboxes.checkpoints.emptyByHand')
+            : t('sandboxes.checkpoints.empty')
+        }}
       </p>
       <ul v-else class="grid gap-2" data-testid="checkpoint-list">
         <CheckpointRow

@@ -599,8 +599,11 @@ else
 fi
 wait_for "the sandbox to run again" "[[ \$(call GET /sandboxes/$id | jq -r .power) == running ]]" 600
 wait_for "its terminal" "in_sandbox $id 'echo ZDL''BACK' 60 && grep -q ZDLBACK $work/probe" 300
+# Its retention follows once zendiloosd sees it run that no job started.
+wait_for "the checkpoint of the start with the NAS, two kept" \
+    "[[ \$(call GET /sandboxes/$id/checkpoints | jq -r '[.checkpoints[].why] | join(\",\")') == start,undo ]]" 120
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
-[[ $(jq -r '.checkpoints[0].why' <<<"$checkpoints") == start && $(jq -r '.checkpoints | length' <<<"$checkpoints") == 2 ]] \
+[[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == start,undo ]] \
     || fail "no checkpoint at the start with the NAS: $checkpoints"
 settings=$(jq -c '.autostart = false | .checkpoints_keep = 10' <<<"$settings")
 code=$(status PUT "/sandboxes/$id" "$settings")

@@ -4140,6 +4140,7 @@ const en = {
       noFolder: 'This sandbox works on no folder, so it has no checkpoints.',
       now: 'Checkpoint now',
       empty: 'No checkpoint yet: one is taken at the next start.',
+      emptyByHand: 'No checkpoint yet: take one by hand.',
       why: {
         start: 'At start',
         hand: 'By hand',
