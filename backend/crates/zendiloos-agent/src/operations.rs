@@ -30,6 +30,7 @@ use crate::pools::{Erasable, HostPaths, Pools};
 use crate::projects::Projects;
 use crate::put_files::PutFiles;
 use crate::removable::Removable;
+use crate::sandboxes::{SandboxPaths, SandboxTools, Sandboxes};
 use crate::sharing::Sharing;
 use crate::ssh::{Ssh, SshPaths};
 use crate::time::{Time, TimePaths};
@@ -55,6 +56,7 @@ pub struct Paths {
     pub web_server: WebServerPaths,
     pub firewall: FirewallPaths,
     pub vms: VmPaths,
+    pub sandboxes: SandboxPaths,
     pub backup: BackupPaths,
     pub ups: UpsPaths,
 }
@@ -101,6 +103,7 @@ pub struct Operations {
     enclosure: Enclosure,
     emmc: Emmc,
     vms: std::sync::Arc<Vms>,
+    sandboxes: std::sync::Arc<Sandboxes>,
     backups: Backups,
     console_issue: std::path::PathBuf,
     role: Role,
@@ -202,6 +205,27 @@ impl Operations {
                 paths.vms.clone(),
                 paths.host.clone(),
             )),
+            sandboxes: std::sync::Arc::new(Sandboxes::new(
+                SandboxTools {
+                    zfs: Program::new(&tools.zfs)?,
+                    systemctl: Program::new(&tools.systemctl)?,
+                    systemd_run: Program::new(&tools.systemd_run)?,
+                    udevadm: Program::new(&tools.udevadm)?,
+                    libvirtd: tools.libvirtd.clone(),
+                    virsh: tools.virsh.clone(),
+                    qemu: if zendiloos_agent_proto::ARCHITECTURE == "arm64" {
+                        tools.qemu_arm.clone()
+                    } else {
+                        tools.qemu.clone()
+                    },
+                    virtiofsd: tools.virtiofsd.clone(),
+                    mmdebstrap: tools.mmdebstrap.clone(),
+                    mkfs_ext4: tools.mkfs_ext4.clone(),
+                    rm: tools.rm.clone(),
+                },
+                paths.sandboxes.clone(),
+                paths.host.clone(),
+            )),
             backups: Backups::new(
                 BackupTools {
                     systemd_run: Program::new(&tools.systemd_run)?,
@@ -254,6 +278,9 @@ impl Operations {
             tokio::spawn(async move { vms.start_with_machine().await });
             let vms = std::sync::Arc::clone(&self.vms);
             tokio::spawn(async move { vms.keep_passt_rules().await });
+            // What a base image's build cut off left, in the background too.
+            let sandboxes = std::sync::Arc::clone(&self.sandboxes);
+            tokio::spawn(async move { sandboxes.recover().await });
         }
     }
 
@@ -333,6 +360,23 @@ impl Operations {
                 Err(error) => Err(error),
             },
             Request::DisableVms { pool, volume } => self.pools.disable_vms(pool, *volume).await,
+            Request::SandboxHost {} => self.sandboxes.host_facts().await,
+            Request::SetUpSandboxStorage { pool, volume } => match self.sandboxes.may_set_up() {
+                Ok(()) => match self.pools.enable_sandboxes(pool, *volume).await {
+                    Ok(()) => crate::vms::enable_libvirt(&self.systemctl).await.map(|()| Response::Done),
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            },
+            Request::RemoveSandboxStorage { pool, volume } => {
+                self.sandboxes.remove_storage(pool, *volume, &self.pools).await
+            }
+            Request::BuildSandboxBase { pool, volume, base } => {
+                self.sandboxes.build_base(pool, *volume, *base).await
+            }
+            Request::RemoveSandboxBase { pool, volume, base } => {
+                self.sandboxes.remove_base(pool, *volume, *base).await
+            }
             Request::VmStorageUsage {} => self.vms.storage_usage().await,
             Request::CopyVmImage { image, volume, source } => {
                 self.vms.copy_image(image, *volume, source).await

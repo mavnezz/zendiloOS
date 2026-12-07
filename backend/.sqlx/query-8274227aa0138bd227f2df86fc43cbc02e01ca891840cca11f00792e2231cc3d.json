@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT pool AS \"pool!: String\", volume AS \"volume!: i64\" FROM shares\n               UNION SELECT pool, volume FROM installed_apps\n               UNION SELECT pool, volume FROM homes_location\n               UNION SELECT pool, volume FROM vm_locations\n               UNION SELECT pool, volume FROM vm_disks\n               ORDER BY 1, 2",
+  "query": "SELECT pool AS \"pool!: String\", volume AS \"volume!: i64\" FROM shares\n               UNION SELECT pool, volume FROM installed_apps\n               UNION SELECT pool, volume FROM homes_location\n               UNION SELECT pool, volume FROM vm_locations\n               UNION SELECT pool, volume FROM vm_disks\n               UNION SELECT pool, volume FROM sandbox_settings\n               ORDER BY 1, 2",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "877559ee9404b5efa4cf4f24303b4f4232a49a346e74336a04471d1ebb588d5d"
+  "hash": "8274227aa0138bd227f2df86fc43cbc02e01ca891840cca11f00792e2231cc3d"
 }

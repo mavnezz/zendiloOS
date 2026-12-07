@@ -11,7 +11,8 @@ use super::Database;
 
 /// Storage's [`VolumeOccupants`]: the shares and installed apps made on a
 /// volume, the personal folders' place, a location of the virtual
-/// machines' storage, and Docker's data as the host has it.
+/// machines' storage, the sandboxes' storage, and Docker's data as the host
+/// has it.
 pub struct Occupants {
     db: Database,
     docker: Arc<dyn DockerHost>,
@@ -52,6 +53,10 @@ impl VolumeOccupants for Occupants {
             .fetch_optional(pool)
             .await
             .map_err(db_error)?;
+        let sandboxes = sqlx::query_scalar!("SELECT pool FROM sandbox_settings WHERE volume = ?", number)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_error)?;
         let docker = self.docker.state(context).await?.data_root.as_deref().and_then(docker_volume);
 
         let mut occupants: Vec<Occupant> = shares.into_iter().map(Occupant::Share).collect();
@@ -61,6 +66,9 @@ impl VolumeOccupants for Occupants {
         }
         if vms.is_some() {
             occupants.push(Occupant::VirtualMachines);
+        }
+        if sandboxes.is_some() {
+            occupants.push(Occupant::Sandboxes);
         }
         if docker == Some(volume.get()) {
             occupants.push(Occupant::Docker);
@@ -84,6 +92,7 @@ impl KnownPools for Occupants {
                UNION SELECT pool, volume FROM homes_location
                UNION SELECT pool, volume FROM vm_locations
                UNION SELECT pool, volume FROM vm_disks
+               UNION SELECT pool, volume FROM sandbox_settings
                ORDER BY 1, 2"#
         )
         .fetch_all(db)
@@ -215,6 +224,11 @@ mod tests {
                 .await
                 .unwrap();
         }
+        // The sandboxes' storage on the first.
+        sqlx::query("INSERT INTO sandbox_settings (id, pool, volume) VALUES (1, 'tank', 1)")
+            .execute(pool)
+            .await
+            .unwrap();
         let occupants = Occupants::new(db.clone(), Arc::new(Docker(Some("/volume1/@docker"))));
         let context = RequestContext::default();
 
@@ -227,6 +241,7 @@ mod tests {
                 Occupant::App("immich".into()),
                 Occupant::Homes,
                 Occupant::VirtualMachines,
+                Occupant::Sandboxes,
                 Occupant::Docker,
             ]
         );

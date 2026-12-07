@@ -116,6 +116,13 @@ pub struct Tools {
     pub virt_fw_vars: PathBuf,
     /// Run in a transient unit: makes the folder of the VMs' consoles.
     pub systemd_tmpfiles: PathBuf,
+    /// Sandboxes', once the App Center's plugin installed them: QEMU for
+    /// arm64 and virtiofsd are only looked for (QEMU for amd64 is `qemu`
+    /// above); mmdebstrap and mkfs.ext4 run in a base image's unit.
+    pub qemu_arm: PathBuf,
+    pub virtiofsd: PathBuf,
+    pub mmdebstrap: PathBuf,
+    pub mkfs_ext4: PathBuf,
     /// The backup plugin's: rsync, rclone and the SSH client run in a
     /// backup's unit, ssh-keygen makes the NAS's key, ssh-keyscan reads a
     /// server's; all may be missing until the plugin is installed.
@@ -175,6 +182,10 @@ impl Default for Tools {
             swtpm: PathBuf::from("/usr/bin/swtpm"),
             virt_fw_vars: PathBuf::from("/usr/bin/virt-fw-vars"),
             systemd_tmpfiles: PathBuf::from("/usr/bin/systemd-tmpfiles"),
+            qemu_arm: PathBuf::from("/usr/bin/qemu-system-aarch64"),
+            virtiofsd: PathBuf::from("/usr/libexec/virtiofsd"),
+            mmdebstrap: PathBuf::from("/usr/bin/mmdebstrap"),
+            mkfs_ext4: PathBuf::from("/usr/sbin/mkfs.ext4"),
             rsync: PathBuf::from("/usr/bin/rsync"),
             rclone: PathBuf::from("/usr/bin/rclone"),
             ssh: PathBuf::from("/usr/bin/ssh"),

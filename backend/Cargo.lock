@@ -3770,6 +3770,7 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-storage",
  "zendiloos-system",
@@ -3937,6 +3938,7 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-sim",
  "zendiloos-storage",
@@ -4064,6 +4066,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zendiloos-sandboxes"
+version = "0.5.3"
+dependencies = [
+ "async-trait",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zendiloos-jobs",
+ "zendiloos-kernel",
+]
+
+[[package]]
 name = "zendiloos-sharing"
 version = "0.5.3"
 dependencies = [
@@ -4182,6 +4196,7 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-sim",
  "zendiloos-storage",

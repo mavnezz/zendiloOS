@@ -64,6 +64,7 @@ checks and how to run it.
 | `vm-docker-volumes-test` | Docker's volumes backed up, kept and restored |
 | `vm-app-center-test` | an app from the catalog becoming an administrator's own project |
 | `vm-vms-test` | virtual machines: the plugin, VMs with several disks and cards, editing, the image library, the console, live load |
+| `vm-sandboxes-test` | sandboxes: the plugin's hardware check and packages (no network of libvirt's, QEMU's folder 0751, the SSH generator masked, the relay enabled where the package brings it, each step seen by the page), its storage on a pool with libvirt not bound to it, a second pool's dataset of the sandboxes' left unmounted and named, a base image built with mmdebstrap and its log (the zvol with `@ready`, the kernel and initramfs, the image's account, umask, units and fstab read with debugfs), removed only once no zvol is cloned from it; builds cut off by the agent's restart and by the agent killed leave nothing; the storage taken off its pool once empty and set up again |
 | `vm-vm-backup-test` | VMs' snapshots of all disks at once, rolled back and compared by checksum, backups into a share restored as a new VM and over the old one, a backup canceled; a TPM and Secure Boot with Microsoft's keys, those of 2023 among them (a boot loader signed only with one of 2023 is refused with Debian's UEFI variables and starts with zendiloOS's); the IOMMU reported, USB passthrough where the test VM has USB (PCI passthrough skipped: the test VM has no IOMMU) |
 | `vm-backup-test` | backup tasks: the plugin, mirrors and versions between pools, a USB drive when plugged in, an rsync daemon and SSH with a pinned host key, a pull, restores, an encrypted backup with rclone |
 | `vm-update-test` | updates of Debian and zendiloOS through the interface, signed releases, refusals, a newer kernel without its ZFS module never started |
@@ -121,6 +122,7 @@ shell has no pipefail. `just check` refuses such pipes
 | security | set up only | security, ssh, hostname, web-server, ups | 20 min |
 | docker | the pool apps (NVMe), Docker on it, Uptime Kuma from the App Center as a project | docker-install, docker, app-center, project-pins, docker-volumes, firewall | 19 min |
 | vms | the pools apps and tank; Debian's kernel instead of the cloud one, for a USB controller | network, vms, vm-backup | 15 min |
+| sandboxes | the pools apps (NVMe) and tank | sandboxes | 10 min |
 | network | two spare cards | network-takeover, network-bridge | 12 min |
 | restore | a second VM, installed and never set up; the first with tank and a share | config-backup | 12 min |
 | pool-import | one VM (3), installed and never set up | pool-import | 14 min |

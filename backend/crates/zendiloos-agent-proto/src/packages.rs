@@ -27,6 +27,15 @@ pub enum PackageTask {
     /// They are installed switched off (`MODE=none`): nothing runs until
     /// a UPS is set up.
     InstallUps,
+    /// What sandboxes need (docs/architecture.md, 4.17): libvirt's daemon
+    /// with only its QEMU driver, `virsh`, QEMU for the machine's own
+    /// architecture (with qboot on amd64), virtiofsd, mmdebstrap and
+    /// e2fsprogs from Debian, without recommended packages, as for VMs.
+    /// Then QEMU's folder of libvirt's may be passed through by every
+    /// sandbox's account of its own, systemd's generator that would bind an
+    /// SSH server to vsock is masked, and the relay's unit, which the
+    /// package brings, enabled.
+    InstallSandboxes,
     /// `systemd-resolved` from Debian, for taking the network over from
     /// ifupdown (systemd-networkd comes with `systemd`). The network stays
     /// as it was: installing it switches `/etc/resolv.conf` to it, which
@@ -44,12 +53,13 @@ pub enum PackageTask {
 }
 
 impl PackageTask {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::InstallDocker,
         Self::InstallAcme,
         Self::InstallVms,
         Self::InstallBackup,
         Self::InstallUps,
+        Self::InstallSandboxes,
         Self::InstallNetworkd,
         Self::Check,
         Self::Update,
@@ -64,6 +74,7 @@ impl PackageTask {
             Self::InstallVms => "install-vms",
             Self::InstallBackup => "install-backup",
             Self::InstallUps => "install-ups",
+            Self::InstallSandboxes => "install-sandboxes",
             Self::InstallNetworkd => "install-networkd",
             Self::Check => "check",
             Self::Update => "update",
@@ -361,6 +372,7 @@ mod tests {
         assert_eq!(PackageTask::parse("install-acme"), Some(PackageTask::InstallAcme));
         assert_eq!(PackageTask::parse("install-vms"), Some(PackageTask::InstallVms));
         assert_eq!(PackageTask::parse("install-networkd"), Some(PackageTask::InstallNetworkd));
+        assert_eq!(PackageTask::parse("install-sandboxes"), Some(PackageTask::InstallSandboxes));
         assert_eq!(PackageTask::parse("finish"), Some(PackageTask::Finish));
         assert!(PackageTask::Update.updates() && PackageTask::Finish.updates());
         assert!(!PackageTask::Check.updates() && !PackageTask::InstallDocker.updates());

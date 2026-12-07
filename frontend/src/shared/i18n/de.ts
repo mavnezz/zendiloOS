@@ -281,6 +281,91 @@ const de: Messages = {
       toApp: 'Virtuelle Maschinen öffnen',
       count: 'Keine virtuellen Maschinen | Eine virtuelle Maschine | {n} virtuelle Maschinen',
     },
+    sandboxes: {
+      name: 'Sandboxes',
+      subtitle:
+        'Kleine virtuelle Maschinen, in denen Coding-Agenten arbeiten, getrennt vom übrigen NAS',
+      installing: 'libvirt, QEMU und mmdebstrap werden installiert …',
+      settingUp: 'Der Speicher wird eingerichtet …',
+      installFailed: 'Die Pakete ließen sich nicht installieren. Was apt meldete:',
+      storageFailed: 'Der Speicher ließ sich nicht einrichten. Was das System meldete:',
+      missing: 'Fehlt',
+      checks: {
+        kvm: 'CPU-Virtualisierung',
+        architecture: 'Architektur',
+        vsock: 'vsock',
+        memory: 'Arbeitsspeicher',
+        relay: 'Relay',
+      },
+      kvmFlagless: 'KVM',
+      kvmOn:
+        'Nutzbar: Jede Sandbox läuft mit eigenem Kernel und Hilfe der CPU, nie mit dem des NAS.',
+      architectureOn: 'Sandboxes laufen auf dieser Architektur.',
+      architectureOff:
+        'Sandboxes gibt es nur auf amd64 (x86-64) und arm64, nicht auf {architecture}; das Plugin lässt sich daher nicht installieren.',
+      vsockOn:
+        'Der Kernel bringt vhost_vsock mit: Eine Sandbox hat keine Netzwerkkarte und erreicht das Internet nur darüber, über das Relay auf dem NAS.',
+      vsockOff:
+        'Es gibt kein /dev/vhost-vsock: Ohne es hat eine Sandbox gar keinen Weg nach draußen. Debians Kernel bringt es mit; starten Sie das NAS neu, falls er gerade aktualisiert wurde.',
+      memoryOk: 'Genug für das NAS, den Cache von ZFS und eine Sandbox mit 4 GB.',
+      memoryLow:
+        'Weniger als die empfohlenen 8 GB: Das NAS und der Cache von ZFS behalten einen Teil, daneben passen nur kleine Sandboxes.',
+      relayOn: 'Das Relay kam mit zendiloOS: Es trägt die Verbindungen aller Sandboxes.',
+      relayOff:
+        'Diese Version von zendiloOS bringt das Relay noch nicht mit: Sandboxes hätten keinen Weg nach draußen. Ein Update von zendiloOS bringt es.',
+      relayNotEnabled:
+        'Das Relay kam mit zendiloOS, ist aber nicht aktiviert, sodass Sandboxes keinen Weg nach draußen hätten: Installieren Sie das Plugin erneut.',
+      notEnabled: 'Nicht aktiviert',
+      hostUnprepared:
+        'Die Pakete sind da, aber nicht alles, was die Installation auf dem NAS vorbereitet (das Relay aktiviert, der Ordner von QEMU, der SSH-Generator von systemd maskiert).',
+      installAgain: 'Erneut installieren',
+      unusedStorage:
+        'Der Pool {pools} trägt ebenfalls Speicher für Sandboxes (zendiloos.sandboxes), von einer anderen Installation. Er wird nicht benutzt und bleibt ausgehängt. | Die Pools {pools} tragen ebenfalls Speicher für Sandboxes (zendiloos.sandboxes), von einer anderen Installation. Er wird nicht benutzt und bleibt ausgehängt.',
+      packagesMissing: 'Noch nicht installiert:',
+      noKvm:
+        'Diese Maschine kann keine Sandboxes betreiben: Es gibt kein /dev/kvm. Schalten Sie VT-x oder AMD-V in der Firmware (BIOS/UEFI) ein.',
+      noPool:
+        'Legen Sie zuerst einen Pool an: Dort liegen die Festplatten und Basis-Images der Sandboxes.',
+      placeQuestion: 'Auf welchem Pool liegen die Festplatten und Basis-Images der Sandboxes?',
+      placeHint:
+        "Auf dem Pool entsteht ein Dataset zendiloos.sandboxes, eingehängt unter /volume<N>/{'@'}sandboxes. Es wird nie eine Freigabe; Programme laufen nie von dort.",
+      bases: 'Basis-Image',
+      basesAbout:
+        'Das System jeder Sandbox ist eine Kopie des neuesten Basis-Images: Debian 13 mit Docker, git, Node.js und Python, auf dem NAS aus Debians signierten Paketen gebaut. Ein neuer Bau bringt neuen Sandboxes Debians neueste Pakete; ältere behalten ihres, bis sie zurückgesetzt werden.',
+      build: 'Basis-Image bauen',
+      rebuild: 'Neu bauen',
+      building: 'Wird gebaut',
+      newest: 'Neuestes',
+      older: 'Älter',
+      baseFacts: 'Debian {debian} · {size} · gebaut {built}',
+      usedBy: 'Benutzt von {names}',
+      noBase: 'Noch kein Basis-Image: Bauen Sie eines, das dauert einige Minuten.',
+      buildFailed: 'Der letzte Bau schlug fehl; davon wurde nichts behalten.',
+      log: 'Protokoll',
+      logTitle: 'Basis-Image wird gebaut',
+      logWaiting: 'Warten auf die ersten Zeilen …',
+      logNone: 'Von diesem Bau ist kein Protokoll mehr da.',
+      logRunning: 'Wird gebaut: mmdebstrap lädt Debians Pakete und installiert sie.',
+      remove: 'Entfernen',
+      removeTitle: '{name} entfernen?',
+      removeText:
+        'Seine Festplatte, sein Kernel und seine Initramfs werden gelöscht. Keine Sandbox benutzt es.',
+      storageRemove: 'Speicher entfernen',
+      storageRemoveTitle: 'Speicher von {pool} entfernen?',
+      storageRemoveText:
+        'Das Dataset zendiloos.sandboxes auf {pool} und seine Einhängung werden gelöscht; es liegt nichts darauf. Danach lässt sich der Pool löschen oder der Speicher auf einem anderen einrichten.',
+      about:
+        'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent (Claude Code, Codex oder nur eine Shell) an einem Ordner einer Freigabe arbeitet. Sie hat ihren eigenen Kernel und ihr eigenes Docker, nie die des NAS, und keinen Weg zu den übrigen Dateien des NAS.',
+      aboutNetwork:
+        'Eine Sandbox hat keine Netzwerkkarte: Ihre Verbindungen gehen über ein Relay auf dem NAS, nur ins Internet, nie zum NAS selbst oder ins LAN. API-Schlüssel bleiben auf dem NAS.',
+      aboutLater:
+        'Diese Seite installiert das Plugin, legt seinen Speicher auf einen Pool und baut das Basis-Image; die Sandboxes selbst kommen mit der App Sandboxes.',
+      needsKvm: 'Eine CPU mit VT-x, AMD-V oder ARM-Virtualisierung, in der Firmware eingeschaltet',
+      needsPackages:
+        'Die Debian-Pakete libvirt-daemon, sein QEMU-Treiber, QEMU, virtiofsd und mmdebstrap (etwa 120 MB)',
+      needsPool: 'Ein Pool für die Festplatten und Basis-Images der Sandboxes (etwa 1 GB je Image)',
+      needsMemory: 'Empfohlen sind 8 GB Arbeitsspeicher',
+    },
     acme: {
       name: 'ACME-Client',
       subtitle: "Zertifikate von Let's Encrypt für die Weboberfläche, die sich selbst erneuern",
@@ -2931,6 +3016,9 @@ const de: Messages = {
       ups_install: 'Network UPS Tools installieren',
       certificates_issue: 'Zertifikat ausstellen',
       vms_install: 'libvirt und QEMU installieren',
+      sandboxes_install: 'Pakete der Sandboxes installieren',
+      sandboxes_storage: 'Speicher der Sandboxes einrichten',
+      sandboxes_image: 'Basis-Image bauen',
       vms_create: 'Virtuelle Maschine anlegen',
       vms_backup: 'Virtuelle Maschine sichern',
       vms_restore: 'Virtuelle Maschine wiederherstellen',
@@ -4832,6 +4920,17 @@ const de: Messages = {
     vms_not_installed: 'Installieren Sie zuerst das Plugin Virtuelle Maschinen.',
     vms_installed: 'libvirt und QEMU sind bereits installiert.',
     vms_not_set_up: 'Wählen Sie zuerst, wo die Festplatten der virtuellen Maschinen liegen.',
+    sandboxes_architecture:
+      'Sandboxes gibt es nur auf amd64 und arm64, nicht auf der Architektur dieser Maschine',
+    sandboxes_not_installed: 'Installieren Sie zuerst das Plugin Sandboxes.',
+    sandboxes_installed: 'Die Pakete der Sandboxes sind bereits installiert.',
+    sandboxes_not_set_up: 'Wählen Sie zuerst, wo die Festplatten der Sandboxes liegen.',
+    sandboxes_storage_elsewhere: 'Der Speicher der Sandboxes liegt bereits auf einem anderen Pool',
+    sandbox_base_building: 'Ein Basis-Image wird gerade gebaut; warten Sie, bis es fertig ist.',
+    sandbox_base_in_use:
+      'Sandboxes benutzen dieses Basis-Image: Es geht erst, wenn sie zurückgesetzt oder entfernt sind',
+    sandboxes_storage_in_use:
+      'Auf dem Speicher der Sandboxes liegen noch Basis-Images: Entfernen Sie sie zuerst',
     vm_creating: 'Die virtuelle Maschine wird noch angelegt.',
     vm_not_running: 'Die virtuelle Maschine läuft nicht.',
     vm_running:

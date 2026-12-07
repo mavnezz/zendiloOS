@@ -27,7 +27,7 @@ use zendiloos_identity::application::{IdentityConfig, IdentityPorts, IdentityUse
 use zendiloos_infra::SystemClock;
 use zendiloos_infra::agent::{
     AgentAcme, AgentApps, AgentBackup, AgentDockerData, AgentDockerEngine, AgentFiles, AgentFirewall,
-    AgentHostName, AgentNetwork, AgentPowerControl, AgentSharing, AgentSsh, AgentStorage,
+    AgentHostName, AgentNetwork, AgentPowerControl, AgentSandboxes, AgentSharing, AgentSsh, AgentStorage,
     AgentSystemAccounts, AgentTime, AgentUpdates, AgentUps, AgentVms, AgentVolumeArchiver, AgentWebTls,
     ChannelsFollowHostName, RandomPlanTokens, RandomVmIds, agent_version,
 };
@@ -50,14 +50,14 @@ use zendiloos_infra::recovery::{
 use zendiloos_infra::removable::DriveUsersElsewhere;
 use zendiloos_infra::sharing::{DrivesForFiles, SharingFollowsVolumes};
 use zendiloos_infra::sqlite::{
-    Database, Occupants, SqliteAccountAddresses, SqliteAccounts, SqliteAppSources, SqliteAuditLog,
-    SqliteBackupAccounts, SqliteBackupRuns, SqliteBackupSettings, SqliteBackupTasks, SqliteCertificates,
-    SqliteChannels, SqliteConfigurationPlans, SqliteDiskInventory, SqliteEjectedDrives, SqliteEnclosure,
-    SqliteFirewall, SqliteGroups, SqliteInstalledApps, SqliteJobs, SqliteNetworkSettings,
-    SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSecurity,
-    SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects, SqliteShares, SqliteSystemUpdates,
-    SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups, SqliteVmImages,
-    SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
+    Database, NoSandboxesYet, Occupants, SqliteAccountAddresses, SqliteAccounts, SqliteAppSources,
+    SqliteAuditLog, SqliteBackupAccounts, SqliteBackupRuns, SqliteBackupSettings, SqliteBackupTasks,
+    SqliteCertificates, SqliteChannels, SqliteConfigurationPlans, SqliteDiskInventory, SqliteEjectedDrives,
+    SqliteEnclosure, SqliteFirewall, SqliteGroups, SqliteInstalledApps, SqliteJobs, SqliteNetworkSettings,
+    SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSandboxBases,
+    SqliteSandboxSettings, SqliteSecurity, SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects,
+    SqliteShares, SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings,
+    SqliteVmBackups, SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
@@ -66,6 +66,7 @@ use zendiloos_network::application::{ConfigureNetwork, Looked, NetworkPorts, Net
 use zendiloos_notify::Notifier;
 use zendiloos_notify::channels::{ChannelPorts, Channels};
 use zendiloos_recovery::application::{Recovery, RecoveryPorts, Restoring};
+use zendiloos_sandboxes::application::{Sandboxes, SandboxesPorts};
 use zendiloos_sharing::application::{FilesUseCases, SharingPorts, SharingUseCases};
 use zendiloos_sim::SimulatedAgent;
 use zendiloos_storage::application::inventory::DiskInventory;
@@ -459,6 +460,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
+    // Sandboxes: a base image's build is a long request of the system
+    // transport's (two hours at most), its lines going to the job.
+    let sandboxes = Sandboxes::new(SandboxesPorts {
+        bases: Arc::new(SqliteSandboxBases::new(database.clone())),
+        settings: Arc::new(SqliteSandboxSettings::new(database.clone())),
+        users: Arc::new(NoSandboxesYet),
+        host: Arc::new(AgentSandboxes::new(agent.clone())),
+        jobs: jobs.clone(),
+        audit: audit.clone(),
+        clock: Arc::new(SystemClock),
+    });
     drive_users.follow_vms(vms.clone());
     vms_followed.follow(vms.clone());
     // VMs libvirt has no domain for (a restore onto a system disk installed
@@ -568,6 +580,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         certificates,
         firewall,
         vms,
+        sandboxes,
         backup,
         recovery,
         ups,

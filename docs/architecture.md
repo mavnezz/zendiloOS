@@ -88,6 +88,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/firewall/zendiloos.nft` | the firewall's rules, written by the agent once the firewall is on; `zendiloos-firewall.service` loads them with `nft` before the network comes up (4.12) |
 | `/etc/zendiloos/apps/`, `/etc/zendiloos/projects/` | what the agent checked and runs, root's alone: apps installed the earlier way and administrators' Compose projects (4.9) |
 | `/etc/zendiloos/vms/`, `/etc/tmpfiles.d/zendiloos-vms.conf`, `/run/zendiloos-vms/` | virtual machines (4.13): each domain's XML as the agent defined it; the consoles' folder, made at every boot, with QEMU's VNC sockets; their disks and the image library on a pool (`/volume<N>/@vms`) |
+| `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols (libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
@@ -144,7 +145,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 
 | Concept | In Zendiloos |
 |---|---|
-| Bounded context | one core crate each: `identity`, `system`, `storage`, `sharing`, `apps`, `containers`, `updates`, `network`, `certificates`, `firewall`, `vms`, `backup`, `recovery` |
+| Bounded context | one core crate each: `identity`, `system`, `storage`, `sharing`, `apps`, `containers`, `updates`, `network`, `certificates`, `firewall`, `vms`, `sandboxes`, `backup`, `recovery` |
 | Domain layer | entities, value objects, aggregates, domain rules and errors; pure Rust, no I/O |
 | Application layer | use cases (commands and queries) and the **ports** they need, as traits |
 | Primary (driving) adapter | `zendiloos-api`: HTTP and WebSocket |
@@ -166,6 +167,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-certificates` | the ACME client plugin (acme.sh): accounts, challenges and certificates from Let's Encrypt, renewed daily; the web interface's ports and certificate, changed with confirmation (4.11) | kernel, jobs, notify |
 | `zendiloos-firewall` | the firewall: one ordered list of rules (interface, service or ports, source, allow or deny) and what happens when none matches, enforced by nftables for the NAS and the ports Docker publishes, changed with confirmation; services nobody reaches, told (4.12) | kernel, notify |
 | `zendiloos-vms` | virtual machines: the plugin (libvirt, QEMU and swtpm installed, their storage in locations on one or more pools, the hardware check), VMs from an OS preset with their disks (each on its location), network cards (through the NAS, on a host bridge, directly on a card, on an internal network), CD drives, a TPM, Secure Boot and the host's USB and PCI devices, made in a job and changed (hardware only while off), snapshots of their disks by hand and on schedules, backups into a share or onto a removable drive and restores, as jobs, the image library (ISOs copied from a share or uploaded), what running VMs use, their state from libvirt and their consoles (4.13) | kernel, jobs |
+| `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them (4.17) | kernel, jobs |
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
 | `zendiloos-ups` | the uninterruptible power supply: where it is (USB, SNMP, another device's NUT server), when the NAS shuts down on battery, whether the UPS cuts its output afterwards and whether other devices may follow it through the NAS; Network UPS Tools installed from Debian; its state read and a power cut, its end, a low battery, a battery to replace and a UPS gone silent told (4.16) | kernel, jobs, notify |
@@ -201,6 +203,7 @@ placeholder crates.
       sharing · apps · containers          │
       updates · network                    │
       certificates · firewall · vms        │
+      sandboxes                            │
       backup · recovery                    │
                │                           │
                └─────────────┬─────────────┘
@@ -459,7 +462,8 @@ simple to audit.
   `useradd`, `userdel`, `groupadd`, `groupdel` and `gpasswd`, and this
   binary as `put-etc-file`, which change files directly in `/etc`, 4.6,
   `nut-scanner`, 4.16, `systemd-tmpfiles`, this binary as `copy-vm-iso`, `receive-vm-image`,
-  `back-up-vm`, `restore-vm` and `remove-vm-backup`, 4.13, as `backup-unit`, which runs `rsync` and through it `ssh`, and `rclone`, 4.14, and `ip link
+  `back-up-vm`, `restore-vm` and `remove-vm-backup`, 4.13, as `build-sandbox-base`, which runs
+  `mount`, `mmdebstrap`, `mkfs.ext4` and `umount`, 4.17, as `backup-unit`, which runs `rsync` and through it `ssh`, and `rclone`, 4.14, and `ip link
   delete` for a network device zendiloOS made that goes, 6).
   `zendiloos-docker-bridges.service`, a unit of the package, runs
   `iptables` and `ip6tables` as this binary's `docker-bridges` (4.12).
@@ -649,6 +653,7 @@ bundle permissions, so the model can change in one place.
 | `files.write` (change files in own shares) | ✓ | ✓ | |
 | `containers.manage` | ✓ | | |
 | `vms.manage` (virtual machines, their plugin and consoles) | ✓ | | |
+| `sandboxes.manage` (sandboxes, their plugin, storage and base images) | ✓ | | |
 | `backup.manage` (backup tasks, their plugin, log and restores) | ✓ | | |
 | `account.self` (own password, sessions, preferences) | ✓ | ✓ | ✓ |
 
@@ -4800,6 +4805,196 @@ audited) and `POST /api/v1/ups/scan`.
 **Not there.** Several UPSs; SNMP v3; NUT's protocol over TLS; the UPS's
 own commands (a battery test, the beeper). Telling devices that speak no NUT.
 
+### 4.17 Sandboxes
+
+**What it is.** A plugin of the App Center, *Sandboxes*: small virtual
+machines in which a coding agent (Claude Code, Codex, or just a shell)
+works on a folder of a share without reaching the rest of the NAS. Each
+runs its own kernel under KVM and its own Docker, has no network card,
+and reaches the internet through a relay on the NAS that never connects it
+to the NAS itself or the LAN (4.18). This section covers the plugin: the
+hardware check, its packages, its storage and the base image every
+sandbox's system disk is cloned from. Its context is `zendiloos-sandboxes`
+(migrations 0070 and 0071), administrators' alone (`sandboxes.manage`); the app with
+the sandboxes themselves comes later.
+
+**The hardware check.** The plugin's page (`GET /sandboxes/plugin`) says
+what the agent finds (`SandboxHost`): the architecture, whether `/dev/kvm`
+is there and the CPU's flag for it (`vmx`, `svm` on amd64; arm64 names
+none), whether `/dev/vhost-vsock` is there (the kernel's `vhost_vsock`, the
+sandbox's only way out; `kmod-static-nodes` makes the device at boot where
+the module is), the cores and memory, which of the plugin's packages are
+missing, whether the relay's unit came with the package, where the
+storage is and the base images on it. Without KVM the installation is
+refused (`kvm_missing`); on an architecture other than amd64 and arm64 too
+(`sandboxes_architecture`, by the package runner as well). Unlike VMs,
+arm64 is offered: a sandbox starts its kernel directly, on `q35` with qboot
+on amd64 and on QEMU's `virt` machine on arm64, neither with UEFI. Less
+than 8 GB of memory (the NAS, ZFS's cache and one sandbox of 4 GB) is said
+as a warning, not refused; so is a missing vsock or relay, each with a line
+of explanation.
+
+**The packages.** The task `install-sandboxes` (job `sandboxes.install`,
+audited) runs `apt-get install --no-install-recommends libvirt-daemon
+libvirt-daemon-driver-qemu libvirt-clients virtiofsd mmdebstrap e2fsprogs`
+with `qemu-system-x86 qemu-system-data` (qboot) on amd64 or
+`qemu-system-arm` on arm64: not `libvirt-daemon-system`, for the reasons of
+4.13, so nothing of libvirt's makes a network; no OVMF, swtpm or passt.
+Then the runner, outside the agent's sandbox, prepares the host: QEMU's
+folder of libvirt's, `/var/lib/libvirt/qemu`, becomes 0751 through a
+`dpkg-statoverride`, which keeps the mode through libvirt's upgrades (each
+sandbox's QEMU will run as an account of its own, which must pass through
+it to its domain's folder without listing the others; an override an
+administrator set stays); systemd's SSH generator is masked (a link to
+`/dev/null` in `/etc/systemd/system-generators`, unless something is in its
+place, noted in `/etc/zendiloos/masked-generators` for the purge, as the
+package notes its own mask): on a NAS that itself runs in a VM with a vsock
+device it would bind sshd to vsock port 22, where every sandbox would reach
+it, and only the relay may listen on vsock; and the relay's unit,
+`zendiloos-sandbox-relay.service`, is enabled and started where the package
+brought it. The page shows each of these steps as the agent finds it (the
+relay's unit there and enabled, the statoverride in place, the generator
+masked: `host_prepared`), and installing again, offered where a package or
+a step is missing, brings what is missing; only with all of them there is
+it refused (`sandboxes_installed`). Both plugins may be installed, in
+either order: they share libvirt's daemon and its packages.
+
+**The storage.** Setting up (`POST /sandboxes/plugin/storage`, the job
+`sandboxes.storage`, audited) puts it on one pool zendiloOS made: the
+dataset `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off;
+the dot keeps it from ever being a share), mounted by its own unit at
+`/volume<N>/@sandboxes` (`nosuid,nodev,noexec`); libvirt's daemon is then
+enabled and started as the VMs' set-up does it (`virtlogd.socket`,
+`libvirtd.socket`, `libvirtd.service`), whichever plugin comes first.
+libvirt is not bound to the storage (no `RequiresMountsFor=` drop-in, as
+the VMs' locations have): with its pool missing, libvirt and every VM would
+not start. A sandbox's start looks at the mount itself instead (the
+sandboxes' part, still to come), and a drop-in an earlier build wrote is
+removed when the storage is set up or its pool mounted. One pool holds it:
+another is refused (`sandboxes_storage_elsewhere`; the agent looks for
+another volume's unit under the pools' lock, so two set-ups at once make
+one), the same again repairs what is missing. zendiloosd keeps where it is
+(`sandbox_settings`) for a configuration restored onto a NAS installed
+afresh; the pool it is on is not deleted (`pool_in_use`, "the sandboxes'
+storage", and the agent refuses by the mount unit), and its mount unit
+comes back with the pool's import (`MountVolume`). The storage zendiloOS
+set up stays the one: a second pool that carries a dataset
+`zendiloos.sandboxes` (imported from another installation) gets no mount
+unit while another volume has the storage's, its dataset stays unmounted
+(the agent logs it), the page names it as not in use (`unused_storage`),
+and that pool can be deleted.
+
+Taken off its pool (`POST /sandboxes/plugin/storage/delete`, audited as
+`sandboxes.storage_remove`), the storage goes once nothing is on it:
+refused while a base image is recorded or ready on the host
+(`sandboxes_storage_in_use`, naming them) or one is built
+(`sandbox_base_building`), and by the agent (`RemoveSandboxStorage`) while
+any zvol is below the dataset. The agent clears what a cut-off build left,
+stops the mount (one in use leaves everything as it was), destroys
+`<pool>/zendiloos.sandboxes` with what is below it (`zfs destroy -r`, never
+`-R`), and removes the unit; zendiloosd forgets the setting, so the pool
+can be deleted or the storage set up on another. The numbers given stay
+taken.
+
+**The base image.** `POST /sandboxes/bases` builds the next one in a job
+(`sandboxes.image`, audited, a few minutes on a NAS), its number one more
+than any recorded, on the host or ever given, never used twice: the highest
+given is kept apart (`sandbox_base_numbers`, migration 0071), so the number
+of a base removed or of a build that failed is not given again. One build
+at a time (`sandbox_base_building`); its record and the build's seat change
+together under one lock, so a look at the page while a build starts or ends
+never takes it for one a restart cut off. The agent (`BuildSandboxBase`, a long request)
+makes the sparse zvol `<pool>/zendiloos.sandboxes/base-<n>` (4 GiB,
+`volblocksize=16k`, lz4, `volmode=dev`) and a dataset for the tree,
+`<pool>/zendiloos.sandboxes/build`, the only one of the sandboxes' that
+programs may run from (`exec` on, `setuid` and `devices` off, mounted only
+inside the build's unit), and starts this binary as `build-sandbox-base` in
+a unit of its own, hardened as far as dpkg and a chroot allow, which is
+less than the agent's other units: `ProtectSystem=strict` with the
+storage's folder its only writable place, `PrivateTmp`, no home,
+`NoNewPrivileges`, the kernel's modules and logs, the control groups, clock
+and host name protected, its own `/proc/sys` and `/sys` read-only
+(`ProtectKernelTunables`; the tree's own `/proc` and `/sys`, which
+mmdebstrap mounts for the maintainer scripts, are not), the system's
+secrets hidden (those
+the agent's other units hide, and the Backup plugin's key, ACME's accounts,
+libvirt's and the TPMs' state, Samba's databases and TLS keys), of the
+devices only those a chroot's maintainer scripts use, ZFS and the base's
+zvol (`DevicePolicy=closed`); unlike them it keeps the network (Debian's
+mirrors, names resolved as the NAS resolves them) and the capabilities
+dpkg and a chroot need, with `CAP_SYS_ADMIN` and no system call filter
+against mounting, as it mounts the tree's dataset and mmdebstrap's root
+mode mounts `/proc`, `/sys` and the devices into the tree; never
+`RestrictSUIDSGID`, as dpkg gives sudo its set-user-ID bit. The unit mounts
+the tree's dataset in its mount namespace and runs `mmdebstrap
+--variant=apt --mode=root` for the NAS's own Debian release
+(`VERSION_CODENAME`), from the mirrors the NAS's apt sources use for
+Debian's archive and its security archive, Debian's own
+(`deb.debian.org`, `security.debian.org`) where they name none. A source
+counts only where it is checked with Debian's archive keyring (`Signed-By`
+`/usr/share/keyrings/debian-archive-keyring.pgp` or `.gpg`, as Debian 13's
+`debian.sources` names it), names the NAS's release's suites alone and
+`main`: never a third party's archive the NAS may have added, even one
+whose path ends in `debian`. The signatures are checked with Debian's
+archive keyring alone (`--keyring`), never with another key the NAS
+trusts. The packages:
+`systemd-sysv`, `linux-image-cloud-<arch>`, `docker.io`, `docker-cli`,
+`git`, `tmux`, `curl`, `ca-certificates`, `openssh-client`, `nodejs`,
+`npm`, `python3`, `build-essential`, `sudo`, `less`, `nano`, `vim-tiny`,
+and what a booting VM and the guest tools need that the `apt` variant
+leaves out (`udev`, `kmod`, `initramfs-tools`, `zstd`, `e2fsprogs`,
+`netbase`, `procps`, `dbus`, `nftables`, `iproute2`). Its customize hooks
+make the account `agent` (UID 1000, in `sudo` without a password and in
+`docker`), the guest's umask 0007 (`login.defs`, `/etc/profile.d`, sudo),
+so that what the agent writes in a share's folder keeps the share's
+0660/2770, Docker started on demand only (`docker.socket` enabled,
+`docker.service` and `containerd.service` not), root's password locked, an
+empty machine id (each sandbox makes its own at its first boot), a
+`resolv.conf` that names the guest tools instead of the NAS's resolver,
+which mmdebstrap copies in, and a small
+initramfs (`MODULES=list` with `virtio_blk`; the cloud kernel has virtio's
+PCI and ext4 built in). The guest's `fstab` mounts its disks by label: `/`
+(`zendiloos-root`, grown at boot to the sandbox's size with
+`x-systemd.growfs`), the home disk at `/home/agent` (`zendiloos-home`), the
+guest tools' read-only disk at `/opt/zendiloos-guest` (`zendiloos-tools`)
+and the folder at `/workspace` (virtiofs, tag `workspace`); the unit
+`zendiloos-guest.service` starts `/opt/zendiloos-guest/zendiloos-sandbox-guest`
+from that disk, before Docker, so the guest tools (4.18) come with each
+release of zendiloOS and never need a new base. The kernel and initramfs
+of the tree's `/boot` (found by name, never through the links in `/`, and
+opened one folder at a time with `O_NOFOLLOW`, so a `/boot` that is a link,
+to the NAS's own say, leads nowhere) are copied out to
+`/volume<N>/@sandboxes/base-<n>/vmlinuz` and `initrd.img`,
+and the tree is written onto the zvol as ext4 (`mkfs.ext4 -d`, labelled
+`zendiloos-root`); the agent then snapshots it as `@ready` and destroys the
+tree. What mmdebstrap writes reaches the job line by line (its log on the
+page), and the answer says Debian's version and the kernel's. A failed or
+cut-off build leaves nothing: the zvol and the tree go, its record too (a
+record of one being built that no job builds any more goes at the next look,
+or becomes ready where the host has it ready). The agent clears them
+whatever ended the build: also when zendiloosd hung up or the agent is
+stopping (an update, a restart), as the build's unit is stopped then and
+the clearing never waits for a turn. What a power loss, or an agent ended
+without stopping, left (a zvol `base-<n>` without `@ready`, the tree's
+dataset, their folders, the folder of a base whose zvol is gone) goes at
+the agent's next start, the build's unit stopped first where it still
+runs, and before the next build.
+
+Building again makes `base-<n+1>` from Debian's newest packages; sandboxes
+keep the base they were made from until they are reset. A base no sandbox
+uses is removed (`POST /sandboxes/bases/{n}/delete`, audited as
+`sandboxes.image_remove`): zendiloosd asks which sandboxes use it (none yet,
+until sandboxes come; `sandbox_base_in_use` names them), and the agent
+refuses while any zvol is a clone of its `@ready` (a sandbox's system disk),
+then destroys the zvol and removes the kernel's folder (`rm` in a unit that
+may write only the storage's folder).
+
+**Not there yet.** The sandboxes themselves, their app, terminal, keys and
+checkpoints, and with them the check at a sandbox's start that the
+storage is mounted (libvirt is not bound to it); the relay and the guest
+tools are 4.18's. The base is built again by hand, not on a schedule. The
+storage is taken off its pool only once empty; it is not moved to
+another pool with its base images.
 ### 4.18 The sandboxes' network and terminal
 
 A sandbox (4.17) has no network card and no console a person logs in on.

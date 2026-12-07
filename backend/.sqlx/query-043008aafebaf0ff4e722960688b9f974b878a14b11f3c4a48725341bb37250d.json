@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT last FROM sandbox_base_numbers WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "last",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_base_numbers",
+            "name": "last"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "043008aafebaf0ff4e722960688b9f974b878a14b11f3c4a48725341bb37250d"
+}

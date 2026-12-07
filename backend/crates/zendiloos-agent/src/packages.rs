@@ -72,6 +72,33 @@ const VMS_PACKAGES: [&str; 10] = [
 /// What backup tasks need: rsync, and the SSH client with ssh-keygen and
 /// ssh-keyscan (most systems have it already).
 const BACKUP_PACKAGES: [&str; 3] = ["rsync", "openssh-client", "rclone"];
+/// What sandboxes need besides QEMU for the machine's architecture: libvirt
+/// with only its QEMU driver (as for VMs, not libvirt-daemon-system, whose
+/// dependencies bring libvirt's own network), virtiofsd for a sandbox's
+/// folder, and mmdebstrap and mkfs.ext4 for the base image.
+const SANDBOX_PACKAGES: [&str; 6] = [
+    "libvirt-daemon",
+    "libvirt-daemon-driver-qemu",
+    "libvirt-clients",
+    "virtiofsd",
+    "mmdebstrap",
+    "e2fsprogs",
+];
+/// QEMU for sandboxes on amd64, with qboot (`qemu-system-data`), the
+/// firmware a sandbox starts its kernel with.
+const SANDBOX_QEMU_AMD64: [&str; 2] = ["qemu-system-x86", "qemu-system-data"];
+/// QEMU for sandboxes on arm64, whose `virt` machine starts a kernel
+/// without firmware.
+const SANDBOX_QEMU_ARM64: [&str; 1] = ["qemu-system-arm"];
+/// systemd's generator that binds an SSH server to vsock port 22 when the
+/// machine itself runs in a VM with a vsock device: every sandbox would
+/// reach the NAS's SSH server there. Masked by the plugin's installation.
+const SSH_GENERATOR: &str = "systemd/system-generators/systemd-ssh-generator";
+/// The socket it makes.
+const SSH_VSOCK_SOCKET: &str = "sshd-vsock.socket";
+/// The list of generators zendiloOS masked, which the purge unmasks
+/// (debian/zendiloos.postinst names it too).
+const MASKED_GENERATORS: &str = "zendiloos/masked-generators";
 /// What following a UPS needs: NUT's drivers and server, its monitor, and
 /// the SNMP driver for a UPS with a network card.
 const UPS_PACKAGES: [&str; 3] = ["nut-server", "nut-client", "nut-snmp"];
@@ -226,6 +253,7 @@ fn tempfile_folder() -> Result<PathBuf, OperationError> {
 struct Debian {
     apt_get: PathBuf,
     dpkg: PathBuf,
+    dpkg_statoverride: PathBuf,
     dpkg_deb: PathBuf,
     dpkg_query: PathBuf,
     systemctl: PathBuf,
@@ -233,6 +261,10 @@ struct Debian {
     systemd_tmpfiles: PathBuf,
     modules: PathBuf,
     etc: PathBuf,
+    /// QEMU's folder of libvirt's, where each domain keeps its state.
+    libvirt_qemu: PathBuf,
+    /// The units packages bring: the relay's among them.
+    units: PathBuf,
     boot: Boot,
 }
 
@@ -241,6 +273,7 @@ impl Default for Debian {
         Self {
             apt_get: "/usr/bin/apt-get".into(),
             dpkg: "/usr/bin/dpkg".into(),
+            dpkg_statoverride: "/usr/bin/dpkg-statoverride".into(),
             dpkg_deb: "/usr/bin/dpkg-deb".into(),
             dpkg_query: "/usr/bin/dpkg-query".into(),
             systemctl: "/usr/bin/systemctl".into(),
@@ -248,6 +281,8 @@ impl Default for Debian {
             systemd_tmpfiles: "/usr/bin/systemd-tmpfiles".into(),
             modules: "/lib/modules".into(),
             etc: "/etc".into(),
+            libvirt_qemu: "/var/lib/libvirt/qemu".into(),
+            units: "/usr/lib/systemd/system".into(),
             boot: Boot::default(),
         }
     }
@@ -376,6 +411,28 @@ impl Debian {
                 // write its lock, keys and serial number on a fresh NAS
                 // and where one of those was made by root before.
                 debian(&self.systemd_tmpfiles, &["--create", SWTPM_LOCALCA_CONFIG])
+            }
+            PackageTask::InstallSandboxes => {
+                // QEMU for the machine's own architecture: a sandbox is a
+                // q35 machine on amd64 and a `virt` one on arm64.
+                let arch = run_text(&self.dpkg, &["--print-architecture"])?;
+                let qemu: &[&str] = match arch.as_str() {
+                    "amd64" => &SANDBOX_QEMU_AMD64,
+                    "arm64" => &SANDBOX_QEMU_ARM64,
+                    other => {
+                        return Err(format!("sandboxes are not offered on {other}, only on amd64 and arm64"));
+                    }
+                };
+                lists(&mut step)?;
+                step("install")?;
+                // Without recommended packages, as for VMs: libvirt's daemon
+                // recommends every driver, its network's among them.
+                let mut args = vec!["install", "--yes", "--no-install-recommends"];
+                args.extend(SANDBOX_PACKAGES);
+                args.extend(qemu);
+                self.apt(&args)?;
+                step("host")?;
+                self.prepare_for_sandboxes()
             }
             PackageTask::InstallBackup => {
                 lists(&mut step)?;
@@ -507,6 +564,64 @@ fn zfs_checked(report: &PackageReport) -> Result<(), String> {
 }
 
 impl Debian {
+    /// What the host needs for sandboxes besides their packages
+    /// (docs/architecture.md, 4.17), each step done again harmlessly:
+    ///
+    /// - QEMU's folder of libvirt's (`/var/lib/libvirt/qemu`, 0750 in
+    ///   Debian) becomes 0751: each sandbox's QEMU runs as an account of its
+    ///   own, which must pass through it to its domain's folder, without
+    ///   listing the others. A `dpkg-statoverride` keeps the mode through
+    ///   the package's upgrades; one an administrator set stays as it is.
+    /// - systemd's SSH generator is masked (a link to `/dev/null`, unless
+    ///   something is in its place), so only the relay listens on vsock,
+    ///   and noted for the purge, as the package notes its own mask.
+    /// - The relay's unit is enabled and started where the package brought
+    ///   it: built and shipped apart from the plugin (4.18), it may be
+    ///   missing from a package built before it.
+    fn prepare_for_sandboxes(&self) -> Result<(), String> {
+        let qemu = self.libvirt_qemu.to_string_lossy().into_owned();
+        if run_text(&self.dpkg_statoverride, &["--list", &qemu]).is_err() {
+            let folder = fs::metadata(&self.libvirt_qemu).map_err(|e| format!("{qemu}: {e}"))?;
+            use std::os::unix::fs::MetadataExt;
+            let (owner, group) = (format!("#{}", folder.uid()), format!("#{}", folder.gid()));
+            debian(&self.dpkg_statoverride, &["--update", "--add", &owner, &group, "0751", &qemu])?;
+        } else {
+            println!("{qemu} keeps the mode a statoverride gives it");
+        }
+
+        let generator = self.etc.join(SSH_GENERATOR);
+        if fs::symlink_metadata(&generator).is_err() {
+            if let Some(folder) = generator.parent() {
+                fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            }
+            std::os::unix::fs::symlink("/dev/null", &generator)
+                .map_err(|e| format!("{}: {e}", generator.display()))?;
+            let marker = self.etc.join(MASKED_GENERATORS);
+            if let Some(folder) = marker.parent() {
+                fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            }
+            let mut listed = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&marker)
+                .map_err(|e| format!("{}: {e}", marker.display()))?;
+            writeln!(listed, "/etc/{SSH_GENERATOR}").map_err(|e| format!("{}: {e}", marker.display()))?;
+            debian(&self.systemctl, &["daemon-reload"])?;
+            // What the generator made in this boot already goes too.
+            if let Err(error) = run_text(&self.systemctl, &["stop", SSH_VSOCK_SOCKET]) {
+                println!("{SSH_VSOCK_SOCKET} was not stopped: {error}");
+            }
+        }
+
+        let relay = zendiloos_agent_proto::SANDBOX_RELAY_UNIT;
+        if self.units.join(relay).exists() {
+            debian(&self.systemctl, &["enable", "--now", relay])
+        } else {
+            println!("{relay} is not installed: this package does not bring the relay yet");
+            Ok(())
+        }
+    }
+
     /// Whether dpkg has `package` installed.
     fn installed(&self, package: &str) -> bool {
         run_text(&self.dpkg_query, &["--show", "--showformat=${Status}", package])
@@ -1081,6 +1196,15 @@ mod tests {
              esac\nexit 0",
         );
         let udevadm = script("udevadm", "[ -e $R/udev-fails ] && exit 1; exit 0");
+        // Knows of no statoverride, unless `statoverride` is there.
+        let dpkg_statoverride = script(
+            "dpkg-statoverride",
+            "case \"$1\" in --list) [ -e $R/statoverride ] && { cat $R/statoverride; exit 0; }; exit 1 ;; esac\nexit 0",
+        );
+        let libvirt_qemu = root.join("libvirt-qemu");
+        fs::create_dir_all(&libvirt_qemu).unwrap();
+        let units = root.join("units");
+        fs::create_dir_all(&units).unwrap();
         let systemd_tmpfiles = script(
             "systemd-tmpfiles",
             "[ -e $R/swtpm-permissions-fail ] && { echo 'cannot prepare the TPM CA' >&2; exit 1; }; exit 0",
@@ -1093,6 +1217,7 @@ mod tests {
         Debian {
             apt_get,
             dpkg,
+            dpkg_statoverride,
             dpkg_deb,
             dpkg_query,
             systemctl,
@@ -1100,6 +1225,8 @@ mod tests {
             systemd_tmpfiles,
             modules,
             etc,
+            libvirt_qemu,
+            units,
             boot,
         }
     }
@@ -1406,6 +1533,72 @@ mod tests {
         let failed = run_with(&paths, &debian, "ab03", "install-acme", None, None).unwrap_err();
         assert!(failed.contains("apt-get update failed") && failed.contains("Unable to fetch"), "{failed}");
         assert_eq!(recorded(&paths, STATE_FILE).state, PackageRunState::Failed);
+    }
+
+    #[test]
+    fn sandboxes_get_qemu_for_the_machine_and_a_host_prepared_for_them() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let (paths, debian) = host(root.path());
+        let relay = root.path().join("units").join(zendiloos_agent_proto::SANDBOX_RELAY_UNIT);
+        fs::write(&relay, "[Service]\n").unwrap();
+        run_with(&paths, &debian, "ab01", "install-sandboxes", None, None).unwrap();
+        let calls = called(root.path());
+        let installs: Vec<&String> = calls.iter().filter(|call| call.contains(" install ")).collect();
+        assert!(
+            installs[0].ends_with(
+                "install --yes --no-install-recommends libvirt-daemon libvirt-daemon-driver-qemu \
+                 libvirt-clients virtiofsd mmdebstrap e2fsprogs qemu-system-x86 qemu-system-data"
+            ),
+            "{installs:?}"
+        );
+        // Never what brings libvirt's own network along, nor VMs' firmware.
+        for unwanted in ["libvirt-daemon-system", "config-network", "nwfilter", "dnsmasq", "ovmf", "passt"] {
+            assert!(!installs[0].contains(unwanted), "{unwanted}: {installs:?}");
+        }
+        // QEMU's folder passed through by each sandbox's account, for good.
+        let folder = fs::metadata(root.path().join("libvirt-qemu")).unwrap();
+        let qemu = root.path().join("libvirt-qemu").display().to_string();
+        let override_ =
+            format!("dpkg-statoverride --update --add #{} #{} 0751 {qemu}", folder.uid(), folder.gid());
+        assert!(calls.contains(&override_), "{calls:?}");
+        // Only the relay listens on vsock: the SSH generator masked and noted.
+        let generator = root.path().join("etc").join(SSH_GENERATOR);
+        assert_eq!(fs::read_link(&generator).unwrap(), Path::new("/dev/null"));
+        let marker = fs::read_to_string(root.path().join("etc").join(MASKED_GENERATORS)).unwrap();
+        assert_eq!(marker, format!("/etc/{SSH_GENERATOR}\n"));
+        assert!(calls.contains(&format!("systemctl stop {SSH_VSOCK_SOCKET}")), "{calls:?}");
+        assert!(
+            calls.contains(&"systemctl enable --now zendiloos-sandbox-relay.service".to_owned()),
+            "{calls:?}"
+        );
+        assert_eq!(recorded(&paths, STATE_FILE).step, "host");
+
+        // Again: what is there stays, a statoverride of the administrator's
+        // too, and the mask is noted once.
+        fs::write(root.path().join("statoverride"), "root root 0755 /var/lib/libvirt/qemu\n").unwrap();
+        fs::remove_file(&relay).unwrap();
+        fs::write(root.path().join("debian.log"), "").unwrap();
+        run_with(&paths, &debian, "ab02", "install-sandboxes", None, None).unwrap();
+        let again = called(root.path());
+        assert!(!again.iter().any(|call| call.contains("--add")), "{again:?}");
+        assert!(!again.iter().any(|call| call.contains("enable")), "no relay, nothing enabled: {again:?}");
+        assert!(!again.iter().any(|call| call.contains("daemon-reload")), "{again:?}");
+        let marker = fs::read_to_string(root.path().join("etc").join(MASKED_GENERATORS)).unwrap();
+        assert_eq!(marker.lines().count(), 1);
+
+        // QEMU for ARM on arm64; nothing on another architecture.
+        fs::write(root.path().join("arch"), "arm64\n").unwrap();
+        run_with(&paths, &debian, "ab03", "install-sandboxes", None, None).unwrap();
+        let arm = called(root.path());
+        assert!(
+            arm.iter().any(|call| call.ends_with("mkfs.ext4 e2fsprogs qemu-system-arm")
+                || call.ends_with("e2fsprogs qemu-system-arm")),
+            "{arm:?}"
+        );
+        fs::write(root.path().join("arch"), "riscv64\n").unwrap();
+        let refused = run_with(&paths, &debian, "ab04", "install-sandboxes", None, None).unwrap_err();
+        assert!(refused.contains("not offered on riscv64"), "{refused}");
     }
 
     /// systemd-resolved comes for a takeover, and leaves name resolution as

@@ -9,9 +9,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use zendiloos_agent::config::Config;
 use zendiloos_agent::{
     HostPaths, Operations, Server, VmBackupWork, VolumeJob, choose_boot_kernel, docker_bridges,
-    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, run_backup_unit, run_iso_job,
-    run_packages, run_put_etc_file, run_put_files, run_upload_job, run_vm_backup_job, run_volume_job, serve,
-    unpin_project, unpin_shares,
+    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, run_backup_unit, run_base_job,
+    run_iso_job, run_packages, run_put_etc_file, run_put_files, run_upload_job, run_vm_backup_job,
+    run_volume_job, serve, unpin_project, unpin_shares,
 };
 use zendiloos_agent_proto::{AppName, DiskName, ProjectName, Role};
 
@@ -65,6 +65,9 @@ enum Command {
     /// Receive an image uploaded into the library of virtual machines from
     /// standard input, a pipe zendiloosd writes (likewise)
     ReceiveVmImage { job: String },
+    /// Build a base image of sandboxes: Debian fetched with mmdebstrap and
+    /// written onto its zvol (likewise, with the network)
+    BuildSandboxBase { job: String },
     /// Back up a virtual machine's disks, UEFI variables and TPM into a
     /// share or onto a drive (likewise)
     BackUpVm { job: String },
@@ -220,6 +223,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Some(Command::BuildSandboxBase { job }) = &cli.command {
+        let job = job.clone();
+        let done = tokio::task::spawn_blocking(move || run_base_job(&job, &mut std::io::stdout())).await?;
+        if !done {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Some(Command::CopyVmIso { job }) = &cli.command {
         let job = job.clone();
         let done = tokio::task::spawn_blocking(move || run_iso_job(&job, &mut std::io::stdout())).await?;
@@ -305,6 +316,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             | Command::ScanVolumeBackups { .. }
             | Command::CopyVmIso { .. }
             | Command::ReceiveVmImage { .. }
+            | Command::BuildSandboxBase { .. }
             | Command::BackUpVm { .. }
             | Command::RestoreVm { .. }
             | Command::RemoveVmBackup { .. }

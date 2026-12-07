@@ -20,6 +20,7 @@ mod backup;
 mod compose;
 mod docker;
 mod host;
+mod sandboxes;
 mod vms;
 mod volumes;
 
@@ -95,6 +96,8 @@ pub struct SimulatedAgent {
     firewall: Mutex<SimFirewall>,
     /// libvirt's domains and the VMs' storage; nothing runs.
     vms: Mutex<vms::SimVms>,
+    /// The sandboxes' plugin, storage and base images; nothing is built.
+    sandboxes: Mutex<sandboxes::SimSandboxes>,
     backup: Mutex<backup::SimBackup>,
     ups: Mutex<SimUps>,
 }
@@ -222,6 +225,7 @@ impl SimPackages {
             | PackageTask::InstallBackup
             | PackageTask::InstallUps
             | PackageTask::InstallNetworkd => &[(0, "lists"), (1, "install"), (3, "")],
+            PackageTask::InstallSandboxes => &[(0, "lists"), (1, "install"), (3, "host"), (4, "")],
             PackageTask::Check => &[(0, "lists"), (2, "")],
             PackageTask::Update if run.release.is_some() => {
                 &[(0, "lists"), (1, "debian"), (3, "zendiloos"), (4, "modules"), (5, "")]
@@ -244,6 +248,7 @@ impl SimPackages {
                         | PackageTask::InstallVms
                         | PackageTask::InstallBackup
                         | PackageTask::InstallUps
+                        | PackageTask::InstallSandboxes
                         | PackageTask::InstallNetworkd
                 ) {
                     let done = run.task == PackageTask::Update;
@@ -426,6 +431,7 @@ impl SimulatedAgent {
             acme: Mutex::default(),
             firewall: Mutex::default(),
             vms: Mutex::default(),
+            sandboxes: Mutex::default(),
             backup: Mutex::default(),
             ups: Mutex::default(),
         }
@@ -812,6 +818,11 @@ impl AgentTransport for SimulatedAgent {
                     self.vms.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
                 }
                 if run.as_ref().is_some_and(|run| {
+                    run.state == PackageRunState::Succeeded && run.task == PackageTask::InstallSandboxes
+                }) {
+                    self.sandboxes.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
+                }
+                if run.as_ref().is_some_and(|run| {
                     run.state == PackageRunState::Succeeded && run.task == PackageTask::InstallBackup
                 }) {
                     self.backup.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
@@ -965,6 +976,16 @@ impl AgentTransport for SimulatedAgent {
                     || error(ErrorCode::InvalidRequest, "not a request about virtual machines"),
                 )
             }
+            Request::SandboxHost {}
+            | Request::SetUpSandboxStorage { .. }
+            | Request::RemoveSandboxStorage { .. }
+            | Request::BuildSandboxBase { .. }
+            | Request::RemoveSandboxBase { .. } => self
+                .sandboxes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .handle(&request)
+                .unwrap_or_else(|| error(ErrorCode::InvalidRequest, "not a request about sandboxes")),
             Request::BackupFacts {}
             | Request::MakeBackupKey {}
             | Request::ScanBackupHostKeys { .. }
@@ -1521,6 +1542,9 @@ impl AgentTransport for SimulatedAgent {
         report: &dyn Report,
     ) -> Result<Response, TransportError> {
         for line in docker::compose_lines(&request) {
+            report.line(&line);
+        }
+        for line in sandboxes::build_lines(&request) {
             report.line(&line);
         }
         if let Request::IssueCertificate { order } = &request

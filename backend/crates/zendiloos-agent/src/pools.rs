@@ -331,6 +331,9 @@ impl Pools {
         if self.paths.units.join(crate::vms::vms_unit_name(volume)).exists() {
             return Err(refused("the virtual machines' storage lies on this pool".to_owned()));
         }
+        if self.paths.units.join(crate::sandboxes::sandboxes_unit_name(volume)).exists() {
+            return Err(refused("the sandboxes' storage lies on this pool".to_owned()));
+        }
 
         // The shares' mounts first, then the volume's: all are stopped
         // before anything is removed, so one that is busy leaves everything
@@ -852,6 +855,93 @@ impl Pools {
         Ok(())
     }
 
+    /// Puts the sandboxes' storage on the pool: the dataset
+    /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off: its
+    /// zvols are the sandboxes' disks, its folder holds the base images'
+    /// kernels) and its mount unit. One pool holds it: refused while
+    /// another volume has the storage's unit, looked at under the pools'
+    /// lock, which [`Pools::mount_volume`] writes it under too. libvirt is
+    /// not bound to it (a missing pool would keep libvirt and every VM
+    /// from starting); a drop-in an earlier build of this wrote goes.
+    pub(crate) async fn enable_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        use zendiloos_agent_proto::SANDBOXES_DATASET;
+
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        if let Some(other) = crate::sandboxes::storage_elsewhere(&self.paths, volume) {
+            return Err(refused(format!("the sandboxes' storage is on {other} already")));
+        }
+        self.require_managed(pool, Some(volume)).await?;
+        let unit = crate::sandboxes::sandboxes_unit_name(volume);
+        let dataset = format!("{}/{SANDBOXES_DATASET}", pool.as_str());
+        let existing = output(&self.zfs, &["list", "-H", "-o", "name", "-d", "1", pool.as_str()]).await?;
+        if !existing.lines().any(|line| line == dataset) {
+            let options = [
+                "create",
+                "-o",
+                "mountpoint=legacy",
+                "-o",
+                "setuid=off",
+                "-o",
+                "devices=off",
+                "-o",
+                "exec=off",
+            ];
+            run(&self.zfs, &[&options[..], &[dataset.as_str()]].concat()).await?;
+        }
+        self.install_unit(&unit, &sandboxes_unit(pool, volume)).await?;
+        if self.libvirt_forgets_sandboxes()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes the sandboxes' storage off the pool: its mount stopped (one in
+    /// use leaves everything as it was), `<pool>/zendiloos.sandboxes`
+    /// destroyed with what is below it (`-r`: the tree's dataset and
+    /// snapshots; never `-R`, which would follow clones elsewhere), its unit
+    /// removed. The caller checked that no zvol is below it.
+    pub(crate) async fn disable_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        use zendiloos_agent_proto::SANDBOXES_DATASET;
+
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        self.require_managed(pool, Some(volume)).await?;
+        let unit = crate::sandboxes::sandboxes_unit_name(volume);
+        let dataset = format!("{}/{SANDBOXES_DATASET}", pool.as_str());
+        run(&self.systemctl, &["stop", &unit]).await?;
+        let existing = output(&self.zfs, &["list", "-H", "-o", "name", "-d", "1", pool.as_str()]).await?;
+        if existing.lines().any(|line| line == dataset)
+            && let Err(error) = run(&self.zfs, &["destroy", "-r", &dataset]).await
+        {
+            self.mount_again(&[unit.as_str()]).await;
+            return Err(error);
+        }
+        self.remove_unit(&unit).await?;
+        if self.libvirt_forgets_sandboxes()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes the drop-in an earlier build of the sandboxes' plugin gave
+    /// libvirt (`RequiresMountsFor=` the storage): with the pool missing,
+    /// libvirt and every VM would not start. `true` when it was there.
+    fn libvirt_forgets_sandboxes(&self) -> Result<bool, OperationError> {
+        let file = self.paths.units.join("libvirtd.service.d").join("zendiloos-sandboxes.conf");
+        match fs::remove_file(&file) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(OperationError::Write(file, error)),
+        }
+    }
+
     /// libvirt's drop-in: it starts only with every location mounted
     /// (`RequiresMountsFor=`, one line each); without a location it goes.
     /// `true` when the file changed, so systemd needs to read it again.
@@ -1313,6 +1403,21 @@ impl Pools {
         if has(VMS_DATASET) {
             units.push((crate::vms::vms_unit_name(volume), vms_unit(pool, volume)));
         }
+        // The sandboxes' storage is the one zendiloOS set up: a second pool
+        // that carries the dataset (imported from another installation)
+        // keeps it unmounted, and the plugin's page says so.
+        if has(zendiloos_agent_proto::SANDBOXES_DATASET) {
+            match crate::sandboxes::storage_elsewhere(&self.paths, volume) {
+                None => {
+                    units.push((crate::sandboxes::sandboxes_unit_name(volume), sandboxes_unit(pool, volume)))
+                }
+                Some(storage) => tracing::warn!(
+                    pool = pool.as_str(),
+                    storage,
+                    "the pool carries sandboxes' storage too, which stays unmounted: the sandboxes' storage is elsewhere"
+                ),
+            }
+        }
         let mut written = Vec::new();
         for (unit, content) in &units {
             if crate::durable::replace_if_changed(&self.paths.units.join(unit), content.as_bytes())? {
@@ -1330,6 +1435,7 @@ impl Pools {
             drop_ins |= self.docker_waits_for(volume)?;
         }
         drop_ins |= self.libvirt_waits_for(&crate::vms::vms_locations(&self.paths))?;
+        drop_ins |= self.libvirt_forgets_sandboxes()?;
         if !written.is_empty() || drop_ins {
             run(&self.systemctl, &["daemon-reload"]).await?;
         } else {
@@ -1687,6 +1793,30 @@ fn docker_unit(pool: &PoolName, volume: VolumeNumber) -> String {
          Where=/volume{number}/{DOCKER_DIRECTORY}\n\
          Type=zfs\n\
          Options=nosuid,nodev\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n",
+        pool = pool.as_str(),
+        number = volume.get(),
+    )
+}
+
+/// The mount unit of the sandboxes' dataset at `/volume<N>/@sandboxes`.
+fn sandboxes_unit(pool: &PoolName, volume: VolumeNumber) -> String {
+    use zendiloos_agent_proto::{SANDBOXES_DATASET, SANDBOXES_DIRECTORY};
+    format!(
+        "# Created by zendiloOS: the sandboxes' disks and base images on pool {pool}.\n\
+         [Unit]\n\
+         Description=zendiloOS: the sandboxes' storage (ZFS dataset {pool}/{SANDBOXES_DATASET})\n\
+         Requires=zfs-import.target\n\
+         After=zfs-import.target\n\
+         Before=libvirtd.service\n\
+         \n\
+         [Mount]\n\
+         What={pool}/{SANDBOXES_DATASET}\n\
+         Where=/volume{number}/{SANDBOXES_DIRECTORY}\n\
+         Type=zfs\n\
+         Options=nosuid,nodev,noexec\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",

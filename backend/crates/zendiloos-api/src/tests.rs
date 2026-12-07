@@ -341,6 +341,8 @@ pub(crate) struct Harness {
     pub(crate) firewall: zendiloos_firewall::application::Firewall,
     /// libvirt pretended: KVM there, nothing installed at first.
     pub(crate) vm_host: Arc<zendiloos_vms::testing::FakeVmHost>,
+    /// The sandboxes' host pretended: KVM there, nothing installed at first.
+    pub(crate) sandboxes: zendiloos_sandboxes::testing::Fakes,
     /// rsync pretended, not installed at first; drives a test plugs in.
     pub(crate) backup_host: Arc<zendiloos_backup::testing::FakeHost>,
     pub(crate) backup_drives: Arc<zendiloos_backup::testing::FakeDrives>,
@@ -655,6 +657,21 @@ impl Harness {
             audit: identity.audit.clone(),
             clock: identity.clock.clone(),
         });
+        let sandbox_fakes = zendiloos_sandboxes::testing::Fakes {
+            jobs: Arc::new(zendiloos_jobs::testing::MemoryJobs::default()),
+            ..Default::default()
+        };
+        let sandboxes = zendiloos_sandboxes::application::Sandboxes::new(
+            zendiloos_sandboxes::application::SandboxesPorts {
+                bases: sandbox_fakes.bases.clone(),
+                settings: sandbox_fakes.settings.clone(),
+                users: sandbox_fakes.users.clone(),
+                host: sandbox_fakes.host.clone(),
+                jobs: jobs.clone(),
+                audit: identity.audit.clone(),
+                clock: identity.clock.clone(),
+            },
+        );
         let (recovery, recovery_fakes) = zendiloos_recovery::testing::recovery();
         recovery_fakes.operators.0.lock().unwrap().clear();
         let network_host = Arc::new(zendiloos_network::testing::FakeConfigurator::default());
@@ -663,6 +680,7 @@ impl Harness {
         let network_settings = Arc::new(zendiloos_network::testing::MemorySettings::default());
         let use_cases = UseCases {
             vms,
+            sandboxes,
             backup,
             recovery,
             ups,
@@ -748,6 +766,7 @@ impl Harness {
             firewall_facts,
             firewall,
             vm_host,
+            sandboxes: sandbox_fakes,
             backup_host,
             backup_drives,
             ups_host,
@@ -2184,6 +2203,12 @@ fn openapi_documents_every_route() {
             "/api/v1/notifications/read",
             "/api/v1/password-policy",
             "/api/v1/preferences",
+            "/api/v1/sandboxes/bases",
+            "/api/v1/sandboxes/bases/{number}/delete",
+            "/api/v1/sandboxes/plugin",
+            "/api/v1/sandboxes/plugin/install",
+            "/api/v1/sandboxes/plugin/storage",
+            "/api/v1/sandboxes/plugin/storage/delete",
             "/api/v1/security/blocked",
             "/api/v1/security/firewall",
             "/api/v1/security/firewall/confirm",

@@ -9,6 +9,7 @@ use zendiloos_network::application::NetworkUseCases;
 use zendiloos_notify::Notifier;
 use zendiloos_notify::channels::Channels;
 use zendiloos_recovery::application::Recovery;
+use zendiloos_sandboxes::application::Sandboxes;
 use zendiloos_sharing::application::{FilesUseCases, SharingUseCases};
 use zendiloos_storage::application::StorageUseCases;
 use zendiloos_system::application::SystemUseCases;
@@ -38,6 +39,7 @@ pub struct ApiState {
     pub(crate) certificates: Certificates,
     pub(crate) firewall: Firewall,
     pub(crate) vms: Vms,
+    pub(crate) sandboxes: Sandboxes,
     pub(crate) backup: Backups,
     pub(crate) recovery: Recovery,
     pub(crate) ups: Ups,
@@ -66,6 +68,7 @@ pub struct UseCases {
     pub certificates: Certificates,
     pub firewall: Firewall,
     pub vms: Vms,
+    pub sandboxes: Sandboxes,
     pub backup: Backups,
     pub recovery: Recovery,
     pub ups: Ups,
@@ -92,6 +95,7 @@ impl ApiState {
             certificates,
             firewall,
             vms,
+            sandboxes,
             backup,
             recovery,
             ups,
@@ -115,6 +119,7 @@ impl ApiState {
             certificates,
             firewall,
             vms,
+            sandboxes,
             backup,
             recovery,
             ups,

@@ -184,6 +184,14 @@ const KNOWN_PROBLEMS = [
   'backup_too_new',
   'not_planned',
   'cloud_sign_in_expired',
+  'sandboxes_architecture',
+  'sandboxes_not_installed',
+  'sandboxes_installed',
+  'sandboxes_not_set_up',
+  'sandboxes_storage_elsewhere',
+  'sandbox_base_building',
+  'sandbox_base_in_use',
+  'sandboxes_storage_in_use',
 ] as const
 
 function isKnown(code: string): code is (typeof KNOWN_PROBLEMS)[number] {
@@ -253,6 +261,12 @@ export function problemMessage(error: unknown): string {
     'not_a_backup',
     // The snapshots a rollback would destroy.
     'newer_snapshots',
+    // The architecture; the pool the sandboxes' storage is on; the
+    // sandboxes that use a base image; the base images on the storage.
+    'sandboxes_architecture',
+    'sandboxes_storage_elsewhere',
+    'sandbox_base_in_use',
+    'sandboxes_storage_in_use',
   ]
   if (isKnown(error.code)) {
     const message = t(`errors.${error.code}`)
