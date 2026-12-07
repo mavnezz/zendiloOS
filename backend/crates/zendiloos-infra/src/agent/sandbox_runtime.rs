@@ -10,14 +10,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use zendiloos_agent_proto::{
-    AgentTransport, AppFolder, ErrorCode, PoolName, Request, Response, SandboxBase, SandboxCid,
-    SandboxFolder, SandboxGuestConfig, SandboxId, SandboxSpec, SandboxSpecFields, SandboxStorage, ShareName,
-    UserName, VmUuid, VolumeNumber,
+    AgentTransport, AppFolder, ErrorCode, PoolName, Request, Response, SandboxBase, SandboxCheckpointAt,
+    SandboxCid, SandboxFolder, SandboxGuestConfig, SandboxId, SandboxSpec, SandboxSpecFields, SandboxStorage,
+    ShareName, SnapshotNote, UserName, VmUuid, VolumeNumber,
 };
 use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_sandbox_proto::config::{self, GuestConfig};
-use zendiloos_sandboxes::application::{HostError, RuntimeStats, SandboxRuntime, SandboxShares};
-use zendiloos_sandboxes::domain::{AgentKind, Counters, Sandbox, Storage};
+use zendiloos_sandboxes::application::{DomainAgain, HostError, RuntimeStats, SandboxRuntime, SandboxShares};
+use zendiloos_sandboxes::domain::{AgentKind, Counters, Sandbox, Storage, note};
 
 use super::{WHAT, agent_error, call, call_raw, refusal, unexpected};
 
@@ -86,22 +86,33 @@ impl AgentSandboxRuntime {
         SandboxGuestConfig::parse(&text).map_err(|_| invalid("guest configuration"))
     }
 
-    async fn spec(&self, sandbox: &Sandbox, storage: &Storage) -> Result<SandboxSpec, HostError> {
-        let folder = match &sandbox.folder {
+    pub(super) async fn spec(&self, sandbox: &Sandbox, storage: &Storage) -> Result<SandboxSpec, HostError> {
+        let (folder, checkpoint) = match &sandbox.folder {
             Some(folder) => {
                 let share = self
                     .shares
                     .locate(folder.share_id)
                     .await?
                     .ok_or_else(|| HostError::Refused("the share of its folder is gone".into()))?;
-                Some(SandboxFolder {
+                // A read-write folder's checkpoint before each start, also
+                // one the agent makes with the machine.
+                let checkpoint = (!folder.read_only)
+                    .then(|| -> Result<SandboxCheckpointAt, HostError> {
+                        Ok(SandboxCheckpointAt {
+                            pool: PoolName::parse(&share.pool).map_err(|_| invalid("pool name"))?,
+                            note: SnapshotNote::parse(&note(&sandbox.name)).map_err(|_| invalid("note"))?,
+                        })
+                    })
+                    .transpose()?;
+                let folder = SandboxFolder {
                     volume: VolumeNumber::new(share.volume).map_err(|_| invalid("volume number"))?,
                     share: ShareName::parse(&share.name).map_err(|_| invalid("share name"))?,
                     path: AppFolder::parse(&folder.path).map_err(|_| invalid("folder"))?,
                     read_only: folder.read_only,
-                })
+                };
+                (Some(folder), checkpoint)
             }
-            None => None,
+            None => (None, None),
         };
         let fields = SandboxSpecFields {
             id: sandbox_id(&sandbox.id)?,
@@ -117,6 +128,7 @@ impl AgentSandboxRuntime {
             folder,
             autostart: sandbox.autostart,
             guest: self.guest(sandbox)?,
+            checkpoint,
         };
         SandboxSpec::new(fields).map_err(|e| invalid(&e.to_string()))
     }
@@ -129,11 +141,11 @@ impl AgentSandboxRuntime {
     }
 }
 
-fn invalid(what: &str) -> HostError {
+pub(super) fn invalid(what: &str) -> HostError {
     HostError::Port(PortError::new(WHAT, format!("not a valid {what} for the agent")))
 }
 
-fn host_answer(response: Response) -> Result<Response, HostError> {
+pub(super) fn host_answer(response: Response) -> Result<Response, HostError> {
     match response {
         Response::Error { code: ErrorCode::Forbidden | ErrorCode::Conflict, message } => {
             Err(HostError::Refused(refusal(&message)))
@@ -221,9 +233,34 @@ impl SandboxRuntime for AgentSandboxRuntime {
         sandbox: &Sandbox,
         storage: &Storage,
         context: &RequestContext,
-    ) -> Result<(), HostError> {
+    ) -> Result<Option<String>, HostError> {
         let spec = self.spec(sandbox, storage).await?;
-        self.done(Request::StartSandbox { spec }, context).await
+        match host_answer(call_raw(self.transport.as_ref(), Request::StartSandbox { spec }, context).await?)?
+        {
+            Response::SandboxStarted { checkpoint } => Ok(checkpoint.map(String::from)),
+            // An agent of the release before checkpoints.
+            Response::Done => Ok(None),
+            other => Err(unexpected(other).into()),
+        }
+    }
+
+    async fn define_again(
+        &self,
+        sandbox: &Sandbox,
+        storage: &Storage,
+        context: &RequestContext,
+    ) -> Result<DomainAgain, HostError> {
+        let spec = self.spec(sandbox, storage).await?;
+        match host_answer(
+            call_raw(self.transport.as_ref(), Request::DefineSandboxAgain { spec }, context).await?,
+        )? {
+            Response::SandboxDomainAgain { missing, .. } if !missing.is_empty() => {
+                Ok(DomainAgain::DisksMissing(missing))
+            }
+            Response::SandboxDomainAgain { defined: true, .. } => Ok(DomainAgain::Defined),
+            Response::SandboxDomainAgain { .. } => Ok(DomainAgain::There),
+            other => Err(unexpected(other).into()),
+        }
     }
 
     async fn stop(&self, id: &str, force: bool, context: &RequestContext) -> Result<(), HostError> {
@@ -285,7 +322,7 @@ mod tests {
     #[async_trait]
     impl SandboxShares for Projects {
         async fn locate(&self, share_id: i64) -> Result<Option<ShareRef>, PortError> {
-            Ok((share_id == 7).then(|| ShareRef { name: "projects".into(), volume: 1 }))
+            Ok((share_id == 7).then(|| ShareRef { name: "projects".into(), volume: 1, pool: "tank".into() }))
         }
     }
 
@@ -298,6 +335,7 @@ mod tests {
             folder: Some(Folder { share_id: 7, path: "web/site".into(), read_only: false }),
             resources: Resources::default(),
             autostart: true,
+            checkpoints_keep: 10,
             cid: 1000,
             uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
             base: 1,
@@ -317,12 +355,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Berlin", dir.path().join("localtime"))
             .unwrap();
-        let agent = Arc::new(Scripted::answering([Response::Done]));
+        let agent = Arc::new(Scripted::answering([Response::SandboxStarted { checkpoint: None }]));
         let runtime = AgentSandboxRuntime::new(agent.clone(), Arc::new(Projects))
             .time_zone_at(dir.path().join("localtime"), dir.path().join("timezone"));
         runtime.start(&sandbox(), &tank(), &RequestContext::default()).await.unwrap();
         let Request::StartSandbox { spec } = agent.only() else { panic!("not a start") };
         assert_eq!((spec.cid.get(), spec.base.get(), spec.vcpus, spec.memory_mib), (1000, 1, 2, 4096));
+        let at = spec.checkpoint.clone().expect("a read-write folder's checkpoint at each start");
+        assert_eq!((at.pool.as_str(), at.note.as_str()), ("tank", "sandbox website"));
         let folder = spec.folder.unwrap();
         assert_eq!(
             (folder.share.as_str(), folder.path.as_str(), folder.volume.get()),

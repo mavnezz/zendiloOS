@@ -417,3 +417,160 @@ async fn a_sandboxs_terminal_runs_over_a_socket() {
         log.body["entries"].as_array().unwrap().iter().any(|entry| entry["action"] == "sandboxes.terminal")
     );
 }
+
+// Checkpoints, and a configuration restored.
+
+#[tokio::test]
+async fn only_administrators_reach_the_checkpoints() {
+    let h = Harness::new();
+    ready(&h);
+    let label = "zdl-2026-12-07_10.00.01";
+    let routes = [
+        (Method::GET, "/api/v1/sandboxes/0a1b2c3d4e5f/checkpoints".to_owned(), Value::Null),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/checkpoints".to_owned(), Value::Null),
+        (Method::GET, format!("/api/v1/sandboxes/0a1b2c3d4e5f/checkpoints/{label}/changes"), Value::Null),
+        (
+            Method::POST,
+            format!("/api/v1/sandboxes/0a1b2c3d4e5f/checkpoints/{label}/undo"),
+            json!({ "confirm": "website" }),
+        ),
+    ];
+    for role in [Role::User, Role::ReadOnly] {
+        let session = h.sign_in(&format!("{role:?}").to_lowercase(), role).await;
+        for (method, uri, body) in &routes {
+            let refused = send(&h, &session, method.clone(), uri, body.clone()).await;
+            assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
+        }
+    }
+    assert!(h.sandboxes.runtime.checkpoints.calls().is_empty(), "nothing done");
+}
+
+#[tokio::test]
+async fn checkpoints_are_listed_taken_compared_and_undone_while_stopped() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    ready(&h);
+    let id = made(&h, &admin, "website").await;
+    let started = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/start"), Value::Null).await;
+    assert_eq!(finished(&h, &started.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let list_uri = format!("/api/v1/sandboxes/{id}/checkpoints");
+    let listed = h.send(empty(with_csrf(get(&list_uri), &admin))).await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    assert_eq!(
+        (listed.body["keep"].as_u64(), listed.body["share"].as_str(), listed.body["folder"].as_str()),
+        (Some(10), Some("projects"), Some("website"))
+    );
+    assert_eq!(listed.body["at_start"], true);
+    assert_eq!(listed.body["checkpoints"].as_array().unwrap().len(), 1);
+    assert_eq!(listed.body["checkpoints"][0]["why"], "start");
+
+    // By hand, while it runs.
+    let taken = send(&h, &admin, Method::POST, &list_uri, Value::Null).await;
+    assert_eq!(taken.status, StatusCode::CREATED, "{:?}", taken.body);
+    assert_eq!(taken.body["why"], "hand");
+    let label = taken.body["label"].as_str().unwrap().to_owned();
+
+    // What changed since, capped.
+    let changes = h
+        .send(empty(with_csrf(
+            get(&format!("/api/v1/sandboxes/{id}/checkpoints/{label}/changes?limit=2")),
+            &admin,
+        )))
+        .await;
+    assert_eq!(changes.status, StatusCode::OK, "{:?}", changes.body);
+    assert_eq!((changes.body["total"].as_u64(), changes.body["more"].as_bool()), (Some(3), Some(true)));
+    assert_eq!(
+        changes.body["changes"][0],
+        json!({ "kind": "changed", "path": "index.html", "to": null, "folder": false })
+    );
+    let unknown = h
+        .send(empty(with_csrf(
+            get(&format!("/api/v1/sandboxes/{id}/checkpoints/zdl-2001-01-01_00.00.00/changes")),
+            &admin,
+        )))
+        .await;
+    assert_problem(&unknown, StatusCode::NOT_FOUND, "not_found");
+
+    // Undo: only while stopped, its name typed again.
+    let undo_uri = format!("/api/v1/sandboxes/{id}/checkpoints/{label}/undo");
+    let running = send(&h, &admin, Method::POST, &undo_uri, json!({ "confirm": "website" })).await;
+    assert_problem(&running, StatusCode::CONFLICT, "sandbox_running");
+    let stopped =
+        send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/stop"), json!({ "force": true }))
+            .await;
+    finished(&h, &stopped.body).await;
+    let wrong = send(&h, &admin, Method::POST, &undo_uri, json!({ "confirm": "web" })).await;
+    assert_problem(&wrong, StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch");
+    let undone = send(&h, &admin, Method::POST, &undo_uri, json!({ "confirm": "website" })).await;
+    assert_eq!(undone.status, StatusCode::ACCEPTED, "{:?}", undone.body);
+    assert_eq!(undone.body["kind"], "sandboxes.undo");
+    assert_eq!(finished(&h, &undone.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let calls = h.sandboxes.runtime.checkpoints.calls();
+    assert!(
+        calls.contains(&format!("take {id} undo")) && calls.contains(&format!("undo {id} {label}")),
+        "{calls:?}"
+    );
+
+    // How many it keeps: in its settings; left out, as it is.
+    let edit = |keep: Option<u32>| {
+        let mut body = json!({ "name": "website", "agent": "claude-code", "account": "alice",
+            "folder": { "share_id": 7, "path": "website", "read_only": false }, "autostart": false,
+            "resources": { "vcpus": 2, "memory_mib": 4096, "system_gib": 32, "home_gib": 8 } });
+        if let Some(keep) = keep {
+            body["checkpoints_keep"] = keep.into();
+        }
+        body
+    };
+    let uri = format!("/api/v1/sandboxes/{id}");
+    let kept = send(&h, &admin, Method::PUT, &uri, edit(Some(2))).await;
+    assert_eq!(
+        (kept.status, kept.body["checkpoints_keep"].as_u64()),
+        (StatusCode::OK, Some(2)),
+        "{:?}",
+        kept.body
+    );
+    let listed = h.send(empty(with_csrf(get(&list_uri), &admin))).await;
+    assert_eq!(listed.body["checkpoints"].as_array().unwrap().len(), 2, "the oldest went");
+    let as_it_is = send(&h, &admin, Method::PUT, &uri, edit(None)).await;
+    assert_eq!(as_it_is.body["checkpoints_keep"], 2);
+    let none = send(&h, &admin, Method::PUT, &uri, edit(Some(0))).await;
+    assert_problem(&none, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+
+    // Without a folder: none.
+    let body = json!({ "name": "nothing", "agent": "shell" });
+    let created = send(&h, &admin, Method::POST, "/api/v1/sandboxes", body).await;
+    finished(&h, &created.body["job"]).await;
+    let bare = created.body["sandbox"]["id"].as_str().unwrap();
+    let refused =
+        send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{bare}/checkpoints"), Value::Null).await;
+    assert_problem(&refused, StatusCode::CONFLICT, "sandbox_no_folder");
+}
+
+#[tokio::test]
+async fn a_sandbox_whose_disks_are_gone_after_a_restore_says_so_and_can_only_be_removed() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    ready(&h);
+    let id = made(&h, &admin, "website").await;
+    h.sandboxes.runtime.states.lock().unwrap().clear();
+    h.sandboxes.runtime.disks_gone.lock().unwrap().insert(id.clone());
+    // The plugin installed again on the NAS installed afresh: its sandboxes
+    // are looked at.
+    h.sandboxes.host.facts.lock().unwrap().ssh_generator_masked = false;
+    let install = send(&h, &admin, Method::POST, "/api/v1/sandboxes/plugin/install", Value::Null).await;
+    assert_eq!(finished(&h, &install.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let one = h.send(empty(with_csrf(get(&format!("/api/v1/sandboxes/{id}")), &admin))).await;
+    assert_eq!(one.body["missing"]["reason"], "disks", "{:?}", one.body);
+    let start = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/start"), Value::Null).await;
+    assert_problem(&start, StatusCode::CONFLICT, "sandbox_disks_missing");
+    let removed = send(
+        &h,
+        &admin,
+        Method::POST,
+        &format!("/api/v1/sandboxes/{id}/delete"),
+        json!({ "confirm": "website" }),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::ACCEPTED, "{:?}", removed.body);
+    assert_eq!(finished(&h, &removed.body).await.state, zendiloos_jobs::JobState::Succeeded);
+}

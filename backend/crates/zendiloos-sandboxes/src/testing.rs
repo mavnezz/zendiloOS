@@ -9,12 +9,13 @@ use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
 use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext};
 
 use crate::application::{
-    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, HostError, HostFacts, Lines, NothingWithIt,
-    RelayControl, RelayError, RuntimeStats, SandboxAccounts, SandboxHost, SandboxIds, SandboxPool,
-    SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals, Sandboxes, SandboxesPorts,
-    SettingsRepository, ShareRef, TerminalError, Window, WindowInput, WindowOutput,
+    BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, CheckpointFound, CheckpointHost, DomainAgain,
+    FolderPlace, HostError, HostFacts, Lines, NothingWithIt, RelayControl, RelayError, RuntimeStats,
+    SandboxAccounts, SandboxHost, SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares,
+    SandboxTerminals, Sandboxes, SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window,
+    WindowInput, WindowOutput,
 };
-use crate::domain::{Base, Counters, Sandbox, Storage};
+use crate::domain::{Base, Change, ChangeKind, Changes, CheckpointWhy, Counters, Sandbox, Storage};
 
 /// The bases kept, the highest number ever saved, and a hold the next
 /// listing waits for (taken by it), if one is there.
@@ -296,6 +297,10 @@ pub struct FakeRuntime {
     /// The CPU time each running sandbox's counters say.
     pub cpu_time_ns: Mutex<u64>,
     pub log: String,
+    /// The shares' snapshots, which a start of a read-write folder adds to.
+    pub checkpoints: Arc<FakeCheckpoints>,
+    /// Sandboxes whose disks are not there to define them again.
+    pub disks_gone: Mutex<BTreeSet<String>>,
 }
 
 impl Default for FakeRuntime {
@@ -309,6 +314,8 @@ impl Default for FakeRuntime {
             arc_min: 1 << 30,
             cpu_time_ns: Mutex::default(),
             log: "[  OK  ] Reached target multi-user.target\n".into(),
+            checkpoints: Arc::default(),
+            disks_gone: Mutex::default(),
         }
     }
 }
@@ -343,10 +350,37 @@ impl SandboxRuntime for FakeRuntime {
         self.called("define", &sandbox.id)
     }
 
-    async fn start(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+    async fn start(
+        &self,
+        sandbox: &Sandbox,
+        _: &Storage,
+        _: &RequestContext,
+    ) -> Result<Option<String>, HostError> {
         self.called("start", &sandbox.id)?;
+        let checkpoint = sandbox
+            .folder
+            .as_ref()
+            .filter(|folder| !folder.read_only)
+            .map(|_| self.checkpoints.add(&sandbox.id, Some(CheckpointWhy::Start)));
         self.states.lock().unwrap().insert(sandbox.id.clone(), "running".into());
-        Ok(())
+        Ok(checkpoint)
+    }
+
+    async fn define_again(
+        &self,
+        sandbox: &Sandbox,
+        _: &Storage,
+        _: &RequestContext,
+    ) -> Result<DomainAgain, HostError> {
+        self.called("define-again", &sandbox.id)?;
+        if self.states.lock().unwrap().contains_key(&sandbox.id) {
+            return Ok(DomainAgain::There);
+        }
+        if self.disks_gone.lock().unwrap().contains(&sandbox.id) {
+            return Ok(DomainAgain::DisksMissing(vec![format!("{}-home", sandbox.id)]));
+        }
+        self.states.lock().unwrap().insert(sandbox.id.clone(), "shut off".into());
+        Ok(DomainAgain::Defined)
     }
 
     async fn stop(&self, id: &str, force: bool, _: &RequestContext) -> Result<(), HostError> {
@@ -395,6 +429,125 @@ impl SandboxRuntime for FakeRuntime {
     async fn serial_log(&self, id: &str, _: &RequestContext) -> Result<String, HostError> {
         self.called("serial-log", id)?;
         Ok(self.log.clone())
+    }
+}
+
+/// The shares' snapshots that name sandboxes (on one share): labels counted
+/// up by the second, what was asked in order (`take <id> <why>`,
+/// `release <id> <label>`, `changes <label> <limit>`, `undo <id> <label>`),
+/// and a failure for the next call of a kind where `fails` names it.
+#[derive(Default)]
+pub struct FakeCheckpoints {
+    pub found: Mutex<Vec<CheckpointFound>>,
+    pub calls: Mutex<Vec<String>>,
+    pub fails: Mutex<BTreeMap<&'static str, String>>,
+    taken: Mutex<i64>,
+}
+
+impl FakeCheckpoints {
+    /// One more, named for `sandbox`: its label.
+    pub fn add(&self, sandbox: &str, why: Option<CheckpointWhy>) -> String {
+        let mut taken = self.taken.lock().unwrap();
+        *taken += 1;
+        let label = format!("zdl-2026-12-07_10.{:02}.{:02}", *taken / 60, *taken % 60);
+        self.found.lock().unwrap().push(CheckpointFound {
+            label: label.clone(),
+            taken_at: zendiloos_kernel::Timestamp::from_unix_seconds(1_796_000_000 + *taken),
+            used_bytes: 4096,
+            sandbox: sandbox.to_owned(),
+            why,
+        });
+        label
+    }
+
+    /// The labels of `sandbox`'s, the oldest first.
+    pub fn labels(&self, sandbox: &str) -> Vec<String> {
+        self.found
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|found| found.sandbox == sandbox)
+            .map(|found| found.label.clone())
+            .collect()
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn called(&self, kind: &'static str, what: String) -> Result<(), HostError> {
+        self.calls.lock().unwrap().push(format!("{kind} {what}"));
+        match self.fails.lock().unwrap().remove(kind) {
+            Some(reason) => Err(HostError::Failed(reason)),
+            None => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl CheckpointHost for FakeCheckpoints {
+    async fn take(
+        &self,
+        sandbox: &Sandbox,
+        _: &FolderPlace,
+        why: CheckpointWhy,
+        _: &RequestContext,
+    ) -> Result<String, HostError> {
+        self.called("take", format!("{} {}", sandbox.id, why.as_str()))?;
+        Ok(self.add(&sandbox.id, Some(why)))
+    }
+
+    async fn list(&self, _: &FolderPlace, _: &RequestContext) -> Result<Vec<CheckpointFound>, HostError> {
+        Ok(self.found.lock().unwrap().clone())
+    }
+
+    async fn release(
+        &self,
+        id: &str,
+        _: &FolderPlace,
+        label: &str,
+        _: &RequestContext,
+    ) -> Result<(), HostError> {
+        self.called("release", format!("{id} {label}"))?;
+        let mut found = self.found.lock().unwrap();
+        if found.iter().any(|checkpoint| checkpoint.label == label && checkpoint.sandbox != id) {
+            return Err(HostError::Refused(format!("{label} is no checkpoint of sandbox {id}")));
+        }
+        found.retain(|checkpoint| checkpoint.label != label);
+        Ok(())
+    }
+
+    async fn changes(
+        &self,
+        _: &FolderPlace,
+        label: &str,
+        limit: u32,
+        _: &RequestContext,
+    ) -> Result<Changes, HostError> {
+        self.called("changes", format!("{label} {limit}"))?;
+        let all = [
+            Change { kind: ChangeKind::Changed, path: "index.html".into(), to: None, folder: false },
+            Change { kind: ChangeKind::Added, path: "src".into(), to: None, folder: true },
+            Change {
+                kind: ChangeKind::Renamed,
+                path: "a.txt".into(),
+                to: Some("b.txt".into()),
+                folder: false,
+            },
+        ];
+        let changes: Vec<Change> = all.iter().take(limit as usize).cloned().collect();
+        Ok(Changes { more: changes.len() < all.len(), changes, total: all.len() as u64 })
+    }
+
+    async fn undo(
+        &self,
+        id: &str,
+        _: &FolderPlace,
+        label: &str,
+        _: &RequestContext,
+    ) -> Result<Undone, HostError> {
+        self.called("undo", format!("{id} {label}"))?;
+        Ok(Undone { written: 2, removed: 1, kept: 40 })
     }
 }
 
@@ -502,7 +655,7 @@ pub struct FakeShares(pub Mutex<BTreeMap<i64, ShareRef>>);
 
 impl Default for FakeShares {
     fn default() -> Self {
-        Self(Mutex::new([(7, ShareRef { name: "projects".into(), volume: 1 })].into()))
+        Self(Mutex::new([(7, ShareRef { name: "projects".into(), volume: 1, pool: "tank".into() })].into()))
     }
 }
 
@@ -577,6 +730,7 @@ pub fn sandboxes(fakes: &Fakes) -> Sandboxes {
         accounts: fakes.accounts.clone(),
         ids: fakes.ids.clone(),
         removed: Arc::new(NothingWithIt),
+        checkpoints: fakes.runtime.checkpoints.clone(),
         jobs: zendiloos_jobs::Jobs::new(fakes.jobs.clone(), Arc::new(FixedClock)),
         audit: fakes.audit.clone(),
         clock: Arc::new(FixedClock),

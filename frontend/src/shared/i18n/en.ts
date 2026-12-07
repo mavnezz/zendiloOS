@@ -2969,6 +2969,7 @@ const en = {
       sandboxes_restart: 'Restart sandbox',
       sandboxes_reset: 'Reset sandbox system',
       sandboxes_remove: 'Remove sandbox',
+      sandboxes_undo: 'Undo a sandbox’s folder',
       vms_create: 'Create virtual machine',
       vms_backup: 'Back up virtual machine',
       vms_restore: 'Restore virtual machine',
@@ -4023,6 +4024,8 @@ const en = {
       resetting: 'Being reset',
       removing: 'Being removed',
       changing: 'Being changed',
+      undoing: 'Folder being undone',
+      defining: 'Being defined again',
       working: 'Busy',
     },
     folder: { readWrite: 'read-write', readOnly: 'read only', none: 'No folder' },
@@ -4096,13 +4099,14 @@ const en = {
         memory: 'At least 1 GiB, and no more than the NAS has.',
         disk: 'At least {min} GiB: a disk only grows.',
         account: 'Name the account the folder’s files belong to.',
+        keep: 'From 1 to {max}.',
       },
       submit: 'Create',
       creating: 'Creating …',
     },
     page: {
       back: 'Back to the sandboxes',
-      tabs: { overview: 'Overview', settings: 'Settings' },
+      tabs: { overview: 'Overview', checkpoints: 'Checkpoints', settings: 'Settings' },
       since: 'since {at}',
       agent: 'Agent',
       account: 'Account',
@@ -4124,7 +4128,52 @@ const en = {
       maintenance: 'Maintenance',
       resetHint:
         'A new system disk from the newest base image; the home disk and the folder stay. Only while it is stopped.',
-      removeHint: 'Powered off, its disks deleted. The folder in the share stays as it is.',
+      removeHint:
+        'Powered off, its disks deleted. The folder in the share stays as it is, and so do its checkpoints, as the share’s snapshots.',
+    },
+    checkpoints: {
+      title: 'Checkpoints of',
+      description:
+        'A snapshot of the folder’s share, taken before each start, by hand and before an undo. The newest {keep} are kept; older ones of this sandbox go. They show among the share’s snapshots too.',
+      readOnly:
+        'The folder is read only, so no checkpoint is taken at start; one by hand still is. The newest {keep} are kept.',
+      noFolder: 'This sandbox works on no folder, so it has no checkpoints.',
+      now: 'Checkpoint now',
+      empty: 'No checkpoint yet: one is taken at the next start.',
+      why: {
+        start: 'At start',
+        hand: 'By hand',
+        undo: 'Before an undo',
+        unknown: 'Checkpoint',
+      },
+      changed:
+        'No file changed since | {n} file or folder changed since | {n} files or folders changed since',
+      unchanged: 'Nothing changed since',
+      changes: 'Changes',
+      undo: 'Undo to…',
+      stopFirst: 'Stop the sandbox to undo its folder to a checkpoint.',
+      changesTitle: 'Changes since {at}',
+      changesDescription:
+        'What was added, changed, removed or renamed in the folder since this checkpoint.',
+      reading: 'Reading the changes …',
+      noChanges: 'Nothing in the folder changed since this checkpoint.',
+      more: '{shown} of {total} shown.',
+      kinds: { added: 'Added', changed: 'Changed', removed: 'Removed', renamed: 'Renamed' },
+      keep: 'Checkpoints kept',
+      keepHint: 'Older checkpoints of this sandbox go; the share’s own snapshots never do.',
+    },
+    undoDialog: {
+      title: 'Undo the folder to {at}?',
+      description:
+        'The folder gets back what it had then, and what it did not have goes; a checkpoint of how it is now is taken first. The share’s other folders and snapshots stay as they are.',
+      submit: 'Undo',
+    },
+    missing: {
+      disks:
+        'Its disks are not on the sandboxes’ storage (a configuration restored onto a NAS installed afresh): it can only be removed.',
+      storage:
+        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the App Center.',
+      failed: 'Its virtual machine could not be defined again: {detail}',
     },
     resetDialog: {
       title: 'Reset {name}’s system?',
@@ -4139,7 +4188,7 @@ const en = {
     removeDialog: {
       title: 'Remove {name}?',
       description:
-        'The sandbox is powered off and its system and home disks are deleted. The folder in the share stays as it is.',
+        'The sandbox is powered off and its system and home disks are deleted. The folder in the share stays as it is; its checkpoints stay too, as ordinary snapshots of the share.',
       confirm: 'Type {name} to confirm',
       submit: 'Remove',
     },
@@ -4160,6 +4209,9 @@ const en = {
         reset: 'System reset',
         remove: 'Removed',
         terminal: 'Terminal opened',
+        checkpoint: 'Checkpoint taken',
+        undo: 'Folder undone to a checkpoint',
+        define_again: 'Defined again after a restore',
       },
     },
     terminalWindow: {
@@ -5045,6 +5097,8 @@ const en = {
       'The relay, the sandboxes’ only way out, is not running: install the plugin again in the App Center, or restart the NAS.',
     sandbox_memory: 'Starting it would leave the NAS too little memory',
     sandbox_no_base: 'There is no base image yet: build one in the App Center.',
+    sandbox_no_folder: 'The sandbox works on no folder, so it has no checkpoints.',
+    sandbox_disks_missing: 'The sandbox’s disks are not there: it can only be removed.',
     sandbox_account_unknown: 'zendiloOS manages no such account',
     share_not_found: 'The share is not there any more.',
     share_used_by_sandboxes:

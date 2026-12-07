@@ -10,7 +10,9 @@
 
 use std::os::fd::OwnedFd;
 
-use zendiloos_agent_proto::{ARCHITECTURE, SANDBOX_NAS_RESERVE, SandboxId, SandboxSpec, SandboxStorage};
+use zendiloos_agent_proto::{
+    ARCHITECTURE, CheckpointWhy, SANDBOX_NAS_RESERVE, SandboxId, SandboxShare, SandboxSpec, SandboxStorage,
+};
 
 use super::domain_xml::{Places, domain_xml, tools_in};
 use super::run::{FilesJob, PinJob, UpJob, run_directory};
@@ -42,7 +44,7 @@ fn virsh<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// The QEMU account's numbers: its UID and its own group, the domain's DAC
 /// label.
 #[derive(Debug, Clone, Copy)]
-struct QemuIds {
+pub(super) struct QemuIds {
     uid: u32,
     group: u32,
 }
@@ -173,7 +175,7 @@ impl Sandboxes {
     }
 
     /// What libvirt says the domain does; none if it is not defined.
-    async fn domain_state(&self, id: &SandboxId) -> Result<Option<String>, OperationError> {
+    pub(super) async fn domain_state(&self, id: &SandboxId) -> Result<Option<String>, OperationError> {
         if !self.tools.virsh.exists() {
             return Ok(None);
         }
@@ -199,13 +201,13 @@ impl Sandboxes {
         Ok(None)
     }
 
-    async fn is_on(&self, id: &SandboxId) -> Result<bool, OperationError> {
+    pub(super) async fn is_on(&self, id: &SandboxId) -> Result<bool, OperationError> {
         Ok(self.domain_state(id).await?.is_some_and(|state| ON.contains(&state.as_str())))
     }
 
     /// The storage of `storage`, mounted: a sandbox's disks and kernel are
     /// there, and libvirt is not bound to it.
-    fn mounted_storage(&self, storage: &SandboxStorage) -> Result<PathBuf, OperationError> {
+    pub(super) fn mounted_storage(&self, storage: &SandboxStorage) -> Result<PathBuf, OperationError> {
         self.storage_is(&storage.pool, storage.volume)?;
         let root = sandboxes_root(&self.host, storage.volume);
         if self.host.share_mounts && crate::app_shares::open_mounted(&root).is_err() {
@@ -229,7 +231,7 @@ impl Sandboxes {
     /// a member of, which its domain's label names: what libvirt makes or
     /// gives the domain is that group's, never `kvm`'s, which every QEMU is
     /// in.
-    async fn qemu_account(&self, id: &SandboxId) -> Result<QemuIds, OperationError> {
+    pub(super) async fn qemu_account(&self, id: &SandboxId) -> Result<QemuIds, OperationError> {
         let name = id.account();
         let (passwd_text, group_text) = self.read_accounts().await?;
         if passwd::group_id(&group_text, &name).is_none() {
@@ -301,7 +303,7 @@ impl Sandboxes {
     }
 
     /// The sandbox's own kernel and initramfs, copied from its base.
-    async fn copy_kernel(&self, spec: &SandboxSpec, root: &Path) -> Result<(), OperationError> {
+    pub(super) async fn copy_kernel(&self, spec: &SandboxSpec, root: &Path) -> Result<(), OperationError> {
         let job = FilesJob::Kernel {
             from: root.join(spec.base.name()),
             to: self.own_folder(&spec.storage, &spec.id),
@@ -310,7 +312,11 @@ impl Sandboxes {
     }
 
     /// The tools disk of this release, made where it is missing.
-    async fn tools_disk(&self, storage: &SandboxStorage, root: &Path) -> Result<PathBuf, OperationError> {
+    pub(super) async fn tools_disk(
+        &self,
+        storage: &SandboxStorage,
+        root: &Path,
+    ) -> Result<PathBuf, OperationError> {
         let image = self.tools_image(storage);
         if image.is_file() {
             return Ok(image);
@@ -411,7 +417,7 @@ impl Sandboxes {
 
     /// Defines the domain from `spec` and keeps it with the spec and its
     /// autostart mark.
-    async fn define_domain(&self, spec: &SandboxSpec, ids: QemuIds) -> Result<(), OperationError> {
+    pub(super) async fn define_domain(&self, spec: &SandboxSpec, ids: QemuIds) -> Result<(), OperationError> {
         let root = sandboxes_root(&self.host, spec.storage.volume);
         let own = self.own_folder(&spec.storage, &spec.id);
         let places = Places {
@@ -481,7 +487,7 @@ impl Sandboxes {
     }
 
     /// The base is there to clone: its `@ready` and its kernel.
-    async fn require_base(&self, spec: &SandboxSpec, root: &Path) -> Result<(), OperationError> {
+    pub(super) async fn require_base(&self, spec: &SandboxSpec, root: &Path) -> Result<(), OperationError> {
         let ready =
             self.bases(&spec.storage).await?.into_iter().any(|facts| facts.base == spec.base && facts.ready);
         if !ready || !root.join(spec.base.name()).join("vmlinuz").is_file() {
@@ -687,6 +693,19 @@ impl Sandboxes {
                 (SANDBOX_NAS_RESERVE + arc) >> 20
             )));
         }
+        // Its folder's checkpoint, before anything of the sandbox's touches
+        // it: a start with the machine takes one too.
+        let checkpoint = match (&spec.checkpoint, &spec.folder) {
+            (Some(at), Some(folder)) if !folder.read_only => {
+                let share = SandboxShare {
+                    pool: at.pool.clone(),
+                    volume: folder.volume,
+                    share: folder.share.clone(),
+                };
+                Some(self.pools.checkpoint(&spec.id, &share, CheckpointWhy::Start, &at.note).await?)
+            }
+            _ => None,
+        };
         self.stop_units(&spec.id).await;
         let started = async {
             let job = UpJob {
@@ -731,7 +750,7 @@ impl Sandboxes {
         }
         drop(starting);
         self.forget_old_tools(&spec.storage).await;
-        Ok(Response::Done)
+        Ok(Response::SandboxStarted { checkpoint })
     }
 
     /// The pools' folders `/volume<N>` there are now: what virtiofsd never

@@ -8,6 +8,7 @@ import {
   fileShare,
   job,
   sandbox,
+  sandboxCheckpoint,
   sandboxesOverview,
   sandboxPlugin,
 } from '@/shared/testing/fixtures'
@@ -230,6 +231,7 @@ describe('a sandbox’s page', () => {
       folder: { share_id: 4, path: 'api', read_only: true },
       resources: { vcpus: 2, memory_mib: 8192, system_gib: 32, home_gib: 20 },
       autostart: false,
+      checkpoints_keep: 10,
     })
     expect(page()).toContain(t('sandboxes.page.saved'))
   })
@@ -299,5 +301,136 @@ describe('a sandbox’s page', () => {
     const { wrapper } = await mountPage(STOPPED)
     await click(t('sandboxes.page.tabs.settings'))
     expect(wrapper.emitted('update:tab')?.at(-1)).toEqual(['settings'])
+  })
+
+  it('keeps as many checkpoints as its settings say', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-api', STOPPED)
+    await mountPage(STOPPED, 'settings')
+    expect(input('sandbox-settings-keep').value).toBe('10')
+    await type('#sandbox-settings-keep', '0')
+    expect(page()).toContain(t('sandboxes.form.invalid.keep', { max: 100 }))
+    expect(button(t('sandboxes.page.save')).disabled).toBe(true)
+    await type('#sandbox-settings-keep', '25')
+    await submit('#sandbox-settings')
+    expect(called('PUT', '/api/v1/sandboxes/sb-api')[0]?.body).toMatchObject({
+      checkpoints_keep: 25,
+    })
+  })
+
+  it('says a sandbox whose disks are gone after a restore can only be removed', async () => {
+    await mountPage({
+      ...STOPPED,
+      power: 'missing',
+      missing: { reason: 'disks', detail: 'sb-api-home' },
+    })
+    const notice = document.querySelector('[data-testid="sandbox-missing"]')
+    expect(notice?.textContent).toContain(t('sandboxes.missing.disks'))
+    expect(button(new RegExp(t('sandboxes.start'))).disabled).toBe(true)
+  })
+})
+
+describe('a sandbox’s checkpoints', () => {
+  const HAND = sandboxCheckpoint('zdl-2026-12-07_10.00.02', {
+    why: 'hand',
+    taken_at: 1_790_000_400,
+  })
+  const START = sandboxCheckpoint('zdl-2026-12-07_10.00.01')
+  const listed = (extra: Record<string, unknown> = {}) => ({
+    checkpoints: [HAND, START],
+    keep: 10,
+    share: 'projects',
+    folder: 'api/src',
+    at_start: true,
+    ...extra,
+  })
+  const changes = (label: string) => `/api/v1/sandboxes/sb-api/checkpoints/${label}/changes`
+
+  beforeEach(() => {
+    on('GET', '/api/v1/sandboxes/sb-api/checkpoints', listed())
+    on('GET', '/api/v1/sandboxes/sb-web/checkpoints', listed())
+    on('GET', changes(HAND.label), { changes: [], total: 0, more: false })
+    on('GET', changes(START.label), {
+      changes: [
+        { kind: 'changed', path: 'index.html', to: null, folder: false },
+        { kind: 'renamed', path: 'a.txt', to: 'b.txt', folder: false },
+      ],
+      total: 3,
+      more: true,
+    })
+  })
+
+  it('lists them with when, why and how much changed since, counted one after another', async () => {
+    await mountPage(STOPPED, 'checkpoints')
+    await settle()
+    const rows = [...document.querySelectorAll('[data-checkpoint]')]
+    expect(rows.map((row) => row.getAttribute('data-checkpoint'))).toEqual([
+      HAND.label,
+      START.label,
+    ])
+    expect(rows[0]?.textContent).toContain(formatDateTime(1_790_000_400_000))
+    expect(rows[0]?.textContent).toContain(t('sandboxes.checkpoints.why.hand'))
+    expect(rows[1]?.textContent).toContain(t('sandboxes.checkpoints.why.start'))
+    expect(rows[0]?.textContent).toContain(t('sandboxes.checkpoints.unchanged'))
+    expect(rows[1]?.textContent).toContain(t('sandboxes.checkpoints.changed', 3))
+    expect(page()).toContain('projects/api/src')
+    expect(page()).toContain(t('sandboxes.checkpoints.description', { keep: 10 }))
+    // Counted, not listed: each with a limit of none.
+    expect(called('GET', changes(START.label))[0]?.query).toEqual({ limit: '0' })
+  })
+
+  it('takes one by hand, running too', async () => {
+    on('POST', '/api/v1/sandboxes/sb-web/checkpoints', HAND)
+    await mountPage(RUNNING, 'checkpoints')
+    await click(new RegExp(t('sandboxes.checkpoints.now')))
+    expect(called('POST', '/api/v1/sandboxes/sb-web/checkpoints')).toHaveLength(1)
+  })
+
+  it('shows what changed since one', async () => {
+    await mountPage(STOPPED, 'checkpoints')
+    await settle()
+    const row = document.querySelector(`[data-checkpoint="${START.label}"]`)!
+    ;[...row.querySelectorAll('button')]
+      .find((candidate) => candidate.textContent?.includes(t('sandboxes.checkpoints.changes')))!
+      .click()
+    await settle()
+    const list = document.querySelector('[data-testid="checkpoint-changes"]')?.textContent ?? ''
+    expect(list).toContain('index.html')
+    expect(list).toContain('a.txt → b.txt')
+    expect(page()).toContain(t('sandboxes.checkpoints.more', { shown: 2, total: 3 }))
+  })
+
+  it('undoes its folder to one once stopped and its name is typed again', async () => {
+    on(
+      'POST',
+      `/api/v1/sandboxes/sb-api/checkpoints/${START.label}/undo`,
+      job(61, 'sandboxes.undo'),
+    )
+    await mountPage(STOPPED, 'checkpoints')
+    await settle()
+    const row = document.querySelector(`[data-checkpoint="${START.label}"]`)!
+    ;[...row.querySelectorAll('button')]
+      .find((candidate) => candidate.textContent?.includes(t('sandboxes.checkpoints.undo')))!
+      .click()
+    await settle()
+    expect(page()).toContain(t('sandboxes.undoDialog.description'))
+    await type('#sandbox-undo-confirm', 'api')
+    await submit('#sandbox-undo')
+    expect(
+      called('POST', `/api/v1/sandboxes/sb-api/checkpoints/${START.label}/undo`)[0]?.body,
+    ).toEqual({ confirm: 'api' })
+  })
+
+  it('undoes nothing while it runs, and says a sandbox without a folder has none', async () => {
+    const running = await mountPage(RUNNING, 'checkpoints')
+    await settle()
+    const undo = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-checkpoint] button'),
+    ].filter((candidate) => candidate.textContent?.includes(t('sandboxes.checkpoints.undo')))
+    expect(undo.length).toBe(2)
+    expect(undo.every((candidate) => candidate.disabled)).toBe(true)
+    expect(page()).toContain(t('sandboxes.checkpoints.stopFirst'))
+    running.wrapper.unmount()
+    await mountPage({ ...STOPPED, folder: null, share: null }, 'checkpoints')
+    expect(page()).toContain(t('sandboxes.checkpoints.noFolder'))
   })
 })

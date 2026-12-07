@@ -215,6 +215,8 @@ pub(crate) struct SimSnapshot {
     pub schedules: String,
     /// The note or `-`.
     pub note: String,
+    /// The sandbox a checkpoint was taken for, and why; none for others.
+    pub checkpoint: Option<(String, String)>,
 }
 
 impl Pool {
@@ -863,6 +865,78 @@ impl Host {
             return Err(Refusal::Refused(format!("there is no snapshot {}/{share}@{label}", pool.name)));
         }
         Ok(())
+    }
+
+    /// A sandbox's checkpoint: the share's snapshot of the second `now`,
+    /// or of the next two where one of that second is there.
+    pub fn checkpoint(
+        &mut self,
+        (pool, volume, share): (&str, u16, &str),
+        sandbox: &str,
+        why: &str,
+        note: &str,
+        now: u64,
+    ) -> Result<String, Refusal> {
+        for later in 0..3 {
+            let label =
+                zendiloos_agent_proto::SnapshotLabel::at_unix(i64::try_from(now + later).unwrap_or(0))
+                    .ok_or_else(|| Refusal::Failed("the clock is off".into()))?;
+            let snapshot = SimSnapshot {
+                share: share.to_owned(),
+                label: label.as_str().to_owned(),
+                created: now,
+                schedules: "-".to_owned(),
+                note: note.to_owned(),
+                checkpoint: Some((sandbox.to_owned(), why.to_owned())),
+            };
+            match self.create_snapshot(pool, volume, share, snapshot) {
+                Err(Refusal::Conflict) => continue,
+                Err(refusal) => return Err(refusal),
+                Ok(()) => return Ok(label.as_str().to_owned()),
+            }
+        }
+        Err(Refusal::Conflict)
+    }
+
+    /// The share's snapshots that name a sandbox: `(label, created, sandbox, why)`.
+    pub fn checkpoints(
+        &mut self,
+        pool: &str,
+        volume: u16,
+        share: &str,
+    ) -> Result<Vec<(String, u64, String, String)>, Refusal> {
+        let pool = self.managed_pool(pool, volume)?;
+        if !pool.shares.iter().any(|s| s == share) {
+            return Err(Refusal::Refused(format!("there is no share {}/{share}", pool.name)));
+        }
+        Ok(pool
+            .snapshots
+            .iter()
+            .filter(|s| s.share == share)
+            .filter_map(|s| {
+                let (sandbox, why) = s.checkpoint.clone()?;
+                Some((s.label.clone(), s.created, sandbox, why))
+            })
+            .collect())
+    }
+
+    /// The sandbox the share's snapshot `label` names: `Ok(None)` for one
+    /// that names none, a refusal where there is no such snapshot.
+    pub fn checkpoint_of(
+        &mut self,
+        pool: &str,
+        volume: u16,
+        share: &str,
+        label: &str,
+    ) -> Result<Option<String>, Refusal> {
+        let pool = self.managed_pool(pool, volume)?;
+        let name = pool.name.clone();
+        let snapshot = pool
+            .snapshots
+            .iter()
+            .find(|s| s.share == share && s.label == label)
+            .ok_or_else(|| Refusal::Refused(format!("there is no snapshot {name}/{share}@{label}")))?;
+        Ok(snapshot.checkpoint.as_ref().map(|(sandbox, _)| sandbox.clone()))
     }
 
     /// Like `zfs rollback -r`: the snapshots taken after `label` go.

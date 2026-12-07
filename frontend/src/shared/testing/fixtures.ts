@@ -7,8 +7,9 @@ import type {
   Homes,
   Job,
   Sandbox,
-  SandboxPlugin,
+  SandboxCheckpoint,
   SandboxesOverview,
+  SandboxPlugin,
   Share,
 } from '@/shared/api/types'
 
@@ -134,12 +135,21 @@ export function sandbox(id: string, name: string, extra: Partial<Sandbox> = {}):
     busy: null,
     load: null,
     problem: null,
+    missing: null,
+    checkpoints_keep: 10,
     base: 1,
     created_at: 1_790_000_000,
     started_at: null,
     stopped_at: 1_790_000_100,
     ...extra,
   }
+}
+
+export function sandboxCheckpoint(
+  label: string,
+  extra: Partial<SandboxCheckpoint> = {},
+): SandboxCheckpoint {
+  return { label, taken_at: 1_790_000_300, why: 'start', used_bytes: 4096, ...extra }
 }
 
 export function sandboxesOverview(

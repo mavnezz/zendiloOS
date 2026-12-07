@@ -84,6 +84,8 @@ impl From<SandboxesError> for ApiError {
             SandboxesError::ShareNotFound => {
                 rejected(StatusCode::UNPROCESSABLE_ENTITY, "share_not_found", None)
             }
+            SandboxesError::NoFolder => rejected(StatusCode::CONFLICT, "sandbox_no_folder", None),
+            SandboxesError::DisksMissing => rejected(StatusCode::CONFLICT, "sandbox_disks_missing", None),
             SandboxesError::HostFailed(detail) => {
                 rejected(StatusCode::BAD_GATEWAY, "agent_failed", Some(detail))
             }
@@ -517,6 +519,11 @@ pub struct Sandbox {
     /// Why its last start did not come to a ready guest: its serial log
     /// tells more.
     pub problem: Option<String>,
+    /// Why libvirt has no domain for it after a configuration was restored
+    /// onto a NAS installed afresh; none where it has one.
+    pub missing: Option<SandboxMissing>,
+    /// How many of its checkpoints it keeps.
+    pub checkpoints_keep: u32,
     /// The base image its system disk is a clone of.
     pub base: u32,
     /// Unix seconds.
@@ -525,9 +532,31 @@ pub struct Sandbox {
     pub stopped_at: Option<i64>,
 }
 
+/// Why a sandbox has no domain after a configuration was restored.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SandboxMissing {
+    /// `disks`: its disks are not on the storage (it can only be removed);
+    /// `storage`: the sandboxes' storage is not there (its pool not
+    /// imported); `failed`: libvirt or the agent refused.
+    pub reason: String,
+    /// The disks missing, the storage's pool, or the refusal's words.
+    pub detail: Option<String>,
+}
+
+fn missing_dto(missing: sandboxes::DomainMissing) -> SandboxMissing {
+    let (reason, detail) = match missing {
+        sandboxes::DomainMissing::Disks(disks) => ("disks", Some(disks.join(", "))),
+        sandboxes::DomainMissing::Storage(pool) => ("storage", pool),
+        sandboxes::DomainMissing::Failed(why) => ("failed", Some(why)),
+    };
+    SandboxMissing { reason: reason.to_owned(), detail }
+}
+
 fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
     let sandbox = view.sandbox;
     Sandbox {
+        missing: view.missing.map(missing_dto),
+        checkpoints_keep: sandbox.checkpoints_keep,
         power: match view.power {
             Power::Creating => SandboxPower::Creating,
             Power::Running => SandboxPower::Running,
@@ -693,6 +722,10 @@ pub struct EditSandboxRequest {
     pub folder: Option<SandboxFolder>,
     pub resources: SandboxResources,
     pub autostart: bool,
+    /// How many of its checkpoints it keeps, 1 to 100; as it is if left
+    /// out.
+    #[serde(default)]
+    pub checkpoints_keep: Option<u32>,
 }
 
 /// Changes a sandbox's settings: its name, agent, account and start with
@@ -720,6 +753,10 @@ async fn edit_sandbox(
     ApiJson(request): ApiJson<EditSandboxRequest>,
 ) -> Result<Json<Sandbox>, ApiError> {
     auth.require(Permission::SandboxesManage)?;
+    let checkpoints_keep = match request.checkpoints_keep {
+        Some(keep) => keep,
+        None => state.sandboxes.get(&id, &client).await?.sandbox.checkpoints_keep,
+    };
     let change = sandboxes::SandboxChange {
         name: request.name,
         agent: request.agent.into(),
@@ -727,6 +764,7 @@ async fn edit_sandbox(
         folder: folder(request.folder),
         resources: request.resources.into(),
         autostart: request.autostart,
+        checkpoints_keep,
     };
     Ok(Json(sandbox_dto(state.sandboxes.edit(&id, change, &auth.0.actor(), &client).await?)))
 }
@@ -855,7 +893,8 @@ pub struct RemoveSandboxRequest {
 
 /// Removes a sandbox as a job (`sandboxes.remove`): powered off, its
 /// domain, disks, kernel, account and units gone; its folder stays in its
-/// share. Needs `sandboxes.manage`.
+/// share, and so do its checkpoints, as the share's snapshots. Needs
+/// `sandboxes.manage`.
 #[utoipa::path(
     post,
     path = "/sandboxes/{id}/delete",

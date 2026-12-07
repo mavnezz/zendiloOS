@@ -41,12 +41,16 @@ use crate::pools::{HostPaths, Pools};
 use crate::sandbox_base::{BaseJob, DEBIAN_KEYRINGS};
 use crate::volume_archive::{UnitLine, encode};
 
+mod checkpoints;
 mod domain_xml;
 mod life;
 pub(crate) mod run;
+mod undo;
 mod units;
 
+pub(crate) use checkpoints::Changes;
 pub use run::{report as report_sandbox_unit, sandbox_down, sandbox_files, sandbox_up};
+pub use undo::sandbox_undo;
 
 const QUICK: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 1024 * 1024 };
 /// Destroying a base's zvol with its snapshots.
@@ -219,6 +223,8 @@ pub(crate) struct Sandboxes {
     /// One start at a time from the memory's reckoning to its domain
     /// running, so two starts never both take the last of it.
     starting: tokio::sync::Mutex<()>,
+    /// The shares' snapshots: a sandbox's checkpoints.
+    pools: Arc<Pools>,
 }
 
 fn refused(reason: impl Into<String>) -> OperationError {
@@ -462,6 +468,7 @@ impl Sandboxes {
         paths: SandboxPaths,
         host: HostPaths,
         accounts: AccountFiles,
+        pools: Arc<Pools>,
     ) -> Self {
         Self {
             tools,
@@ -472,6 +479,7 @@ impl Sandboxes {
             serial: tokio::sync::Mutex::new(()),
             changes: Mutex::default(),
             starting: tokio::sync::Mutex::new(()),
+            pools,
         }
     }
 

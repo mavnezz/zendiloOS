@@ -95,6 +95,10 @@ pub use removable::{
     InvalidRemovableId, MEMBER_SIGNATURES, REMOVABLE_PLACE, RemovableFilesystem, RemovableId,
 };
 pub use sandboxes::{
+    CHECKPOINT_SANDBOX_PROPERTY, CHECKPOINT_WHY_PROPERTY, CheckpointWhy, MAX_SANDBOX_CHANGES, SandboxChange,
+    SandboxChangeKind, SandboxCheckpointAt, SandboxCheckpointFacts, SandboxShare,
+};
+pub use sandboxes::{
     InvalidSandboxBase, InvalidSandboxCid, InvalidSandboxGuestConfig, InvalidSandboxId, InvalidSandboxSpec,
     SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_ACCOUNT_PREFIX, SANDBOX_DOMAIN_PREFIX, SANDBOX_FOLDER_TAG,
     SANDBOX_GUEST_FILES, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_NAS_RESERVE,
@@ -965,6 +969,62 @@ pub enum Request {
     SandboxSerialLog {
         id: SandboxId,
     },
+    /// Takes a checkpoint of a sandbox's folder: a snapshot of its share
+    /// (a share's snapshot like any other, on a pool zendiloOS made),
+    /// labelled with the time now, the next second's where one of this
+    /// second is there, with `zendiloos:note`, [`CHECKPOINT_SANDBOX_PROPERTY`]
+    /// naming the sandbox and [`CHECKPOINT_WHY_PROPERTY`]. Answers
+    /// [`Response::SandboxCheckpoint`].
+    CheckpointSandbox {
+        sandbox: SandboxId,
+        share: SandboxShare,
+        why: CheckpointWhy,
+        note: SnapshotNote,
+    },
+    /// The sandboxes' checkpoints on a share: its snapshots that name a
+    /// sandbox. Answers [`Response::SandboxCheckpoints`].
+    SandboxCheckpoints {
+        share: SandboxShare,
+    },
+    /// Destroys a checkpoint, only if it names `sandbox` (set on the
+    /// snapshot itself): a sandbox never removes another's, nor a snapshot
+    /// taken otherwise.
+    ReleaseSandboxCheckpoint {
+        sandbox: SandboxId,
+        share: SandboxShare,
+        label: SnapshotLabel,
+    },
+    /// What changed in `folder` of the share since its snapshot `label`
+    /// (`zfs diff`): added, changed, removed and renamed entries, at most
+    /// `limit` ([`MAX_SANDBOX_CHANGES`]) of them, all counted. Answers
+    /// [`Response::SandboxChanges`].
+    SandboxChanges {
+        share: SandboxShare,
+        label: SnapshotLabel,
+        folder: AppFolder,
+        limit: u32,
+    },
+    /// Copies `folder` back from the share's snapshot `label`
+    /// (`.zfs/snapshot/<label>/<folder>`), removing what the snapshot
+    /// lacks, in a unit of its own that may write that share alone, never
+    /// following a link nor leaving the share's file system; never
+    /// `zfs rollback`. Refused while the sandbox runs. Answers
+    /// [`Response::SandboxFolderUndone`].
+    UndoSandboxFolder {
+        sandbox: SandboxId,
+        share: SandboxShare,
+        label: SnapshotLabel,
+        folder: AppFolder,
+    },
+    /// Defines a sandbox's domain again where libvirt does not know it (a
+    /// configuration restored onto a NAS installed afresh), only while its
+    /// disks are there: its QEMU account made again, its kernel and the
+    /// tools disk of this release where they are missing, its domain
+    /// defined from `spec` and kept. Answers [`Response::SandboxDomainAgain`],
+    /// also when the domain is there.
+    DefineSandboxAgain {
+        spec: SandboxSpec,
+    },
     /// Whether rsync, the SSH client and rclone are installed, and the
     /// NAS's public key for SSH servers once made. Answers
     /// [`Response::BackupFacts`].
@@ -1474,6 +1534,12 @@ impl Request {
             Request::SandboxStats {} => "sandbox_stats",
             Request::OpenSandboxTerminal { .. } => "open_sandbox_terminal",
             Request::SandboxSerialLog { .. } => "sandbox_serial_log",
+            Request::CheckpointSandbox { .. } => "checkpoint_sandbox",
+            Request::SandboxCheckpoints { .. } => "sandbox_checkpoints",
+            Request::ReleaseSandboxCheckpoint { .. } => "release_sandbox_checkpoint",
+            Request::SandboxChanges { .. } => "sandbox_changes",
+            Request::UndoSandboxFolder { .. } => "undo_sandbox_folder",
+            Request::DefineSandboxAgain { .. } => "define_sandbox_again",
             Request::BackupFacts {} => "backup_facts",
             Request::MakeBackupKey {} => "make_backup_key",
             Request::ScanBackupHostKeys { .. } => "scan_backup_host_keys",
@@ -1938,6 +2004,43 @@ pub enum Response {
         /// Printable, at most 64 KiB, the end of it.
         text: String,
     },
+    /// A sandbox was started ([`Request::StartSandbox`]), with the label of
+    /// the checkpoint taken before, where one was.
+    SandboxStarted {
+        #[serde(default)]
+        checkpoint: Option<SnapshotLabel>,
+    },
+    /// A checkpoint was taken ([`Request::CheckpointSandbox`]).
+    SandboxCheckpoint {
+        label: SnapshotLabel,
+    },
+    SandboxCheckpoints {
+        checkpoints: Vec<SandboxCheckpointFacts>,
+    },
+    /// A folder's changes since a checkpoint, the first `limit` of them;
+    /// `total` counts them all, and `more` says `zfs diff` was not read
+    /// to its end.
+    SandboxChanges {
+        changes: Vec<SandboxChange>,
+        total: u64,
+        #[serde(default)]
+        more: bool,
+    },
+    /// A folder copied back from a checkpoint: files and folders written
+    /// anew, entries removed that the checkpoint lacks, and those that were
+    /// as they are in it.
+    SandboxFolderUndone {
+        written: u64,
+        removed: u64,
+        kept: u64,
+    },
+    /// What [`Request::DefineSandboxAgain`] found or did.
+    SandboxDomainAgain {
+        /// Defined now, from the spec.
+        defined: bool,
+        /// The disks (zvols) that are not there; then nothing is defined.
+        missing: Vec<String>,
+    },
     BackupFacts {
         rsync: bool,
         /// The SSH client and `ssh-keygen`.
@@ -2366,6 +2469,11 @@ impl Request {
             | Request::StopSandbox { .. }
             | Request::ResetSandboxSystem { .. }
             | Request::RemoveSandbox { .. }
+            // A share's changes listed, a folder copied back; a domain
+            // defined again with its kernel and tools disk.
+            | Request::SandboxChanges { .. }
+            | Request::UndoSandboxFolder { .. }
+            | Request::DefineSandboxAgain { .. }
             | Request::MoveDocker { .. }
             // Fetch images, start or stop containers.
             | Request::StartApp { .. }
@@ -2492,6 +2600,8 @@ impl Request {
                 | Request::SandboxHost { .. }
                 | Request::SandboxStats { .. }
                 | Request::SandboxSerialLog { .. }
+                | Request::SandboxCheckpoints { .. }
+                | Request::SandboxChanges { .. }
                 | Request::BackupFacts { .. }
                 | Request::ListBackup { .. }
                 | Request::AppsStatus { .. }
@@ -2791,6 +2901,28 @@ impl SnapshotLabel {
                 .zip(shape.bytes())
                 .all(|(c, s)| if s == b'0' { c.is_ascii_digit() } else { c == s });
         if valid { Ok(Self(label.to_owned())) } else { Err(InvalidSnapshotLabel) }
+    }
+
+    /// The label of `seconds` since the epoch, in UTC; none before the
+    /// year 1 or after 9999.
+    pub fn at_unix(seconds: i64) -> Option<Self> {
+        let days = seconds.div_euclid(86_400);
+        let second_of_day = seconds.rem_euclid(86_400);
+        // Howard Hinnant's days-to-civil.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let day_of_era = z - era * 146_097;
+        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        if !(1..=9999).contains(&year) {
+            return None;
+        }
+        let (hour, minute, second) = (second_of_day / 3600, second_of_day % 3600 / 60, second_of_day % 60);
+        Self::parse(&format!("zdl-{year:04}-{month:02}-{day:02}_{hour:02}.{minute:02}.{second:02}")).ok()
     }
 
     pub fn as_str(&self) -> &str {

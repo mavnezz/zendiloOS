@@ -4,8 +4,10 @@
 
 use zendiloos_kernel::Timestamp;
 
+mod checkpoint;
 mod sandbox;
 
+pub use checkpoint::*;
 pub use sandbox::*;
 
 /// The architectures sandboxes are offered on: a sandbox is QEMU's `q35`

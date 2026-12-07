@@ -11254,12 +11254,297 @@
         ]
       }
     },
+    "/api/v1/sandboxes/{id}/checkpoints": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "A sandbox's checkpoints, newest first. Needs `sandboxes.manage`.",
+        "operationId": "list_checkpoints",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxCheckpoints"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`agent_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Takes a checkpoint of the sandbox's folder now (`sandboxes.checkpoint`),\nrunning or stopped; older ones of its own beyond what it keeps go.\nNeeds `sandboxes.manage`.",
+        "operationId": "take_checkpoint",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxCheckpoint"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_no_folder`: it works on no folder; `sandbox_busy`; `refused`: the share's snapshots of this second and the next two are taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`share_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/checkpoints/{label}/changes": {
+      "get": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "What changed in the sandbox's folder since one of its checkpoints:\nadded, changed, removed and renamed entries. Needs `sandboxes.manage`.",
+        "operationId": "checkpoint_changes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The first this many changes, 0 to 1000 (0 counts them only); 200 if\nleft out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxChanges"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such sandbox, or no checkpoint of its",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_no_folder`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`agent_failed`: `zfs diff`'s words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/checkpoints/{label}/undo": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Copies the sandbox's folder back from one of its checkpoints, as a job\n(`sandboxes.undo`): only while it is stopped; a checkpoint is taken\nfirst; what the checkpoint lacks is removed; the share's other folders\nand snapshots stay as they are (never a rollback). Needs\n`sandboxes.manage`.",
+        "operationId": "undo_to_checkpoint",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such sandbox, or no checkpoint of its",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_running`: stop it first; `sandbox_busy`; `sandbox_no_folder`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`confirmation_mismatch`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/sandboxes/{id}/delete": {
       "post": {
         "tags": [
           "sandboxes"
         ],
-        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare. Needs `sandboxes.manage`.",
+        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare, and so do its checkpoints, as the share's snapshots. Needs\n`sandboxes.manage`.",
         "operationId": "remove_sandbox",
         "parameters": [
           {
@@ -22322,6 +22607,15 @@
           "autostart": {
             "type": "boolean"
           },
+          "checkpoints_keep": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many of its checkpoints it keeps, 1 to 100; as it is if left\nout.",
+            "minimum": 0
+          },
           "folder": {
             "oneOf": [
               {
@@ -27871,6 +28165,7 @@
           "resources",
           "autostart",
           "power",
+          "checkpoints_keep",
           "base",
           "created_at"
         ],
@@ -27899,6 +28194,12 @@
             ],
             "description": "What a job does with it now: `creating`, `starting`, `booting` (its\ndomain runs and its start waits for the guest's tools; it may be\nstopped), `stopping`, `resetting`, `removing`, `changing`."
           },
+          "checkpoints_keep": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of its checkpoints it keeps.",
+            "minimum": 0
+          },
           "created_at": {
             "type": "integer",
             "format": "int64",
@@ -27921,6 +28222,17 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SandboxLoad"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxMissing",
+                "description": "Why libvirt has no domain for it after a configuration was restored\nonto a NAS installed afresh; none where it has one."
               },
               {
                 "type": "null"
@@ -28059,6 +28371,160 @@
           "ready"
         ]
       },
+      "SandboxChange": {
+        "type": "object",
+        "description": "An entry of the folder changed since a checkpoint.",
+        "required": [
+          "kind",
+          "path",
+          "folder"
+        ],
+        "properties": {
+          "folder": {
+            "type": "boolean",
+            "description": "A folder rather than a file."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SandboxChangeKind"
+          },
+          "path": {
+            "type": "string",
+            "description": "In the folder; empty for the folder itself."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where one renamed within the folder went."
+          }
+        }
+      },
+      "SandboxChangeKind": {
+        "type": "string",
+        "description": "What happened to an entry of the folder since a checkpoint.",
+        "enum": [
+          "added",
+          "changed",
+          "removed",
+          "renamed"
+        ]
+      },
+      "SandboxChanges": {
+        "type": "object",
+        "description": "The folder's changes since a checkpoint.",
+        "required": [
+          "changes",
+          "total",
+          "more"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SandboxChange"
+            },
+            "description": "The first `limit`, as `zfs diff` lists them."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "There are more than listed."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All of them.",
+            "minimum": 0
+          }
+        }
+      },
+      "SandboxCheckpoint": {
+        "type": "object",
+        "description": "A checkpoint of a sandbox's folder: a snapshot of its share, shown in\nthe share's snapshots too.",
+        "required": [
+          "label",
+          "taken_at",
+          "used_bytes"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The share's snapshot: `zdl-YYYY-MM-DD_HH.MM.SS` (UTC)."
+          },
+          "taken_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, as ZFS took it."
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What it holds that the share no longer does.",
+            "minimum": 0
+          },
+          "why": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxCheckpointWhy",
+                "description": "None where it is not said."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SandboxCheckpointWhy": {
+        "type": "string",
+        "description": "Why a checkpoint was taken: before a start, by hand, or before the\nfolder was copied back from another.",
+        "enum": [
+          "start",
+          "hand",
+          "undo"
+        ]
+      },
+      "SandboxCheckpoints": {
+        "type": "object",
+        "description": "A sandbox's checkpoints.",
+        "required": [
+          "checkpoints",
+          "keep",
+          "at_start"
+        ],
+        "properties": {
+          "at_start": {
+            "type": "boolean",
+            "description": "Its folder is read-write: one is taken before each start."
+          },
+          "checkpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SandboxCheckpoint"
+            },
+            "description": "Newest first."
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keep": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many it keeps; older ones of its own go.",
+            "minimum": 0
+          },
+          "share": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The share of its folder and the folder in it; none for a sandbox\nwithout a folder, which has no checkpoints."
+          }
+        }
+      },
       "SandboxFolder": {
         "type": "object",
         "description": "The folder a sandbox works on: a folder of a share, never its root.",
@@ -28154,6 +28620,26 @@
             "format": "int64",
             "description": "As its guest says through the balloon, else what QEMU holds.",
             "minimum": 0
+          }
+        }
+      },
+      "SandboxMissing": {
+        "type": "object",
+        "description": "Why a sandbox has no domain after a configuration was restored.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The disks missing, the storage's pool, or the refusal's words."
+          },
+          "reason": {
+            "type": "string",
+            "description": "`disks`: its disks are not on the storage (it can only be removed);\n`storage`: the sandboxes' storage is not there (its pool not\nimported); `failed`: libvirt or the agent refused."
           }
         }
       },
@@ -30294,6 +30780,19 @@
             "$ref": "#/components/schemas/Notification"
           }
         }
+      },
+      "UndoRequest": {
+        "type": "object",
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "description": "The sandbox's name, typed again."
+          }
+        },
+        "additionalProperties": false
       },
       "UninstallRequest": {
         "type": "object",
