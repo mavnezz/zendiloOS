@@ -4187,7 +4187,8 @@ const de: Messages = {
       system: 'System-Festplatte in GiB',
       systemHint: 'Debian, Docker und was installiert wird.',
       home: 'Home-Festplatte in GiB',
-      homeHint: 'Das Zuhause des Agenten: Es bleibt, wenn das System zurückgesetzt wird.',
+      homeHint:
+        'Das Zuhause des Agenten, in das er installiert wird (Claude Code braucht etwa 1 GB): Es bleibt, wenn das System zurückgesetzt wird.',
       disksHint:
         'Festplatten wachsen nur; auf dem Pool belegen sie nur, was auf sie geschrieben wird.',
       autostart: 'Mit dem NAS starten',

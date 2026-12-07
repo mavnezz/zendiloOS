@@ -355,7 +355,7 @@ share_root=/volume$volume/zsandbox
 vm "sudo install -d -m 2770 -o root -g zendiloos-files $share_root/website"
 body=$(jq -nc --argjson s "$share_id" '{name: "ztest", agent: "claude-code",
     folder: {share_id: $s, path: "website", read_only: false},
-    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 1}}')
+    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 4}}')
 created=$(call POST /sandboxes "$body")
 id=$(jq -r '.sandbox.id // empty' <<<"$created")
 [[ $id =~ ^[0-9a-f]{12}$ ]] || fail "no sandbox: $created"

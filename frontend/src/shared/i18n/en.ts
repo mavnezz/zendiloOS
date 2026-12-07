@@ -4105,7 +4105,8 @@ const en = {
       system: 'System disk in GiB',
       systemHint: 'Debian, Docker and what is installed.',
       home: 'Home disk in GiB',
-      homeHint: 'The agent’s home: kept when the system is reset.',
+      homeHint:
+        'The agent’s home, where it is installed (Claude Code takes about 1 GB): kept when the system is reset.',
       disksHint: 'Disks only grow; on the pool they take up only what is written to them.',
       autostart: 'Start with the NAS',
       invalid: {

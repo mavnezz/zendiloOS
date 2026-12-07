@@ -242,17 +242,21 @@ impl Installer {
     }
 
     /// Runs `script` with the account's login shell, what it writes going to
-    /// the log; the last line it wrote as the error when it fails.
+    /// the log; when it fails, the error is the telling one of the last lines
+    /// it wrote ([`telling`]).
     async fn run_logged(&self, title: &str, script: &str) -> Result<(), String> {
         self.note(&format!("== zendiloOS: {title} =="));
         let mut log = self.open_log();
-        let mut last = String::new();
+        let mut lasts: Vec<String> = Vec::new();
         let mut line = |text: &str| {
             if let Some(log) = log.as_mut() {
                 let _ = writeln!(log, "{text}");
             }
             if !text.trim().is_empty() {
-                last = text.to_owned();
+                if lasts.len() == LAST_LINES {
+                    lasts.remove(0);
+                }
+                lasts.push(text.trim().to_owned());
             }
         };
         let limits = Limits { timeout: INSTALL_WITHIN, max_stdout: 0 };
@@ -267,8 +271,8 @@ impl Installer {
         .await;
         match ran.and_then(|output| output.success(&self.runuser)) {
             Ok(_) => Ok(()),
-            Err(zendiloos_exec::ExecError::Failed { status, .. }) if !last.is_empty() => {
-                Err(format!("{last} ({status})"))
+            Err(zendiloos_exec::ExecError::Failed { status, .. }) if !lasts.is_empty() => {
+                Err(format!("{} ({status})", telling(&lasts)))
             }
             Err(error) => Err(error.to_string()),
         }
@@ -333,6 +337,36 @@ impl Installer {
     }
 }
 
+/// The last lines of an installer kept to tell why it failed.
+const LAST_LINES: usize = 6;
+
+/// Why an installer failed, of its last lines: the last that names an
+/// error (installers end with advice, such as Claude Code's "Try running
+/// with --force", after the line that says what went wrong), else the last.
+fn telling(lines: &[String]) -> &str {
+    const SAYING: [&str; 10] = [
+        "error",
+        "enospc",
+        "no space",
+        "denied",
+        "not found",
+        "could not",
+        "couldn't",
+        "failed",
+        "unable",
+        "timed out",
+    ];
+    lines
+        .iter()
+        .rev()
+        .find(|line| {
+            let lower = line.to_lowercase();
+            SAYING.iter().any(|word| lower.contains(word))
+        })
+        .or(lines.last())
+        .map_or("", String::as_str)
+}
+
 /// `text` in single quotes for a shell: a quote in it closed, escaped and
 /// opened again.
 pub fn quote(text: &str) -> String {
@@ -375,6 +409,21 @@ mod tests {
             assert!(!agent.program().starts_with('/'), "below the home: {}", agent.program());
             assert!(!agent.name().is_empty());
         }
+    }
+
+    #[test]
+    fn an_installers_telling_line_is_why_it_failed() {
+        let lines = |all: &[&str]| all.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>();
+        // Claude Code's native installer out of space on the home disk.
+        let full = lines(&[
+            "Installing Claude Code native build latest",
+            "_ Couldn't install Claude Code",
+            "ENOSPC: no space left on device, copyfile '/home/agent/.cache/claude/staging/x'",
+            "Try running with --force to override checks",
+        ]);
+        assert!(telling(&full).starts_with("ENOSPC: no space left on device"), "{}", telling(&full));
+        assert_eq!(telling(&lines(&["one", "two"])), "two");
+        assert_eq!(telling(&[]), "");
     }
 
     #[test]
