@@ -1,6 +1,7 @@
 //! Sandboxes through the API: the plugin's hardware check, its packages
-//! installed in a job, its storage set up on a pool in a job, base images
-//! built in a job with their log and removed; for administrators only.
+//! installed in a job, its storage set up on a pool in a job and taken off
+//! it, base images built in a job with their log and removed; for
+//! administrators only.
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -21,14 +22,24 @@ async fn plugin(h: &Harness, session: &Session) -> Reply {
 #[tokio::test]
 async fn only_administrators_reach_the_plugin() {
     let h = Harness::new();
+    h.sandboxes.host.set_up();
+    let changes = [
+        ("/api/v1/sandboxes/plugin/install", Value::Null),
+        ("/api/v1/sandboxes/plugin/storage", json!({ "pool": "tank" })),
+        ("/api/v1/sandboxes/plugin/storage/delete", Value::Null),
+        ("/api/v1/sandboxes/bases", Value::Null),
+        ("/api/v1/sandboxes/bases/1/delete", Value::Null),
+    ];
     for role in [Role::User, Role::ReadOnly] {
         let session = h.sign_in(&format!("{role:?}").to_lowercase(), role).await;
         assert_problem(&plugin(&h, &session).await, StatusCode::FORBIDDEN, "forbidden");
-        let install = send(&h, &session, Method::POST, "/api/v1/sandboxes/plugin/install", Value::Null).await;
-        assert_problem(&install, StatusCode::FORBIDDEN, "forbidden");
-        let build = send(&h, &session, Method::POST, "/api/v1/sandboxes/bases", Value::Null).await;
-        assert_problem(&build, StatusCode::FORBIDDEN, "forbidden");
+        for (uri, body) in &changes {
+            let refused = send(&h, &session, Method::POST, uri, body.clone()).await;
+            assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
+        }
     }
+    assert_eq!(*h.sandboxes.host.storage_removed.lock().unwrap(), 0, "nothing done");
+    assert!(h.sandboxes.bases.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -72,10 +83,53 @@ async fn the_hardware_check_then_the_plugin_installed_and_set_up_in_jobs() {
     assert_eq!(finished(&h, &storage.body).await.state, zendiloos_jobs::JobState::Succeeded);
     let page = plugin(&h, &admin).await;
     assert_eq!(page.body["storage"], json!({ "pool": "tank", "volume": 1 }));
+    assert_eq!(
+        (page.body["host_prepared"].as_bool(), page.body["relay_enabled"].as_bool()),
+        (Some(true), Some(true))
+    );
+    assert_eq!(page.body["unused_storage"], json!([]));
     let elsewhere =
         send(&h, &admin, Method::POST, "/api/v1/sandboxes/plugin/storage", json!({ "pool": "cold" })).await;
     assert_problem(&elsewhere, StatusCode::CONFLICT, "sandboxes_storage_elsewhere");
     assert_eq!(elsewhere.body["detail"], "tank");
+
+    // A step of the host's missing: installing again is offered.
+    h.sandboxes.host.facts.lock().unwrap().ssh_generator_masked = false;
+    assert_eq!(plugin(&h, &admin).await.body["host_prepared"], false);
+    let again = send(&h, &admin, Method::POST, "/api/v1/sandboxes/plugin/install", Value::Null).await;
+    assert_eq!(again.status, StatusCode::ACCEPTED, "{:?}", again.body);
+    assert_eq!(finished(&h, &again.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    assert_eq!(plugin(&h, &admin).await.body["host_prepared"], true);
+    // A second pool with sandboxes' storage is said, not used.
+    h.sandboxes.host.facts.lock().unwrap().unused_storage = vec!["cold".into()];
+    assert_eq!(plugin(&h, &admin).await.body["unused_storage"], json!(["cold"]));
+}
+
+#[tokio::test]
+async fn the_storage_comes_off_its_pool_once_empty() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let remove = || send(&h, &admin, Method::POST, "/api/v1/sandboxes/plugin/storage/delete", Value::Null);
+    assert_problem(&remove().await, StatusCode::CONFLICT, "sandboxes_not_set_up");
+    h.sandboxes.host.set_up();
+    let build = send(&h, &admin, Method::POST, "/api/v1/sandboxes/bases", Value::Null).await;
+    finished(&h, &build.body).await;
+
+    let held = remove().await;
+    assert_problem(&held, StatusCode::CONFLICT, "sandboxes_storage_in_use");
+    assert_eq!(held.body["detail"], "base-1");
+    let removed = send(&h, &admin, Method::POST, "/api/v1/sandboxes/bases/1/delete", Value::Null).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{:?}", removed.body);
+
+    let off = remove().await;
+    assert_eq!(off.status, StatusCode::NO_CONTENT, "{:?}", off.body);
+    let page = plugin(&h, &admin).await;
+    assert_eq!(page.body["storage"], Value::Null);
+    assert_eq!(*h.sandboxes.settings.0.lock().unwrap(), None);
+    let log = h.send(empty(with_csrf(get("/api/v1/logs/audit?prefix=sandboxes."), &admin))).await;
+    let actions: Vec<&str> =
+        log.body["entries"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    assert_eq!(actions[0], "sandboxes.storage_remove", "{:?}", log.body);
 }
 
 #[tokio::test]

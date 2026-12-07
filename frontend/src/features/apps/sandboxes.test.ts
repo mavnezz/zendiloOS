@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SandboxPlugin } from '@/shared/api/types'
 
-import { hardwareChecks, newestBase, sandboxesStage } from './sandboxes'
+import { hardwareChecks, needsInstallAgain, newestBase, sandboxesStage } from './sandboxes'
 
 function sandboxPlugin(extra: Partial<SandboxPlugin> = {}): SandboxPlugin {
   return {
@@ -19,7 +19,10 @@ function sandboxPlugin(extra: Partial<SandboxPlugin> = {}): SandboxPlugin {
     installed: false,
     missing_packages: ['libvirt-daemon', 'mmdebstrap'],
     relay: false,
+    relay_enabled: false,
+    host_prepared: false,
     storage: null,
+    unused_storage: [],
     pools: [
       { pool: 'cold', volume: 2, health: 'online', used_bytes: 0, available_bytes: 1 << 30 },
       { pool: 'tank', volume: 1, health: 'online', used_bytes: 0, available_bytes: 1 << 30 },
@@ -72,6 +75,20 @@ describe('the Sandboxes plugin', () => {
       memory: 'warning',
       relay: 'warning',
     })
+  })
+
+  it('counts the relay once it is there and enabled, and asks to install again for a missing step', () => {
+    const relay = (plugin: SandboxPlugin) =>
+      hardwareChecks(plugin).find((check) => check.id === 'relay')
+    const installed = { installed: true, missing_packages: [] }
+    expect(relay(sandboxPlugin({ ...installed, relay: true, relay_enabled: true }))?.state).toBe(
+      'ok',
+    )
+    expect(relay(sandboxPlugin({ ...installed, relay: true }))?.state).toBe('warning')
+    expect(needsInstallAgain(undefined)).toBe(false)
+    expect(needsInstallAgain(sandboxPlugin())).toBe(false)
+    expect(needsInstallAgain(sandboxPlugin({ ...installed, host_prepared: false }))).toBe(true)
+    expect(needsInstallAgain(sandboxPlugin({ ...installed, host_prepared: true }))).toBe(false)
   })
 
   it('makes new sandboxes from the newest ready base', () => {

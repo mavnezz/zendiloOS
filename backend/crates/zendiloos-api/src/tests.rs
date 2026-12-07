@@ -2208,6 +2208,7 @@ fn openapi_documents_every_route() {
             "/api/v1/sandboxes/plugin",
             "/api/v1/sandboxes/plugin/install",
             "/api/v1/sandboxes/plugin/storage",
+            "/api/v1/sandboxes/plugin/storage/delete",
             "/api/v1/security/blocked",
             "/api/v1/security/firewall",
             "/api/v1/security/firewall/confirm",

@@ -26,6 +26,11 @@ export function buildSandboxBase(): Promise<Job> {
   return unwrap(api.POST('/api/v1/sandboxes/bases'))
 }
 
+/** Takes the sandboxes' storage off its pool, once no base image is on it. */
+export function removeSandboxStorage(): Promise<unknown> {
+  return unwrap(api.POST('/api/v1/sandboxes/plugin/storage/delete'))
+}
+
 /** Removes a base image no sandbox uses. */
 export function removeSandboxBase(number: number): Promise<unknown> {
   return unwrap(
@@ -58,7 +63,8 @@ export interface HardwareCheck {
 /**
  * What the page says of the machine. KVM and the architecture stop the
  * installation; vsock, the memory and the relay are said, not refused.
- * The relay is looked at once the plugin is installed.
+ * The relay is looked at once the plugin is installed: fine once it is
+ * there and enabled.
  */
 export function hardwareChecks(plugin: SandboxPlugin): HardwareCheck[] {
   const { hardware } = plugin
@@ -68,8 +74,19 @@ export function hardwareChecks(plugin: SandboxPlugin): HardwareCheck[] {
     { id: 'vsock', state: hardware.vsock ? 'ok' : 'warning' },
     { id: 'memory', state: hardware.memory_low ? 'warning' : 'ok' },
   ]
-  if (plugin.installed) checks.push({ id: 'relay', state: plugin.relay ? 'ok' : 'warning' })
+  if (plugin.installed) {
+    checks.push({ id: 'relay', state: plugin.relay && plugin.relay_enabled ? 'ok' : 'warning' })
+  }
   return checks
+}
+
+/**
+ * The packages are there, but a step the installation takes on the host
+ * is not (the relay enabled, QEMU's folder's mode, the SSH generator
+ * masked): installing again brings it.
+ */
+export function needsInstallAgain(plugin: SandboxPlugin | undefined): boolean {
+  return Boolean(plugin?.installed && !plugin.host_prepared)
 }
 
 /** The newest ready base image: new sandboxes are made from it. */

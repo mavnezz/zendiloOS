@@ -6,19 +6,24 @@
 //! The unit mounts the build's dataset (the one of the sandboxes' that
 //! programs may run from) in its own mount namespace, writes the files the
 //! guest needs beside the tree, and runs `mmdebstrap --variant=apt` with
-//! Debian's signed archives and the NAS's keyring. Its customize hooks make
+//! Debian's signed archives, checked with Debian's archive keyring alone
+//! (never another key the NAS trusts). Its customize hooks make
 //! the account `agent` (UID 1000, sudo without a password, docker), the
 //! guest's umask 0007, Docker started on demand only, the guest tools'
 //! unit, and a small initramfs (`MODULES=list`). The kernel and initramfs
-//! are copied out beside the zvol, and the tree is written onto it as ext4
+//! are copied out beside the zvol (opened one folder at a time, never
+//! through a link), and the tree is written onto it as ext4
 //! (`mkfs.ext4 -d`). What mmdebstrap writes goes to the agent line by line,
 //! and on to the job's log.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use rustix::fs::{Dir, Mode, OFlags, openat};
 
 use serde::{Deserialize, Serialize};
 use zendiloos_agent_proto::{
@@ -65,6 +70,10 @@ pub(crate) const PACKAGES: [&str; 26] = [
 
 /// Marks the files zendiloOS writes into the guest.
 const WRITTEN: &str = "# Written by zendiloOS (docs/architecture.md, 4.17).";
+/// Debian's archive keyring, as `debian-archive-keyring` brings it: the
+/// only keys a base's packages are checked with.
+pub(crate) const DEBIAN_KEYRINGS: [&str; 2] =
+    ["/usr/share/keyrings/debian-archive-keyring.pgp", "/usr/share/keyrings/debian-archive-keyring.gpg"];
 
 /// What the system agent asks of the unit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +93,8 @@ pub(crate) struct BaseJob {
     pub suite: String,
     /// apt's lines for Debian's archives.
     pub sources: Vec<String>,
+    /// Debian's archive keyring: one of [`DEBIAN_KEYRINGS`].
+    pub keyring: PathBuf,
     pub mmdebstrap: PathBuf,
     pub mkfs_ext4: PathBuf,
 }
@@ -127,7 +138,7 @@ pub fn run_base_job(hex: &str, out: &mut dyn Write) -> bool {
 
 /// The job as the agent makes it: absolute places, the build's dataset
 /// below the sandboxes', a node of a zvol, a known architecture, a suite's
-/// name and plain lines of apt's.
+/// name, plain lines of apt's and Debian's keyring.
 fn check(job: &BaseJob) -> Result<(), BuildError> {
     let refuse = |what: &str| Err(BuildError::Refused(format!("not a base image's build: {what}")));
     let plain = |path: &Path| {
@@ -158,6 +169,9 @@ fn check(job: &BaseJob) -> Result<(), BuildError> {
             .all(|line| line.starts_with("deb ") && line.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
     {
         return refuse("the sources");
+    }
+    if !DEBIAN_KEYRINGS.iter().any(|keyring| job.keyring == Path::new(keyring)) {
+        return refuse("the keyring");
     }
     Ok(())
 }
@@ -209,12 +223,20 @@ fn in_tree(job: &BaseJob, step: &mut dyn FnMut(&str)) -> Result<Built, BuildErro
     }
 
     step("kernel");
-    let (kernel, vmlinuz, initrd) = kernel_in(&root.join("boot"))?;
+    // Below the tree's own folder, one name at a time and never through a
+    // link: `/boot` made a link to the NAS's would hand out its kernel.
+    let boot = open_below(&job.tree, &["rootfs", "boot"], true)?;
+    let (kernel, vmlinuz, initrd) = kernel_in(&boot, &root.join("boot"))?;
     fs::create_dir_all(&job.out).map_err(|e| failed(job.out.display(), e))?;
-    copy_out(&vmlinuz, &job.out.join("vmlinuz"))?;
-    copy_out(&initrd, &job.out.join("initrd.img"))?;
-    let debian = fs::read_to_string(root.join("etc/debian_version"))
-        .map(|text| text.trim().chars().take(32).collect())
+    copy_out(&boot, &vmlinuz, &root.join("boot"), &job.out.join("vmlinuz"))?;
+    copy_out(&boot, &initrd, &root.join("boot"), &job.out.join("initrd.img"))?;
+    let debian = open_below(&job.tree, &["rootfs", "etc", "debian_version"], false)
+        .ok()
+        .and_then(|file| {
+            let mut text = String::new();
+            fs::File::from(file).take(64).read_to_string(&mut text).ok()?;
+            Some(text.trim().chars().take(32).collect())
+        })
         .unwrap_or_default();
 
     step("ext4");
@@ -299,6 +321,9 @@ pub(crate) fn mmdebstrap_args(job: &BaseJob, files: &Path, root: &Path) -> Vec<S
         "--format=directory".to_owned(),
         format!("--architectures={}", job.architecture),
         format!("--include={}", packages.join(",")),
+        // Debian's keys alone, never the others the NAS trusts (a third
+        // party's archive it added).
+        format!("--keyring={}", path(&job.keyring)),
         "--aptopt=Acquire::Retries \"5\"".to_owned(),
     ];
     args.extend(hooks.into_iter().map(|hook| format!("--customize-hook={hook}")));
@@ -432,24 +457,59 @@ fn write_guest_files(files: &Path) -> Result<(), BuildError> {
     Ok(())
 }
 
-/// The kernel in the tree's `/boot`: its version, and its file and its
-/// initramfs's. Looked for by name, never through the links in `/` (one
-/// that is absolute would lead out of the tree); the newest if several.
-fn kernel_in(boot: &Path) -> Result<(String, PathBuf, PathBuf), BuildError> {
-    let entries = fs::read_dir(boot).map_err(|e| failed(boot.display(), e))?;
-    let mut versions: Vec<String> = entries
+/// Opens `parts` below `folder` one name at a time, never through a link
+/// (`O_NOFOLLOW` on each): folders, and a plain file last unless
+/// `folders`, opened without waiting for a writer (a pipe in its place).
+fn open_below(folder: &Path, parts: &[&str], folders: bool) -> Result<OwnedFd, BuildError> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY;
+    let mut at = rustix::fs::open(folder, flags | OFlags::DIRECTORY, Mode::empty())
+        .map_err(|e| failed(folder.display(), e))?;
+    let mut shown = folder.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        shown.push(part);
+        let kind = if folders || index + 1 < parts.len() { OFlags::DIRECTORY } else { OFlags::NONBLOCK };
+        at = openat(&at, *part, flags | kind, Mode::empty()).map_err(|e| failed(shown.display(), e))?;
+    }
+    if !folders
+        && !fs::File::from(at.try_clone().map_err(|e| failed(shown.display(), e))?)
+            .metadata()
+            .map_err(|e| failed(shown.display(), e))?
+            .is_file()
+    {
+        return Err(BuildError::Failed(format!("{} is no file", shown.display())));
+    }
+    Ok(at)
+}
+
+/// Whether `name` in `folder` is a plain file, not a link.
+fn plain_file_at(folder: &OwnedFd, name: &str) -> bool {
+    rustix::fs::statat(folder, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+    })
+}
+
+/// The kernel in the tree's `/boot`, opened as `boot` (`shown` names it):
+/// its version, and the names of its file and its initramfs's. Looked for
+/// by name, never through the links in `/` (one that is absolute would
+/// lead out of the tree); the newest if several.
+fn kernel_in(boot: &OwnedFd, shown: &Path) -> Result<(String, String, String), BuildError> {
+    let listed = Dir::read_from(boot).map_err(|e| failed(shown.display(), e))?;
+    let mut versions: Vec<String> = listed
         .flatten()
         .filter_map(|entry| {
-            entry.file_name().to_str().and_then(|name| name.strip_prefix("vmlinuz-")).map(str::to_owned)
+            entry.file_name().to_str().ok().and_then(|name| name.strip_prefix("vmlinuz-")).map(str::to_owned)
         })
-        .filter(|version| boot.join(format!("initrd.img-{version}")).is_file())
+        .filter(|version| {
+            plain_file_at(boot, &format!("vmlinuz-{version}"))
+                && plain_file_at(boot, &format!("initrd.img-{version}"))
+        })
         .collect();
     versions.sort_by(|a, b| compare_versions(a, b));
     let version = versions
         .pop()
         .ok_or_else(|| BuildError::Failed("the tree has no kernel with an initramfs".into()))?;
-    let kernel = boot.join(format!("vmlinuz-{version}"));
-    let initrd = boot.join(format!("initrd.img-{version}"));
+    let kernel = format!("vmlinuz-{version}");
+    let initrd = format!("initrd.img-{version}");
     Ok((version, kernel, initrd))
 }
 
@@ -464,13 +524,13 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
 }
 
-/// Copies a regular file of the tree, never through a link.
-fn copy_out(from: &Path, to: &Path) -> Result<(), BuildError> {
-    let source = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(from)
-        .map_err(|e| failed(from.display(), e))?;
+/// Copies the regular file `name` of the tree's folder `folder` (`shown`
+/// names it), never through a link.
+fn copy_out(folder: &OwnedFd, name: &str, shown: &Path, to: &Path) -> Result<(), BuildError> {
+    let from = shown.join(name);
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let source =
+        fs::File::from(openat(folder, name, flags, Mode::empty()).map_err(|e| failed(from.display(), e))?);
     if !source.metadata().map_err(|e| failed(from.display(), e))?.is_file() {
         return Err(BuildError::Failed(format!("{} is no file", from.display())));
     }
@@ -487,8 +547,6 @@ fn copy_out(from: &Path, to: &Path) -> Result<(), BuildError> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
-
     use super::*;
 
     fn job() -> BaseJob {
@@ -500,6 +558,7 @@ mod tests {
             architecture: "amd64".into(),
             suite: "trixie".into(),
             sources: vec!["deb http://deb.debian.org/debian trixie main".into()],
+            keyring: "/usr/share/keyrings/debian-archive-keyring.pgp".into(),
             mmdebstrap: "/usr/bin/mmdebstrap".into(),
             mkfs_ext4: "/usr/sbin/mkfs.ext4".into(),
         }
@@ -508,7 +567,7 @@ mod tests {
     #[test]
     fn only_a_job_the_agent_makes_runs() {
         assert!(check(&job()).is_ok());
-        let odd: [fn(&mut BaseJob); 8] = [
+        let odd: [fn(&mut BaseJob); 10] = [
             |job| job.dataset = "tank/data".into(),
             |job| job.tree = "/volume1/@sandboxes/../etc".into(),
             |job| job.out = "relative".into(),
@@ -517,6 +576,9 @@ mod tests {
             |job| job.suite = "trixie; rm".into(),
             |job| job.sources = vec!["deb http://x trixie main\ndeb http://y".into()],
             |job| job.sources = Vec::new(),
+            // Never another keyring than Debian's archive's.
+            |job| job.keyring = "/etc/apt/keyrings/docker.asc".into(),
+            |job| job.keyring = "/usr/share/keyrings/../keyrings/debian-archive-keyring.pgp".into(),
         ];
         for change in odd {
             let mut job = job();
@@ -536,6 +598,10 @@ mod tests {
             Path::new("/volume1/@sandboxes/build/rootfs"),
         );
         assert_eq!(args[..3], ["--variant=apt", "--mode=root", "--format=directory"]);
+        assert!(
+            args.contains(&"--keyring=/usr/share/keyrings/debian-archive-keyring.pgp".to_owned()),
+            "Debian's keys alone: {args:?}"
+        );
         let include = args.iter().find(|arg| arg.starts_with("--include=")).unwrap();
         for package in
             ["docker-cli", "dbus", "linux-image-cloud-amd64", "build-essential", "nftables", "sudo"]
@@ -612,8 +678,9 @@ mod tests {
 
     #[test]
     fn the_kernel_is_found_by_name_in_the_trees_boot() {
-        let boot = tempfile::tempdir().unwrap();
-        let b = boot.path();
+        let tree = tempfile::tempdir().unwrap();
+        let b = &tree.path().join("rootfs/boot");
+        fs::create_dir_all(b).unwrap();
         for name in [
             "vmlinuz-6.12.9+deb13-cloud-amd64",
             "initrd.img-6.12.9+deb13-cloud-amd64",
@@ -624,26 +691,54 @@ mod tests {
         ] {
             fs::write(b.join(name), name).unwrap();
         }
-        let (version, kernel, initrd) = kernel_in(b).unwrap();
+        // A newer kernel whose initramfs is a link is passed by.
+        fs::write(b.join("vmlinuz-6.14.1-cloud-amd64"), "").unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", b.join("initrd.img-6.14.1-cloud-amd64")).unwrap();
+        let boot = open_below(tree.path(), &["rootfs", "boot"], true).unwrap();
+        let (version, kernel, initrd) = kernel_in(&boot, b).unwrap();
         assert_eq!(version, "6.12.57+deb13-cloud-amd64", "the newest with an initramfs");
         assert_eq!(
-            (kernel.file_name().unwrap(), initrd.file_name().unwrap()),
-            (
-                OsStr::new("vmlinuz-6.12.57+deb13-cloud-amd64"),
-                OsStr::new("initrd.img-6.12.57+deb13-cloud-amd64")
-            )
+            (kernel.as_str(), initrd.as_str()),
+            ("vmlinuz-6.12.57+deb13-cloud-amd64", "initrd.img-6.12.57+deb13-cloud-amd64")
         );
 
         let out = tempfile::tempdir().unwrap();
-        copy_out(&kernel, &out.path().join("vmlinuz")).unwrap();
+        copy_out(&boot, &kernel, b, &out.path().join("vmlinuz")).unwrap();
         assert_eq!(
             fs::read_to_string(out.path().join("vmlinuz")).unwrap(),
             "vmlinuz-6.12.57+deb13-cloud-amd64"
         );
         // Never through a link: one could lead out of the tree.
         std::os::unix::fs::symlink("/etc/hostname", b.join("link")).unwrap();
-        assert!(copy_out(&b.join("link"), &out.path().join("initrd.img")).is_err());
+        assert!(copy_out(&boot, "link", b, &out.path().join("initrd.img")).is_err());
         let empty = tempfile::tempdir().unwrap();
-        assert!(kernel_in(empty.path()).is_err());
+        fs::create_dir_all(empty.path().join("rootfs/boot")).unwrap();
+        let nothing = open_below(empty.path(), &["rootfs", "boot"], true).unwrap();
+        assert!(kernel_in(&nothing, empty.path()).is_err());
+    }
+
+    /// A tree whose `/boot` is a link (to the NAS's own, through an
+    /// absolute target) is never followed: the NAS's kernel is not copied.
+    #[test]
+    fn a_boot_that_is_a_link_leads_nowhere() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::write(elsewhere.path().join("vmlinuz-6.12.57+deb13-amd64"), "the NAS's").unwrap();
+        fs::write(elsewhere.path().join("initrd.img-6.12.57+deb13-amd64"), "the NAS's").unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tree.path().join("rootfs/etc")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), tree.path().join("rootfs/boot")).unwrap();
+        assert!(open_below(tree.path(), &["rootfs", "boot"], true).is_err());
+        // Nor is `rootfs` itself, nor a file's link.
+        let linked = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(tree.path().join("rootfs"), linked.path().join("rootfs")).unwrap();
+        assert!(open_below(linked.path(), &["rootfs", "etc"], true).is_err());
+        std::os::unix::fs::symlink("/etc/debian_version", tree.path().join("rootfs/etc/debian_version"))
+            .unwrap();
+        assert!(open_below(tree.path(), &["rootfs", "etc", "debian_version"], false).is_err());
+        fs::remove_file(tree.path().join("rootfs/etc/debian_version")).unwrap();
+        fs::write(tree.path().join("rootfs/etc/debian_version"), "13.2\n").unwrap();
+        assert!(open_below(tree.path(), &["rootfs", "etc", "debian_version"], false).is_ok());
+        // A folder where a file is wanted is no file.
+        assert!(open_below(tree.path(), &["rootfs", "etc"], false).is_err());
     }
 }

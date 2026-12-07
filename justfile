@@ -20,7 +20,7 @@ test:
     cargo test --workspace --locked
 
 # Everything CI checks; the tests run measured, against the coverage thresholds
-check: version-check test-pipes-check release-notes-test iso-network-test swtpm-localca-test lint deny coverage-backend sqlx-check api-check web-check licences-check
+check: version-check test-pipes-check release-notes-test iso-network-test swtpm-localca-test masked-generators-test lint deny coverage-backend sqlx-check api-check web-check licences-check
 
 # Pipes into `grep -q` that the scripts' own shell runs: under pipefail
 # they fail at random (scripts/check-test-pipes.mjs).
@@ -30,6 +30,10 @@ test-pipes-check:
 # The TPM CA's permissions on a new installation and after an update.
 swtpm-localca-test:
     scripts/swtpm-localca-test.sh
+
+# The generators zendiloOS masks: listed side by side, unmasked on purge.
+masked-generators-test:
+    scripts/masked-generators-test.sh
 
 # The crates carry the version of the newest entry in debian/changelog
 # (Debian's ~ for a test release is Cargo's -)

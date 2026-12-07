@@ -75,11 +75,12 @@ pub fn base_name(number: u32) -> String {
     format!("base-{number}")
 }
 
-/// The number of the next base: one more than any recorded or on the
-/// host, so a number is never used twice (a sandbox's disk names the base
-/// it was cloned from).
-pub fn next_number(recorded: &[u32], on_host: &[u32]) -> u32 {
-    recorded.iter().chain(on_host).copied().max().unwrap_or(0) + 1
+/// The number of the next base: one more than any recorded, on the host,
+/// or ever given (`last`, kept apart: a base removed or a build that failed
+/// leaves its number taken), so a number is never used twice (a sandbox's
+/// disk names the base it was cloned from).
+pub fn next_number(recorded: &[u32], on_host: &[u32], last: u32) -> u32 {
+    recorded.iter().chain(on_host).copied().chain([last]).max().unwrap_or(0) + 1
 }
 
 #[cfg(test)]
@@ -88,11 +89,14 @@ mod tests {
 
     #[test]
     fn numbers_are_never_used_twice() {
-        assert_eq!(next_number(&[], &[]), 1);
-        assert_eq!(next_number(&[1, 2], &[]), 3);
+        assert_eq!(next_number(&[], &[], 0), 1);
+        assert_eq!(next_number(&[1, 2], &[], 0), 3);
         // One the host has and the records not (a build cut off, or a
         // configuration restored from before it) counts too.
-        assert_eq!(next_number(&[1], &[4]), 5);
+        assert_eq!(next_number(&[1], &[4], 0), 5);
+        // The newest removed, or a build that failed: its number stays taken.
+        assert_eq!(next_number(&[1], &[1], 3), 4);
+        assert_eq!(next_number(&[], &[], 7), 8);
         assert_eq!(base_name(3), "base-3");
     }
 

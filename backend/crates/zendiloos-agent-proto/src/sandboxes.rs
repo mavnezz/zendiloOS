@@ -223,10 +223,15 @@ mod tests {
         assert!(!build.only_reads());
         let remove = Request::RemoveSandboxBase { pool: pool.clone(), volume, base };
         assert_eq!((remove.name(), remove.is_long()), ("remove_sandbox_base", true));
-        let set_up = Request::SetUpSandboxStorage { pool, volume };
+        let set_up = Request::SetUpSandboxStorage { pool: pool.clone(), volume };
         assert_eq!(
             (set_up.name(), set_up.is_long(), set_up.only_reads()),
             ("set_up_sandbox_storage", false, false)
+        );
+        let off = Request::RemoveSandboxStorage { pool, volume };
+        assert_eq!(
+            (off.name(), off.role(), off.is_long(), off.only_reads()),
+            ("remove_sandbox_storage", Role::System, false, false)
         );
         let facts = Request::SandboxHost {};
         assert_eq!((facts.name(), facts.is_long(), facts.only_reads()), ("sandbox_host", false, true));

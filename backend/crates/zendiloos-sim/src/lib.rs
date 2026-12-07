@@ -978,6 +978,7 @@ impl AgentTransport for SimulatedAgent {
             }
             Request::SandboxHost {}
             | Request::SetUpSandboxStorage { .. }
+            | Request::RemoveSandboxStorage { .. }
             | Request::BuildSandboxBase { .. }
             | Request::RemoveSandboxBase { .. } => self
                 .sandboxes

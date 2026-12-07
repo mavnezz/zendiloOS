@@ -301,6 +301,14 @@ const en = {
       relayOn: 'The relay came with zendiloOS: it carries every sandbox’s connections.',
       relayOff:
         'This release of zendiloOS does not bring the relay yet: sandboxes would have no way out. Updating zendiloOS brings it.',
+      relayNotEnabled:
+        'The relay came with zendiloOS but is not enabled, so sandboxes would have no way out: install the plugin again.',
+      notEnabled: 'Not enabled',
+      hostUnprepared:
+        'The packages are there, but not everything the installation prepares on the NAS (the relay enabled, QEMU’s folder, systemd’s SSH generator masked).',
+      installAgain: 'Install again',
+      unusedStorage:
+        'Pool {pools} also carries sandbox storage (zendiloos.sandboxes), from another installation. It is not used and stays unmounted. | Pools {pools} also carry sandbox storage (zendiloos.sandboxes), from another installation. It is not used and stays unmounted.',
       packagesMissing: 'Not installed yet:',
       noKvm:
         'This machine cannot run sandboxes: there is no /dev/kvm. Turn on VT-x or AMD-V in the firmware (BIOS/UEFI).',
@@ -328,6 +336,10 @@ const en = {
       remove: 'Remove',
       removeTitle: 'Remove {name}?',
       removeText: 'Its disk, kernel and initramfs are deleted. No sandbox uses it.',
+      storageRemove: 'Remove storage',
+      storageRemoveTitle: 'Remove the storage from {pool}?',
+      storageRemoveText:
+        'The dataset zendiloos.sandboxes on {pool} and its mount are deleted; nothing is on it. The pool can then be deleted, or the storage set up on another.',
       about:
         'A sandbox is a small virtual machine in which a coding agent (Claude Code, Codex or just a shell) works on one folder of a share. It has its own kernel and its own Docker, never the NAS’s, and no way to the rest of the NAS’s files.',
       aboutNetwork:
@@ -4818,6 +4830,7 @@ const en = {
     sandboxes_storage_elsewhere: 'The sandboxes’ storage is on another pool already',
     sandbox_base_building: 'A base image is being built; wait until it is done.',
     sandbox_base_in_use: 'Sandboxes use this base image: it goes once they are reset or removed',
+    sandboxes_storage_in_use: 'Base images are still on the sandboxes’ storage: remove them first',
     vm_creating: 'The virtual machine is still being created.',
     vm_not_running: 'The virtual machine is not running.',
     vm_running: 'Shut the virtual machine down first: its hardware changes only while it is off.',

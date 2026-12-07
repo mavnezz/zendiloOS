@@ -84,6 +84,9 @@ impl SimSandboxes {
                     Self::PACKAGES.iter().map(|package| (*package).to_owned()).collect()
                 },
                 relay: self.installed,
+                relay_enabled: self.installed,
+                qemu_folder_overridden: self.installed,
+                ssh_generator_masked: self.installed,
                 storage: self.storage.clone(),
                 bases: self
                     .bases
@@ -95,6 +98,7 @@ impl SimSandboxes {
                         clones: *clones,
                     })
                     .collect(),
+                unused_storage: Vec::new(),
             },
             Request::SetUpSandboxStorage { .. } if !self.installed => {
                 refused("the sandboxes' packages are not installed: install the plugin first")
@@ -108,16 +112,26 @@ impl SimSandboxes {
                     Response::Done
                 }
             },
-            Request::BuildSandboxBase { pool, volume, base }
-            | Request::RemoveSandboxBase { pool, volume, base }
+            Request::BuildSandboxBase { pool, volume, .. }
+            | Request::RemoveSandboxBase { pool, volume, .. }
+            | Request::RemoveSandboxStorage { pool, volume }
                 if self
                     .storage
                     .as_ref()
                     .is_none_or(|storage| &storage.pool != pool || storage.volume != *volume) =>
             {
-                let _ = base;
                 refused("the sandboxes' storage is not set up there")
             }
+            Request::RemoveSandboxStorage { .. } => match self.bases.keys().next() {
+                Some(base) => refused(&format!(
+                    "tank/zendiloos.sandboxes/{} is on the sandboxes' storage: remove its base image or sandbox first",
+                    base.name()
+                )),
+                None => {
+                    self.storage = None;
+                    Response::Done
+                }
+            },
             Request::BuildSandboxBase { base, .. } if self.bases.contains_key(base) => {
                 refused(&format!("{} is there already", base.name()))
             }
@@ -172,10 +186,14 @@ mod tests {
         assert!(missing.is_empty() && bases.len() == 1 && bases[0].ready);
         assert!(build_lines(&build).len() > 5 && build_lines(&set_up).is_empty());
         sim.bases.insert(base, 1);
-        let remove = Request::RemoveSandboxBase { pool, volume, base };
+        let remove = Request::RemoveSandboxBase { pool: pool.clone(), volume, base };
         assert!(matches!(sim.handle(&remove), Some(Response::Error { .. })), "in use");
         sim.bases.insert(base, 0);
+        let off = Request::RemoveSandboxStorage { pool: pool.clone(), volume };
+        assert!(matches!(sim.handle(&off), Some(Response::Error { .. })), "a base is there");
         assert_eq!(sim.handle(&remove), Some(Response::Done));
+        assert_eq!(sim.handle(&off), Some(Response::Done));
+        assert!(matches!(sim.handle(&off), Some(Response::Error { .. })), "not set up any more");
         assert_eq!(sim.handle(&Request::Hello {}), None);
     }
 }

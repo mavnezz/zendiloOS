@@ -71,6 +71,7 @@ const CODES = [
   'sandboxes_storage_elsewhere',
   'sandbox_base_building',
   'sandbox_base_in_use',
+  'sandboxes_storage_in_use',
 ]
 
 describe('problem messages', () => {

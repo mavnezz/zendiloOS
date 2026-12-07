@@ -8,11 +8,13 @@
 #      mmdebstrap, never libvirt's network, its filters or dnsmasq; QEMU's
 #      folder of libvirt's 0751 for good (a statoverride), systemd's SSH
 #      generator masked and noted for the purge, the relay's unit enabled
-#      where the package brings it
+#      where the package brings it; the page sees every step of the host's
 #   2. the storage goes on a pool in a job: zendiloos.sandboxes with setuid,
 #      devices and exec off, mounted at /volume<N>/@sandboxes without exec,
-#      libvirt waiting for it through a drop-in of its own and running;
-#      another pool is refused
+#      libvirt running but never bound to it (no drop-in); another pool is
+#      refused, and a second pool that carries the dataset (made by hand
+#      here, as another installation would have) gets no mount unit when
+#      its volume is mounted, the page names it as not in use
 #   3. a base image is built in a job (mmdebstrap from Debian's mirrors, in
 #      a unit of its own) with its log: the sparse zvol base-1 (volmode=dev,
 #      ext4 labelled zendiloos-root) with @ready, kernel and initramfs beside
@@ -23,14 +25,21 @@
 #      docker-cli, a small initramfs (MODULES=list), Debian's sources
 #   4. the base is not removed while a zvol is a clone of it (a sandbox's
 #      system disk, stood in for by the test), and goes with its kernel once
-#      none is
+#      none is; the storage is not taken off its pool while the base is
+#      there
+#   5. a build cut off leaves nothing: by the agent's restart (an update)
+#      while the build's unit runs, cleared by the request; by the agent
+#      killed (as by a power loss), cleared when the agent starts again
+#   6. the storage comes off its pool once empty (dataset, mount and unit
+#      gone), and is set up again
 #
 # Needs the VM running with the package installed and set up, a pool
 # zendiloOS made (ZENDILOOS_SANDBOXES_POOL picks it, else the first), the
 # network for apt and Debian's mirrors; account and password as for
 # vm-storage-test.sh. Runs in the second VM by default: it installs
 # packages there. The plugin stays installed and its storage set up; the
-# test's base images and clone go, also when it fails.
+# test's base images, clone and second pool's dataset go, also when it
+# fails.
 set -euo pipefail
 
 export ZENDILOOS_VM=${ZENDILOOS_VM:-2}
@@ -99,8 +108,10 @@ stat_in_image() { vm "sudo debugfs -R 'stat $1' $device 2>&1" || true; }
 
 clone=""
 dataset=""
+second=""
 clean() {
     [[ -n $clone ]] && vm "sudo zfs destroy $clone 2>/dev/null; true" >/dev/null 2>&1
+    [[ -n $second ]] && vm "sudo zfs destroy $second 2>/dev/null; true" >/dev/null 2>&1
     [[ -z $dataset ]] && return 0
     local number
     for number in $(plugin | jq -r '.bases[]? | select(.state == "ready") | .number'); do
@@ -163,11 +174,13 @@ if [[ $(vm 'test -e /usr/lib/systemd/system/zendiloos-sandbox-relay.service && e
     enabled=$(vm 'systemctl is-enabled zendiloos-sandbox-relay.service' || true)
     [[ $enabled == enabled ]] || fail "the relay's unit is $enabled"
     [[ $(jq -r .relay <<<"$facts") == true ]] || fail "the plugin does not see the relay"
+    [[ $(jq -r .relay_enabled <<<"$facts") == true ]] || fail "the plugin does not see the relay enabled"
     note "the relay's unit is enabled"
 else
     [[ $(jq -r .relay <<<"$facts") == false ]] || fail "the plugin sees a relay the package does not bring"
     note "this package brings no relay yet"
 fi
+[[ $(jq -r .host_prepared <<<"$facts") == true ]] || fail "the page misses a step of the host's: $(jq -c . <<<"$facts")"
 
 say "2. The storage on a pool, as a job"
 pool=${ZENDILOOS_SANDBOXES_POOL:-$(jq -r '.storage.pool // .pools[0].pool // empty' <<<"$facts")}
@@ -183,8 +196,11 @@ properties=$(vm "sudo zfs get -H -o value setuid,devices,exec $dataset" | tr '\n
 [[ $properties == 'off off off ' ]] || fail "setuid, devices, exec of $dataset: $properties"
 mounted=$(vm "findmnt -n -o FSTYPE,OPTIONS /volume$volume/@sandboxes" || true)
 [[ $mounted == zfs* && $mounted == *noexec* && $mounted == *nosuid* ]] || fail "/volume$volume/@sandboxes: $mounted"
-drop_in=$(vm 'cat /etc/systemd/system/libvirtd.service.d/zendiloos-sandboxes.conf' || true)
-grep -qx "RequiresMountsFor=/volume$volume/@sandboxes" <<<"$drop_in" || fail "libvirt does not wait: $drop_in"
+# libvirt is never bound to the storage: without its pool, libvirt and
+# every VM would not start.
+if vm 'test -e /etc/systemd/system/libvirtd.service.d/zendiloos-sandboxes.conf'; then
+    fail "libvirt waits for the sandboxes' storage"
+fi
 [[ $(vm 'systemctl is-enabled libvirtd.service' || true) == enabled ]] || fail "libvirtd is not enabled"
 [[ $(vm 'systemctl is-active libvirtd.service' || true) == active ]] || fail "libvirtd is not running"
 other=$(plugin | jq -r --arg p "$pool" '[.pools[] | select(.pool != $p)][0].pool // empty')
@@ -192,6 +208,34 @@ if [[ -n $other ]]; then
     code=$(status POST /sandboxes/plugin/storage "$(jq -nc --arg p "$other" '{pool: $p}')")
     [[ $code == 409 && $(jq -r .code "$work/last") == sandboxes_storage_elsewhere ]] \
         || fail "a second pool: $code $(cat "$work/last")"
+    # The second pool carries the dataset, as one of another installation's
+    # would; mounting its volume again (as zendiloosd does at every start)
+    # leaves it unmounted, and the storage as it is.
+    other_volume=$(plugin | jq -r --arg p "$other" '.pools[] | select(.pool == $p) | .volume')
+    if ! vm "sudo zfs list -H $other/zendiloos.sandboxes" >/dev/null 2>&1; then
+        second=$other/zendiloos.sandboxes
+        vm "sudo zfs create -o mountpoint=legacy -o setuid=off -o devices=off -o exec=off $second"
+        answer=$(vm "sudo -u zendiloos python3 -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(\"/run/zendiloos/agent.sock\")
+request = {\"op\": \"mount_volume\", \"pool\": sys.argv[1], \"volume\": int(sys.argv[2]), \"shares\": []}
+s.sendall((json.dumps({\"version\": 1, \"request\": request}) + \"\\n\").encode())
+print(s.makefile().readline().strip())
+' $other $other_volume")
+        [[ $answer == *volume_mounted* ]] || fail "the second pool's volume was not mounted: $answer"
+        if vm "test -e '/etc/systemd/system/volume$other_volume-\\x40sandboxes.mount'"; then
+            fail "the second pool's dataset got a mount unit"
+        fi
+        [[ -z $(vm "findmnt -n /volume$other_volume/@sandboxes" || true) ]] || fail "the second pool's dataset is mounted"
+        facts=$(plugin)
+        [[ $(jq -c .unused_storage <<<"$facts") == "$(jq -nc --arg p "$other" '[$p]')" ]] \
+            || fail "the page does not name the second pool: $(jq -c .unused_storage <<<"$facts")"
+        [[ $(jq -r .storage.pool <<<"$facts") == "$pool" ]] || fail "the storage moved: $(jq -c .storage <<<"$facts")"
+        job=$(call POST /sandboxes/plugin/storage "$(jq -nc --arg p "$pool" '{pool: $p}')" | jq -r .id)
+        job_succeeded "$job" 300
+        note "$other carries the dataset too: not mounted, named on the page; the base is built beside it"
+    fi
 fi
 
 say "3. A base image built as a job, with its log"
@@ -251,7 +295,11 @@ sources=$(in_image /etc/apt/sources.list)
 grep -q '^deb .*/debian-security trixie-security main' <<<"$sources" || fail "no security archive: $sources"
 [[ -z $(in_image /etc/machine-id) ]] || fail "the image has a machine id"
 
-say "4. The base goes only once no disk is cloned from it"
+say "4. The base goes only once no disk is cloned from it, and the storage once no base is there"
+code=$(status POST /sandboxes/plugin/storage/delete)
+[[ $code == 409 && $(jq -r .code "$work/last") == sandboxes_storage_in_use ]] \
+    || fail "the storage was taken off with base-$number on it: $code $(cat "$work/last")"
+vm "sudo zfs list -H $zvol" >/dev/null || fail "the base went with the storage"
 clone=$dataset/ztest-system
 vm "sudo zfs clone $zvol@ready $clone"
 code=$(status POST "/sandboxes/bases/$number/delete")
@@ -264,5 +312,61 @@ code=$(status POST "/sandboxes/bases/$number/delete")
 if vm "sudo zfs list -H $zvol" >/dev/null 2>&1; then fail "$zvol is left"; fi
 if vm "test -e /volume$volume/@sandboxes/base-$number"; then fail "its kernel is left"; fi
 [[ $(plugin | jq -c .bases) == '[]' ]] || fail "still listed: $(plugin | jq -c .bases)"
+
+# Nothing of a build is left: no zvol below the dataset, no tree, no
+# folders but the storage's own.
+nothing_left() {
+    local zvols folders
+    zvols=$(vm "sudo zfs list -H -o name -t volume -r $dataset" || true)
+    [[ -z $zvols ]] || fail "$1: zvols are left: $zvols"
+    if vm "sudo zfs list -H $dataset/build" >/dev/null 2>&1; then fail "$1: the build's tree is left"; fi
+    folders=$(vm "sudo ls -A /volume$volume/@sandboxes" || true)
+    [[ -z $folders ]] || fail "$1: folders are left: $folders"
+    [[ $(vm 'systemctl is-active zendiloos-sandbox-base.service' || true) != active ]] \
+        || fail "$1: the build's unit runs on"
+}
+
+# Starts a build and waits until mmdebstrap runs in its unit; the job's id.
+build_under_way() {
+    local job
+    job=$(call POST /sandboxes/bases | jq -r .id)
+    [[ $job =~ ^[0-9]+$ ]] || fail "no build: $job"
+    wait_for "the build's unit" "[[ \$(vm 'systemctl is-active zendiloos-sandbox-base.service') == active ]]" 300
+    wait_for "mmdebstrap" "vm 'pgrep -x mmdebstrap'" 300
+    sleep 10
+    echo "$job"
+}
+
+say "5. A build cut off leaves nothing"
+job=$(build_under_way)
+note "the agent restarts during the build, as an update restarts it"
+vm 'sudo systemctl restart zendiloos-agent.service'
+state=$(job_end "$job" 600)
+[[ $state == failed* ]] || fail "the cut-off build: $state"
+nothing_left "after the agent's restart"
+[[ $(plugin | jq -c .bases) == '[]' ]] || fail "a cut-off build is listed: $(plugin | jq -c .bases)"
+job=$(build_under_way)
+note "the agent is killed during the build, as by a power loss"
+vm 'sudo systemctl kill -s KILL zendiloos-agent.service'
+state=$(job_end "$job" 600)
+[[ $state == failed* ]] || fail "the killed build: $state"
+# The socket starts the agent again at the next request; it clears what the
+# build left in the background.
+plugin >/dev/null
+wait_for "what the killed build left to go" \
+    "[[ -z \$(vm 'sudo zfs list -H -o name -t volume -r $dataset') ]] && ! vm 'sudo zfs list -H $dataset/build'" 300
+wait_for "the build's folders to go" "[[ -z \$(vm 'sudo ls -A /volume$volume/@sandboxes') ]]" 120
+nothing_left "after the agent was killed"
+
+say "6. The storage comes off its pool once empty, and goes on again"
+code=$(status POST /sandboxes/plugin/storage/delete)
+[[ $code == 204 ]] || fail "the storage was not taken off: $code $(cat "$work/last")"
+if vm "sudo zfs list -H $dataset" >/dev/null 2>&1; then fail "$dataset is left"; fi
+if vm "test -e '/etc/systemd/system/volume$volume-\\x40sandboxes.mount'"; then fail "its mount unit is left"; fi
+[[ -z $(vm "findmnt -n /volume$volume/@sandboxes" || true) ]] || fail "it is still mounted"
+[[ $(plugin | jq -c .storage) == null ]] || fail "the page still shows the storage: $(plugin | jq -c .storage)"
+job=$(call POST /sandboxes/plugin/storage "$(jq -nc --arg p "$pool" '{pool: $p}')" | jq -r .id)
+job_succeeded "$job" 300
+[[ $(plugin | jq -r .storage.pool) == "$pool" ]] || fail "the storage did not come back"
 
 say "Sandboxes: all checks passed"

@@ -30,7 +30,10 @@ function sandboxPlugin(extra: Partial<SandboxPlugin> = {}): SandboxPlugin {
     installed: false,
     missing_packages: ['libvirt-daemon', 'mmdebstrap'],
     relay: false,
+    relay_enabled: false,
+    host_prepared: false,
     storage: null,
+    unused_storage: [],
     pools: [
       { pool: 'cold', volume: 2, health: 'online', used_bytes: 0, available_bytes: 1 << 30 },
       { pool: 'tank', volume: 1, health: 'online', used_bytes: 0, available_bytes: 1 << 30 },
@@ -64,7 +67,13 @@ function text(id: string): string {
   return document.querySelector(`[data-testid="${id}"]`)?.textContent ?? ''
 }
 
-const installed = { installed: true, missing_packages: [], relay: true }
+const installed = {
+  installed: true,
+  missing_packages: [],
+  relay: true,
+  relay_enabled: true,
+  host_prepared: true,
+}
 const tank = { pool: 'tank', volume: 1 }
 
 beforeEach(() => {
@@ -100,10 +109,15 @@ describe('the Sandboxes page', () => {
   })
 
   it('puts the storage on a chosen pool as a job, and says when the relay is missing', async () => {
-    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, relay: false }))
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ ...installed, relay: false, relay_enabled: false }),
+    )
     on('POST', '/api/v1/sandboxes/plugin/storage', job('sandboxes.storage', 'tank'))
     await mountApp(SandboxesSection)
     expect(text('sandboxes-relay')).toContain(t('appStore.sandboxes.relayOff'))
+    expect(document.querySelector('[data-testid="sandboxes-install-again"]')).toBeNull()
     await click(t('appStore.vms.choosePlace'))
     const select = document.querySelector<HTMLSelectElement>('#sandboxes-pool')
     expect(select?.value).toBe('tank')
@@ -164,6 +178,107 @@ describe('the Sandboxes page', () => {
     document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-remove-confirm"]')?.click()
     await settle()
     expect(called('POST', '/api/v1/sandboxes/bases/2/delete')).toHaveLength(1)
+  })
+
+  it('offers to install again where a step of the host’s is missing, the relay’s among them', async () => {
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ ...installed, relay_enabled: false, host_prepared: false, storage: tank }),
+    )
+    on('POST', '/api/v1/sandboxes/plugin/install', job('sandboxes.install', 'sandboxes'))
+    await mountApp(SandboxesSection)
+    expect(text('sandboxes-relay')).toContain(t('appStore.sandboxes.relayNotEnabled'))
+    expect(text('sandboxes-relay')).toContain(t('appStore.sandboxes.notEnabled'))
+    expect(text('sandboxes-install-again')).toContain(t('appStore.sandboxes.hostUnprepared'))
+    await click(t('appStore.sandboxes.installAgain'))
+    expect(called('POST', '/api/v1/sandboxes/plugin/install')).toHaveLength(1)
+  })
+
+  it('says a second pool’s sandbox storage is not used', async () => {
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ ...installed, storage: tank, unused_storage: ['cold'] }),
+    )
+    await mountApp(SandboxesSection)
+    expect(text('sandboxes-unused-storage')).toContain(
+      i18n.global.t('appStore.sandboxes.unusedStorage', { pools: 'cold' }, 1),
+    )
+  })
+
+  it('takes the storage off its pool once no base is on it, and says a refusal once', async () => {
+    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, storage: tank }))
+    on(
+      'POST',
+      '/api/v1/sandboxes/plugin/storage/delete',
+      problem(409, 'sandboxes_storage_in_use', 'base-1'),
+    )
+    await mountApp(SandboxesSection)
+    document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-storage-remove"]')?.click()
+    await settle()
+    expect(page()).toContain(t('appStore.sandboxes.storageRemoveTitle', { pool: 'tank' }))
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="sandboxes-storage-remove-confirm"]')
+      ?.click()
+    await settle()
+    expect(called('POST', '/api/v1/sandboxes/plugin/storage/delete')).toHaveLength(1)
+    // Said on the page, the dialog closed: once.
+    expect(document.querySelector('[data-testid="sandboxes-storage-remove-confirm"]')).toBeNull()
+    expect(text('sandboxes-failure')).toContain('base-1')
+    expect(page().split(t('errors.sandboxes_storage_in_use')).length - 1).toBe(1)
+  })
+
+  it('offers no removal of the storage while a base is on it', async () => {
+    const base = {
+      number: 1,
+      state: 'ready' as const,
+      debian: '13.2',
+      kernel: null,
+      bytes: 1,
+      started_at: 0,
+      built_at: 0,
+      newest: true,
+      used_by: [],
+    }
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ ...installed, storage: tank, bases: [base] }),
+    )
+    await mountApp(SandboxesSection)
+    expect(document.querySelector('[data-testid="sandboxes-storage-remove"]')).toBeNull()
+  })
+
+  it('says a base’s refused removal once, on the page', async () => {
+    const base = {
+      number: 2,
+      state: 'ready' as const,
+      debian: '13.2',
+      kernel: null,
+      bytes: 1,
+      started_at: 0,
+      built_at: 0,
+      newest: true,
+      used_by: [],
+    }
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ ...installed, storage: tank, bases: [base] }),
+    )
+    on(
+      'POST',
+      '/api/v1/sandboxes/bases/2/delete',
+      problem(409, 'refused', 'a disk is cloned from it'),
+    )
+    await mountApp(SandboxesSection)
+    document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-remove-2"]')?.click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-remove-confirm"]')?.click()
+    await settle()
+    expect(document.querySelector('[data-testid="sandboxes-remove-confirm"]')).toBeNull()
+    expect(page().split('a disk is cloned from it').length - 1).toBe(1)
   })
 
   it('says why a build is refused, in the server’s words', async () => {

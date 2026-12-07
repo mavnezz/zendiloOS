@@ -72,7 +72,7 @@ fn the_agent_may_open_optical_drives_and_memory_cards_read_only() {
 
 /// The places below `/etc` the agent only reads; what writes them runs
 /// outside its sandbox.
-const READ_ONLY: [&str; 8] = [
+const READ_ONLY: [&str; 9] = [
     // The shadow tools, in units of their own.
     "/etc/passwd",
     "/etc/group",
@@ -87,6 +87,9 @@ const READ_ONLY: [&str; 8] = [
     "/etc/os-release",
     "/etc/apt/sources.list",
     "/etc/apt/sources.list.d",
+    // Only looked at: whether the plugin's installation masked it (the
+    // package runner, outside the agent's sandbox, does).
+    "/etc/systemd/system-generators/systemd-ssh-generator",
 ];
 
 /// Folders the agent may write that no place in its paths names: what

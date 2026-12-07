@@ -3340,8 +3340,8 @@ export interface paths {
         put?: never;
         /**
          * Installs libvirt, QEMU, virtiofsd and mmdebstrap from Debian (without
-         *     libvirt's own network), as a job; again, what is missing. Needs
-         *     `sandboxes.manage`.
+         *     libvirt's own network), as a job; again, what is missing (a package, or
+         *     a step of the host's). Needs `sandboxes.manage`.
          */
         post: operations["install_sandbox_plugin"];
         delete?: never;
@@ -3361,10 +3361,31 @@ export interface paths {
         put?: never;
         /**
          * Puts the sandboxes' storage on a pool, as a job: `<pool>/zendiloos.sandboxes`,
-         *     mounted at `/volume<N>/@sandboxes`; libvirt waits for it and is enabled.
-         *     Needs `sandboxes.manage`.
+         *     mounted at `/volume<N>/@sandboxes`; libvirt is enabled. Needs
+         *     `sandboxes.manage`.
          */
         post: operations["set_up_sandbox_storage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/plugin/storage/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Takes the sandboxes' storage off its pool, so the pool can be deleted or
+         *     the storage go on another: its dataset and mount unit go. Refused while
+         *     a base image is there or being built. Needs `sandboxes.manage`.
+         */
+        post: operations["remove_sandbox_storage"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8997,6 +9018,13 @@ export interface components {
              */
             building?: number | null;
             hardware: components["schemas"]["SandboxHardware"];
+            /**
+             * @description What the installation does to the host besides the packages is all
+             *     there: QEMU's folder of libvirt's given its mode, systemd's SSH
+             *     generator masked, the relay enabled where it is there. Otherwise
+             *     installing again brings what is missing.
+             */
+            host_prepared: boolean;
             /** @description Every package of the plugin is there. */
             installed: boolean;
             /**
@@ -9016,7 +9044,14 @@ export interface components {
              *     release of zendiloOS.
              */
             relay: boolean;
+            /** @description The relay's unit is enabled, as the installation leaves it. */
+            relay_enabled: boolean;
             storage?: components["schemas"]["SandboxStoragePlace"] | null;
+            /**
+             * @description Other pools that carry a dataset `zendiloos.sandboxes` (imported
+             *     from another installation): left unmounted, never used.
+             */
+            unused_storage: string[];
         };
         /** @description Where the sandboxes' storage is, or a pool zendiloOS made where it can go. */
         SandboxPoolInfo: {
@@ -18616,7 +18651,7 @@ export interface operations {
                     "application/json": components["schemas"]["Job"];
                 };
             };
-            /** @description `sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed` */
+            /** @description `sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed`: every package and step of the host's is there */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18658,6 +18693,32 @@ export interface operations {
                 };
             };
             /** @description `sandboxes_not_installed`; `sandboxes_storage_elsewhere`: the storage is on another pool (the detail names it) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_sandbox_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there */
             409: {
                 headers: {
                     [name: string]: unknown;

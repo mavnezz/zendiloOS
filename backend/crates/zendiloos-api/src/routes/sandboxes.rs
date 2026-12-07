@@ -1,6 +1,7 @@
 //! Sandboxes (`sandboxes.manage`, administrators): the App Center's plugin
-//! with its hardware check, its packages, its storage on a pool and the
-//! base images every sandbox's system disk is cloned from.
+//! with its hardware check, its packages, its storage on a pool (set up,
+//! and taken off once empty) and the base images every sandbox's system
+//! disk is cloned from.
 
 use axum::Json;
 use axum::extract::State;
@@ -24,6 +25,7 @@ pub(super) fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(sandbox_plugin))
         .routes(routes!(install_sandbox_plugin))
         .routes(routes!(set_up_sandbox_storage))
+        .routes(routes!(remove_sandbox_storage))
         .routes(routes!(build_sandbox_base))
         .routes(routes!(remove_sandbox_base))
 }
@@ -46,6 +48,9 @@ impl From<SandboxesError> for ApiError {
             SandboxesError::Building => rejected(StatusCode::CONFLICT, "sandbox_base_building", None),
             SandboxesError::BaseInUse(users) => {
                 rejected(StatusCode::CONFLICT, "sandbox_base_in_use", Some(users.join(", ")))
+            }
+            SandboxesError::StorageInUse(held) => {
+                rejected(StatusCode::CONFLICT, "sandboxes_storage_in_use", Some(held.join(", ")))
             }
             SandboxesError::Refused(detail) => rejected(StatusCode::CONFLICT, "refused", Some(detail)),
             SandboxesError::HostFailed(detail) => {
@@ -144,8 +149,18 @@ pub struct SandboxPlugin {
     /// The relay, which carries the sandboxes' connections, came with this
     /// release of zendiloOS.
     pub relay: bool,
+    /// The relay's unit is enabled, as the installation leaves it.
+    pub relay_enabled: bool,
+    /// What the installation does to the host besides the packages is all
+    /// there: QEMU's folder of libvirt's given its mode, systemd's SSH
+    /// generator masked, the relay enabled where it is there. Otherwise
+    /// installing again brings what is missing.
+    pub host_prepared: bool,
     /// None before the storage is set up.
     pub storage: Option<SandboxStoragePlace>,
+    /// Other pools that carry a dataset `zendiloos.sandboxes` (imported
+    /// from another installation): left unmounted, never used.
+    pub unused_storage: Vec<String>,
     /// Where the storage can go.
     pub pools: Vec<SandboxPoolInfo>,
     /// The base images, the oldest first.
@@ -159,6 +174,7 @@ pub struct SandboxPlugin {
 
 fn plugin_dto(plugin: sandboxes::SandboxPlugin) -> SandboxPlugin {
     let ready = plugin.ready();
+    let host_prepared = plugin.facts.host_prepared();
     let facts = plugin.facts;
     SandboxPlugin {
         hardware: SandboxHardware {
@@ -174,9 +190,12 @@ fn plugin_dto(plugin: sandboxes::SandboxPlugin) -> SandboxPlugin {
         installed: facts.missing.is_empty(),
         missing_packages: facts.missing,
         relay: facts.relay,
+        relay_enabled: facts.relay_enabled,
+        host_prepared,
         storage: plugin
             .storage
             .map(|storage| SandboxStoragePlace { pool: storage.pool, volume: storage.volume }),
+        unused_storage: facts.unused_storage,
         pools: plugin
             .pools
             .into_iter()
@@ -225,8 +244,8 @@ async fn sandbox_plugin(
 }
 
 /// Installs libvirt, QEMU, virtiofsd and mmdebstrap from Debian (without
-/// libvirt's own network), as a job; again, what is missing. Needs
-/// `sandboxes.manage`.
+/// libvirt's own network), as a job; again, what is missing (a package, or
+/// a step of the host's). Needs `sandboxes.manage`.
 #[utoipa::path(
     post,
     path = "/sandboxes/plugin/install",
@@ -234,7 +253,7 @@ async fn sandbox_plugin(
     security(("session" = [])),
     responses(
         (status = ACCEPTED, body = Job),
-        (status = CONFLICT, body = Problem, description = "`sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed`"),
+        (status = CONFLICT, body = Problem, description = "`sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed`: every package and step of the host's is there"),
     )
 )]
 async fn install_sandbox_plugin(
@@ -255,8 +274,8 @@ pub struct SandboxStorageRequest {
 }
 
 /// Puts the sandboxes' storage on a pool, as a job: `<pool>/zendiloos.sandboxes`,
-/// mounted at `/volume<N>/@sandboxes`; libvirt waits for it and is enabled.
-/// Needs `sandboxes.manage`.
+/// mounted at `/volume<N>/@sandboxes`; libvirt is enabled. Needs
+/// `sandboxes.manage`.
 #[utoipa::path(
     post,
     path = "/sandboxes/plugin/storage",
@@ -278,6 +297,29 @@ async fn set_up_sandbox_storage(
     auth.require(Permission::SandboxesManage)?;
     let job = state.sandboxes.set_up(&request.pool, &auth.0.actor(), &client).await?;
     Ok((StatusCode::ACCEPTED, Json(job.into())))
+}
+
+/// Takes the sandboxes' storage off its pool, so the pool can be deleted or
+/// the storage go on another: its dataset and mount unit go. Refused while
+/// a base image is there or being built. Needs `sandboxes.manage`.
+#[utoipa::path(
+    post,
+    path = "/sandboxes/plugin/storage/delete",
+    tag = "sandboxes",
+    security(("session" = [])),
+    responses(
+        (status = NO_CONTENT),
+        (status = CONFLICT, body = Problem, description = "`sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there"),
+    )
+)]
+async fn remove_sandbox_storage(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+) -> Result<StatusCode, ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    state.sandboxes.remove_storage(&auth.0.actor(), &client).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Builds the next base image from Debian's newest packages, as a job with

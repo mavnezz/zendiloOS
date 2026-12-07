@@ -1,7 +1,7 @@
 //! Use cases: the plugin installed in a job, its storage set up on a pool
-//! in a job, base images built in a job with their log, listed and removed
-//! once no sandbox uses them. All for administrators (`sandboxes.manage`);
-//! the caller checks that.
+//! in a job and taken off it once empty, base images built in a job with
+//! their log, listed and removed once no sandbox uses them. All for
+//! administrators (`sandboxes.manage`); the caller checks that.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,17 +16,23 @@ use crate::domain::{ARCHITECTURES, Base, BaseState, MEMORY_RECOMMENDED, Storage,
 pub trait BaseRepository: Send + Sync {
     /// The oldest first.
     async fn list(&self) -> Result<Vec<Base>, PortError>;
-    /// Added, or changed where its number is there.
+    /// Added, or changed where its number is there; its number is kept as
+    /// given ([`BaseRepository::last_number`]) from then on.
     async fn save(&self, base: &Base) -> Result<(), PortError>;
     async fn remove(&self, number: u32) -> Result<bool, PortError>;
+    /// The highest number a base was ever saved with, those removed and
+    /// those whose build failed too; 0 before the first.
+    async fn last_number(&self) -> Result<u32, PortError>;
 }
 
 /// The plugin's settings: where its storage was set up, so a configuration
-/// restored onto a NAS installed afresh knows it.
+/// restored onto a NAS installed afresh knows it (and imports its pool).
 #[async_trait]
 pub trait SettingsRepository: Send + Sync {
     async fn storage(&self) -> Result<Option<Storage>, PortError>;
     async fn set_storage(&self, storage: &Storage) -> Result<(), PortError>;
+    /// The storage taken off its pool: none kept.
+    async fn clear_storage(&self) -> Result<(), PortError>;
 }
 
 /// Which sandboxes use a base image, by name: their system disks are
@@ -65,14 +71,31 @@ pub struct HostFacts {
     pub missing: Vec<String>,
     /// The relay's unit came with the package.
     pub relay: bool,
+    /// What the installation does to the host besides the packages, each
+    /// as it is now: the relay's unit enabled, QEMU's folder of libvirt's
+    /// given its mode by a statoverride, systemd's SSH generator masked.
+    pub relay_enabled: bool,
+    pub qemu_folder_overridden: bool,
+    pub ssh_generator_masked: bool,
     pub storage: Option<Storage>,
     pub bases: Vec<BaseOnHost>,
+    /// Other pools that carry a dataset of the sandboxes' (imported from
+    /// another installation): not mounted, not used.
+    pub unused_storage: Vec<String>,
 }
 
 impl HostFacts {
     /// Every package of the plugin is there.
     pub fn installed(&self) -> bool {
         self.missing.is_empty()
+    }
+
+    /// What the installation does to the host besides the packages is all
+    /// there: QEMU's folder given its mode, the SSH generator masked, the
+    /// relay enabled where this release brings it. Installing again
+    /// brings what is missing.
+    pub fn host_prepared(&self) -> bool {
+        self.qemu_folder_overridden && self.ssh_generator_masked && (!self.relay || self.relay_enabled)
     }
 
     /// zendiloOS offers sandboxes on the machine's architecture.
@@ -148,6 +171,9 @@ pub trait SandboxHost: Send + Sync {
         number: u32,
         context: &RequestContext,
     ) -> Result<(), HostError>;
+    /// Takes the storage off its pool: its dataset and mount unit go;
+    /// refused while anything is on it.
+    async fn remove_storage(&self, storage: &Storage, context: &RequestContext) -> Result<(), HostError>;
 }
 
 pub struct SandboxesPorts {
@@ -186,6 +212,9 @@ pub enum SandboxesError {
     /// The sandboxes whose system disks are clones of the base.
     #[error("the base image is in use by {}", .0.join(", "))]
     BaseInUse(Vec<String>),
+    /// What is still on the storage: base images (later sandboxes), by name.
+    #[error("the sandboxes' storage still holds {}", .0.join(", "))]
+    StorageInUse(Vec<String>),
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -271,13 +300,22 @@ pub struct Sandboxes {
     ports: Arc<SandboxesPorts>,
     /// The base being built: one at a time.
     building: Arc<Mutex<Option<u32>>>,
-    /// The storage set up once at a time.
+    /// Held while the bases' records are matched with the host's, and while
+    /// a build changes its record and `building` together: a build that
+    /// starts or ends meanwhile is never taken for one a restart cut off.
+    records: Arc<tokio::sync::Mutex<()>>,
+    /// The storage set up or taken off once at a time.
     setting_up: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Sandboxes {
     pub fn new(ports: SandboxesPorts) -> Self {
-        Self { ports: Arc::new(ports), building: Arc::default(), setting_up: Arc::default() }
+        Self {
+            ports: Arc::new(ports),
+            building: Arc::default(),
+            records: Arc::default(),
+            setting_up: Arc::default(),
+        }
     }
 
     async fn audit(
@@ -300,8 +338,10 @@ impl Sandboxes {
         *self.building.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The storage: the host's, which counts; the one recorded if the host
-    /// has none yet (a configuration restored onto a NAS installed afresh).
+    /// The storage: the host's, which counts, kept in the settings where it
+    /// changed (for a configuration restored onto a NAS installed afresh,
+    /// whose pool import brings the storage's unit back). None where the
+    /// host has none; the settings are not taken for it.
     async fn storage(&self, facts: &HostFacts) -> Result<Option<Storage>, SandboxesError> {
         match &facts.storage {
             Some(storage) => {
@@ -318,6 +358,17 @@ impl Sandboxes {
     /// taken in; a build no job carries on any more (cut off by a restart)
     /// forgotten, as the host keeps nothing of it.
     async fn bases(&self, facts: &HostFacts) -> Result<Vec<Base>, SandboxesError> {
+        let records = self.records.lock().await;
+        self.reconcile(facts, &records).await
+    }
+
+    /// [`Sandboxes::bases`], with the records' lock held: `building` and
+    /// the rows are read as one build left them.
+    async fn reconcile(
+        &self,
+        facts: &HostFacts,
+        _records: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<Vec<Base>, SandboxesError> {
         let building = self.building_now();
         let mut recorded = self.ports.bases.list().await?;
         for base in recorded.clone() {
@@ -382,7 +433,8 @@ impl Sandboxes {
     /// Installs the plugin's packages from Debian, in a job; refused on an
     /// architecture sandboxes are not offered on, and on a machine without
     /// KVM, which could install them but never run a sandbox. Installing
-    /// again brings what is missing.
+    /// again brings what is missing: a package, or a step of the host's
+    /// ([`HostFacts::host_prepared`]).
     pub async fn install(&self, actor: &Actor, context: &RequestContext) -> Result<Job, SandboxesError> {
         let facts = self.ports.host.facts(context).await?;
         if !facts.architecture_supported() {
@@ -391,7 +443,7 @@ impl Sandboxes {
         if !facts.kvm {
             return Err(SandboxesError::NoKvm);
         }
-        if facts.installed() {
+        if facts.installed() && facts.host_prepared() {
             return Err(SandboxesError::Installed);
         }
         let this = self.clone();
@@ -465,7 +517,9 @@ impl Sandboxes {
             return Err(SandboxesError::NotInstalled);
         }
         let storage = facts.storage.clone().ok_or(SandboxesError::NotSetUp)?;
-        let recorded = self.bases(&facts).await?;
+        let records = self.records.lock().await;
+        let recorded = self.reconcile(&facts, &records).await?;
+        let last = self.ports.bases.last_number().await?;
         let number = {
             let mut building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
             if building.is_some() {
@@ -473,7 +527,7 @@ impl Sandboxes {
             }
             let recorded: Vec<u32> = recorded.iter().map(|base| base.number).collect();
             let on_host: Vec<u32> = facts.bases.iter().map(|found| found.number).collect();
-            let number = next_number(&recorded, &on_host);
+            let number = next_number(&recorded, &on_host, last);
             *building = Some(number);
             number
         };
@@ -488,17 +542,20 @@ impl Sandboxes {
             built_at: None,
         };
         self.ports.bases.save(&base).await?;
+        drop(records);
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let started = self
             .ports
             .jobs
             .start("sandboxes.image", Some(base_name(number)), Some(actor), move |progress| async move {
-                let _seat = seat;
                 progress.step("building", None).await;
                 let lines = JobLines(progress.clone());
                 let built = this.ports.host.build_base(&storage, number, &lines, &context).await;
                 this.audit("sandboxes.image", outcome(&built), &base_name(number), &who, &context).await;
+                // Its record and its seat change together.
+                let _records = this.records.lock().await;
+                let _seat = seat;
                 let kept = match built {
                     Ok(built) => {
                         let done = Base {
@@ -553,6 +610,39 @@ impl Sandboxes {
         self.audit("sandboxes.image_remove", outcome(&done), &base.name(), actor, context).await;
         done?;
         self.ports.bases.remove(number).await?;
+        Ok(())
+    }
+
+    /// Takes the storage off its pool, so that pool can be deleted or the
+    /// storage go on another: refused while a base image is recorded or
+    /// ready on the host, or one is being built (later also while a
+    /// sandbox is there). Its dataset and mount unit go, and the setting
+    /// with them; the numbers given stay taken. Audited as
+    /// `sandboxes.storage_remove`.
+    pub async fn remove_storage(
+        &self,
+        actor: &Actor,
+        context: &RequestContext,
+    ) -> Result<(), SandboxesError> {
+        let facts = self.ports.host.facts(context).await?;
+        let storage = facts.storage.clone().ok_or(SandboxesError::NotSetUp)?;
+        let _once = self.setting_up.lock().await;
+        let records = self.records.lock().await;
+        if self.building_now().is_some() {
+            return Err(SandboxesError::Building);
+        }
+        let mut held: Vec<u32> =
+            self.reconcile(&facts, &records).await?.iter().map(|base| base.number).collect();
+        held.extend(facts.bases.iter().filter(|found| found.ready).map(|found| found.number));
+        held.sort_unstable();
+        held.dedup();
+        if !held.is_empty() {
+            return Err(SandboxesError::StorageInUse(held.into_iter().map(base_name).collect()));
+        }
+        let done = self.ports.host.remove_storage(&storage, context).await;
+        self.audit("sandboxes.storage_remove", outcome(&done), &storage.pool, actor, context).await;
+        done?;
+        self.ports.settings.clear_storage().await?;
         Ok(())
     }
 }

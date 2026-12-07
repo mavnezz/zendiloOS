@@ -26,7 +26,9 @@ import {
   buildSandboxBase,
   hardwareChecks,
   installSandboxes,
+  needsInstallAgain,
   removeSandboxBase,
+  removeSandboxStorage,
   sandboxesStage,
   setUpSandboxStorage,
   useSandboxPlugin,
@@ -113,8 +115,16 @@ function checkText(id: string, state: string): { badge: string; text: string } {
       }
     default:
       return {
-        badge: ok ? t('appStore.vms.ready') : t('appStore.sandboxes.missing'),
-        text: ok ? t('appStore.sandboxes.relayOn') : t('appStore.sandboxes.relayOff'),
+        badge: ok
+          ? t('appStore.vms.ready')
+          : plugin.value?.relay
+            ? t('appStore.sandboxes.notEnabled')
+            : t('appStore.sandboxes.missing'),
+        text: ok
+          ? t('appStore.sandboxes.relayOn')
+          : plugin.value?.relay
+            ? t('appStore.sandboxes.relayNotEnabled')
+            : t('appStore.sandboxes.relayOff'),
       }
   }
 }
@@ -158,10 +168,15 @@ async function run(work: () => Promise<Job>): Promise<void> {
 }
 
 const install = () => run(installSandboxes)
+const installAgain = computed(() => needsInstallAgain(plugin.value))
 
 // The storage: a pool, then its job.
 const choosing = ref(false)
 const pool = ref('')
+// Closed without a pool taken: what it refused is said no more.
+watch(choosing, (open) => {
+  if (!open) failure.value = null
+})
 function choose(): void {
   failure.value = null
   const pools = [...(plugin.value?.pools ?? [])].sort((a, b) => a.volume - b.volume)
@@ -202,21 +217,37 @@ async function build(): Promise<void> {
   if (!failure.value && imageJob.value) showLog(imageJob.value.target)
 }
 
+// A base, or the storage once nothing is on it: removed after a
+// confirmation; what the server refuses is said on the page, as the VMs'
+// storage page does, once the dialog is closed.
+async function confirmed(work: () => Promise<unknown>, close: () => void): Promise<void> {
+  busy.value = true
+  failure.value = null
+  try {
+    await work()
+  } catch (problem) {
+    failure.value = problemMessage(problem)
+  } finally {
+    close()
+    busy.value = false
+    await client.invalidateQueries({ queryKey: ['sandboxes'] })
+  }
+}
 const removing = ref<SandboxBase | null>(null)
 async function remove(): Promise<void> {
   const base = removing.value
   if (!base) return
-  busy.value = true
-  failure.value = null
-  try {
-    await removeSandboxBase(base.number)
-    removing.value = null
-    await client.invalidateQueries({ queryKey: ['sandboxes'] })
-  } catch (problem) {
-    failure.value = problemMessage(problem)
-  } finally {
-    busy.value = false
-  }
+  await confirmed(
+    () => removeSandboxBase(base.number),
+    () => (removing.value = null),
+  )
+}
+const takingOff = ref(false)
+const canTakeOff = computed(
+  () => Boolean(plugin.value?.storage) && !plugin.value?.bases.length && !building.value,
+)
+async function takeOff(): Promise<void> {
+  await confirmed(removeSandboxStorage, () => (takingOff.value = false))
 }
 const builtAt = (base: SandboxBase) =>
   base.built_at != null ? formatDateTime(base.built_at * 1000) : '–'
@@ -347,7 +378,28 @@ const select =
       <HardDrive />
       {{ t('appStore.sandboxes.noPool') }}
     </Alert>
-    <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
+    <Alert v-if="installAgain && !installing" data-testid="sandboxes-install-again">
+      <span class="flex flex-wrap items-center gap-2">
+        {{ t('appStore.sandboxes.hostUnprepared') }}
+        <Button size="sm" variant="outline" :disabled="busy" @click="install">{{
+          t('appStore.sandboxes.installAgain')
+        }}</Button>
+      </span>
+    </Alert>
+    <Alert v-if="plugin?.unused_storage.length" data-testid="sandboxes-unused-storage">
+      <HardDrive />
+      {{
+        t(
+          'appStore.sandboxes.unusedStorage',
+          { pools: plugin.unused_storage.join(', ') },
+          plugin.unused_storage.length,
+        )
+      }}
+    </Alert>
+    <!-- Once: a choice of the pool says its refusal in its dialog. -->
+    <Alert v-if="failure && !choosing" variant="destructive" data-testid="sandboxes-failure">{{
+      failure
+    }}</Alert>
     <div v-if="failedJob" class="grid gap-2">
       <Alert variant="destructive">{{
         failedJob.kind === 'sandboxes.install'
@@ -378,6 +430,15 @@ const select =
           :disabled="busy"
           @click="build"
           >{{ t('appStore.sandboxes.rebuild') }}</Button
+        >
+        <Button
+          v-if="canTakeOff"
+          size="sm"
+          variant="ghost"
+          data-testid="sandboxes-storage-remove"
+          :disabled="busy"
+          @click="takingOff = true"
+          >{{ t('appStore.sandboxes.storageRemove') }}</Button
         >
       </div>
       <p class="px-2 text-sm text-muted-foreground">{{ t('appStore.sandboxes.basesAbout') }}</p>
@@ -535,7 +596,6 @@ const select =
       @update:open="(open: boolean) => !open && (removing = null)"
     >
       <p class="text-sm text-muted-foreground">{{ t('appStore.sandboxes.removeText') }}</p>
-      <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
       <template #footer>
         <Button type="button" variant="secondary" @click="removing = null">{{
           t('desktop.cancel')
@@ -546,6 +606,28 @@ const select =
           :disabled="busy"
           @click="remove"
           >{{ t('appStore.sandboxes.remove') }}</Button
+        >
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      v-model:open="takingOff"
+      :title="t('appStore.sandboxes.storageRemoveTitle', { pool: plugin?.storage?.pool ?? '' })"
+      :close-label="t('desktop.close')"
+    >
+      <p class="text-sm text-muted-foreground">
+        {{ t('appStore.sandboxes.storageRemoveText', { pool: plugin?.storage?.pool ?? '' }) }}
+      </p>
+      <template #footer>
+        <Button type="button" variant="secondary" @click="takingOff = false">{{
+          t('desktop.cancel')
+        }}</Button>
+        <Button
+          variant="destructive"
+          data-testid="sandboxes-storage-remove-confirm"
+          :disabled="busy"
+          @click="takeOff"
+          >{{ t('appStore.sandboxes.storageRemove') }}</Button
         >
       </template>
     </ModalDialog>

@@ -66,6 +66,37 @@ async fn installing_runs_in_a_job_and_brings_what_is_missing() {
 }
 
 #[tokio::test]
+async fn installing_again_brings_a_step_of_the_hosts_that_is_missing() {
+    let fakes = Fakes::default();
+    let use_cases = sandboxes(&fakes);
+    fakes.host.set_up();
+    assert!(matches!(use_cases.install(&alice(), &context()).await, Err(SandboxesError::Installed)));
+    let missing: [fn(&mut HostFacts); 3] = [
+        |facts| facts.relay_enabled = false,
+        |facts| facts.qemu_folder_overridden = false,
+        |facts| facts.ssh_generator_masked = false,
+    ];
+    for undo in missing {
+        fakes.host.set_up();
+        undo(&mut fakes.host.facts.lock().unwrap());
+        let plugin = use_cases.plugin(&context()).await.unwrap();
+        assert!(plugin.facts.installed() && !plugin.facts.host_prepared());
+        let job = use_cases.install(&alice(), &context()).await.unwrap();
+        assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+        assert!(use_cases.plugin(&context()).await.unwrap().facts.host_prepared());
+    }
+    // A release without the relay: nothing to enable, nothing missing.
+    fakes.host.set_up();
+    {
+        let mut facts = fakes.host.facts.lock().unwrap();
+        facts.relay = false;
+        facts.relay_enabled = false;
+        assert!(facts.host_prepared());
+    }
+    assert!(matches!(use_cases.install(&alice(), &context()).await, Err(SandboxesError::Installed)));
+}
+
+#[tokio::test]
 async fn the_storage_goes_on_one_pool_in_a_job_and_is_kept() {
     let fakes = Fakes::default();
     let use_cases = sandboxes(&fakes);
@@ -161,7 +192,52 @@ async fn one_build_at_a_time_and_a_failed_one_leaves_nothing() {
     *fakes.host.hold.lock().unwrap() = None;
     *fakes.host.fails.lock().unwrap() = None;
     let job = use_cases.build_base(&alice(), &context()).await.unwrap();
-    assert_eq!(job.target.as_deref(), Some("base-1"), "nothing of the failed one is anywhere");
+    assert_eq!(job.target.as_deref(), Some("base-2"), "base-1 stays given, though nothing of it is left");
+    finished(&fakes, &job).await;
+
+    // Nor is the newest's once it is removed.
+    use_cases.remove_base(2, &alice(), &context()).await.unwrap();
+    let job = use_cases.build_base(&alice(), &context()).await.unwrap();
+    assert_eq!(job.target.as_deref(), Some("base-3"));
+}
+
+/// A look at the plugin while a build starts never takes the new build's
+/// record for one a restart cut off.
+#[tokio::test]
+async fn a_build_that_starts_while_the_plugin_is_read_keeps_its_record() {
+    let fakes = Arc::new(Fakes::default());
+    let use_cases = sandboxes(&fakes);
+    fakes.host.set_up();
+    let held = Arc::new(tokio::sync::Notify::new());
+    *fakes.host.hold.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    *fakes.bases.2.lock().unwrap() = Some(held.clone());
+
+    // The page is read: its listing of the records waits.
+    let reading = tokio::spawn({
+        let use_cases = use_cases.clone();
+        async move { use_cases.plugin(&context()).await.unwrap() }
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    // Meanwhile a build starts (or waits for the look to end).
+    let starting = tokio::spawn({
+        let use_cases = use_cases.clone();
+        async move { use_cases.build_base(&alice(), &context()).await.unwrap() }
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    held.notify_one();
+    reading.await.unwrap();
+    let job = starting.await.unwrap();
+    assert_eq!(job.target.as_deref(), Some("base-1"));
+    let kept: Vec<(u32, BaseState)> =
+        fakes.bases.0.lock().unwrap().values().map(|base| (base.number, base.state)).collect();
+    assert_eq!(kept, [(1, BaseState::Building)], "the build's record stays");
+    let plugin = use_cases.plugin(&context()).await.unwrap();
+    assert_eq!(plugin.building, Some(1));
+    assert_eq!(plugin.bases.len(), 1);
 }
 
 #[tokio::test]
@@ -189,6 +265,49 @@ async fn a_build_cut_off_by_a_restart_is_forgotten_or_taken_in() {
         plugin.bases.iter().map(|view| (view.base.number, view.base.state, view.base.bytes)).collect();
     assert_eq!(seen, [(2, BaseState::Ready, Some(5)), (3, BaseState::Ready, Some(7))]);
     assert_eq!(fakes.bases.0.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_storage_comes_off_its_pool_once_nothing_is_on_it() {
+    let fakes = Fakes::default();
+    let use_cases = sandboxes(&fakes);
+    fakes.host.facts.lock().unwrap().missing.clear();
+    assert!(matches!(use_cases.remove_storage(&alice(), &context()).await, Err(SandboxesError::NotSetUp)));
+    let job = use_cases.set_up("tank", &alice(), &context()).await.unwrap();
+    finished(&fakes, &job).await;
+    let job = use_cases.build_base(&alice(), &context()).await.unwrap();
+    finished(&fakes, &job).await;
+
+    // Not while a base is there, nor while one is built.
+    match use_cases.remove_storage(&alice(), &context()).await {
+        Err(SandboxesError::StorageInUse(held)) => assert_eq!(held, ["base-1"]),
+        other => panic!("{other:?}"),
+    }
+    use_cases.remove_base(1, &alice(), &context()).await.unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *fakes.host.hold.lock().unwrap() = Some(hold.clone());
+    *fakes.host.fails.lock().unwrap() = Some("cut off".into());
+    let job = use_cases.build_base(&alice(), &context()).await.unwrap();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(matches!(use_cases.remove_storage(&alice(), &context()).await, Err(SandboxesError::Building)));
+    hold.notify_one();
+    finished(&fakes, &job).await;
+    assert_eq!(*fakes.host.storage_removed.lock().unwrap(), 0);
+
+    use_cases.remove_storage(&alice(), &context()).await.unwrap();
+    assert_eq!(*fakes.host.storage_removed.lock().unwrap(), 1);
+    assert_eq!(*fakes.settings.0.lock().unwrap(), None, "no pool is held for it any more");
+    assert_eq!(use_cases.plugin(&context()).await.unwrap().storage, None);
+    assert!(fakes.audit.actions().contains(&"sandboxes.storage_remove"));
+    // Then on another pool; the numbers given stay taken.
+    *fakes.host.hold.lock().unwrap() = None;
+    *fakes.host.fails.lock().unwrap() = None;
+    let job = use_cases.set_up("cold", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    let job = use_cases.build_base(&alice(), &context()).await.unwrap();
+    assert_eq!(job.target.as_deref(), Some("base-3"));
 }
 
 #[tokio::test]

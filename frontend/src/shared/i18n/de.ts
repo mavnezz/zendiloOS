@@ -313,6 +313,14 @@ const de: Messages = {
       relayOn: 'Das Relay kam mit zendiloOS: Es trägt die Verbindungen aller Sandboxes.',
       relayOff:
         'Diese Version von zendiloOS bringt das Relay noch nicht mit: Sandboxes hätten keinen Weg nach draußen. Ein Update von zendiloOS bringt es.',
+      relayNotEnabled:
+        'Das Relay kam mit zendiloOS, ist aber nicht aktiviert, sodass Sandboxes keinen Weg nach draußen hätten: Installieren Sie das Plugin erneut.',
+      notEnabled: 'Nicht aktiviert',
+      hostUnprepared:
+        'Die Pakete sind da, aber nicht alles, was die Installation auf dem NAS vorbereitet (das Relay aktiviert, der Ordner von QEMU, der SSH-Generator von systemd maskiert).',
+      installAgain: 'Erneut installieren',
+      unusedStorage:
+        'Der Pool {pools} trägt ebenfalls Speicher für Sandboxes (zendiloos.sandboxes), von einer anderen Installation. Er wird nicht benutzt und bleibt ausgehängt. | Die Pools {pools} tragen ebenfalls Speicher für Sandboxes (zendiloos.sandboxes), von einer anderen Installation. Er wird nicht benutzt und bleibt ausgehängt.',
       packagesMissing: 'Noch nicht installiert:',
       noKvm:
         'Diese Maschine kann keine Sandboxes betreiben: Es gibt kein /dev/kvm. Schalten Sie VT-x oder AMD-V in der Firmware (BIOS/UEFI) ein.',
@@ -342,6 +350,10 @@ const de: Messages = {
       removeTitle: '{name} entfernen?',
       removeText:
         'Seine Festplatte, sein Kernel und seine Initramfs werden gelöscht. Keine Sandbox benutzt es.',
+      storageRemove: 'Speicher entfernen',
+      storageRemoveTitle: 'Speicher von {pool} entfernen?',
+      storageRemoveText:
+        'Das Dataset zendiloos.sandboxes auf {pool} und seine Einhängung werden gelöscht; es liegt nichts darauf. Danach lässt sich der Pool löschen oder der Speicher auf einem anderen einrichten.',
       about:
         'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent (Claude Code, Codex oder nur eine Shell) an einem Ordner einer Freigabe arbeitet. Sie hat ihren eigenen Kernel und ihr eigenes Docker, nie die des NAS, und keinen Weg zu den übrigen Dateien des NAS.',
       aboutNetwork:
@@ -4917,6 +4929,8 @@ const de: Messages = {
     sandbox_base_building: 'Ein Basis-Image wird gerade gebaut; warten Sie, bis es fertig ist.',
     sandbox_base_in_use:
       'Sandboxes benutzen dieses Basis-Image: Es geht erst, wenn sie zurückgesetzt oder entfernt sind',
+    sandboxes_storage_in_use:
+      'Auf dem Speicher der Sandboxes liegen noch Basis-Images: Entfernen Sie sie zuerst',
     vm_creating: 'Die virtuelle Maschine wird noch angelegt.',
     vm_not_running: 'Die virtuelle Maschine läuft nicht.',
     vm_running:

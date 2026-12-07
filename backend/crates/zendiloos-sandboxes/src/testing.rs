@@ -14,22 +14,38 @@ use crate::application::{
 };
 use crate::domain::{Base, Storage};
 
+/// The bases kept, the highest number ever saved, and a hold the next
+/// listing waits for (taken by it), if one is there.
 #[derive(Default)]
-pub struct MemoryBases(pub Mutex<BTreeMap<u32, Base>>);
+pub struct MemoryBases(
+    pub Mutex<BTreeMap<u32, Base>>,
+    pub Mutex<u32>,
+    pub Mutex<Option<Arc<tokio::sync::Notify>>>,
+);
 
 #[async_trait]
 impl BaseRepository for MemoryBases {
     async fn list(&self) -> Result<Vec<Base>, PortError> {
+        let hold = self.2.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
         Ok(self.0.lock().unwrap().values().cloned().collect())
     }
 
     async fn save(&self, base: &Base) -> Result<(), PortError> {
         self.0.lock().unwrap().insert(base.number, base.clone());
+        let mut last = self.1.lock().unwrap();
+        *last = (*last).max(base.number);
         Ok(())
     }
 
     async fn remove(&self, number: u32) -> Result<bool, PortError> {
         Ok(self.0.lock().unwrap().remove(&number).is_some())
+    }
+
+    async fn last_number(&self) -> Result<u32, PortError> {
+        Ok(*self.1.lock().unwrap())
     }
 }
 
@@ -44,6 +60,11 @@ impl SettingsRepository for MemorySettings {
 
     async fn set_storage(&self, storage: &Storage) -> Result<(), PortError> {
         *self.0.lock().unwrap() = Some(storage.clone());
+        Ok(())
+    }
+
+    async fn clear_storage(&self) -> Result<(), PortError> {
+        *self.0.lock().unwrap() = None;
         Ok(())
     }
 }
@@ -71,6 +92,8 @@ pub struct FakeHost {
     pub hold: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The bases removed, by number.
     pub removed: Mutex<Vec<u32>>,
+    /// The storage was taken off its pool, how many times.
+    pub storage_removed: Mutex<u32>,
 }
 
 /// The packages the plugin brings on amd64.
@@ -102,13 +125,18 @@ impl Default for FakeHost {
                 memory_bytes: 16 << 30,
                 missing: PACKAGES.iter().map(|package| (*package).to_owned()).collect(),
                 relay: false,
+                relay_enabled: false,
+                qemu_folder_overridden: false,
+                ssh_generator_masked: false,
                 storage: None,
                 bases: Vec::new(),
+                unused_storage: Vec::new(),
             }),
             pools: Mutex::new(vec![pool("tank", 1), pool("cold", 2)]),
             fails: Mutex::default(),
             hold: Mutex::default(),
             removed: Mutex::default(),
+            storage_removed: Mutex::default(),
         }
     }
 }
@@ -117,10 +145,18 @@ impl FakeHost {
     /// As after the plugin's installation and its storage on `tank`.
     pub fn set_up(&self) {
         let mut facts = self.facts.lock().unwrap();
-        facts.missing.clear();
-        facts.relay = true;
+        installed(&mut facts);
         facts.storage = Some(Storage { pool: "tank".into(), volume: 1 });
     }
+}
+
+/// The packages there and the host prepared, as the installation leaves it.
+fn installed(facts: &mut HostFacts) {
+    facts.missing.clear();
+    facts.relay = true;
+    facts.relay_enabled = true;
+    facts.qemu_folder_overridden = true;
+    facts.ssh_generator_masked = true;
 }
 
 #[async_trait]
@@ -134,9 +170,7 @@ impl SandboxHost for FakeHost {
     }
 
     async fn install(&self, _: &RequestContext) -> Result<(), HostError> {
-        let mut facts = self.facts.lock().unwrap();
-        facts.missing.clear();
-        facts.relay = true;
+        installed(&mut self.facts.lock().unwrap());
         Ok(())
     }
 
@@ -173,6 +207,16 @@ impl SandboxHost for FakeHost {
     async fn remove_base(&self, _: &Storage, number: u32, _: &RequestContext) -> Result<(), HostError> {
         self.facts.lock().unwrap().bases.retain(|base| base.number != number);
         self.removed.lock().unwrap().push(number);
+        Ok(())
+    }
+
+    async fn remove_storage(&self, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+        let mut facts = self.facts.lock().unwrap();
+        if !facts.bases.is_empty() {
+            return Err(HostError::Refused("a zvol is on the sandboxes' storage".into()));
+        }
+        facts.storage = None;
+        *self.storage_removed.lock().unwrap() += 1;
         Ok(())
     }
 }

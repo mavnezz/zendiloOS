@@ -870,17 +870,27 @@ pub enum Request {
     SandboxHost {},
     /// Puts the sandboxes' storage on a pool zendiloOS made: the dataset
     /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off),
-    /// mounted at `/volume<N>/@sandboxes` by its own unit, which libvirt's
-    /// daemon waits for; the daemon enabled and started, as for VMs. One
-    /// pool only: refused while the storage is on another.
+    /// mounted at `/volume<N>/@sandboxes` by its own unit; libvirt's daemon
+    /// enabled and started, as for VMs, but never bound to the mount. One
+    /// pool only: refused while the storage's unit is on another volume.
     SetUpSandboxStorage {
         pool: PoolName,
         volume: VolumeNumber,
     },
+    /// Takes the sandboxes' storage off its pool: refused while a build
+    /// runs or a zvol is below its dataset (a base image, later a
+    /// sandbox's disk); what a build cut off left goes first. Its mount is
+    /// stopped, `<pool>/zendiloos.sandboxes` destroyed with what is below
+    /// it (`zfs destroy -r`, never `-R`) and its unit removed.
+    RemoveSandboxStorage {
+        pool: PoolName,
+        volume: VolumeNumber,
+    },
     /// Builds base image `base` on the sandboxes' storage: Debian from its
-    /// signed archives (`mmdebstrap`, the NAS's own mirrors and keyring) in
-    /// a unit of its own that may reach the network and write only the
-    /// storage's folder; the kernel and initramfs copied out beside it, the
+    /// signed archives (`mmdebstrap`, the mirrors the NAS uses for Debian's
+    /// archive, checked with Debian's archive keyring alone) in a unit of
+    /// its own that may reach the network and write only the storage's
+    /// folder; the kernel and initramfs copied out beside it, the
     /// tree written as ext4 onto the sparse zvol `base-<n>`, snapshotted as
     /// `@ready`. What the build writes comes as [`Response::Output`]; the
     /// answer is [`Response::SandboxBaseBuilt`]. Refused while one is built,
@@ -1395,6 +1405,7 @@ impl Request {
             Request::RemoveVmBackup { .. } => "remove_vm_backup",
             Request::SandboxHost {} => "sandbox_host",
             Request::SetUpSandboxStorage { .. } => "set_up_sandbox_storage",
+            Request::RemoveSandboxStorage { .. } => "remove_sandbox_storage",
             Request::BuildSandboxBase { .. } => "build_sandbox_base",
             Request::RemoveSandboxBase { .. } => "remove_sandbox_base",
             Request::BackupFacts {} => "backup_facts",
@@ -1820,10 +1831,25 @@ pub enum Response {
         /// The relay's unit is there: the package brought it.
         #[serde(default)]
         relay: bool,
+        /// What the plugin's installation does to the host besides its
+        /// packages, each as it is now: the relay's unit enabled (where it
+        /// is there), QEMU's folder of libvirt's given its mode by a
+        /// `dpkg-statoverride`, systemd's SSH generator masked (or
+        /// something else in its place). One missing: install again.
+        #[serde(default)]
+        relay_enabled: bool,
+        #[serde(default)]
+        qemu_folder_overridden: bool,
+        #[serde(default)]
+        ssh_generator_masked: bool,
         /// Where the sandboxes' storage is, by its mount unit.
         storage: Option<SandboxStorage>,
         /// The base images on it, the oldest first.
         bases: Vec<SandboxBaseFacts>,
+        /// Other pools that carry a dataset `zendiloos.sandboxes` (one
+        /// imported from another installation): not mounted, not used.
+        #[serde(default)]
+        unused_storage: Vec<PoolName>,
     },
     /// A base image was built ([`Request::BuildSandboxBase`]).
     SandboxBaseBuilt {

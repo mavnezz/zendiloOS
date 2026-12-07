@@ -319,10 +319,13 @@ prepare() {
             usb_kernel "$main_vm" ;;
         sandboxes)
             # vm-sandboxes-test installs the plugin, puts its storage on
-            # apps and builds a base image there (Debian from its mirrors).
+            # apps and builds a base image there (Debian from its mirrors);
+            # tank is the other pool, refused for it and given a dataset of
+            # the sandboxes' of its own, as another installation's pool.
             new_vm "$main_vm" installed
             set_up "$main_vm"
-            make_pool "$main_vm" apps NVME ;;
+            make_pool "$main_vm" apps NVME
+            make_pool "$main_vm" tank SATA ;;
         network)
             # Throwaway, with the two spare cards vm-network-bridge-test
             # bonds; vm-network-takeover-test leaves it with ifupdown, which

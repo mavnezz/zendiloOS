@@ -110,8 +110,12 @@ impl SandboxHost for AgentSandboxes {
                 memory_bytes,
                 missing,
                 relay,
+                relay_enabled,
+                qemu_folder_overridden,
+                ssh_generator_masked,
                 storage,
                 bases,
+                unused_storage,
             } => Ok(HostFacts {
                 architecture,
                 kvm,
@@ -121,6 +125,9 @@ impl SandboxHost for AgentSandboxes {
                 memory_bytes,
                 missing,
                 relay,
+                relay_enabled,
+                qemu_folder_overridden,
+                ssh_generator_masked,
                 storage: storage.map(|storage| Storage {
                     pool: storage.pool.as_str().to_owned(),
                     volume: storage.volume.get(),
@@ -134,6 +141,7 @@ impl SandboxHost for AgentSandboxes {
                         clones: facts.clones,
                     })
                     .collect(),
+                unused_storage: unused_storage.into_iter().map(|pool| pool.as_str().to_owned()).collect(),
             }),
             other => Err(unexpected(other)),
         }
@@ -227,6 +235,16 @@ impl SandboxHost for AgentSandboxes {
             other => Err(unexpected(other).into()),
         }
     }
+
+    async fn remove_storage(&self, storage: &Storage, context: &RequestContext) -> Result<(), HostError> {
+        let (pool, volume) = place(storage)?;
+        match host_answer(
+            call_raw(self.transport(), Request::RemoveSandboxStorage { pool, volume }, context).await?,
+        )? {
+            Response::Done => Ok(()),
+            other => Err(unexpected(other).into()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +281,9 @@ mod tests {
             memory_bytes: 4 << 30,
             missing: vec!["virtiofsd".into()],
             relay: true,
+            relay_enabled: false,
+            qemu_folder_overridden: true,
+            ssh_generator_masked: true,
             storage: Some(SandboxStorage {
                 pool: PoolName::parse("tank").unwrap(),
                 volume: VolumeNumber::new(1).unwrap(),
@@ -273,6 +294,7 @@ mod tests {
                 referenced_bytes: 9,
                 clones: 2,
             }],
+            unused_storage: vec![PoolName::parse("cold").unwrap()],
         }]);
         let host = AgentSandboxes::new(Arc::new(agent));
         let facts = host.facts(&RequestContext::default()).await.unwrap();
@@ -280,6 +302,8 @@ mod tests {
         assert_eq!(facts.storage, Some(tank()));
         assert_eq!(facts.bases, [BaseOnHost { number: 3, ready: true, bytes: 9, clones: 2 }]);
         assert!(!facts.installed() && facts.memory_low() && facts.architecture_supported());
+        assert!(!facts.host_prepared(), "the relay is there and not enabled");
+        assert_eq!(facts.unused_storage, ["cold"]);
     }
 
     #[tokio::test]
@@ -384,5 +408,9 @@ mod tests {
         assert_eq!(facts.bases.len(), 1);
         host.remove_base(&first, 1, &context).await.unwrap();
         assert!(host.facts(&context).await.unwrap().bases.is_empty());
+        host.remove_storage(&first, &context).await.unwrap();
+        assert_eq!(host.facts(&context).await.unwrap().storage, None);
+        let refused = host.remove_storage(&first, &context).await;
+        assert!(matches!(refused, Err(HostError::Refused(_))), "{refused:?}");
     }
 }

@@ -10946,7 +10946,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Installs libvirt, QEMU, virtiofsd and mmdebstrap from Debian (without\nlibvirt's own network), as a job; again, what is missing. Needs\n`sandboxes.manage`.",
+        "summary": "Installs libvirt, QEMU, virtiofsd and mmdebstrap from Debian (without\nlibvirt's own network), as a job; again, what is missing (a package, or\na step of the host's). Needs `sandboxes.manage`.",
         "operationId": "install_sandbox_plugin",
         "responses": {
           "202": {
@@ -10959,7 +10959,7 @@
             }
           },
           "409": {
-            "description": "`sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed`",
+            "description": "`sandboxes_architecture`: not offered on the machine's architecture (the detail names it); `kvm_missing`: the machine cannot run sandboxes; `sandboxes_installed`: every package and step of the host's is there",
             "content": {
               "application/json": {
                 "schema": {
@@ -10981,7 +10981,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Puts the sandboxes' storage on a pool, as a job: `<pool>/zendiloos.sandboxes`,\nmounted at `/volume<N>/@sandboxes`; libvirt waits for it and is enabled.\nNeeds `sandboxes.manage`.",
+        "summary": "Puts the sandboxes' storage on a pool, as a job: `<pool>/zendiloos.sandboxes`,\nmounted at `/volume<N>/@sandboxes`; libvirt is enabled. Needs\n`sandboxes.manage`.",
         "operationId": "set_up_sandbox_storage",
         "requestBody": {
           "content": {
@@ -11015,6 +11015,33 @@
           },
           "409": {
             "description": "`sandboxes_not_installed`; `sandboxes_storage_elsewhere`: the storage is on another pool (the detail names it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/plugin/storage/delete": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Takes the sandboxes' storage off its pool, so the pool can be deleted or\nthe storage go on another: its dataset and mount unit go. Refused while\na base image is there or being built. Needs `sandboxes.manage`.",
+        "operationId": "remove_sandbox_storage",
+        "responses": {
+          "204": {},
+          "409": {
+            "description": "`sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there",
             "content": {
               "application/json": {
                 "schema": {
@@ -27298,6 +27325,9 @@
           "installed",
           "missing_packages",
           "relay",
+          "relay_enabled",
+          "host_prepared",
+          "unused_storage",
           "pools",
           "bases",
           "ready"
@@ -27321,6 +27351,10 @@
           },
           "hardware": {
             "$ref": "#/components/schemas/SandboxHardware"
+          },
+          "host_prepared": {
+            "type": "boolean",
+            "description": "What the installation does to the host besides the packages is all\nthere: QEMU's folder of libvirt's given its mode, systemd's SSH\ngenerator masked, the relay enabled where it is there. Otherwise\ninstalling again brings what is missing."
           },
           "installed": {
             "type": "boolean",
@@ -27348,6 +27382,10 @@
             "type": "boolean",
             "description": "The relay, which carries the sandboxes' connections, came with this\nrelease of zendiloOS."
           },
+          "relay_enabled": {
+            "type": "boolean",
+            "description": "The relay's unit is enabled, as the installation leaves it."
+          },
           "storage": {
             "oneOf": [
               {
@@ -27358,6 +27396,13 @@
                 "type": "null"
               }
             ]
+          },
+          "unused_storage": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other pools that carry a dataset `zendiloos.sandboxes` (imported\nfrom another installation): left unmounted, never used."
           }
         }
       },

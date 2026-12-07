@@ -4,10 +4,11 @@
 //!
 //! The storage is one dataset, `<pool>/zendiloos.sandboxes` (`setuid`,
 //! `devices` and `exec` off), mounted by its own unit at
-//! `/volume<N>/@sandboxes`, which libvirt's daemon waits for through a
-//! drop-in of its own beside the VMs' one. A base image is the sparse zvol
-//! `base-<n>` below it with the snapshot `@ready`, and its kernel and
-//! initramfs in `/volume<N>/@sandboxes/base-<n>/`.
+//! `/volume<N>/@sandboxes`. libvirt's daemon is not bound to it: without
+//! the pool, libvirt and every VM still start, and a sandbox's start looks
+//! at the mount itself. A base image is the sparse zvol `base-<n>` below it
+//! with the snapshot `@ready`, and its kernel and initramfs in
+//! `/volume<N>/@sandboxes/base-<n>/`.
 //!
 //! A base is built by `mmdebstrap` from Debian's signed archives in a unit
 //! of its own (`build-sandbox-base`, see [`crate::sandbox_base`]): the
@@ -15,6 +16,10 @@
 //! lies meanwhile on the dataset `<pool>/zendiloos.sandboxes/build`, the
 //! only one of the sandboxes' that programs may run from, mounted only
 //! inside that unit; it goes once the tree was written onto the zvol.
+//!
+//! A build cut off (the agent stopped, the machine lost power) leaves a zvol
+//! without `@ready`, the tree's dataset and their folders: they go at the
+//! agent's next start ([`Sandboxes::recover`]) and before the next build.
 
 use std::fs;
 use std::io::Read;
@@ -28,8 +33,8 @@ use zendiloos_agent_proto::{
 use zendiloos_exec::{ExecError, Limits, Program, Surroundings};
 
 use crate::operations::OperationError;
-use crate::pools::HostPaths;
-use crate::sandbox_base::BaseJob;
+use crate::pools::{HostPaths, Pools};
+use crate::sandbox_base::{BaseJob, DEBIAN_KEYRINGS};
 use crate::volume_archive::{UnitLine, encode};
 
 const QUICK: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 1024 * 1024 };
@@ -49,12 +54,31 @@ const BUILD_UNIT: &str = "zendiloos-sandbox-base.service";
 const MAX_CPUINFO: u64 = 8 * 1024 * 1024;
 /// Most of an apt sources file read.
 const MAX_SOURCES: u64 = 256 * 1024;
+/// Most of dpkg's statoverrides read.
+const MAX_STATOVERRIDE: u64 = 1024 * 1024;
 /// What a build's unit may do besides what any root process may: give files
 /// their owners, modes and capabilities as dpkg does, run maintainer scripts
 /// as other users (apt fetches as `_apt`), mount `/proc`, `/sys` and the
 /// build's dataset, and `chroot`; `useradd` tells the audit log.
 const BUILD_CAPABILITIES: &str = "CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID \
      CAP_SETUID CAP_SETGID CAP_SETFCAP CAP_MKNOD CAP_KILL CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_AUDIT_WRITE";
+/// What a build's unit may not see: the agent's other units' list
+/// ([`crate::volumes::SANDBOX`]) and the other secrets on the system.
+const BUILD_HIDDEN: [&str; 13] = [
+    "-/etc/zendiloos",
+    "-/etc/shadow",
+    "-/etc/gshadow",
+    "-/etc/ssh",
+    "-/etc/ssl/private",
+    "-/var/lib/zendiloos",
+    "-/var/lib/zendiloos-agent",
+    "-/var/lib/zendiloos-backup",
+    "-/var/lib/zendiloos-acme",
+    "-/var/lib/libvirt",
+    "-/var/lib/swtpm-localca",
+    "-/var/lib/samba",
+    "-/etc/libvirt",
+];
 /// Debian's own mirrors, where the NAS's sources name none.
 const DEBIAN_MIRROR: &str = "http://deb.debian.org/debian";
 const DEBIAN_SECURITY: &str = "http://security.debian.org/debian-security";
@@ -83,6 +107,16 @@ pub struct SandboxPaths {
     pub os_release: PathBuf,
     /// Where the zvols' devices are: `/dev/zvol`.
     pub zvols: PathBuf,
+    /// dpkg's statoverrides, where the plugin's installation gives
+    /// `libvirt_qemu` its mode.
+    pub statoverride: PathBuf,
+    /// QEMU's folder of libvirt's, as dpkg's statoverride names it.
+    pub libvirt_qemu: PathBuf,
+    /// systemd's SSH generator, which the installation masks.
+    pub ssh_generator: PathBuf,
+    /// Where Debian's archive keyring is looked for: the folder of
+    /// [`DEBIAN_KEYRINGS`]; other than that only in tests.
+    pub keyrings: PathBuf,
 }
 
 impl Default for SandboxPaths {
@@ -98,6 +132,10 @@ impl Default for SandboxPaths {
             apt_sources_parts: PathBuf::from("/etc/apt/sources.list.d"),
             os_release: PathBuf::from("/etc/os-release"),
             zvols: PathBuf::from("/dev/zvol"),
+            statoverride: PathBuf::from("/var/lib/dpkg/statoverride"),
+            libvirt_qemu: PathBuf::from("/var/lib/libvirt/qemu"),
+            ssh_generator: PathBuf::from("/etc/systemd/system-generators/systemd-ssh-generator"),
+            keyrings: PathBuf::from("/usr/share/keyrings"),
         }
     }
 }
@@ -129,7 +167,9 @@ pub(crate) struct Sandboxes {
     host: HostPaths,
     /// One build at a time; a second is refused, never queued.
     building: tokio::sync::Mutex<()>,
-    /// A base removed waits for nothing else: one change at a time.
+    /// One change of the storage's datasets at a time: a base made,
+    /// snapshotted or removed, what a build left cleared, the storage
+    /// taken off its pool.
     serial: tokio::sync::Mutex<()>,
 }
 
@@ -147,12 +187,11 @@ pub(crate) fn sandboxes_root(host: &HostPaths, volume: VolumeNumber) -> PathBuf 
     host.volumes.join(format!("volume{}", volume.get())).join(SANDBOXES_DIRECTORY)
 }
 
-/// Where the sandboxes' storage is: the mount unit of a volume's
-/// `@sandboxes` that names `<pool>/zendiloos.sandboxes`. Two such units (a
-/// hand's work) count as none, so nothing goes to the wrong place.
-pub(crate) fn sandboxes_storage(host: &HostPaths) -> Option<SandboxStorage> {
-    let entries = fs::read_dir(&host.units).ok()?;
-    let mut found: Vec<SandboxStorage> = Vec::new();
+/// The sandboxes' mount units there are, by volume, with the pool each
+/// names (none where it names no `<pool>/zendiloos.sandboxes`).
+fn sandboxes_units(host: &HostPaths) -> Vec<(VolumeNumber, Option<PoolName>)> {
+    let Ok(entries) = fs::read_dir(&host.units) else { return Vec::new() };
+    let mut found = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(number) =
@@ -163,17 +202,37 @@ pub(crate) fn sandboxes_storage(host: &HostPaths) -> Option<SandboxStorage> {
         let Some(volume) = number.parse::<u16>().ok().and_then(|n| VolumeNumber::new(n).ok()) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(entry.path()) else { continue };
-        let pool = text
-            .lines()
-            .find_map(|line| line.strip_prefix("What="))
-            .and_then(|what| what.strip_suffix(&format!("/{SANDBOXES_DATASET}")))
-            .and_then(|pool| PoolName::parse(pool).ok());
-        if let Some(pool) = pool {
-            found.push(SandboxStorage { pool, volume });
-        }
+        let pool = fs::read_to_string(entry.path()).ok().and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("What="))
+                .and_then(|what| what.strip_suffix(&format!("/{SANDBOXES_DATASET}")))
+                .and_then(|pool| PoolName::parse(pool).ok())
+        });
+        found.push((volume, pool));
     }
-    if found.len() == 1 { found.pop() } else { None }
+    found.sort_by_key(|(volume, _)| volume.get());
+    found
+}
+
+/// Where the sandboxes' storage is: the mount unit of a volume's
+/// `@sandboxes` that names `<pool>/zendiloos.sandboxes`. Two such units (a
+/// hand's work: zendiloOS writes one only where there is none, see
+/// [`storage_elsewhere`]) count as none, so nothing goes to the wrong place.
+pub(crate) fn sandboxes_storage(host: &HostPaths) -> Option<SandboxStorage> {
+    match &sandboxes_units(host)[..] {
+        [(volume, Some(pool))] => Some(SandboxStorage { pool: pool.clone(), volume: *volume }),
+        _ => None,
+    }
+}
+
+/// The sandboxes' storage on another volume than `volume`, by its unit:
+/// that one is the storage zendiloOS set up, and a second pool that
+/// carries the dataset (imported from another installation) is not
+/// mounted as one. Said as the pool the unit names, or its volume.
+pub(crate) fn storage_elsewhere(host: &HostPaths, volume: VolumeNumber) -> Option<String> {
+    sandboxes_units(host).into_iter().find(|(other, _)| *other != volume).map(|(other, pool)| {
+        pool.map_or_else(|| format!("volume {}", other.get()), |pool| pool.as_str().to_owned())
+    })
 }
 
 /// `zfs list -H -p -r -t volume,snapshot -o name,referenced,clones` of the
@@ -232,6 +291,8 @@ struct Source {
     uri: String,
     suites: Vec<String>,
     components: Vec<String>,
+    /// The keyring its signatures are checked with, where it names one.
+    signed_by: Option<String>,
 }
 
 /// The sources in a file of apt's, one-line or deb822.
@@ -254,8 +315,14 @@ fn sources_in(text: &str, deb822: bool) -> Vec<Source> {
                 field(name).unwrap_or_default().split_whitespace().map(str::to_owned).collect()
             };
             let (suites, components) = (words("Suites"), words("Components"));
+            let signed_by = field("Signed-By").filter(|keyring| !keyring.is_empty());
             for uri in words("URIs") {
-                found.push(Source { uri, suites: suites.clone(), components: components.clone() });
+                found.push(Source {
+                    uri,
+                    suites: suites.clone(),
+                    components: components.clone(),
+                    signed_by: signed_by.clone(),
+                });
             }
         }
     } else {
@@ -266,16 +333,21 @@ fn sources_in(text: &str, deb822: bool) -> Vec<Source> {
             };
             let rest = rest.trim_start();
             // Options in brackets come first: `[arch=amd64 signed-by=…]`.
-            let rest = match rest.strip_prefix('[') {
-                Some(options) => options.split_once(']').map_or("", |(_, rest)| rest),
-                None => rest,
+            let (options, rest) = match rest.strip_prefix('[') {
+                Some(options) => options.split_once(']').unwrap_or(("", "")),
+                None => ("", rest),
             };
+            let signed_by = options.split_whitespace().find_map(|option| {
+                let (key, value) = option.split_once('=')?;
+                key.eq_ignore_ascii_case("signed-by").then(|| value.to_owned())
+            });
             let mut words = rest.split_whitespace();
             if let (Some(uri), Some(suite)) = (words.next(), words.next()) {
                 found.push(Source {
                     uri: uri.to_owned(),
                     suites: vec![suite.to_owned()],
                     components: words.map(str::to_owned).collect(),
+                    signed_by,
                 });
             }
         }
@@ -297,15 +369,25 @@ fn mirror_uri(uri: &str, kind: &str) -> Option<String> {
 
 /// The lines of apt's sources a base is built from: Debian's archive, its
 /// updates and its security archive for `suite`, from the mirrors the NAS's
-/// own sources use for them (the first of Debian's that names each suite
-/// with `main`), Debian's own where they name none. Only Debian's: a base
-/// never takes a third party's archive the NAS may have added, whose keys
-/// the build has not. `sources` are each file's name and text.
+/// own sources use for them, Debian's own where they name none. Only
+/// Debian's: a source counts only where it is checked with Debian's archive
+/// keyring (`Signed-By`, as Debian 13's `debian.sources` names it), names
+/// `suite`'s suites alone and `main`; the first such names each mirror. A
+/// third party's archive the NAS may have added, even one whose path ends
+/// in `debian` and that names the suite with `main`, is never taken. `sources`
+/// are each file's name and text.
 pub(crate) fn debian_sources(sources: &[(String, String)], suite: &str) -> Vec<String> {
     let all: Vec<Source> =
         sources.iter().flat_map(|(name, text)| sources_in(text, name.ends_with(".sources"))).collect();
+    let of_suite =
+        |name: &str| name == suite || name.strip_prefix(suite).is_some_and(|rest| rest.starts_with('-'));
+    let debians = |source: &&Source| {
+        source.signed_by.as_deref().is_some_and(|keyring| DEBIAN_KEYRINGS.contains(&keyring))
+            && source.suites.iter().all(|name| of_suite(name))
+    };
     let uri_for = |wanted: &str, kind: &str| {
         all.iter()
+            .filter(debians)
             .filter(|source| source.suites.iter().any(|suite| suite == wanted))
             .filter(|source| source.components.iter().any(|component| component == "main"))
             .find_map(|source| mirror_uri(&source.uri, kind))
@@ -387,6 +469,19 @@ impl Sandboxes {
             Some(storage) => self.bases(storage).await?,
             None => Vec::new(),
         };
+        let relay = self.paths.system_units.join(SANDBOX_RELAY_UNIT).exists();
+        let relay_enabled = relay
+            && zendiloos_exec::run(
+                &self.tools.systemctl,
+                ["is-enabled", "--quiet", SANDBOX_RELAY_UNIT],
+                QUICK,
+            )
+            .await
+            .is_ok_and(|output| output.status.success());
+        let mut statoverride = String::new();
+        if let Ok(file) = fs::File::open(&self.paths.statoverride) {
+            let _ = file.take(MAX_STATOVERRIDE).read_to_string(&mut statoverride);
+        }
         Ok(Response::SandboxHost {
             architecture: zendiloos_agent_proto::ARCHITECTURE.to_owned(),
             kvm: self.paths.kvm.exists(),
@@ -395,31 +490,161 @@ impl Sandboxes {
             cores,
             memory_bytes: crate::vms::memory_bytes(&meminfo),
             missing: self.missing(),
-            relay: self.paths.system_units.join(SANDBOX_RELAY_UNIT).exists(),
+            relay,
+            relay_enabled,
+            qemu_folder_overridden: overridden(&statoverride, &self.paths.libvirt_qemu),
+            // A link to /dev/null, or whatever an administrator put there.
+            ssh_generator_masked: fs::symlink_metadata(&self.paths.ssh_generator).is_ok(),
+            unused_storage: self.unused_storage(storage.as_ref()).await,
             storage,
             bases,
         })
     }
 
-    /// The base images on the storage: their zvols, whether each is ready
-    /// (`@ready`, and its kernel and initramfs beside) and its clones.
-    async fn bases(&self, storage: &SandboxStorage) -> Result<Vec<SandboxBaseFacts>, OperationError> {
+    /// The pools other than the storage's that carry a dataset
+    /// `zendiloos.sandboxes`: imported from another installation, never
+    /// mounted as the storage (see [`storage_elsewhere`]).
+    async fn unused_storage(&self, storage: Option<&SandboxStorage>) -> Vec<PoolName> {
+        let args = ["list", "-H", "-o", "name", "-t", "filesystem", "-d", "1"];
+        let Ok(output) = zendiloos_exec::run(&self.tools.zfs, args, QUICK).await else { return Vec::new() };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.strip_suffix(&format!("/{SANDBOXES_DATASET}")))
+            .filter_map(|pool| PoolName::parse(pool).ok())
+            .filter(|pool| storage.is_none_or(|storage| &storage.pool != pool))
+            .collect()
+    }
+
+    /// The zvols `base-<n>` on the storage as ZFS lists them, `ready` for
+    /// those with `@ready`; none where the dataset cannot be listed (its
+    /// pool not imported).
+    async fn listed(
+        &self,
+        storage: &SandboxStorage,
+    ) -> Result<Option<Vec<SandboxBaseFacts>>, OperationError> {
         let dataset = format!("{}/{SANDBOXES_DATASET}", storage.pool.as_str());
         let args =
             ["list", "-H", "-p", "-r", "-t", "volume,snapshot", "-o", "name,referenced,clones", &dataset];
         let output = zendiloos_exec::run(&self.tools.zfs, args, QUICK).await?;
         if !output.status.success() {
-            // Its dataset gone (the pool not imported): no bases there.
             tracing::warn!(stderr = output.stderr.trim(), "sandboxes: the bases cannot be listed");
-            return Ok(Vec::new());
+            return Ok(None);
         }
+        Ok(Some(bases_listed(&String::from_utf8_lossy(&output.stdout), &dataset)))
+    }
+
+    /// The base images on the storage: their zvols, whether each is ready
+    /// (`@ready`, and its kernel and initramfs beside) and its clones.
+    async fn bases(&self, storage: &SandboxStorage) -> Result<Vec<SandboxBaseFacts>, OperationError> {
+        // Its dataset gone (the pool not imported): no bases there.
+        let Some(mut bases) = self.listed(storage).await? else { return Ok(Vec::new()) };
         let root = sandboxes_root(&self.host, storage.volume);
-        let mut bases = bases_listed(&String::from_utf8_lossy(&output.stdout), &dataset);
         for facts in &mut bases {
             let folder = root.join(facts.base.name());
             facts.ready &= folder.join("vmlinuz").is_file() && folder.join("initrd.img").is_file();
         }
         Ok(bases)
+    }
+
+    /// What builds cut off left (the agent stopped, the machine lost power):
+    /// every zvol `base-<n>` without `@ready` and the build's tree, then
+    /// their folders (a kernel copied out, the tree's mount point) and the
+    /// folder of a base whose zvol is gone. The caller holds `serial`, and
+    /// no build runs.
+    async fn clear_unfinished(&self, storage: &SandboxStorage) -> Result<(), OperationError> {
+        let Some(listed) = self.listed(storage).await? else { return Ok(()) };
+        let dataset = format!("{}/{SANDBOXES_DATASET}", storage.pool.as_str());
+        let root = sandboxes_root(&self.host, storage.volume);
+        let mut folders = Vec::new();
+        for facts in listed.iter().filter(|facts| !facts.ready) {
+            tracing::warn!(base = facts.base.get(), "sandboxes: a base image whose build was cut off goes");
+            self.destroy(&format!("{dataset}/{}", facts.base.name())).await?;
+            folders.push(root.join(facts.base.name()));
+        }
+        let build = format!("{dataset}/{BUILD_DATASET}");
+        if self.exists(&build).await? {
+            tracing::warn!("sandboxes: the tree of a build that was cut off goes");
+            self.destroy(&build).await?;
+        }
+        folders.push(root.join(BUILD_DATASET));
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if SandboxBase::of_name(&name)
+                    .is_some_and(|base| !listed.iter().any(|facts| facts.base == base))
+                {
+                    folders.push(entry.path());
+                }
+            }
+        }
+        folders.sort();
+        folders.dedup();
+        folders.retain(|folder| fs::symlink_metadata(folder).is_ok());
+        self.remove_folders(&root, &folders).await
+    }
+
+    /// At the agent's start: a build's unit no request waits for any more
+    /// (the agent ended without stopping it) is stopped, and what builds cut
+    /// off left goes ([`Sandboxes::clear_unfinished`]). Waits for the
+    /// storage's lock as any change does; a build that began meanwhile
+    /// clears it itself.
+    pub(crate) async fn recover(&self) {
+        let _serial = self.serial.lock().await;
+        if self.building.try_lock().is_err() {
+            return;
+        }
+        let Some(storage) = sandboxes_storage(&self.host) else { return };
+        let active = zendiloos_exec::run(&self.tools.systemctl, ["is-active", "--quiet", BUILD_UNIT], QUICK)
+            .await
+            .is_ok_and(|output| output.status.success());
+        if active {
+            tracing::warn!("sandboxes: a base image's build nobody waits for is stopped");
+            if let Err(error) = run(&self.tools.systemctl, &["stop", BUILD_UNIT], SLOW).await {
+                tracing::warn!(%error, "sandboxes: the build's unit was not stopped");
+                return;
+            }
+        }
+        if let Err(error) = self.clear_unfinished(&storage).await {
+            tracing::warn!(%error, "sandboxes: what a cut-off build left stays until the next build");
+        }
+    }
+
+    /// Takes the storage off its pool ([`Request::RemoveSandboxStorage`]):
+    /// refused while a build runs or a zvol is below its dataset; what a
+    /// build cut off left goes first.
+    ///
+    /// [`Request::RemoveSandboxStorage`]: zendiloos_agent_proto::Request::RemoveSandboxStorage
+    pub(crate) async fn remove_storage(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+        pools: &Pools,
+    ) -> Result<Response, OperationError> {
+        let Ok(_building) = self.building.try_lock() else {
+            return Err(refused("a base image is being built"));
+        };
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        let storage = self.storage_is(pool, volume)?;
+        self.clear_unfinished(&storage).await?;
+        let dataset = format!("{}/{SANDBOXES_DATASET}", storage.pool.as_str());
+        if self.exists(&dataset).await? {
+            let args = ["list", "-H", "-o", "name", "-t", "volume", "-r", dataset.as_str()];
+            let output = zendiloos_exec::run(&self.tools.zfs, args, QUICK).await?;
+            if !output.status.success() {
+                return Err(OperationError::Failed(format!("zfs failed: {}", output.stderr.trim())));
+            }
+            let zvols = String::from_utf8_lossy(&output.stdout).into_owned();
+            if let Some(zvol) = zvols.lines().map(str::trim).find(|line| !line.is_empty()) {
+                return Err(refused(format!(
+                    "{zvol} is on the sandboxes' storage: remove its base image or sandbox first"
+                )));
+            }
+        }
+        pools.disable_sandboxes(pool, volume).await?;
+        Ok(Response::Done)
     }
 
     /// The storage, which must be on `pool` and `volume`.
@@ -438,15 +663,11 @@ impl Sandboxes {
         Ok(storage)
     }
 
-    /// Before the storage goes on `pool`: one pool only.
-    pub(crate) fn may_set_up(&self, pool: &PoolName, volume: VolumeNumber) -> Result<(), OperationError> {
-        self.require_installed()?;
-        match sandboxes_storage(&self.host) {
-            Some(storage) if &storage.pool != pool || storage.volume != volume => {
-                Err(refused(format!("the sandboxes' storage is on {} already", storage.pool.as_str())))
-            }
-            _ => Ok(()),
-        }
+    /// Before the storage goes on `pool`: the plugin installed. That no
+    /// other volume holds it is checked where its unit is written, under
+    /// the pools' lock ([`Pools::enable_sandboxes`]).
+    pub(crate) fn may_set_up(&self) -> Result<(), OperationError> {
+        self.require_installed()
     }
 
     /// Whether `zvol` is there.
@@ -470,22 +691,17 @@ impl Sandboxes {
         };
         self.require_installed()?;
         let storage = self.storage_is(pool, volume)?;
+        let keyring = self.debian_keyring()?;
         let dataset = format!("{}/{SANDBOXES_DATASET}", storage.pool.as_str());
         let zvol = format!("{dataset}/{}", base.name());
         let build = format!("{dataset}/{BUILD_DATASET}");
         let root = sandboxes_root(&self.host, storage.volume);
         {
             let _serial = crate::waiting::lock(&self.serial).await?;
-            let bases = self.bases(&storage).await?;
-            if let Some(there) = bases.iter().find(|facts| facts.base == base) {
-                if there.ready || there.clones > 0 {
-                    return Err(refused(format!("{} is there already", base.name())));
-                }
-                // What a build cut off left.
-                self.destroy(&zvol).await?;
-            }
-            if self.exists(&build).await? {
-                self.destroy(&build).await?;
+            // What builds cut off left, this number's among it.
+            self.clear_unfinished(&storage).await?;
+            if self.exists(&zvol).await? {
+                return Err(refused(format!("{} is there already", base.name())));
             }
             let options = [
                 "create",
@@ -524,8 +740,11 @@ impl Sandboxes {
                 return Err(error);
             }
         }
-        let built = self.build_in_unit(&storage, base, &build, &zvol, &root).await;
-        let _serial = crate::waiting::lock(&self.serial).await?;
+        let built = self.build_in_unit(&storage, base, &build, &zvol, &root, keyring).await;
+        // Whatever ended the build, what it made is settled now: never left
+        // because its client hung up or the agent stops, which a wait for
+        // a turn would give up on.
+        let _serial = self.serial.lock().await;
         let built = match built {
             Ok(built) => {
                 run(&self.tools.zfs, &["snapshot", &format!("{zvol}@ready")], QUICK).await.map(|()| built)
@@ -544,6 +763,15 @@ impl Sandboxes {
                 if let Err(again) = self.destroy(&zvol).await {
                     tracing::warn!(%again, "sandboxes: what a failed build left was not destroyed");
                 }
+                // Its folders, which a unit stopped halfway leaves: the
+                // tree's mount point, a kernel copied out.
+                let folders: Vec<PathBuf> = [root.join(BUILD_DATASET), root.join(base.name())]
+                    .into_iter()
+                    .filter(|folder| fs::symlink_metadata(folder).is_ok())
+                    .collect();
+                if let Err(again) = self.remove_folders(&root, &folders).await {
+                    tracing::warn!(%again, "sandboxes: the folders of a failed build were not removed");
+                }
                 Err(error)
             }
         }
@@ -557,6 +785,7 @@ impl Sandboxes {
         build: &str,
         zvol: &str,
         root: &Path,
+        keyring: PathBuf,
     ) -> Result<SandboxBaseBuilt, OperationError> {
         let device = self.zvol_device(zvol).await?;
         let suite = suite_of(&fs::read_to_string(&self.paths.os_release).unwrap_or_default());
@@ -568,6 +797,7 @@ impl Sandboxes {
             architecture: zendiloos_agent_proto::ARCHITECTURE.to_owned(),
             suite: suite.clone(),
             sources: debian_sources(&self.apt_sources(), &suite),
+            keyring,
             mmdebstrap: self.tools.mmdebstrap.clone(),
             mkfs_ext4: self.tools.mkfs_ext4.clone(),
         };
@@ -613,6 +843,17 @@ impl Sandboxes {
                 Err(OperationError::Failed(format!("the build's unit ended unexpectedly: {tail}")))
             }
         }
+    }
+
+    /// Debian's archive keyring, the `.pgp` Debian 13 names or the `.gpg`
+    /// beside it: the only keys a base's packages are checked with.
+    fn debian_keyring(&self) -> Result<PathBuf, OperationError> {
+        DEBIAN_KEYRINGS
+            .iter()
+            .filter_map(|keyring| Path::new(keyring).file_name())
+            .map(|name| self.paths.keyrings.join(name))
+            .find(|keyring| keyring.is_file())
+            .ok_or_else(|| refused("Debian's archive keyring is missing: install debian-archive-keyring"))
     }
 
     /// The NAS's apt sources, each file's name and text.
@@ -713,37 +954,63 @@ impl Sandboxes {
         let root = sandboxes_root(&self.host, storage.volume);
         let folder = root.join(base.name());
         if fs::symlink_metadata(&folder).is_ok() {
-            let rm = self.tools.rm.to_string_lossy().into_owned();
-            let folder = folder.to_string_lossy().into_owned();
-            let writable = format!("--property=ReadWritePaths={}", root.display());
-            let mut args = vec![
-                "--wait",
-                "--pipe",
-                "--collect",
-                "--quiet",
-                "--description=zendiloOS: remove a base image of sandboxes",
-            ];
-            args.extend(crate::volumes::SANDBOX);
-            args.extend([
-                writable.as_str(),
-                "--property=CapabilityBoundingSet=",
-                rm.as_str(),
-                "--recursive",
-                "--force",
-                "--one-file-system",
-                "--",
-                &folder,
-            ]);
-            run(&self.tools.systemd_run, &args, QUICK).await?;
+            self.remove_folders(&root, &[folder]).await?;
         }
         Ok(Response::Done)
     }
+
+    /// Removes `folders` below the storage's folder `root` (a base's kernel
+    /// and initramfs, a build's leftovers): `rm` in a unit that may write
+    /// only that folder, as the agent itself may not.
+    async fn remove_folders(&self, root: &Path, folders: &[PathBuf]) -> Result<(), OperationError> {
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let rm = self.tools.rm.to_string_lossy().into_owned();
+        let writable = format!("--property=ReadWritePaths={}", root.display());
+        let folders: Vec<String> =
+            folders.iter().map(|folder| folder.to_string_lossy().into_owned()).collect();
+        let mut args = vec![
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--quiet",
+            "--description=zendiloOS: remove a base image of sandboxes",
+        ];
+        args.extend(crate::volumes::SANDBOX);
+        args.extend([
+            writable.as_str(),
+            "--property=CapabilityBoundingSet=",
+            rm.as_str(),
+            "--recursive",
+            "--force",
+            "--one-file-system",
+            "--",
+        ]);
+        args.extend(folders.iter().map(String::as_str));
+        run(&self.tools.systemd_run, &args, QUICK).await
+    }
+}
+
+/// Whether dpkg's statoverrides (`owner group mode path` a line) name
+/// `folder`.
+fn overridden(statoverride: &str, folder: &Path) -> bool {
+    let folder = folder.to_string_lossy();
+    statoverride.lines().any(|line| line.splitn(4, ' ').nth(3).is_some_and(|path| path.trim_end() == folder))
 }
 
 /// `systemd-run` for a base's build: this binary as `build-sandbox-base`,
-/// in a sandbox like the agent's, but with the network (Debian's mirrors),
-/// the storage's folder `writable` its only writable place, the devices
-/// a chroot needs and the base's zvol `device` alone of the disks.
+/// hardened as far as dpkg and a chroot allow, which is less than the
+/// agent's other units ([`crate::volumes::SANDBOX`]): the network (Debian's
+/// mirrors), the capabilities dpkg and a chroot need, the storage's folder
+/// `writable` its only writable place, the devices a chroot needs and the
+/// base's zvol `device` alone of the disks, the system's secrets hidden.
+///
+/// Not there, and why: `SystemCallFilter=~@mount`, as the unit mounts the
+/// tree's dataset and mmdebstrap's root mode mounts `/proc`, `/sys` and
+/// `/dev`'s nodes into the tree; `RestrictSUIDSGID`, as dpkg gives sudo its
+/// set-user-ID bit; `PrivateNetwork` and `RestrictAddressFamilies=AF_UNIX`,
+/// for the mirrors; `PrivateDevices`, for ZFS and the zvol.
 pub(crate) fn build_unit_args(writable: &str, device: &Path, agent: &Path, hex: &str) -> Vec<String> {
     let mut args: Vec<String> = vec![
         format!("--unit={BUILD_UNIT}"),
@@ -772,6 +1039,10 @@ pub(crate) fn build_unit_args(writable: &str, device: &Path, agent: &Path, hex: 
         "DeviceAllow=char-pts rw".to_owned(),
         "DeviceAllow=/dev/zfs rw".to_owned(),
         format!("DeviceAllow={} rw", device.display()),
+        // Read-only /proc/sys and /sys in the unit's own view; the /proc
+        // and /sys mmdebstrap mounts into the tree are its own mounts,
+        // which this does not cover.
+        "ProtectKernelTunables=yes".to_owned(),
         "ProtectKernelModules=yes".to_owned(),
         "ProtectKernelLogs=yes".to_owned(),
         "ProtectControlGroups=yes".to_owned(),
@@ -784,8 +1055,11 @@ pub(crate) fn build_unit_args(writable: &str, device: &Path, agent: &Path, hex: 
         // resolves them.
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK".to_owned(),
         format!("CapabilityBoundingSet={BUILD_CAPABILITIES}"),
-        "InaccessiblePaths=-/etc/zendiloos -/etc/shadow -/etc/gshadow -/etc/ssh -/var/lib/zendiloos"
-            .to_owned(),
+        // The secrets the agent's other units hide, and the keys of the
+        // plugins' and services' own: the Backup plugin's SSH key and
+        // rclone's remotes, ACME's accounts and keys, the VMs' UEFI keys,
+        // TPMs and their CA, Samba's password database, TLS keys.
+        format!("InaccessiblePaths={}", BUILD_HIDDEN.join(" ")),
         "BindReadOnlyPaths=-/run/zendiloos-removable".to_owned(),
         format!("RuntimeMaxSec={}", BUILD_FOR.as_secs()),
         "TimeoutStopSec=60".to_owned(),
@@ -848,17 +1122,23 @@ mod tests {
 
     #[test]
     fn a_base_comes_from_the_mirrors_the_nas_uses_for_debian() {
+        // As Debian 13's installer writes it.
         let deb822 = "Types: deb deb-src\nURIs: http://ftp.de.debian.org/debian/\nSuites: trixie trixie-updates\n\
-                      Components: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\n\
-                      Types: deb\nURIs: http://security.debian.org/debian-security\nSuites: trixie-security\n\
-                      Components: main\n";
-        // A third party's naming the suite, even with `main`, is never
-        // taken for Debian's.
+                      Components: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\n\
+                      Types: deb\nURIs: http://ftp.de.debian.org/debian-security/\nSuites: trixie-security\n\
+                      Components: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n";
+        // A third party's naming the suite, even with `main` and a path
+        // that ends in `debian`, is never taken for Debian's: azlux's and
+        // Jellyfin's archives, sorted before Debian's own.
         let third = "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable\n\
-                     deb http://apt.example.com/repo trixie main\n";
+                     deb http://apt.example.com/repo trixie main\n\
+                     deb [signed-by=/usr/share/keyrings/azlux-archive-keyring.gpg] http://packages.azlux.fr/debian/ trixie main\n";
+        let jellyfin = "Types: deb\nURIs: https://repo.jellyfin.org/debian\nSuites: trixie\nComponents: main\n\
+                        Architectures: amd64\nSigned-By: /etc/apt/keyrings/jellyfin.gpg\n";
         let sources = vec![
-            ("apt-example.list".to_owned(), third.to_owned()),
+            ("azlux.list".to_owned(), third.to_owned()),
             ("debian.sources".to_owned(), deb822.to_owned()),
+            ("jellyfin.sources".to_owned(), jellyfin.to_owned()),
         ];
         let lines = debian_sources(&sources, "trixie");
         assert_eq!(
@@ -866,12 +1146,33 @@ mod tests {
             [
                 "deb http://ftp.de.debian.org/debian trixie main",
                 "deb http://ftp.de.debian.org/debian trixie-updates main",
+                "deb http://ftp.de.debian.org/debian-security trixie-security main",
+            ]
+        );
+        // Only third parties': Debian's own mirrors.
+        let only_theirs = vec![
+            ("azlux.list".to_owned(), third.to_owned()),
+            ("jellyfin.sources".to_owned(), jellyfin.to_owned()),
+        ];
+        assert_eq!(
+            debian_sources(&only_theirs, "trixie"),
+            [
+                "deb http://deb.debian.org/debian trixie main",
+                "deb http://deb.debian.org/debian trixie-updates main",
                 "deb http://security.debian.org/debian-security trixie-security main",
             ]
         );
-        // The one-line format, options and comments read past.
+        // Even one that names Debian's keyring is passed by where it names
+        // another release's suites.
+        let other = "Types: deb\nURIs: http://mirror.example.org/debian\nSuites: trixie bookworm\nComponents: main\n\
+                     Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n";
+        let lines = debian_sources(&[("other.sources".to_owned(), other.to_owned())], "trixie");
+        assert_eq!(lines[0], "deb http://deb.debian.org/debian trixie main");
+        // The one-line format, options and comments read past; a line
+        // without Debian's keyring is not Debian's.
         let list = "# deb cdrom:[Debian 13]/ trixie main\n\
-                    deb [arch=amd64] http://apt-cache.lan:3142/mirror.example.org/debian/ trixie main contrib # here\n\
+                    deb http://unsigned.example.org/debian trixie main\n\
+                    deb [arch=amd64 signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://apt-cache.lan:3142/mirror.example.org/debian/ trixie main contrib # here\n\
                     deb-src http://mirror.example.org/debian trixie main\n";
         let lines = debian_sources(&[("sources.list".to_owned(), list.to_owned())], "trixie");
         assert_eq!(lines[0], "deb http://apt-cache.lan:3142/mirror.example.org/debian trixie main");
@@ -898,10 +1199,32 @@ mod tests {
         assert!(has("--property=DeviceAllow=/dev/zd16 rw"));
         assert!(has("--property=DevicePolicy=closed"));
         assert!(has("--property=ProtectSystem=strict"));
+        assert!(has("--property=ProtectKernelTunables=yes"));
+        // The secrets the agent's other units hide, and the plugins' keys.
+        let hidden = args.iter().find(|arg| arg.starts_with("--property=InaccessiblePaths=")).unwrap();
+        for secret in crate::volumes::SANDBOX
+            .iter()
+            .filter_map(|property| property.strip_prefix("--property=InaccessiblePaths="))
+            .flat_map(str::split_whitespace)
+            .chain(["-/var/lib/zendiloos-backup", "-/var/lib/zendiloos-acme", "-/var/lib/swtpm-localca"])
+        {
+            assert!(hidden.split(['=', ' ']).any(|path| path == secret), "{secret}: {hidden}");
+        }
         assert!(!args.iter().any(|arg| arg.contains("PrivateNetwork")), "the mirrors are reached");
         // dpkg gives sudo its set-user-ID bit: never RestrictSUIDSGID.
         assert!(!args.iter().any(|arg| arg.contains("RestrictSUIDSGID")));
         assert_eq!(args[args.len() - 2..], ["build-sandbox-base", "7b7d"]);
         assert_eq!(args[0], "--unit=zendiloos-sandbox-base.service");
+    }
+
+    #[test]
+    fn a_statoverride_is_found_by_its_folder() {
+        let folder = Path::new("/var/lib/libvirt/qemu");
+        assert!(overridden(
+            "root root 0755 /var/lib/sudo\nroot libvirt-qemu 0751 /var/lib/libvirt/qemu\n",
+            folder
+        ));
+        assert!(!overridden("root root 0751 /var/lib/libvirt/qemu/nvram\n", folder));
+        assert!(!overridden("", folder));
     }
 }

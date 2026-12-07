@@ -59,6 +59,7 @@ impl BaseRepository for SqliteSandboxBases {
         let bytes = base.bytes.and_then(|bytes| i64::try_from(bytes).ok());
         let started_at = base.started_at.unix_seconds();
         let built_at = base.built_at.map(Timestamp::unix_seconds);
+        let mut transaction = self.db.pool().begin().await.map_err(db_error)?;
         sqlx::query!(
             "INSERT INTO sandbox_bases (number, state, debian, kernel, bytes, started_at, built_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -73,10 +74,19 @@ impl BaseRepository for SqliteSandboxBases {
             started_at,
             built_at
         )
-        .execute(self.db.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(db_error)?;
-        Ok(())
+        // Its number is given from now on, whatever becomes of the base.
+        sqlx::query!(
+            "INSERT INTO sandbox_base_numbers (id, last) VALUES (1, ?)
+             ON CONFLICT (id) DO UPDATE SET last = max(last, excluded.last)",
+            number
+        )
+        .execute(&mut *transaction)
+        .await
+        .map_err(db_error)?;
+        transaction.commit().await.map_err(db_error)
     }
 
     async fn remove(&self, number: u32) -> Result<bool, PortError> {
@@ -86,6 +96,15 @@ impl BaseRepository for SqliteSandboxBases {
             .await
             .map_err(db_error)?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn last_number(&self) -> Result<u32, PortError> {
+        let last = sqlx::query_scalar!("SELECT last FROM sandbox_base_numbers WHERE id = 1")
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(db_error)?
+            .unwrap_or(0);
+        u32::try_from(last).map_err(|_| stored(format!("last base number {last}")))
     }
 }
 
@@ -126,6 +145,14 @@ impl SettingsRepository for SqliteSandboxSettings {
         .execute(self.db.pool())
         .await
         .map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn clear_storage(&self) -> Result<(), PortError> {
+        sqlx::query!("DELETE FROM sandbox_settings WHERE id = 1")
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
         Ok(())
     }
 }
@@ -181,6 +208,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_number_once_given_stays_given() {
+        let (_dir, db) = temporary_database().await;
+        let bases = SqliteSandboxBases::new(db);
+        assert_eq!(bases.last_number().await.unwrap(), 0);
+        let base = |number| Base {
+            number,
+            state: BaseState::Building,
+            debian: None,
+            kernel: None,
+            bytes: None,
+            started_at: Timestamp::from_unix_seconds(100),
+            built_at: None,
+        };
+        bases.save(&base(3)).await.unwrap();
+        bases.save(&base(2)).await.unwrap();
+        assert_eq!(bases.last_number().await.unwrap(), 3, "never lower");
+        // Removed, as after a failed build or by hand: still given.
+        bases.remove(3).await.unwrap();
+        bases.remove(2).await.unwrap();
+        assert!(bases.list().await.unwrap().is_empty());
+        assert_eq!(bases.last_number().await.unwrap(), 3);
+    }
+
+    #[tokio::test]
     async fn the_storage_is_one_place() {
         let (_dir, db) = temporary_database().await;
         let settings = SqliteSandboxSettings::new(db);
@@ -188,6 +239,9 @@ mod tests {
         settings.set_storage(&Storage { pool: "tank".into(), volume: 1 }).await.unwrap();
         settings.set_storage(&Storage { pool: "cold".into(), volume: 2 }).await.unwrap();
         assert_eq!(settings.storage().await.unwrap(), Some(Storage { pool: "cold".into(), volume: 2 }));
+        settings.clear_storage().await.unwrap();
+        assert_eq!(settings.storage().await.unwrap(), None, "taken off its pool");
+        settings.clear_storage().await.unwrap();
         assert!(NoSandboxesYet.users(1).await.unwrap().is_empty());
     }
 }
