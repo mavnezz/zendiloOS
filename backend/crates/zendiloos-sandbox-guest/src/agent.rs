@@ -41,6 +41,21 @@ const INSTALL_WITHIN: Duration = Duration::from_secs(30 * 60);
 /// How long the network may take to come up before the installer tries
 /// anyway.
 const NETWORK_WITHIN: Duration = Duration::from_secs(120);
+/// How long an installer may write nothing before it is taken for stuck
+/// (waiting on a connection that went away), ended with what it started,
+/// and tried again.
+const STALL: Duration = Duration::from_secs(180);
+/// How often an installer that got stuck is tried.
+const ATTEMPTS: u32 = 3;
+
+/// Why a run of an installer did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Failure {
+    /// It ended with an error, in its words.
+    Said(String),
+    /// It wrote nothing for the stall's time and was ended.
+    Stalled,
+}
 
 /// An agent the guest tools install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +150,8 @@ pub struct Installer {
     run_at_start: Option<String>,
     log: PathBuf,
     started: PathBuf,
+    /// [`STALL`], shorter in tests.
+    stall: Duration,
 }
 
 impl Installer {
@@ -156,6 +173,7 @@ impl Installer {
             run_at_start,
             log: PathBuf::from(LOG),
             started: PathBuf::from(STARTED),
+            stall: STALL,
         })
     }
 
@@ -223,7 +241,31 @@ impl Installer {
         };
         status.send_replace(Some(Status::new(state, "")));
         tracing::info!(agent = agent.name(), what, "agent: its installer runs");
-        let ran = self.run_logged(&format!("{what} {} from its publisher", agent.name()), &script).await;
+        let title = format!("{what} {} from its publisher", agent.name());
+        let mut attempt = 1;
+        let ran = loop {
+            match self.run_logged(&title, &script).await {
+                Err(Failure::Stalled) if attempt < ATTEMPTS && !self.installed() => {
+                    self.note(&format!(
+                        "== zendiloOS: it wrote nothing for {} s and was ended; trying again ==",
+                        self.stall.as_secs()
+                    ));
+                    tracing::warn!(
+                        agent = agent.name(),
+                        attempt,
+                        "agent: its installer got stuck; tried again"
+                    );
+                    attempt += 1;
+                }
+                other => break other,
+            }
+        };
+        let ran = ran.map_err(|failure| match failure {
+            Failure::Said(why) => why,
+            Failure::Stalled => {
+                format!("its installer wrote nothing for {} s and was ended", self.stall.as_secs())
+            }
+        });
         let now = if self.installed() {
             if let Err(error) = &ran {
                 tracing::warn!(%error, agent = agent.name(), "agent: its update failed; the one there stays");
@@ -243,12 +285,15 @@ impl Installer {
 
     /// Runs `script` with the account's login shell, what it writes going to
     /// the log; when it fails, the error is the telling one of the last lines
-    /// it wrote ([`telling`]).
-    async fn run_logged(&self, title: &str, script: &str) -> Result<(), String> {
+    /// it wrote ([`telling`]). One that writes nothing for the stall's time
+    /// is ended, with every process it started.
+    async fn run_logged(&self, title: &str, script: &str) -> Result<(), Failure> {
         self.note(&format!("== zendiloOS: {title} =="));
         let mut log = self.open_log();
         let mut lasts: Vec<String> = Vec::new();
+        let heard = std::sync::Mutex::new(tokio::time::Instant::now());
         let mut line = |text: &str| {
+            *heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tokio::time::Instant::now();
             if let Some(log) = log.as_mut() {
                 let _ = writeln!(log, "{text}");
             }
@@ -261,20 +306,27 @@ impl Installer {
         };
         let limits = Limits { timeout: INSTALL_WITHIN, max_stdout: 0 };
         let surroundings = Surroundings::default();
-        let ran = zendiloos_exec::run_lines(
-            &self.runuser,
-            self.as_account(script),
-            &surroundings,
-            limits,
-            &mut line,
-        )
-        .await;
+        let quiet = async {
+            loop {
+                let last = *heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if tokio::time::Instant::now() >= last + self.stall {
+                    return;
+                }
+                tokio::time::sleep_until(last + self.stall).await;
+            }
+        };
+        let ran = tokio::select! {
+            ran = zendiloos_exec::run_lines(&self.runuser, self.as_account(script), &surroundings, limits, &mut line) => ran,
+            // Dropping the run ends the installer's process group.
+            () = quiet => return Err(Failure::Stalled),
+        };
+        drop(line);
         match ran.and_then(|output| output.success(&self.runuser)) {
             Ok(_) => Ok(()),
             Err(zendiloos_exec::ExecError::Failed { status, .. }) if !lasts.is_empty() => {
-                Err(format!("{} ({status})", telling(&lasts)))
+                Err(Failure::Said(format!("{} ({status})", telling(&lasts))))
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(Failure::Said(error.to_string())),
         }
     }
 
@@ -463,6 +515,7 @@ mod tests {
             run_at_start: run_at_start.map(str::to_owned),
             log: dir.join("log/agent.log"),
             started: dir.join("run/run-at-start"),
+            stall: STALL,
         }
     }
 
@@ -543,6 +596,39 @@ mod tests {
         let last = states.last().cloned().flatten().unwrap();
         assert_eq!((last.state, last.detail.as_str()), (AgentState::Installed, "0.15.2"));
         assert!(log.contains("== zendiloOS: updating OpenCode from its publisher =="), "{log}");
+    }
+
+    /// An installer that writes nothing for the stall's time is ended (its
+    /// processes too) and tried again; one stuck every time fails, saying so.
+    #[tokio::test]
+    async fn a_stuck_installer_is_ended_and_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let tries = dir.path().join("tries");
+        // The first try writes a line, then waits for good; the second makes the program.
+        let behaviour = format!(
+            "case \"$4\" in\n *--version) echo '2.1.400 (Claude Code)';;\n *) echo x >> '{tries}'; if [ $(wc -l < '{tries}') -eq 1 ]; then echo 'Checking installation'; sleep 30; fi; mkdir -p '{home}/.local/bin'; : > '{home}/.local/bin/claude';;\nesac\n",
+            tries = tries.display(),
+            home = home.display()
+        );
+        let mut stuck_once = installer(dir.path(), Some(Agent::ClaudeCode), &behaviour, None);
+        stuck_once.stall = Duration::from_millis(400);
+        let started = std::time::Instant::now();
+        let (said, log) = states(stuck_once, 1).await;
+        assert!(started.elapsed() < Duration::from_secs(20), "the stuck try was ended");
+        let last = said.last().cloned().flatten().unwrap();
+        assert_eq!(last.state, AgentState::Installed);
+        assert!(log.contains("it wrote nothing for 0 s and was ended; trying again"), "{log}");
+        assert_eq!(std::fs::read_to_string(&tries).unwrap().lines().count(), 2);
+        // Stuck every time: failed after its attempts.
+        let dir = tempfile::tempdir().unwrap();
+        let mut stuck = installer(dir.path(), Some(Agent::Codex), "echo waiting; sleep 30\n", None);
+        stuck.stall = Duration::from_millis(300);
+        let (said, log) = states(stuck, 1).await;
+        let last = said.last().cloned().flatten().unwrap();
+        assert_eq!(last.state, AgentState::Failed);
+        assert!(last.detail.starts_with("its installer wrote nothing for"), "{}", last.detail);
+        assert_eq!(log.matches("== zendiloOS: installing Codex").count(), ATTEMPTS as usize, "{log}");
     }
 
     #[tokio::test]

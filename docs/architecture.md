@@ -5583,7 +5583,10 @@ input. One program, three units:
   npm into the home (`npm install --global --prefix ~/.local
   @openai/codex@latest`), OpenCode with its installer
   (`https://opencode.ai/install`), each by the account's login shell
-  (`runuser -l agent`), half an hour at most; where it is, it is brought up
+  (`runuser -l agent`), half an hour at most; one that writes nothing for
+  three minutes (waiting on a connection that went away, say) is ended
+  with what it started and tried again, three times at most; where it is,
+  it is brought up
   to date (`claude update`, npm again, `opencode upgrade`): Claude Code
   updates itself only without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
   which the gateway needs. What the installer writes goes to

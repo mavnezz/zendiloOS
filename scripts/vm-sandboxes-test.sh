@@ -482,16 +482,21 @@ gateway_answers() {
 }
 gateway_answers
 # The agent: Claude Code from its publisher, onto the home disk, as agent.
+# An installer that writes nothing for three minutes is ended and tried
+# again, three times at most: twenty minutes in all.
 installed=""
-for _ in $(seq 120); do
+for _ in $(seq 240); do
     installed=$(call GET "/sandboxes/$id" | jq -r '.agent_status.state // empty')
     [[ $installed == installed || $installed == failed ]] && break
     sleep 5
 done
 if [[ $installed != installed ]]; then
-    in_sandbox "$id" 'tail -n 60 /var/log/zendiloos-sandbox/agent.log' 60 || true
+    in_sandbox "$id" 'tail -n 60 /var/log/zendiloos-sandbox/agent.log; ps -o pid,etime,args -u agent; sudo ss -tnp' 60 || true
     fail "Claude Code was not installed ($installed: $(call GET "/sandboxes/$id" | jq -c .agent_status)): $(cat "$work/probe")"
 fi
+in_sandbox "$id" 'echo "ZDLSTUCK=$(grep -c "was ended; trying again" /var/log/zendiloos-sandbox/agent.log)"' 60 || true
+stuck=$(grep -Eo 'ZDLSTUCK=[0-9]+' "$work/probe" | tail -n 1 | cut -d= -f2)
+note "Claude Code's installer was tried again ${stuck:-?} time(s) after getting stuck"
 # Each value behind a marker of its own: tmux may draw its status line
 # onto the same line of the probe's output.
 in_sandbox "$id" 'program=$(readlink -f ~/.local/bin/claude); echo "ZDLUSER=$(id -un)"; echo "ZDLPATH=$program"; echo "ZDLVERSION=$(~/.local/bin/claude --version)"; echo "ZDLMOUNT=$(findmnt -n -o TARGET --target "$program")"' 120 \
