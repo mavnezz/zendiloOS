@@ -212,7 +212,8 @@ impl TerminalHub {
                                 terminal::AgentState::Installed => AgentState::Installed,
                                 terminal::AgentState::Failed => AgentState::Failed,
                             };
-                            hub.agents().insert(sandbox.clone(), AgentStatus { state, detail });
+                            // The guest's words, cleaned before anything shows them.
+                            hub.agents().insert(sandbox.clone(), AgentStatus::reported(state, &detail));
                         }
                         // Only the host opens, resizes and asks for the installer.
                         Ok(Some(Frame::Open { .. } | Frame::Resize { .. } | Frame::Install)) => {}
@@ -562,7 +563,12 @@ mod tests {
         // Followed again: the one connection stays.
         hub.follow(ID).await;
         assert!(channels.guests.lock().unwrap().is_empty());
-        let installed = Frame::Agent { state: terminal::AgentState::Installed, detail: "2.1.400".into() };
+        // What the guest says is cleaned here: it may try to look like
+        // something else on the page.
+        let installed = Frame::Agent {
+            state: terminal::AgentState::Installed,
+            detail: "2.1.400\u{202E}\n\u{1b}[1m ok".into(),
+        };
         guest.write_all(&installed.encode().unwrap()).await.unwrap();
         for _ in 0..200 {
             if hub.agent(ID).is_some_and(|status| status.state == AgentState::Installed) {
@@ -570,7 +576,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(hub.agent(ID).unwrap().detail, "2.1.400");
+        assert_eq!(hub.agent(ID).unwrap().detail, "2.1.400 [1m ok");
         hub.forget(ID);
         assert_eq!(hub.agent(ID), None);
     }

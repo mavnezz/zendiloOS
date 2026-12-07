@@ -194,7 +194,72 @@ impl AgentState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStatus {
     pub state: AgentState,
+    /// As the sandbox's guest said it, cleaned ([`AgentStatus::reported`]):
+    /// the sandbox's words, not zendiloOS's.
     pub detail: String,
+}
+
+/// The most characters of an agent's detail kept.
+pub const AGENT_DETAIL_MOST: usize = 200;
+
+impl AgentStatus {
+    /// What the sandbox's guest reports, made fit to show: control and
+    /// format characters left out (the bidirectional overrides and
+    /// isolates, zero-width ones, tags), line and paragraph separators and
+    /// runs of white space one space each, [`AGENT_DETAIL_MOST`] characters
+    /// at most. The guest is untrusted: its text may try to look like
+    /// something else on the page.
+    pub fn reported(state: AgentState, detail: &str) -> Self {
+        let mut cleaned = String::with_capacity(detail.len().min(4 * AGENT_DETAIL_MOST));
+        let mut space = false;
+        for c in detail.chars() {
+            if c.is_whitespace() {
+                space = !cleaned.is_empty();
+                continue;
+            }
+            if c.is_control() || is_format(c) {
+                continue;
+            }
+            if cleaned.chars().count() >= AGENT_DETAIL_MOST {
+                break;
+            }
+            if space {
+                cleaned.push(' ');
+                space = false;
+            }
+            cleaned.push(c);
+        }
+        Self { state, detail: cleaned }
+    }
+}
+
+/// Unicode's format characters (general category Cf) and the tags: they
+/// show nothing themselves but change how text around them shows.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 #[cfg(test)]
@@ -212,5 +277,25 @@ mod tests {
         assert_eq!(Service::parse("udp"), None);
         assert_eq!(Outcome::parse("lost"), None);
         assert_eq!(AgentState::Failed.as_str(), "failed");
+    }
+
+    #[test]
+    fn what_the_sandbox_reports_is_cleaned() {
+        let shown = |detail: &str| AgentStatus::reported(AgentState::Failed, detail).detail;
+        assert_eq!(shown("2.1.400 (Claude Code)"), "2.1.400 (Claude Code)");
+        // Controls, escape sequences' escapes, bidirectional overrides and
+        // isolates, zero-width characters and tags go.
+        assert_eq!(shown("ok\u{1b}[31m red\u{7}"), "ok[31m red");
+        assert_eq!(shown("evil\u{202E}txt.exe\u{202C} \u{2066}x\u{2069}"), "eviltxt.exe x");
+        assert_eq!(shown("a\u{200B}b\u{FEFF}c\u{E0041}d\u{00AD}e"), "abcde");
+        // Lines and runs of white space: one space each, none at the ends.
+        assert_eq!(shown("  first\n\r\n second\u{2028}third\t "), "first second third");
+        // Letters of every kind stay.
+        assert_eq!(shown("✗ Échec: ENOSPC — 空き容量なし"), "✗ Échec: ENOSPC — 空き容量なし");
+        let long = shown(&"x".repeat(1000));
+        assert_eq!(long.chars().count(), AGENT_DETAIL_MOST);
+        assert_eq!(shown(&"ä".repeat(300)).chars().count(), AGENT_DETAIL_MOST);
+        assert_eq!(shown(""), "");
+        assert_eq!(AgentStatus::reported(AgentState::Installed, "v").state, AgentState::Installed);
     }
 }

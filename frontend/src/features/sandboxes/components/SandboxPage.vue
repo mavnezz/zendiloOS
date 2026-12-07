@@ -387,8 +387,9 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
           </Badge>
           <span
             v-if="agentState === 'installed' && sandbox.agent_status?.detail"
-            class="font-mono text-xs text-muted-foreground"
-            >{{ sandbox.agent_status.detail }}</span
+            class="text-xs text-muted-foreground"
+            data-testid="sandbox-agent-version"
+            >{{ t('sandboxes.page.reported', { detail: sandbox.agent_status.detail }) }}</span
           >
           <span class="flex-1" />
           <Button

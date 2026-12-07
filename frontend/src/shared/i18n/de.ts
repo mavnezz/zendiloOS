@@ -4227,7 +4227,8 @@ const de: Messages = {
       installAgain: 'Erneut installieren',
       installAgainHint:
         'Führt den Installer seines Herausgebers erneut aus, auch über den vorhandenen Agenten.',
-      installFailed: 'Sein Installer ist gescheitert: {detail}',
+      reported: 'Die Sandbox meldet: {detail}',
+      installFailed: 'Sein Installer ist gescheitert. Die Sandbox meldet: {detail}',
       agentHint:
         'Wird beim ersten Start von seinem Herausgeber auf die Home-Festplatte installiert (ein Zurücksetzen des Systems behält ihn) und bei jedem Start aktualisiert.',
       loginNote:

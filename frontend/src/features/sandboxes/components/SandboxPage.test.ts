@@ -497,7 +497,10 @@ describe('a sandbox’s agent, keys and network', () => {
       agent_status: { state: 'installed', detail: '2.1.400 (Claude Code)' },
     })
     expect(agentCard()).toContain(t('sandboxes.agentState.installed'))
-    expect(agentCard()).toContain('2.1.400 (Claude Code)')
+    // Its version as the sandbox reports it, not as zendiloOS's own words.
+    expect(document.querySelector('[data-testid="sandbox-agent-version"]')?.textContent).toBe(
+      t('sandboxes.page.reported', { detail: '2.1.400 (Claude Code)' }),
+    )
     // Installed, it can be installed again over itself (a repair).
     expect(document.querySelector('[data-testid="sandbox-agent-again"]')?.textContent?.trim()).toBe(
       t('sandboxes.page.installAgain'),
@@ -519,7 +522,7 @@ describe('a sandbox’s agent, keys and network', () => {
       agent_status: { state: 'failed', detail: 'npm error network ETIMEDOUT' },
     })
     expect(document.querySelector('[data-testid="sandbox-agent-failure"]')?.textContent).toContain(
-      'npm error network ETIMEDOUT',
+      t('sandboxes.page.installFailed', { detail: 'npm error network ETIMEDOUT' }),
     )
     document.querySelector<HTMLButtonElement>('[data-testid="sandbox-agent-again"]')!.click()
     await settle()

@@ -4142,7 +4142,8 @@ const en = {
       watchInstaller: 'Installer’s output',
       installAgain: 'Install again',
       installAgainHint: 'Runs its publisher’s installer again, also over the agent that is there.',
-      installFailed: 'Its installer failed: {detail}',
+      reported: 'The sandbox reports: {detail}',
+      installFailed: 'Its installer failed. The sandbox reports: {detail}',
       agentHint:
         'Installed from its publisher on the first start, onto the home disk (a reset of the system keeps it), and brought up to date at every start.',
       loginNote:

@@ -5430,7 +5430,9 @@ first start, from its publisher, as the account `agent`, onto the home
 disk (so *Reset system* keeps it), and brought up to date at every later
 start. Where it stands (installing, updating, installed with its version,
 failed and why) is said over the terminal's channel and shown on the
-sandbox's page while it runs; *Start agent* opens the terminal on the tmux session `agent`,
+sandbox's page while it runs (as the sandbox reports it: its guest's
+text, cleaned of control and format characters and cut to 200 characters
+here); *Start agent* opens the terminal on the tmux session `agent`,
 which runs the agent in the folder; the installer's output is the session
 `install`; the installer is asked for again (`POST
 /sandboxes/{id}/agent/install`, `sandboxes.agent_install`, refused for a
