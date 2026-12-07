@@ -371,3 +371,36 @@ async fn a_sandboxs_agent_shows_where_it_stands_and_its_installer_is_asked_for_a
         "sandbox_no_agent",
     );
 }
+
+/// A change that leaves `keys` and `run_at_start` out keeps them, as it
+/// keeps how many checkpoints it keeps; `null` takes them away.
+#[tokio::test]
+async fn a_change_without_keys_or_command_keeps_them_and_null_clears_them() {
+    let h = Harness::new();
+    ready(&h);
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let key = h.sandboxes.keys.add_key("Max", KeyKind::ClaudeToken, TOKEN);
+    let body = json!({ "name": "website", "agent": "claude-code", "keys": { "anthropic": key },
+                       "run_at_start": "claude -p 'go on'" });
+    let created = send(&h, &admin, Method::POST, "/api/v1/sandboxes", body).await;
+    finished(&h, &created.body["job"]).await;
+    let id = created.body["sandbox"]["id"].as_str().unwrap().to_owned();
+    let settings = json!({ "name": "site", "agent": "claude-code", "account": "alice", "folder": null,
+                           "autostart": false,
+                           "resources": { "vcpus": 2, "memory_mib": 4096, "system_gib": 32, "home_gib": 8 } });
+    let edited = send(&h, &admin, Method::PUT, &format!("/api/v1/sandboxes/{id}"), settings.clone()).await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(edited.body["name"], "site");
+    assert_eq!(edited.body["keys"]["anthropic"]["name"], "Max");
+    assert_eq!(edited.body["run_at_start"], "claude -p 'go on'");
+    assert_eq!(edited.body["checkpoints_keep"], 10);
+    let mut cleared = settings;
+    cleared["keys"] = Value::Null;
+    cleared["run_at_start"] = Value::Null;
+    let edited = send(&h, &admin, Method::PUT, &format!("/api/v1/sandboxes/{id}"), cleared).await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(
+        (edited.body["keys"]["anthropic"].clone(), edited.body["run_at_start"].clone()),
+        (Value::Null, Value::Null)
+    );
+}

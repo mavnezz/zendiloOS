@@ -11005,7 +11005,7 @@
           {
             "name": "sandbox",
             "in": "query",
-            "description": "One sandbox's, by id (and the entries lost, which may have been its).",
+            "description": "One sandbox's, by id (and the entries lost while the log was read too\nslowly, which may have been its).",
             "required": false,
             "schema": {
               "type": "string"
@@ -11475,7 +11475,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Changes a sandbox's settings: its name, agent, account, command run at\nstart and start with the NAS at any time (for its next start), its keys\nat any time (the relay takes them at once), its resources and folder\nonly while it is stopped; disks only grow. Needs `sandboxes.manage`.",
+        "summary": "Changes a sandbox's settings: its name, agent, account, command run at\nstart and start with the NAS at any time (for its next start), its keys\nat any time (the relay takes them at once), its resources and folder\nonly while it is stopped; disks only grow. Its keys, command run at\nstart and how many checkpoints it keeps stay as they are where left\nout. Needs `sandboxes.manage`.",
         "operationId": "edit_sandbox",
         "parameters": [
           {
@@ -11550,7 +11550,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Asks a running sandbox's guest tools to install its agent again (after a\nfailure), or bring it up to date (`sandboxes.agent_install`); its output\nshows in the tmux session `install`. Needs `sandboxes.manage`.",
+        "summary": "Asks a running sandbox's guest tools to run its agent's installer again\n(after a failure, or over one that is there to repair it;\n`sandboxes.agent_install`); its output shows in the tmux session\n`install`. Asked while it runs, it is that run. Needs `sandboxes.manage`.",
         "operationId": "install_sandbox_agent",
         "parameters": [
           {
@@ -23039,8 +23039,15 @@
             ]
           },
           "keys": {
-            "$ref": "#/components/schemas/SandboxKeyChoice",
-            "description": "The key the gateway adds per provider: taken at once while it runs."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxKeyChoice",
+                "description": "The key the gateway adds per provider, taken at once while it runs:\nas they are if left out; `null`, or a provider left out or `null` in\nit, for none."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -23053,7 +23060,7 @@
               "string",
               "null"
             ],
-            "description": "Empty or left out for none."
+            "description": "The command run at start: as it is if left out; `null` or empty for\nnone."
           }
         },
         "additionalProperties": false
@@ -29065,14 +29072,14 @@
               "string",
               "null"
             ],
-            "description": "The relay's word for a refusal or failure: `closed_address`,\n`host_address`, `unknown_peer`, `too_many`, `timeout`, …"
+            "description": "The relay's word for a refusal or failure: `closed_address`,\n`host_address`, `unknown_peer`, `too_many`, `timeout`, …; for a lost\nentry `too_fast` where one peer made them faster than the log takes\nthem (none: the log was read too slowly)."
           },
           "sandbox": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The sandbox's id; none for a peer that was no running sandbox, and\nfor a lost entry."
+            "description": "The sandbox's id; none for a peer that was no running sandbox, and\nfor entries lost while the log was read too slowly."
           },
           "sandbox_name": {
             "type": [

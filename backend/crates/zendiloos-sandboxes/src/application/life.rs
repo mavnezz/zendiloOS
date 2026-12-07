@@ -302,11 +302,12 @@ pub struct SandboxChange {
     pub folder: Option<Folder>,
     pub resources: Resources,
     pub autostart: bool,
-    pub keys: SandboxKeys,
-    /// As typed: empty for none.
-    pub run_at_start: String,
-    /// How many of its checkpoints it keeps.
-    pub checkpoints_keep: u32,
+    /// Its keys; as they are where `None`.
+    pub keys: Option<SandboxKeys>,
+    /// As typed: empty for none; as it is where `None`.
+    pub run_at_start: Option<String>,
+    /// How many of its checkpoints it keeps; as it is where `None`.
+    pub checkpoints_keep: Option<u32>,
 }
 
 /// A sandbox as the app shows it.
@@ -1068,7 +1069,10 @@ impl Sandboxes {
         let before = self.ready(id).await?;
         self.not_missing(id)?;
         let name = check_name(&change.name).map_err(|e| SandboxesError::Invalid(e.0))?;
-        let keep = check_keep(change.checkpoints_keep).map_err(|e| SandboxesError::Invalid(e.0))?;
+        let keep = match change.checkpoints_keep {
+            Some(keep) => check_keep(keep).map_err(|e| SandboxesError::Invalid(e.0))?,
+            None => before.checkpoints_keep,
+        };
         let storage = self.storage_now(context).await?;
         let facts = self.ports.host.facts(context).await?;
         change.resources.check(facts.cores, facts.memory_bytes).map_err(|e| SandboxesError::Invalid(e.0))?;
@@ -1084,9 +1088,12 @@ impl Sandboxes {
         if power == Power::Running && (change.resources != before.resources || folder != before.folder) {
             return Err(SandboxesError::Running);
         }
-        let run_at_start =
-            check_run_at_start(&change.run_at_start).map_err(|e| SandboxesError::Invalid(e.0))?;
-        self.check_keys(&change.keys).await?;
+        let run_at_start = match &change.run_at_start {
+            Some(text) => check_run_at_start(text).map_err(|e| SandboxesError::Invalid(e.0))?,
+            None => before.run_at_start.clone(),
+        };
+        let keys = change.keys.unwrap_or(before.keys);
+        self.check_keys(&keys).await?;
         let busy = self.take(id, "changing")?;
         let after = Sandbox {
             name,
@@ -1095,7 +1102,7 @@ impl Sandboxes {
             folder,
             resources: change.resources,
             autostart: change.autostart,
-            keys: change.keys,
+            keys,
             run_at_start,
             checkpoints_keep: keep,
             ..before.clone()

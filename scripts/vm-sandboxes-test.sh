@@ -716,11 +716,15 @@ own=$(call POST "/shares/$share_id/snapshots" '{"note":"the share'"'"'s own"}' |
 [[ -n $own ]] || fail "no snapshot of the share's own"
 foreign=$pool/zsandbox@zdl-2001-01-01_00.00.00
 vm "sudo zfs snapshot -o zendiloos:sandbox=0a1b2c3d4e6f -o zendiloos:checkpoint=hand -o 'zendiloos:note=sandbox elsewhere' $foreign"
-# Its settings as they are (its agent, keys and disks among them), keeping one.
-settings=$(call GET "/sandboxes/$id" | jq -c '{name, agent, account, folder, resources, run_at_start,
-    keys: {anthropic: .keys.anthropic.id, openai: .keys.openai.id}, autostart: false, checkpoints_keep: 1}')
+# Its settings as they are (its agent and disks among them; its keys and
+# command run at start left out, which keeps them), keeping one.
+kept_keys=$(call GET "/sandboxes/$id" | jq -c '[.keys, .run_at_start]')
+settings=$(call GET "/sandboxes/$id" | jq -c '{name, agent, account, folder, resources, autostart: false,
+    checkpoints_keep: 1}')
 code=$(status PUT "/sandboxes/$id" "$settings")
 [[ $code == 200 && $(jq -r .checkpoints_keep "$work/last") == 1 ]] || fail "keeping one: $code $(cat "$work/last")"
+[[ $(jq -c '[.keys, .run_at_start]' "$work/last") == "$kept_keys" ]] \
+    || fail "its keys or command run at start changed though left out: $kept_keys, now $(cat "$work/last")"
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
 [[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == undo ]] || fail "kept: $checkpoints"
 if vm "sudo zfs list -H $pool/zsandbox@$at_start" >/dev/null 2>&1; then fail "the oldest checkpoint stayed"; fi

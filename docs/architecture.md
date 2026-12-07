@@ -5230,7 +5230,10 @@ and reads the log as root; it has no supplementary group.
 - *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
   account and start with the NAS at any time, for its next start; its
   resources and folder only while it is stopped (`sandbox_running`);
-  disks only grow. The domain is defined anew.
+  disks only grow. Its keys, command run at start and how many
+  checkpoints it keeps stay as they are where the request leaves them
+  out; `null` (or an empty command) takes keys and command away. The
+  domain is defined anew.
 - *Started with the NAS*: by the agent once a boot, as VMs are, never by
   libvirt's autostart: those marked (`.autostart` beside their kept spec)
   start as any start does, the memory reckoned and a read-write folder's

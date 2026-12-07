@@ -89,9 +89,9 @@ fn change(use_cases_sandbox: &crate::domain::Sandbox, keys: SandboxKeys) -> Sand
         folder: use_cases_sandbox.folder.clone(),
         resources: use_cases_sandbox.resources,
         autostart: use_cases_sandbox.autostart,
-        keys,
-        run_at_start: String::new(),
-        checkpoints_keep: use_cases_sandbox.checkpoints_keep,
+        keys: Some(keys),
+        run_at_start: Some(String::new()),
+        checkpoints_keep: None,
     }
 }
 
@@ -449,7 +449,45 @@ async fn a_command_run_at_start_is_one_line_and_kept() {
     assert_eq!(view.sandbox.run_at_start.as_deref(), Some("claude -p 'review the open pull requests'"));
     let record = fakes.sandboxes.0.lock().unwrap()[&view.sandbox.id].clone();
     let mut cleared = change(&record, SandboxKeys::default());
-    cleared.run_at_start = "   ".into();
+    cleared.run_at_start = Some("   ".into());
     let after = use_cases.edit(&record.id, cleared, &alice(), &context()).await.unwrap();
     assert_eq!(after.sandbox.run_at_start, None);
+}
+
+/// A change that leaves its keys, its command run at start or how many
+/// checkpoints it keeps out keeps them as they are; given, they change.
+#[tokio::test]
+async fn a_change_that_leaves_keys_and_the_command_out_keeps_them() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let key = fakes.keys.add_key("Max", KeyKind::ClaudeToken, "sk-ant-oat01-SECRET");
+    let mut request = new_sandbox("website", SandboxKeys { anthropic: Some(key), openai: None });
+    request.run_at_start = "make serve".into();
+    let (view, job) = use_cases.create(request, &alice(), &context()).await.unwrap();
+    finished(&fakes, &job).await;
+    let id = view.sandbox.id;
+    let record = fakes.sandboxes.0.lock().unwrap()[&id].clone();
+    let renamed = SandboxChange {
+        name: "website2".into(),
+        keys: None,
+        run_at_start: None,
+        checkpoints_keep: None,
+        ..change(&record, SandboxKeys::default())
+    };
+    let after = use_cases.edit(&id, renamed.clone(), &alice(), &context()).await.unwrap();
+    assert_eq!(after.sandbox.name, "website2");
+    assert_eq!(after.sandbox.keys, SandboxKeys { anthropic: Some(key), openai: None });
+    assert_eq!(after.sandbox.run_at_start.as_deref(), Some("make serve"));
+    assert_eq!(after.sandbox.checkpoints_keep, record.checkpoints_keep);
+    let cleared = SandboxChange {
+        keys: Some(SandboxKeys::default()),
+        run_at_start: Some(String::new()),
+        checkpoints_keep: Some(3),
+        ..renamed
+    };
+    let after = use_cases.edit(&id, cleared, &alice(), &context()).await.unwrap();
+    assert_eq!(
+        (after.sandbox.keys, after.sandbox.run_at_start, after.sandbox.checkpoints_keep),
+        (SandboxKeys::default(), None, 3)
+    );
 }

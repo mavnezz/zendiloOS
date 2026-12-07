@@ -810,22 +810,39 @@ pub struct EditSandboxRequest {
     pub folder: Option<SandboxFolder>,
     pub resources: SandboxResources,
     pub autostart: bool,
-    /// The key the gateway adds per provider: taken at once while it runs.
-    #[serde(default)]
-    pub keys: SandboxKeyChoice,
-    /// Empty or left out for none.
-    #[serde(default)]
-    pub run_at_start: Option<String>,
+    /// The key the gateway adds per provider, taken at once while it runs:
+    /// as they are if left out; `null`, or a provider left out or `null` in
+    /// it, for none.
+    #[serde(default, deserialize_with = "given")]
+    #[schema(value_type = Option<SandboxKeyChoice>)]
+    pub keys: Option<Option<SandboxKeyChoice>>,
+    /// The command run at start: as it is if left out; `null` or empty for
+    /// none.
+    #[serde(default, deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    pub run_at_start: Option<Option<String>>,
     /// How many of its checkpoints it keeps, 1 to 100; as it is if left
     /// out.
     #[serde(default)]
     pub checkpoints_keep: Option<u32>,
 }
 
+/// A field that is there, `null` too: `Some`, so one left out (`None`, by
+/// `#[serde(default)]`) is told from one set to nothing.
+fn given<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Changes a sandbox's settings: its name, agent, account, command run at
 /// start and start with the NAS at any time (for its next start), its keys
 /// at any time (the relay takes them at once), its resources and folder
-/// only while it is stopped; disks only grow. Needs `sandboxes.manage`.
+/// only while it is stopped; disks only grow. Its keys, command run at
+/// start and how many checkpoints it keeps stay as they are where left
+/// out. Needs `sandboxes.manage`.
 #[utoipa::path(
     put,
     path = "/sandboxes/{id}",
@@ -848,10 +865,6 @@ async fn edit_sandbox(
     ApiJson(request): ApiJson<EditSandboxRequest>,
 ) -> Result<Json<Sandbox>, ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let checkpoints_keep = match request.checkpoints_keep {
-        Some(keep) => keep,
-        None => state.sandboxes.get(&id, &client).await?.sandbox.checkpoints_keep,
-    };
     let change = sandboxes::SandboxChange {
         name: request.name,
         agent: request.agent.into(),
@@ -859,9 +872,9 @@ async fn edit_sandbox(
         folder: folder(request.folder),
         resources: request.resources.into(),
         autostart: request.autostart,
-        keys: request.keys.into(),
-        run_at_start: request.run_at_start.unwrap_or_default(),
-        checkpoints_keep,
+        keys: request.keys.map(|keys| keys.map(Into::into).unwrap_or_default()),
+        run_at_start: request.run_at_start.map(Option::unwrap_or_default),
+        checkpoints_keep: request.checkpoints_keep,
     };
     Ok(Json(sandbox_dto(state.sandboxes.edit(&id, change, &auth.0.actor(), &client).await?)))
 }

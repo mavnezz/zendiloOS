@@ -3516,7 +3516,9 @@ export interface paths {
          * Changes a sandbox's settings: its name, agent, account, command run at
          *     start and start with the NAS at any time (for its next start), its keys
          *     at any time (the relay takes them at once), its resources and folder
-         *     only while it is stopped; disks only grow. Needs `sandboxes.manage`.
+         *     only while it is stopped; disks only grow. Its keys, command run at
+         *     start and how many checkpoints it keeps stay as they are where left
+         *     out. Needs `sandboxes.manage`.
          */
         put: operations["edit_sandbox"];
         post?: never;
@@ -3536,9 +3538,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Asks a running sandbox's guest tools to install its agent again (after a
-         *     failure), or bring it up to date (`sandboxes.agent_install`); its output
-         *     shows in the tmux session `install`. Needs `sandboxes.manage`.
+         * Asks a running sandbox's guest tools to run its agent's installer again
+         *     (after a failure, or over one that is there to repair it;
+         *     `sandboxes.agent_install`); its output shows in the tmux session
+         *     `install`. Asked while it runs, it is that run. Needs `sandboxes.manage`.
          */
         post: operations["install_sandbox_agent"];
         delete?: never;
@@ -7368,11 +7371,13 @@ export interface components {
              */
             checkpoints_keep?: number | null;
             folder?: components["schemas"]["SandboxFolder"] | null;
-            /** @description The key the gateway adds per provider: taken at once while it runs. */
-            keys?: components["schemas"]["SandboxKeyChoice"];
+            keys?: components["schemas"]["SandboxKeyChoice"] | null;
             name: string;
             resources: components["schemas"]["SandboxResources"];
-            /** @description Empty or left out for none. */
+            /**
+             * @description The command run at start: as it is if left out; `null` or empty for
+             *     none.
+             */
             run_at_start?: string | null;
         };
         EjectRemovable: {
@@ -9559,12 +9564,14 @@ export interface components {
             outcome: components["schemas"]["ConnectionOutcome"];
             /**
              * @description The relay's word for a refusal or failure: `closed_address`,
-             *     `host_address`, `unknown_peer`, `too_many`, `timeout`, …
+             *     `host_address`, `unknown_peer`, `too_many`, `timeout`, …; for a lost
+             *     entry `too_fast` where one peer made them faster than the log takes
+             *     them (none: the log was read too slowly).
              */
             reason?: string | null;
             /**
              * @description The sandbox's id; none for a peer that was no running sandbox, and
-             *     for a lost entry.
+             *     for entries lost while the log was read too slowly.
              */
             sandbox?: string | null;
             /** @description Its name, while it is there. */
@@ -19448,7 +19455,10 @@ export interface operations {
     sandbox_connections: {
         parameters: {
             query?: {
-                /** @description One sandbox's, by id (and the entries lost, which may have been its). */
+                /**
+                 * @description One sandbox's, by id (and the entries lost while the log was read too
+                 *     slowly, which may have been its).
+                 */
                 sandbox?: string;
                 /** @description The refused only. */
                 refused?: boolean;
