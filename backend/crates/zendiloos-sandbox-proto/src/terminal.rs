@@ -14,7 +14,7 @@
 //! | 4 `Resize` | host → guest | open | columns (u16), rows (u16) |
 //! | 5 `Close` | both | open | why, as text (may be empty) |
 //! | 6 `Agent` | guest → host, after `Ready` and whenever it changes | 0 | the agent's state (one byte: 1 installing, 2 updating, 3 installed, 4 failed), then its version or why it failed (text) |
-//! | 7 `Install` | host → guest | 0 | none: install the agent again, or bring it up to date |
+//! | 7 `Install` | host → guest | 0 | none: run the agent's installer again (a repair where it is there) |
 //!
 //! The host closes a window with `Close`; the guest says `Close` when the
 //! window's program ended or could not start. Closing the window ends the

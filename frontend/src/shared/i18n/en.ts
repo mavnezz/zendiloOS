@@ -4084,7 +4084,7 @@ const en = {
       runAtStart: 'Run at start',
       runAtStartPlaceholder: 'claude -p "work through TODO.md"',
       runAtStartHint:
-        'Started in a tmux window of its own (run-at-start) at every start, once the agent is installed: for agents meant to work unattended.',
+        'Started in a tmux window of its own (run-at-start) at every start, once the agent’s installer or update is done, whatever came of it: for agents meant to work unattended.',
       folder: 'Folder',
       modes: { read_write: 'Read and write', read_only: 'Read only', none: 'No folder' },
       modeHints: {
@@ -4141,7 +4141,7 @@ const en = {
       startAgent: 'Start agent',
       watchInstaller: 'Installer’s output',
       installAgain: 'Install again',
-      updateAgent: 'Update',
+      installAgainHint: 'Runs its publisher’s installer again, also over the agent that is there.',
       installFailed: 'Its installer failed: {detail}',
       agentHint:
         'Installed from its publisher on the first start, onto the home disk (a reset of the system keeps it), and brought up to date at every start.',

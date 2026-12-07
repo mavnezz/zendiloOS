@@ -1113,8 +1113,9 @@ impl Sandboxes {
         self.get(id, context).await
     }
 
-    /// Asks a running sandbox's guest tools to install its agent again (after
-    /// a failure), or bring it up to date (`sandboxes.agent_install`).
+    /// Asks a running sandbox's guest tools to run its agent's installer
+    /// again: after a failure, or over one that is there to repair it
+    /// (`sandboxes.agent_install`).
     pub async fn install_agent(
         &self,
         id: &str,

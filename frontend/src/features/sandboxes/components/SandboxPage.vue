@@ -406,15 +406,12 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
             size="sm"
             variant="outline"
             :disabled="pending"
+            :title="t('sandboxes.page.installAgainHint')"
             data-testid="sandbox-agent-again"
             @click="act(actions.installAgent)"
           >
             <Download />
-            {{
-              agentState === 'failed'
-                ? t('sandboxes.page.installAgain')
-                : t('sandboxes.page.updateAgent')
-            }}
+            {{ t('sandboxes.page.installAgain') }}
           </Button>
           <Button
             size="sm"

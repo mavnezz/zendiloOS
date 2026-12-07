@@ -4164,7 +4164,7 @@ const de: Messages = {
       runAtStart: 'Beim Start ausführen',
       runAtStartPlaceholder: 'claude -p "arbeite TODO.md ab"',
       runAtStartHint:
-        'Wird bei jedem Start in einem eigenen tmux-Fenster (run-at-start) gestartet, sobald der Agent installiert ist: für Agenten, die unbeaufsichtigt arbeiten sollen.',
+        'Wird bei jedem Start in einem eigenen tmux-Fenster (run-at-start) gestartet, sobald Installer oder Update des Agenten fertig sind, was auch immer daraus wurde: für Agenten, die unbeaufsichtigt arbeiten sollen.',
       folder: 'Ordner',
       modes: { read_write: 'Lesen und Schreiben', read_only: 'Nur Lesen', none: 'Kein Ordner' },
       modeHints: {
@@ -4225,7 +4225,8 @@ const de: Messages = {
       startAgent: 'Agent starten',
       watchInstaller: 'Ausgabe des Installers',
       installAgain: 'Erneut installieren',
-      updateAgent: 'Aktualisieren',
+      installAgainHint:
+        'Führt den Installer seines Herausgebers erneut aus, auch über den vorhandenen Agenten.',
       installFailed: 'Sein Installer ist gescheitert: {detail}',
       agentHint:
         'Wird beim ersten Start von seinem Herausgeber auf die Home-Festplatte installiert (ein Zurücksetzen des Systems behält ihn) und bei jedem Start aktualisiert.',

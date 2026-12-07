@@ -498,6 +498,10 @@ describe('a sandbox’s agent, keys and network', () => {
     })
     expect(agentCard()).toContain(t('sandboxes.agentState.installed'))
     expect(agentCard()).toContain('2.1.400 (Claude Code)')
+    // Installed, it can be installed again over itself (a repair).
+    expect(document.querySelector('[data-testid="sandbox-agent-again"]')?.textContent?.trim()).toBe(
+      t('sandboxes.page.installAgain'),
+    )
     expect(agentCard()).toContain(t('sandboxes.page.loginNote'))
     document.querySelector<HTMLButtonElement>('[data-testid="sandbox-agent-start"]')!.click()
     await settle()

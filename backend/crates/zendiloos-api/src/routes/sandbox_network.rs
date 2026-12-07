@@ -1,6 +1,6 @@
 //! What the sandboxes reach (`sandboxes.manage`): the relay's connection
 //! log across the sandboxes or one's, refused ones on their own; and a
-//! sandbox's agent installed again or brought up to date.
+//! sandbox's agent installed again.
 
 use axum::Json;
 use axum::extract::State;
@@ -193,9 +193,10 @@ async fn sandbox_connections(
     Ok(Json(SandboxConnections { entries, older }))
 }
 
-/// Asks a running sandbox's guest tools to install its agent again (after a
-/// failure), or bring it up to date (`sandboxes.agent_install`); its output
-/// shows in the tmux session `install`. Needs `sandboxes.manage`.
+/// Asks a running sandbox's guest tools to run its agent's installer again
+/// (after a failure, or over one that is there to repair it;
+/// `sandboxes.agent_install`); its output shows in the tmux session
+/// `install`. Asked while it runs, it is that run. Needs `sandboxes.manage`.
 #[utoipa::path(
     post,
     path = "/sandboxes/{id}/agent/install",

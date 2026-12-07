@@ -5430,13 +5430,16 @@ first start, from its publisher, as the account `agent`, onto the home
 disk (so *Reset system* keeps it), and brought up to date at every later
 start. Where it stands (installing, updating, installed with its version,
 failed and why) is said over the terminal's channel and shown on the
-sandbox's page while it runs; *Start agent* opens the terminal on the tmux
-session `agent`, which runs the agent in the folder; the installer's
-output is the session `install`; one that failed is asked for again
-(`POST /sandboxes/{id}/agent/install`, `sandboxes.agent_install`,
-refused for a shell only, `sandbox_no_agent`). The command run at start
-runs in the session `run-at-start` once the agent is installed or brought
-up to date, once a boot.
+sandbox's page while it runs; *Start agent* opens the terminal on the tmux session `agent`,
+which runs the agent in the folder; the installer's output is the session
+`install`; the installer is asked for again (`POST
+/sandboxes/{id}/agent/install`, `sandboxes.agent_install`, refused for a
+shell only, `sandbox_no_agent`): after a failure, or over an agent that is
+there, to repair it; asked for while it runs, it is that run. An agent is
+installed only once its program says its version: a program there that
+does not is a failure. The command run at start runs in the session
+`run-at-start` once the installer or update is done, whatever came of it
+(it need not be the agent), once a boot.
 
 **The connection log.** What the relay says of each connection (4.18) is
 kept in `sandbox_connections` (migration 0075): its sandbox (by id; its
@@ -5757,19 +5760,30 @@ input. One program, three units:
   npm into the home (`npm install --global --prefix ~/.local
   @openai/codex@latest`), OpenCode with its installer
   (`https://opencode.ai/install`), each by the account's login shell
-  (`runuser -l agent`), half an hour at most; one that writes nothing for
-  three minutes (waiting on a connection that went away, say) is ended
-  with what it started and tried again, three times at most; where it is,
-  it is brought up
-  to date (`claude update`, npm again, `opencode upgrade`): Claude Code
-  updates itself only without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
-  which the gateway needs. What the installer writes goes to
-  `/var/log/zendiloos-sandbox/agent.log` (root's, readable by the
-  account), which the tmux session `install` follows; a failed update
-  keeps the agent there. Then the command run at start, in the tmux
-  session `run-at-start` (`tmux new-session -d` as the account, the
-  command quoted for its shell), once a boot. The host's `Install` frame
-  runs the installer (or the update) again.
+  (`bash -l`) in a transient unit of its own
+  (`systemd-run --uid=agent --pipe --wait --collect`,
+  `zendiloos-sandbox-agent-install.service`), half an hour at most: its
+  cgroup holds whatever the installer starts, also in sessions of its own,
+  so `systemctl stop` ends all of it, and the unit is stopped (and its
+  cgroup found empty) before every attempt and after it, so nothing of one
+  attempt runs beside the next, also after the guest tools restarted. One
+  that does nothing for five minutes (writes no line, and its processes
+  read and write nothing, none starting or ending: waiting on a
+  connection that went away, say; a slow download reads all along) is
+  ended and tried again, three times at most. Where the agent is, it is
+  brought up to date (`claude update`, npm again, `opencode upgrade`):
+  Claude Code updates itself only without
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which the gateway needs. Its
+  `--version` runs the same way (`zendiloos-sandbox-agent-version.service`,
+  a minute at most): installed means a program that says its version. What
+  the installer writes goes to `/var/log/zendiloos-sandbox/agent.log`
+  (root's, readable by the account), which the tmux session `install`
+  follows; a failed update keeps the agent there. Then, whatever came of
+  the installer, the command run at start, in the tmux session
+  `run-at-start` (`tmux new-session -d` as the account, the command quoted
+  for its shell), once a boot. The host's `Install` frame runs the
+  installer again, also over an agent that is there (a repair); one that
+  comes while it runs is that run.
 
 The configuration is one JSON document zendiloosd writes into the domain
 (`<sysinfo type='fwcfg'>`); it holds no secret. The tools disk and
@@ -5850,7 +5864,7 @@ byte), a session (four bytes) and a length (four bytes), then at most
 | 4 `Resize` | host → guest | columns, rows |
 | 5 `Close` | both | why, as text (the host's close needs none; the guest says when the program ended or could not start) |
 | 6 `Agent` | guest → host, after `Ready` and whenever it changes; session 0 | where the agent stands (one byte: 1 installing, 2 updating, 3 installed, 4 failed), then its version or why it failed (text); never for a shell only |
-| 7 `Install` | host → guest; session 0 | none: run the agent's installer (or its update) again |
+| 7 `Install` | host → guest; session 0 | none: run the agent's installer again, also over an agent that is there (one that comes while it runs is that run) |
 
 Two tmux sessions mean more: `agent` runs the agent's program in the
 folder (`/workspace`), a login shell once it ends (or a line saying it is
