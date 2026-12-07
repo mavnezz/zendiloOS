@@ -716,9 +716,9 @@ own=$(call POST "/shares/$share_id/snapshots" '{"note":"the share'"'"'s own"}' |
 [[ -n $own ]] || fail "no snapshot of the share's own"
 foreign=$pool/zsandbox@zdl-2001-01-01_00.00.00
 vm "sudo zfs snapshot -o zendiloos:sandbox=0a1b2c3d4e6f -o zendiloos:checkpoint=hand -o 'zendiloos:note=sandbox elsewhere' $foreign"
-settings=$(jq -nc --argjson s "$share_id" --arg a "$user" '{name: "ztest", agent: "shell", account: $a,
-    folder: {share_id: $s, path: "website", read_only: false}, autostart: false, checkpoints_keep: 1,
-    resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 1}}')
+# Its settings as they are (its agent, keys and disks among them), keeping one.
+settings=$(call GET "/sandboxes/$id" | jq -c '{name, agent, account, folder, resources, run_at_start,
+    keys: {anthropic: .keys.anthropic.id, openai: .keys.openai.id}, autostart: false, checkpoints_keep: 1}')
 code=$(status PUT "/sandboxes/$id" "$settings")
 [[ $code == 200 && $(jq -r .checkpoints_keep "$work/last") == 1 ]] || fail "keeping one: $code $(cat "$work/last")"
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
