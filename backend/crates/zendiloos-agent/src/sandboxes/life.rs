@@ -31,8 +31,9 @@ const ON: [&str; 6] = ["running", "idle", "blocked", "paused", "in shutdown", "p
 const MAX_LOG: u64 = 64 * 1024;
 /// Most of `/proc/spl/kstat/zfs/arcstats` read.
 const MAX_ARCSTATS: u64 = 64 * 1024;
-/// How long a sandbox's zvol's device is waited for, at most.
-const DEVICE_WAIT: Duration = Duration::from_secs(60);
+/// How long a sandbox's zvol's device is waited for, at most: a clone's
+/// came more than a minute late on the nested CI machine.
+const DEVICE_WAIT: Duration = Duration::from_secs(180);
 
 fn virsh<'a>(args: &[&'a str]) -> Vec<&'a str> {
     CONNECT.iter().copied().chain(args.iter().copied()).collect()

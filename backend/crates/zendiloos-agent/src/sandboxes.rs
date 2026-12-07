@@ -952,13 +952,26 @@ impl Sandboxes {
     /// [`Sandboxes::zvol_device`], waiting up to `within` in all: ZFS makes
     /// a clone's device in the background, which takes its time on a busy or
     /// nested machine, and udev its link after. udev is let settle for at
-    /// most what is left of it, then the link looked for half a second at a
-    /// time for up to five seconds, again and again.
+    /// most what is left of it, then the link looked for a tenth of a second
+    /// at a time for up to five seconds, again and again. From ten seconds
+    /// on, and every thirty after, udev is asked to go through the zvols'
+    /// devices again (`change`), so an event that went missing does not
+    /// leave a link missing for good.
     async fn zvol_device_within(&self, zvol: &str, within: Duration) -> Result<PathBuf, OperationError> {
+        const NUDGE_FIRST: Duration = Duration::from_secs(10);
+        const NUDGE_EVERY: Duration = Duration::from_secs(30);
         let link = self.paths.zvols.join(zvol);
         let started = Instant::now();
         let until = started + within;
+        let mut nudge = started + NUDGE_FIRST;
+        let mut nudged = 0_u32;
         loop {
+            if Instant::now() >= nudge {
+                let args = ["trigger", "--action=change", "--subsystem-match=block", "--sysname-match=zd*"];
+                let _ = zendiloos_exec::run(&self.tools.udevadm, args, QUICK).await;
+                nudged += 1;
+                nudge = Instant::now() + NUDGE_EVERY;
+            }
             let left = until.saturating_duration_since(Instant::now()).as_secs().clamp(1, 30);
             let settle = format!("--timeout={left}");
             let _ = zendiloos_exec::run(&self.tools.udevadm, ["settle", settle.as_str()], QUICK).await;
@@ -966,8 +979,13 @@ impl Sandboxes {
             loop {
                 if let Ok(node) = fs::canonicalize(&link) {
                     let waited = started.elapsed().as_secs();
-                    if waited > 0 {
-                        tracing::info!(zvol, seconds = waited, "sandboxes: a zvol's device came late");
+                    if waited >= 2 {
+                        tracing::warn!(
+                            zvol,
+                            seconds = waited,
+                            nudged,
+                            "sandboxes: a zvol's device came late"
+                        );
                     }
                     return Ok(node);
                 }
@@ -990,7 +1008,7 @@ impl Sandboxes {
             .unwrap_or_default();
         there.sort();
         Err(OperationError::Failed(format!(
-            "{} did not show up within {} s (there: {})",
+            "{} did not show up within {} s, udev asked again {nudged} times (there: {})",
             link.display(),
             within.as_secs(),
             there.join(", ")
