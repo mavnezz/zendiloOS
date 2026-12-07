@@ -26,10 +26,10 @@ use zendiloos_identity::application::commands::{PendingSetup, PurgeExpiredSessio
 use zendiloos_identity::application::{IdentityConfig, IdentityPorts, IdentityUseCases};
 use zendiloos_infra::SystemClock;
 use zendiloos_infra::agent::{
-    AgentAcme, AgentApps, AgentBackup, AgentDockerData, AgentDockerEngine, AgentFiles, AgentFirewall,
-    AgentHostName, AgentNetwork, AgentPowerControl, AgentSharing, AgentSsh, AgentStorage,
-    AgentSystemAccounts, AgentTime, AgentUpdates, AgentUps, AgentVms, AgentVolumeArchiver, AgentWebTls,
-    ChannelsFollowHostName, RandomPlanTokens, RandomVmIds, agent_version,
+    AgentAcme, AgentApps, AgentBackup, AgentCheckpoints, AgentDockerData, AgentDockerEngine, AgentFiles,
+    AgentFirewall, AgentHostName, AgentNetwork, AgentPowerControl, AgentSandboxRuntime, AgentSandboxes,
+    AgentSharing, AgentSsh, AgentStorage, AgentSystemAccounts, AgentTime, AgentUpdates, AgentUps, AgentVms,
+    AgentVolumeArchiver, AgentWebTls, ChannelsFollowHostName, RandomPlanTokens, RandomVmIds, agent_version,
 };
 use zendiloos_infra::apps::{
     CatalogPolicy, ContainersForApps, FilesForApps, HttpsCatalogs, RandomSecrets, SharingForApps, YamlFiller,
@@ -48,16 +48,20 @@ use zendiloos_infra::recovery::{
     AgentBackupFolders, ConfigurationRestorer, ConfigurationSnapshots, ProcessRestart,
 };
 use zendiloos_infra::removable::DriveUsersElsewhere;
+use zendiloos_infra::sandboxes::{
+    CONTROL_SOCKET as SANDBOX_RELAY_CONTROL, RandomSandboxIds, RelayClient, SimulatedRelay, TerminalHub,
+};
 use zendiloos_infra::sharing::{DrivesForFiles, SharingFollowsVolumes};
 use zendiloos_infra::sqlite::{
     Database, Occupants, SqliteAccountAddresses, SqliteAccounts, SqliteAppSources, SqliteAuditLog,
     SqliteBackupAccounts, SqliteBackupRuns, SqliteBackupSettings, SqliteBackupTasks, SqliteCertificates,
     SqliteChannels, SqliteConfigurationPlans, SqliteDiskInventory, SqliteEjectedDrives, SqliteEnclosure,
     SqliteFirewall, SqliteGroups, SqliteInstalledApps, SqliteJobs, SqliteNetworkSettings,
-    SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSecurity,
-    SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects, SqliteShares, SqliteSystemUpdates,
-    SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups, SqliteVmImages,
-    SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
+    SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSandboxBases,
+    SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces, SqliteSandboxSettings, SqliteSandboxes,
+    SqliteSecurity, SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects, SqliteShares,
+    SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups,
+    SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
@@ -66,6 +70,7 @@ use zendiloos_network::application::{ConfigureNetwork, Looked, NetworkPorts, Net
 use zendiloos_notify::Notifier;
 use zendiloos_notify::channels::{ChannelPorts, Channels};
 use zendiloos_recovery::application::{Recovery, RecoveryPorts, Restoring};
+use zendiloos_sandboxes::application::{NothingWithIt, RelayControl, Sandboxes, SandboxesPorts};
 use zendiloos_sharing::application::{FilesUseCases, SharingPorts, SharingUseCases};
 use zendiloos_sim::SimulatedAgent;
 use zendiloos_storage::application::inventory::DiskInventory;
@@ -232,6 +237,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // plugin and the VMs are made below.
     let drive_users = DriveUsersElsewhere::new();
     let vms_followed = zendiloos_infra::vms::VmsFollowVolumes::new();
+    let sandboxes_followed = zendiloos_infra::sandboxes::SandboxesFollowVolumes::new();
     let storage = StorageUseCases::new(StoragePorts {
         devices: agent_storage.clone(),
         smart: agent_storage.clone(),
@@ -242,6 +248,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         volumes: Arc::new(zendiloos_storage::application::ports::VolumeObservers(vec![
             Arc::new(volumes_followed.clone()),
             Arc::new(vms_followed.clone()),
+            Arc::new(sandboxes_followed.clone()),
         ])),
         removable: agent_storage.clone(),
         machine: agent_storage.clone(),
@@ -270,6 +277,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         directory: sharing_store,
         volumes: agent_storage_for_sharing,
         projects: Arc::new(SqliteShareProjects::new(database.clone())),
+        sandboxes: Arc::new(SqliteSandboxes::new(database.clone())),
         host: Arc::new(AgentSharing::new(agent_for_sharing, files_agent.clone()).with_walks(walk_agent)),
         files: Arc::new(AgentFiles::new(files_agent.clone())),
         removable: Arc::new(DrivesForFiles::new(Arc::clone(&storage.removable))),
@@ -459,11 +467,76 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
+    // Sandboxes: a base image's build is a long request of the system
+    // transport's (two hours at most), its lines going to the job.
+    // The sandboxes themselves: the relay told which run (a simulated one
+    // beside the simulated agent), their terminals' channels handed over
+    // by the agent and kept here, one per running sandbox.
+    let sandbox_records = Arc::new(SqliteSandboxes::new(database.clone()));
+    let sandbox_places = Arc::new(SqliteSandboxPlaces::new(database.clone()));
+    let sandbox_keys = Arc::new(SqliteSandboxKeys::new(database.clone()));
+    // The relay's connection log kept as it comes (the simulated relay
+    // says none).
+    let (relay, relay_log): (Arc<dyn RelayControl>, _) = match config.agent.transport {
+        AgentTransportKind::Unix => {
+            let client = RelayClient::start(SANDBOX_RELAY_CONTROL);
+            let log = client.subscribe();
+            (Arc::new(client), Some(log))
+        }
+        AgentTransportKind::Simulated => (Arc::new(SimulatedRelay::default()), None),
+    };
+    let sandboxes = Sandboxes::new(SandboxesPorts {
+        bases: Arc::new(SqliteSandboxBases::new(database.clone())),
+        settings: Arc::new(SqliteSandboxSettings::new(database.clone())),
+        users: sandbox_records.clone(),
+        host: Arc::new(AgentSandboxes::new(agent.clone())),
+        sandboxes: sandbox_records,
+        runtime: Arc::new(AgentSandboxRuntime::new(
+            agent.clone(),
+            sandbox_places.clone(),
+            sandbox_keys.clone(),
+        )),
+        relay,
+        terminals: Arc::new(TerminalHub::new(agent.clone())),
+        shares: sandbox_places.clone(),
+        accounts: sandbox_places,
+        ids: Arc::new(RandomSandboxIds),
+        removed: Arc::new(NothingWithIt),
+        keys: sandbox_keys,
+        connections: Arc::new(SqliteSandboxConnections::new(database.clone())),
+        checkpoints: Arc::new(AgentCheckpoints::new(agent.clone())),
+        jobs: jobs.clone(),
+        audit: audit.clone(),
+        clock: Arc::new(SystemClock),
+    });
+    sandboxes_followed.follow(sandboxes.clone());
+    // The relay told the running set every half minute, sandboxes that
+    // stopped by themselves tidied up after.
+    let following = sandboxes.clone();
+    tokio::spawn(async move { following.follow().await });
+    if let Some(relay_log) = relay_log {
+        let keeping = sandboxes.clone();
+        tokio::spawn(zendiloos_infra::sandboxes::log::follow(relay_log, move |batch| {
+            let keeping = keeping.clone();
+            async move {
+                if let Err(error) = keeping.record_connections(&batch).await {
+                    tracing::warn!(%error, entries = batch.len(), "sandboxes: the connection log is not kept");
+                }
+            }
+        }));
+    }
     drive_users.follow_vms(vms.clone());
     vms_followed.follow(vms.clone());
     // VMs libvirt has no domain for (a restore onto a system disk installed
     // afresh) are defined again once the volumes' mounts were looked at.
-    spawn_vm_domains(volumes_reconciled, vms.clone());
+    let vm_domains = spawn_vm_domains(volumes_reconciled, vms.clone());
+    // Then the sandboxes' (a configuration restored onto a NAS installed
+    // afresh), and a base image the storage lacks built again.
+    let restored = sandboxes.clone();
+    tokio::spawn(async move {
+        let _ = vm_domains.await;
+        restored.define_missing_at_start().await;
+    });
     // Images being copied or uploaded when zendiloosd stopped were cut off,
     // and so were VMs being made or restored as new ones: what of them is
     // on the host goes, with their records.
@@ -568,6 +641,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         certificates,
         firewall,
         vms,
+        sandboxes,
         backup,
         recovery,
         ups,
@@ -801,6 +875,7 @@ fn identity(
         groups: Arc::new(SqliteGroups::new(database.clone())),
         group_observer: Arc::new(SharingFollowsGroups::new(sharing.clone())),
         account_observer: Arc::new(SharingFollowsAccounts::new(sharing)),
+        sandboxes: Arc::new(SqliteSandboxes::new(database.clone())),
         sessions: Arc::new(SqliteSessions::new(database.clone())),
         security: Arc::new(SqliteSecurity::new(database.clone())),
         preferences: Arc::new(SqlitePreferences::new(database.clone())),

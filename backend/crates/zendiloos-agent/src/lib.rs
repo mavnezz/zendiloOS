@@ -44,6 +44,8 @@ mod progress;
 mod projects;
 mod put_files;
 mod removable;
+mod sandbox_base;
+mod sandboxes;
 mod server;
 mod sharing;
 mod ssh;
@@ -77,6 +79,11 @@ pub use packages::run_packages;
 pub use pools::{Erasable, ErasePolicy, HostPaths};
 pub use put_files::run_put_files;
 pub use removable::power_off_drive;
+pub use sandbox_base::run_base_job;
+pub use sandboxes::{
+    PreparedUndo, SandboxPaths, prepare_sandbox_undo, report_sandbox_unit, sandbox_down, sandbox_files,
+    sandbox_undo, sandbox_up,
+};
 pub use server::{Server, serve};
 pub use ssh::SshPaths;
 pub use time::TimePaths;

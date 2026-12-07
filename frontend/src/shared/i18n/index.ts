@@ -184,6 +184,27 @@ const KNOWN_PROBLEMS = [
   'backup_too_new',
   'not_planned',
   'cloud_sign_in_expired',
+  'sandboxes_architecture',
+  'sandboxes_not_installed',
+  'sandboxes_installed',
+  'sandboxes_not_set_up',
+  'sandboxes_storage_elsewhere',
+  'sandbox_base_building',
+  'sandbox_base_in_use',
+  'sandboxes_storage_in_use',
+  'sandbox_running',
+  'sandbox_not_running',
+  'sandbox_busy',
+  'sandbox_relay_absent',
+  'sandbox_memory',
+  'sandbox_no_base',
+  'sandbox_account_unknown',
+  'share_not_found',
+  'share_used_by_sandboxes',
+  'account_used_by_sandboxes',
+  'key_used_by_sandboxes',
+  'sandbox_key_unknown',
+  'sandbox_no_agent',
 ] as const
 
 function isKnown(code: string): code is (typeof KNOWN_PROBLEMS)[number] {
@@ -253,6 +274,22 @@ export function problemMessage(error: unknown): string {
     'not_a_backup',
     // The snapshots a rollback would destroy.
     'newer_snapshots',
+    // The architecture; the pool the sandboxes' storage is on; the
+    // sandboxes that use a base image; the base images on the storage.
+    'sandboxes_architecture',
+    'sandboxes_storage_elsewhere',
+    'sandbox_base_in_use',
+    'sandboxes_storage_in_use',
+    // What is being done with a sandbox; how much memory a start would
+    // take and leave; the account it names; the sandboxes on a share or
+    // working for an account.
+    'sandbox_busy',
+    'sandbox_memory',
+    'sandbox_account_unknown',
+    'share_used_by_sandboxes',
+    'account_used_by_sandboxes',
+    // The sandboxes that use a key.
+    'key_used_by_sandboxes',
   ]
   if (isKnown(error.code)) {
     const message = t(`errors.${error.code}`)

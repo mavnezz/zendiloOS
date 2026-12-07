@@ -3770,6 +3770,7 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-storage",
  "zendiloos-system",
@@ -3937,6 +3938,8 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandbox-proto",
+ "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-sim",
  "zendiloos-storage",
@@ -4010,6 +4013,70 @@ dependencies = [
  "zendiloos-jobs",
  "zendiloos-kernel",
  "zendiloos-notify",
+]
+
+[[package]]
+name = "zendiloos-sandbox-guest"
+version = "0.5.3"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rustix",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zendiloos-exec",
+ "zendiloos-logging",
+ "zendiloos-sandbox-proto",
+]
+
+[[package]]
+name = "zendiloos-sandbox-proto"
+version = "0.5.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "zendiloos-sandbox-relay"
+version = "0.5.3"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "listenfd",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "zendiloos-logging",
+ "zendiloos-sandbox-proto",
+]
+
+[[package]]
+name = "zendiloos-sandboxes"
+version = "0.5.3"
+dependencies = [
+ "async-trait",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zendiloos-jobs",
+ "zendiloos-kernel",
 ]
 
 [[package]]
@@ -4131,6 +4198,7 @@ dependencies = [
  "zendiloos-network",
  "zendiloos-notify",
  "zendiloos-recovery",
+ "zendiloos-sandboxes",
  "zendiloos-sharing",
  "zendiloos-sim",
  "zendiloos-storage",

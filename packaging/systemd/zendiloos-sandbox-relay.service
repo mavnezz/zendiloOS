@@ -1,0 +1,59 @@
+[Unit]
+Description=zendiloOS sandbox relay: the sandboxes' one way out
+Documentation=https://github.com/mavnezz/zendiloOS
+# Sandboxes have no network card: their TCP connections, DNS queries and
+# requests to the key gateway come here over vsock and go to public
+# addresses only, never to the NAS or its LAN (docs/architecture.md, 4.18).
+# zendiloosd tells it on the control socket which sandboxes run, with their
+# keys. Shipped, not enabled: the Sandboxes plugin's installation enables
+# it (and its socket).
+Requires=zendiloos-sandbox-relay.socket
+After=zendiloos-sandbox-relay.socket network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/zendiloos/zendiloos-sandbox-relay
+User=zendiloos-sandbox-relay
+Group=zendiloos-sandbox-relay
+UMask=0077
+Restart=on-failure
+RestartSec=2
+# A connection of a guest is two descriptors here.
+LimitNOFILE=65536
+
+# It carries untrusted guests' traffic and holds their keys in memory: no
+# capabilities, no writable path, no devices. It listens on vsock, connects
+# out (the internet, the resolver), reads the host's addresses over netlink
+# and the system's certificate authorities, and nothing else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+RestrictAddressFamilies=AF_VSOCK AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+Also=zendiloos-sandbox-relay.socket

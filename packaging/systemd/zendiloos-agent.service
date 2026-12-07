@@ -174,6 +174,28 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   certificates of 2023 is made by virt-fw-vars in the state directory
 #   (/var/lib/zendiloos-agent), and described to QEMU's firmware selection
 #   in /etc/qemu/firmware;
+# - sandboxes: their storage is a dataset with its mount unit (libvirt is
+#   not bound to it); whether KVM and vsock are there is looked at in /dev,
+#   which packages are missing by their programs, which mirrors the NAS
+#   uses in /etc/apt, the statoverride in /var/lib/dpkg and Debian's
+#   keyring in /usr/share/keyrings, read only. A base image's zvol is made
+#   and snapshotted with zfs; the image itself is built in a transient unit
+#   (this binary as build-sandbox-base, which runs mmdebstrap and
+#   mkfs.ext4) that may reach the network, write only the sandboxes' folder
+#   and open of the disks only the base's zvol; a base's kernel, and what a
+#   cut-off build left, goes again by rm in a unit as the VMs' images do.
+#   The package runner, outside this sandbox, gives /var/lib/libvirt/qemu
+#   its mode, masks systemd's SSH generator and enables the relay. Each
+#   sandbox's QEMU account is made and removed by the shadow tools as
+#   people's are; its disks are zvols as the VMs' are, formatted, its
+#   kernel copied and the guest tools' disk made in transient units that
+#   write only the device or the sandboxes' folder. Its run directory in
+#   /run and the pin of its folder are made by a transient unit of its own
+#   (this binary as sandbox-up and sandbox-down) in the host's namespace,
+#   virtiofsd by a socket unit as the sandbox's account; libvirt starts
+#   QEMU. The terminal's channel, a socket libvirt makes as root (never
+#   given to the sandbox's QEMU), is connected to here as its owner and
+#   handed to zendiloosd;
 # - a UPS: Network UPS Tools' files go to /etc/nut, with the group of that
 #   folder (CAP_CHOWN), which NUT's programs run in; its driver, server and
 #   monitor are enabled, started and stopped by systemd, outside this

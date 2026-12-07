@@ -1,0 +1,17 @@
+# A unit of a sandbox's guest tools (docs/architecture.md, 4.18): it runs in
+# the sandbox, from the tools disk mounted at /opt/zendiloos-guest, which
+# zendiloOS makes from /usr/lib/zendiloos/sandbox-guest/.
+[Unit]
+Description=zendiloOS sandbox: the configuration from the NAS
+Documentation=https://github.com/mavnezz/zendiloOS
+RequiresMountsFor=/opt/zendiloos-guest
+After=local-fs.target
+Before=zendiloos-sandbox-network.service zendiloos-sandbox-terminal.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest config
+
+[Install]
+WantedBy=multi-user.target

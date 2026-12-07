@@ -39,6 +39,12 @@ const MAX_CONCURRENT_VOLUME_ENDS: usize = 4;
 /// Backup tasks' runs, restores and retention at once, beside everything
 /// else: each up to a day in a unit of its own, one per task.
 const MAX_CONCURRENT_BACKUP_WORK: usize = 4;
+/// Sandboxes' folders copied back from checkpoints at once, beside the
+/// long operations: each up to two hours in a unit of its own.
+const MAX_CONCURRENT_UNDOS: usize = 2;
+/// `zfs diff`s for sandboxes' checkpoints at once, beside the long
+/// operations: a page asks for one per checkpoint, one after another.
+const MAX_CONCURRENT_DIFFS: usize = 2;
 
 /// Accepts connections from one account and answers one request each.
 #[derive(Debug, Clone)]
@@ -54,6 +60,8 @@ pub struct Server {
     backup_permits: Arc<Semaphore>,
     /// Counting the volumes' data, one at a time.
     count_permit: Arc<Semaphore>,
+    undo_permits: Arc<Semaphore>,
+    diff_permits: Arc<Semaphore>,
     /// One long place per user at a time.
     users: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Semaphore>>>>,
     /// Set once the agent is asked to stop: what has not started yet does
@@ -74,6 +82,8 @@ impl Server {
             end_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_VOLUME_ENDS)),
             backup_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_BACKUP_WORK)),
             count_permit: Arc::new(Semaphore::new(1)),
+            undo_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_UNDOS)),
+            diff_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DIFFS)),
             users: Arc::default(),
             stopping: Arc::new(watch::channel(false).0),
         }
@@ -154,6 +164,10 @@ impl Server {
             &self.backup_permits
         } else if envelope.request.is_count() {
             &self.count_permit
+        } else if envelope.request.is_sandbox_undo() {
+            &self.undo_permits
+        } else if envelope.request.is_sandbox_changes() {
+            &self.diff_permits
         } else if envelope.request.is_long() {
             &self.long_permits
         } else {

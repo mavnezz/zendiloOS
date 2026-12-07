@@ -1,0 +1,38 @@
+[package]
+name = "zendiloos-sandbox-relay"
+description = "The sandboxes' one way out: their TCP connections, DNS and the key gateway, over vsock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# It carries untrusted guests' traffic and holds their keys: a process of
+# its own, with an account of its own, that knows nothing of zendiloosd's
+# database or sessions (docs/architecture.md, 4.18).
+[dependencies]
+zendiloos-logging.workspace = true
+zendiloos-sandbox-proto.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server"] }
+hyper-util.workspace = true
+listenfd.workspace = true
+rustix = { workspace = true, features = ["fs", "net", "process"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

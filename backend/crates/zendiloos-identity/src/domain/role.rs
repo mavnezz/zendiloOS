@@ -32,6 +32,10 @@ pub enum Permission {
     ContainersManage,
     /// Virtual machines: the plugin, VMs and their consoles.
     VmsManage,
+    /// Sandboxes: the plugin, its storage and base images, and the
+    /// sandboxes themselves. Their agents may do anything inside them and
+    /// reach the internet: an administrator's alone.
+    SandboxesManage,
     /// Backup tasks: the plugin, tasks, their runs and log, restores. A
     /// backup reads whole shares whatever their rules say, and a restore
     /// writes into them: an administrator's alone.
@@ -41,7 +45,7 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 13] = [
+    pub const ALL: [Permission; 14] = [
         Permission::SystemView,
         Permission::SystemManage,
         Permission::LogsView,
@@ -53,6 +57,7 @@ impl Permission {
         Permission::FilesWrite,
         Permission::ContainersManage,
         Permission::VmsManage,
+        Permission::SandboxesManage,
         Permission::BackupManage,
         Permission::AccountSelf,
     ];
@@ -71,6 +76,7 @@ impl Permission {
             Permission::FilesWrite => "files.write",
             Permission::ContainersManage => "containers.manage",
             Permission::VmsManage => "vms.manage",
+            Permission::SandboxesManage => "sandboxes.manage",
             Permission::BackupManage => "backup.manage",
             Permission::AccountSelf => "account.self",
         }

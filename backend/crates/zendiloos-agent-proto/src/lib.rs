@@ -23,6 +23,7 @@ mod host;
 mod network;
 mod packages;
 mod removable;
+mod sandboxes;
 mod services;
 mod ssh;
 mod time;
@@ -92,6 +93,18 @@ pub use packages::{
 };
 pub use removable::{
     InvalidRemovableId, MEMBER_SIGNATURES, REMOVABLE_PLACE, RemovableFilesystem, RemovableId,
+};
+pub use sandboxes::{
+    CHECKPOINT_SANDBOX_PROPERTY, CHECKPOINT_WHY_PROPERTY, CheckpointWhy, MAX_SANDBOX_CHANGES, SandboxChange,
+    SandboxChangeKind, SandboxCheckpointAt, SandboxCheckpointFacts, SandboxShare,
+};
+pub use sandboxes::{
+    InvalidSandboxBase, InvalidSandboxCid, InvalidSandboxGuestConfig, InvalidSandboxId, InvalidSandboxSpec,
+    SANDBOX_ACCOUNT, SANDBOX_ACCOUNT_ID, SANDBOX_ACCOUNT_PREFIX, SANDBOX_DOMAIN_PREFIX, SANDBOX_FOLDER_TAG,
+    SANDBOX_GUEST_FILES, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_NAS_RESERVE,
+    SANDBOX_RELAY_UNIT, SANDBOX_ROOT_LABEL, SANDBOX_RUN, SANDBOX_TOOLS_LABEL, SANDBOXES_DATASET,
+    SANDBOXES_DIRECTORY, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxCid, SandboxFolder,
+    SandboxGuestConfig, SandboxId, SandboxSpec, SandboxStorage, SpecFields as SandboxSpecFields,
 };
 pub use services::{
     FileServices, InvalidVetoFiles, InvalidWorkgroup, SmbEncryption, SmbProtocol, SmbSigning, VetoFiles,
@@ -856,6 +869,164 @@ pub enum Request {
         folder: SharePath,
         files: Vec<VmBackupPart>,
     },
+    /// What the machine offers sandboxes (4.17): its architecture, KVM,
+    /// vsock for the host (`vhost_vsock`), cores and memory, which of the
+    /// plugin's packages are missing, where the sandboxes' storage is and
+    /// the base images on it. Answers [`Response::SandboxHost`].
+    SandboxHost {},
+    /// Puts the sandboxes' storage on a pool zendiloOS made: the dataset
+    /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off),
+    /// mounted at `/volume<N>/@sandboxes` by its own unit; libvirt's daemon
+    /// enabled and started, as for VMs, but never bound to the mount. One
+    /// pool only: refused while the storage's unit is on another volume.
+    SetUpSandboxStorage {
+        pool: PoolName,
+        volume: VolumeNumber,
+    },
+    /// Takes the sandboxes' storage off its pool: refused while a build
+    /// runs or a zvol is below its dataset (a base image, later a
+    /// sandbox's disk); what a build cut off left goes first. Its mount is
+    /// stopped, `<pool>/zendiloos.sandboxes` destroyed with what is below
+    /// it (`zfs destroy -r`, never `-R`) and its unit removed.
+    RemoveSandboxStorage {
+        pool: PoolName,
+        volume: VolumeNumber,
+    },
+    /// Builds base image `base` on the sandboxes' storage: Debian from its
+    /// signed archives (`mmdebstrap`, the mirrors the NAS uses for Debian's
+    /// archive, checked with Debian's archive keyring alone) in a unit of
+    /// its own that may reach the network and write only the storage's
+    /// folder; the kernel and initramfs copied out beside it, the
+    /// tree written as ext4 onto the sparse zvol `base-<n>`, snapshotted as
+    /// `@ready`. What the build writes comes as [`Response::Output`]; the
+    /// answer is [`Response::SandboxBaseBuilt`]. Refused while one is built,
+    /// and for a base that is there already.
+    BuildSandboxBase {
+        pool: PoolName,
+        volume: VolumeNumber,
+        base: SandboxBase,
+    },
+    /// Removes a base image: its zvol with its snapshots, and its kernel and
+    /// initramfs. Refused while a zvol is a clone of it (a sandbox's
+    /// system disk); zendiloosd checked that no sandbox uses it.
+    RemoveSandboxBase {
+        pool: PoolName,
+        volume: VolumeNumber,
+        base: SandboxBase,
+    },
+    /// Makes a sandbox (4.17): its QEMU's account `zdl-sbx-<id>` (in
+    /// `kvm`, with a group of its own), its system disk (a clone of
+    /// `base`'s `@ready`, grown to its size), its home disk (ext4,
+    /// `zendiloos-home`, its root `agent`'s), its own copies of the base's
+    /// kernel and initramfs, and its domain, defined. What it made goes
+    /// again when a step fails.
+    CreateSandbox {
+        spec: SandboxSpec,
+    },
+    /// Defines a sandbox's domain anew from `spec` and keeps it for its
+    /// next start; its disks grow to their sizes while it is stopped.
+    DefineSandbox {
+        spec: SandboxSpec,
+    },
+    /// Starts a sandbox: the storage mounted, its base's kernel there, the
+    /// memory the running sandboxes and VMs were given leaving the NAS its
+    /// reserve, the tools disk of this release made where it is missing,
+    /// its run directory with the folder pinned, virtiofsd's socket, its
+    /// domain defined anew from `spec` and started.
+    StartSandbox {
+        spec: SandboxSpec,
+    },
+    /// Stops a sandbox: an ACPI shutdown, the domain destroyed after a
+    /// minute (at once with `force`), then virtiofsd, the pin and the run
+    /// directory go. One stopped already only loses what is left of them.
+    StopSandbox {
+        id: SandboxId,
+        force: bool,
+    },
+    /// Gives a stopped sandbox a new system disk, a clone of `spec`'s base,
+    /// with that base's kernel; its home disk stays.
+    ResetSandboxSystem {
+        spec: SandboxSpec,
+    },
+    /// Removes a sandbox: its domain powered off and undefined, its units,
+    /// disks, kernel, account and kept files gone. What is gone already is
+    /// no failure.
+    RemoveSandbox {
+        id: SandboxId,
+        storage: SandboxStorage,
+    },
+    /// What the sandboxes do and use: `virsh list --all` and `virsh
+    /// domstats` of their domains alone, the memory every running domain
+    /// was given, the machine's memory and ZFS's least cache. Answers
+    /// [`Response::SandboxStats`].
+    SandboxStats {},
+    /// Connects to a running sandbox's terminal channel and answers
+    /// [`Response::SandboxTerminal`] with the connected socket.
+    OpenSandboxTerminal {
+        id: SandboxId,
+    },
+    /// The end of a sandbox's serial console's log, from its last start.
+    SandboxSerialLog {
+        id: SandboxId,
+    },
+    /// Takes a checkpoint of a sandbox's folder: a snapshot of its share
+    /// (a share's snapshot like any other, on a pool zendiloOS made),
+    /// labelled with the time now, the next second's where one of this
+    /// second is there, with `zendiloos:note`, [`CHECKPOINT_SANDBOX_PROPERTY`]
+    /// naming the sandbox and [`CHECKPOINT_WHY_PROPERTY`]. Answers
+    /// [`Response::SandboxCheckpoint`].
+    CheckpointSandbox {
+        sandbox: SandboxId,
+        share: SandboxShare,
+        why: CheckpointWhy,
+        note: SnapshotNote,
+    },
+    /// The sandboxes' checkpoints on a share: its snapshots that name a
+    /// sandbox. Answers [`Response::SandboxCheckpoints`].
+    SandboxCheckpoints {
+        share: SandboxShare,
+    },
+    /// Destroys a checkpoint, only if it names `sandbox` (set on the
+    /// snapshot itself): a sandbox never removes another's, nor a snapshot
+    /// taken otherwise.
+    ReleaseSandboxCheckpoint {
+        sandbox: SandboxId,
+        share: SandboxShare,
+        label: SnapshotLabel,
+    },
+    /// What changed in `folder` of the share since its snapshot `label`
+    /// (`zfs diff`): added, changed, removed and renamed entries, at most
+    /// `limit` ([`MAX_SANDBOX_CHANGES`]) of them, all counted. Answers
+    /// [`Response::SandboxChanges`].
+    SandboxChanges {
+        share: SandboxShare,
+        label: SnapshotLabel,
+        folder: AppFolder,
+        limit: u32,
+    },
+    /// Copies `folder` back from the share's snapshot `label`, one naming
+    /// `sandbox`, removing what the snapshot lacks, in a unit of its own
+    /// that may write that share alone and mounts the snapshot read-only in
+    /// its own namespace (never through `.zfs/snapshot`), never following a
+    /// link nor leaving the share's file system; never `zfs rollback`.
+    /// Refused while the sandbox runs, anything of its run is left or
+    /// another copy back of its folder runs. Answers
+    /// [`Response::SandboxFolderUndone`].
+    UndoSandboxFolder {
+        sandbox: SandboxId,
+        share: SandboxShare,
+        label: SnapshotLabel,
+        folder: AppFolder,
+    },
+    /// Defines a sandbox's domain again where libvirt does not know it (a
+    /// configuration restored onto a NAS installed afresh), only while its
+    /// disks are there: its QEMU account made again, its kernel and the
+    /// tools disk of this release where they are missing, its domain
+    /// defined from `spec` and kept. Answers [`Response::SandboxDomainAgain`],
+    /// also when the domain is there.
+    DefineSandboxAgain {
+        spec: SandboxSpec,
+    },
     /// Whether rsync, the SSH client and rclone are installed, and the
     /// NAS's public key for SSH servers once made. Answers
     /// [`Response::BackupFacts`].
@@ -1351,6 +1522,26 @@ impl Request {
             Request::RestoreVm { .. } => "restore_vm",
             Request::EndVmWork { .. } => "end_vm_work",
             Request::RemoveVmBackup { .. } => "remove_vm_backup",
+            Request::SandboxHost {} => "sandbox_host",
+            Request::SetUpSandboxStorage { .. } => "set_up_sandbox_storage",
+            Request::RemoveSandboxStorage { .. } => "remove_sandbox_storage",
+            Request::BuildSandboxBase { .. } => "build_sandbox_base",
+            Request::RemoveSandboxBase { .. } => "remove_sandbox_base",
+            Request::CreateSandbox { .. } => "create_sandbox",
+            Request::DefineSandbox { .. } => "define_sandbox",
+            Request::StartSandbox { .. } => "start_sandbox",
+            Request::StopSandbox { .. } => "stop_sandbox",
+            Request::ResetSandboxSystem { .. } => "reset_sandbox_system",
+            Request::RemoveSandbox { .. } => "remove_sandbox",
+            Request::SandboxStats {} => "sandbox_stats",
+            Request::OpenSandboxTerminal { .. } => "open_sandbox_terminal",
+            Request::SandboxSerialLog { .. } => "sandbox_serial_log",
+            Request::CheckpointSandbox { .. } => "checkpoint_sandbox",
+            Request::SandboxCheckpoints { .. } => "sandbox_checkpoints",
+            Request::ReleaseSandboxCheckpoint { .. } => "release_sandbox_checkpoint",
+            Request::SandboxChanges { .. } => "sandbox_changes",
+            Request::UndoSandboxFolder { .. } => "undo_sandbox_folder",
+            Request::DefineSandboxAgain { .. } => "define_sandbox_again",
             Request::BackupFacts {} => "backup_facts",
             Request::MakeBackupKey {} => "make_backup_key",
             Request::ScanBackupHostKeys { .. } => "scan_backup_host_keys",
@@ -1752,6 +1943,105 @@ pub enum Response {
     /// was stopped.
     VmWorkEnded {
         stopped: bool,
+    },
+    SandboxHost {
+        /// Debian's name of the machine's architecture ([`ARCHITECTURE`]).
+        architecture: String,
+        /// `/dev/kvm` is there: the kernel's KVM module is loaded.
+        kvm: bool,
+        /// The CPU's virtualisation as `/proc/cpuinfo` names it on amd64:
+        /// `vmx` (Intel VT-x) or `svm` (AMD-V); none if it has neither,
+        /// and on arm64, which names none.
+        cpu_virtualization: Option<String>,
+        /// `/dev/vhost-vsock` is there: the kernel brings `vhost_vsock`,
+        /// over which a sandbox reaches the relay.
+        vsock: bool,
+        /// The machine's CPUs (threads) and memory.
+        cores: u32,
+        memory_bytes: u64,
+        /// The plugin's packages whose programs are missing, by Debian's
+        /// name; none once it is installed.
+        missing: Vec<String>,
+        /// The relay's unit is there: the package brought it.
+        #[serde(default)]
+        relay: bool,
+        /// What the plugin's installation does to the host besides its
+        /// packages, each as it is now: the relay's unit enabled (where it
+        /// is there), QEMU's folder of libvirt's given its mode by a
+        /// `dpkg-statoverride`, systemd's SSH generator masked (or
+        /// something else in its place). One missing: install again.
+        #[serde(default)]
+        relay_enabled: bool,
+        #[serde(default)]
+        qemu_folder_overridden: bool,
+        #[serde(default)]
+        ssh_generator_masked: bool,
+        /// Where the sandboxes' storage is, by its mount unit.
+        storage: Option<SandboxStorage>,
+        /// The base images on it, the oldest first.
+        bases: Vec<SandboxBaseFacts>,
+        /// Other pools that carry a dataset `zendiloos.sandboxes` (one
+        /// imported from another installation): not mounted, not used.
+        #[serde(default)]
+        unused_storage: Vec<PoolName>,
+    },
+    /// A base image was built ([`Request::BuildSandboxBase`]).
+    SandboxBaseBuilt {
+        built: SandboxBaseBuilt,
+    },
+    SandboxStats {
+        /// `virsh list --all`, the sandboxes' domains alone.
+        virsh_list: String,
+        /// `virsh domstats` of the running sandboxes.
+        domstats: String,
+        /// What every running domain was given, VMs' too, in bytes.
+        given_bytes: u64,
+        /// The machine's memory, and the least ZFS keeps for its cache.
+        memory_bytes: u64,
+        arc_min_bytes: u64,
+    },
+    /// The socket comes beside this answer ([`Request::OpenSandboxTerminal`]).
+    SandboxTerminal {},
+    SandboxSerialLog {
+        /// Printable, at most 64 KiB, the end of it.
+        text: String,
+    },
+    /// A sandbox was started ([`Request::StartSandbox`]), with the label of
+    /// the checkpoint taken before, where one was.
+    SandboxStarted {
+        #[serde(default)]
+        checkpoint: Option<SnapshotLabel>,
+    },
+    /// A checkpoint was taken ([`Request::CheckpointSandbox`]).
+    SandboxCheckpoint {
+        label: SnapshotLabel,
+    },
+    SandboxCheckpoints {
+        checkpoints: Vec<SandboxCheckpointFacts>,
+    },
+    /// A folder's changes since a checkpoint, the first `limit` of them;
+    /// `total` counts them all, and `more` says `zfs diff` was not read
+    /// to its end.
+    SandboxChanges {
+        changes: Vec<SandboxChange>,
+        total: u64,
+        #[serde(default)]
+        more: bool,
+    },
+    /// A folder copied back from a checkpoint: files and folders written
+    /// anew, entries removed that the checkpoint lacks, and those that were
+    /// as they are in it.
+    SandboxFolderUndone {
+        written: u64,
+        removed: u64,
+        kept: u64,
+    },
+    /// What [`Request::DefineSandboxAgain`] found or did.
+    SandboxDomainAgain {
+        /// Defined now, from the spec.
+        defined: bool,
+        /// The disks (zvols) that are not there; then nothing is defined.
+        missing: Vec<String>,
     },
     BackupFacts {
         rsync: bool,
@@ -2171,6 +2461,21 @@ impl Request {
             | Request::RestoreVm { .. }
             | Request::EndVmWork { .. }
             | Request::RemoveVmBackup { .. }
+            // A Debian system fetched and written, minutes; a base's zvol
+            // destroyed.
+            | Request::BuildSandboxBase { .. }
+            | Request::RemoveSandboxBase { .. }
+            // Disks made and destroyed, a minute's shutdown waited for.
+            | Request::CreateSandbox { .. }
+            | Request::StartSandbox { .. }
+            | Request::StopSandbox { .. }
+            | Request::ResetSandboxSystem { .. }
+            | Request::RemoveSandbox { .. }
+            // A share's changes listed, a folder copied back; a domain
+            // defined again with its kernel and tools disk.
+            | Request::SandboxChanges { .. }
+            | Request::UndoSandboxFolder { .. }
+            | Request::DefineSandboxAgain { .. }
             | Request::MoveDocker { .. }
             // Fetch images, start or stop containers.
             | Request::StartApp { .. }
@@ -2294,6 +2599,11 @@ impl Request {
                 | Request::VmStats { .. }
                 | Request::VmHostDevices { .. }
                 | Request::VmSnapshots { .. }
+                | Request::SandboxHost { .. }
+                | Request::SandboxStats { .. }
+                | Request::SandboxSerialLog { .. }
+                | Request::SandboxCheckpoints { .. }
+                | Request::SandboxChanges { .. }
                 | Request::BackupFacts { .. }
                 | Request::ListBackup { .. }
                 | Request::AppsStatus { .. }
@@ -2348,6 +2658,21 @@ impl Request {
     /// walking each time; one at a time, in a place of its own.
     pub fn is_count(&self) -> bool {
         matches!(self, Request::DockerVolumeSizes {})
+    }
+
+    /// A sandbox's folder copied back from a checkpoint: up to two hours
+    /// in a unit of its own, in places of their own, so that the long
+    /// places stay free for starts, stops, deployments and pools.
+    pub fn is_sandbox_undo(&self) -> bool {
+        matches!(self, Request::UndoSandboxFolder { .. })
+    }
+
+    /// What changed since a sandbox's checkpoint (`zfs diff` of its share):
+    /// minutes for a share that changed much, asked for each checkpoint a
+    /// page shows; in places of their own, so that a page of checkpoints
+    /// never keeps the long places waiting.
+    pub fn is_sandbox_changes(&self) -> bool {
+        matches!(self, Request::SandboxChanges { .. })
     }
 
     pub fn role(&self) -> Role {
@@ -2593,6 +2918,28 @@ impl SnapshotLabel {
                 .zip(shape.bytes())
                 .all(|(c, s)| if s == b'0' { c.is_ascii_digit() } else { c == s });
         if valid { Ok(Self(label.to_owned())) } else { Err(InvalidSnapshotLabel) }
+    }
+
+    /// The label of `seconds` since the epoch, in UTC; none before the
+    /// year 1 or after 9999.
+    pub fn at_unix(seconds: i64) -> Option<Self> {
+        let days = seconds.div_euclid(86_400);
+        let second_of_day = seconds.rem_euclid(86_400);
+        // Howard Hinnant's days-to-civil.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let day_of_era = z - era * 146_097;
+        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        if !(1..=9999).contains(&year) {
+            return None;
+        }
+        let (hour, minute, second) = (second_of_day / 3600, second_of_day % 3600 / 60, second_of_day % 60);
+        Self::parse(&format!("zdl-{year:04}-{month:02}-{day:02}_{hour:02}.{minute:02}.{second:02}")).ok()
     }
 
     pub fn as_str(&self) -> &str {

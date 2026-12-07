@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, at_ms, sandbox, cid, service, duration_ms, destination, name, status, up, down, outcome,\n                    reason, count\n             FROM sandbox_connections\n             WHERE id < ?1\n               AND (?2 IS NULL OR sandbox = ?2 OR (outcome = 'lost' AND sandbox IS NULL AND reason IS NULL))\n               AND (?3 = 0 OR outcome = 'refused')\n             ORDER BY id DESC LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "at_ms"
+          }
+        }
+      },
+      {
+        "name": "sandbox",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "sandbox"
+          }
+        }
+      },
+      {
+        "name": "cid",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "cid"
+          }
+        }
+      },
+      {
+        "name": "service",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "service"
+          }
+        }
+      },
+      {
+        "name": "duration_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "destination",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "destination"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "up",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "up"
+          }
+        }
+      },
+      {
+        "name": "down",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "down"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "count",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "count"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "559c38dfef9bdb13f1f11d87d41689a0ed1931e090896407350143c2d2dab56e"
+}

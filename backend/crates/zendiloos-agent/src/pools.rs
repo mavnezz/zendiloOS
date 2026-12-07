@@ -20,12 +20,14 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use zendiloos_agent_proto::{
-    AppName, DiskId, DiskName, HOMES_DIRECTORY, Layout, PoolName, Response, ShareCompression, ShareName,
-    ShareRecordSize, SnapshotFrequency, SnapshotLabel, SnapshotNote, UserName, VolumeNumber,
+    AppFolder, AppName, CHECKPOINT_SANDBOX_PROPERTY, CHECKPOINT_WHY_PROPERTY, CheckpointWhy, DiskId,
+    DiskName, HOMES_DIRECTORY, Layout, MAX_SANDBOX_CHANGES, PoolName, Response, SandboxCheckpointFacts,
+    SandboxId, SandboxShare, ShareCompression, ShareName, ShareRecordSize, SnapshotFrequency, SnapshotLabel,
+    SnapshotNote, UserName, VolumeNumber,
 };
 use zendiloos_exec::{Limits, Program};
 
@@ -225,6 +227,14 @@ fn read(path: &Path) -> Result<String, OperationError> {
 }
 
 const LIMITS: Limits = Limits { timeout: Duration::from_secs(120), max_stdout: 1024 * 1024 };
+/// `zfs diff` of a share: proportional to what changed since, in the whole
+/// share; read line by line, so no limit on its output.
+const DIFF_LIMITS: Limits = Limits { timeout: Duration::from_secs(15 * 60), max_stdout: 0 };
+/// The longest line of `zfs diff` read: a rename's two paths of at most
+/// 4096 bytes each, every byte written as up to five, stay far below.
+const MAX_DIFF_LINE: usize = 256 * 1024;
+/// The labels a checkpoint tries: this second's, then the next two.
+const CHECKPOINT_TRIES: i64 = 3;
 /// `zfs get -r` of a pool imported: some 300 bytes a dataset, and a pool
 /// may have tens of thousands (an app platform's or Docker's layers).
 const LISTING_LIMITS: Limits = Limits { timeout: Duration::from_secs(600), max_stdout: 256 * 1024 * 1024 };
@@ -330,6 +340,9 @@ impl Pools {
         // with the pool.
         if self.paths.units.join(crate::vms::vms_unit_name(volume)).exists() {
             return Err(refused("the virtual machines' storage lies on this pool".to_owned()));
+        }
+        if self.paths.units.join(crate::sandboxes::sandboxes_unit_name(volume)).exists() {
+            return Err(refused("the sandboxes' storage lies on this pool".to_owned()));
         }
 
         // The shares' mounts first, then the volume's: all are stopped
@@ -671,6 +684,171 @@ impl Pools {
         Ok(Response::Snapshots { zfs_list })
     }
 
+    /// Takes a checkpoint of a sandbox's folder ([`Request::CheckpointSandbox`]):
+    /// a snapshot of its share like any other, labelled with the time now.
+    /// Labels name the second, so where one of this second is there (a
+    /// schedule's, another sandbox's) the next second's is taken, and the
+    /// one after; ZFS's own `creation` says when it was taken. Answers its
+    /// label.
+    ///
+    /// [`Request::CheckpointSandbox`]: zendiloos_agent_proto::Request::CheckpointSandbox
+    pub(crate) async fn checkpoint(
+        &self,
+        sandbox: &SandboxId,
+        share: &SandboxShare,
+        why: CheckpointWhy,
+        note: &SnapshotNote,
+    ) -> Result<SnapshotLabel, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        self.require_managed(&share.pool, Some(share.volume)).await?;
+        let dataset = self.share_dataset(&share.pool, &share.share).await?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        for later in 0..CHECKPOINT_TRIES {
+            let Some(label) = SnapshotLabel::at_unix(now.saturating_add(later)) else { break };
+            let snapshot = format!("{dataset}@{}", label.as_str());
+            let existing = ["list", "-H", "-o", "name", "-t", "snapshot", snapshot.as_str()];
+            if zendiloos_exec::run(&self.zfs, existing, LIMITS).await?.status.success() {
+                continue;
+            }
+            let args = [
+                "snapshot".to_owned(),
+                "-o".to_owned(),
+                format!("{NOTE_PROPERTY}={}", note.as_str()),
+                "-o".to_owned(),
+                format!("{CHECKPOINT_SANDBOX_PROPERTY}={}", sandbox.as_str()),
+                "-o".to_owned(),
+                format!("{CHECKPOINT_WHY_PROPERTY}={}", why.as_str()),
+                snapshot,
+            ];
+            run(&self.zfs, &args).await?;
+            return Ok(label);
+        }
+        Err(OperationError::Conflict)
+    }
+
+    /// The sandboxes' checkpoints on a share: its snapshots that name a
+    /// sandbox.
+    pub(crate) async fn checkpoints(&self, share: &SandboxShare) -> Result<Response, OperationError> {
+        self.require_managed(&share.pool, Some(share.volume)).await?;
+        let dataset = self.share_dataset(&share.pool, &share.share).await?;
+        // With each value's source: a sandbox named on the share and
+        // inherited by its snapshots makes none of them a checkpoint.
+        let properties = format!("creation,used,{CHECKPOINT_SANDBOX_PROPERTY},{CHECKPOINT_WHY_PROPERTY}");
+        let args = [
+            "get",
+            "-H",
+            "-p",
+            "-d",
+            "1",
+            "-t",
+            "snapshot",
+            "-o",
+            "name,property,value,source",
+            &properties,
+            &dataset,
+        ];
+        let listed = output(&self.zfs, &args).await?;
+        Ok(Response::SandboxCheckpoints { checkpoints: checkpoints_listed(&listed, &dataset) })
+    }
+
+    /// When ZFS took `snapshot` (its `creation`), in seconds since 1970.
+    pub(crate) async fn snapshot_created(&self, snapshot: &str) -> Result<i64, OperationError> {
+        let found = output(&self.zfs, &["get", "-H", "-p", "-o", "value", "creation", snapshot]).await?;
+        found
+            .trim()
+            .parse()
+            .map_err(|_| OperationError::Failed(format!("{snapshot} has no time it was taken: {found:?}")))
+    }
+
+    /// The share's snapshot `label` there, as `<pool>/<share>@<label>`.
+    pub(crate) async fn share_snapshot(
+        &self,
+        share: &SandboxShare,
+        label: &SnapshotLabel,
+    ) -> Result<String, OperationError> {
+        self.require_managed(&share.pool, Some(share.volume)).await?;
+        let dataset = self.share_dataset(&share.pool, &share.share).await?;
+        let snapshot = format!("{dataset}@{}", label.as_str());
+        let existing = ["list", "-H", "-o", "name", "-t", "snapshot", snapshot.as_str()];
+        if !zendiloos_exec::run(&self.zfs, existing, LIMITS).await?.status.success() {
+            return Err(refused(format!("there is no snapshot {snapshot}")));
+        }
+        Ok(snapshot)
+    }
+
+    /// The sandbox a snapshot names, set on the snapshot itself (never one
+    /// inherited from its share); none where it names none.
+    pub(crate) async fn checkpoint_of(&self, snapshot: &str) -> Result<Option<SandboxId>, OperationError> {
+        let args = ["get", "-H", "-o", "value,source", CHECKPOINT_SANDBOX_PROPERTY, snapshot];
+        let found = output(&self.zfs, &args).await?;
+        let mut fields = found.trim_end().split('\t');
+        let (value, source) = (fields.next().unwrap_or_default(), fields.next().unwrap_or_default());
+        Ok((source == "local").then(|| SandboxId::parse(value).ok()).flatten())
+    }
+
+    /// Destroys a checkpoint of `sandbox` ([`Request::ReleaseSandboxCheckpoint`]):
+    /// only a snapshot that names it, so neither another sandbox's nor one
+    /// taken by hand or on a schedule. One that is gone is no failure.
+    ///
+    /// [`Request::ReleaseSandboxCheckpoint`]: zendiloos_agent_proto::Request::ReleaseSandboxCheckpoint
+    pub(crate) async fn release_checkpoint(
+        &self,
+        sandbox: &SandboxId,
+        share: &SandboxShare,
+        label: &SnapshotLabel,
+    ) -> Result<Response, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        self.require_managed(&share.pool, Some(share.volume)).await?;
+        let dataset = self.share_dataset(&share.pool, &share.share).await?;
+        let snapshot = format!("{dataset}@{}", label.as_str());
+        let existing = ["list", "-H", "-o", "name", "-t", "snapshot", snapshot.as_str()];
+        if !zendiloos_exec::run(&self.zfs, existing, LIMITS).await?.status.success() {
+            return Ok(Response::Done);
+        }
+        if self.checkpoint_of(&snapshot).await?.as_ref() != Some(sandbox) {
+            return Err(refused(format!("{snapshot} is no checkpoint of sandbox {}", sandbox.as_str())));
+        }
+        run(&self.zfs, &["destroy", &snapshot]).await?;
+        Ok(Response::Done)
+    }
+
+    /// What changed in `folder` of the share since its snapshot `label`
+    /// ([`Request::SandboxChanges`]): `zfs diff` read line by line, those of
+    /// the folder kept (the first `limit`) and counted.
+    ///
+    /// [`Request::SandboxChanges`]: zendiloos_agent_proto::Request::SandboxChanges
+    pub(crate) async fn folder_changes(
+        &self,
+        share: &SandboxShare,
+        label: &SnapshotLabel,
+        folder: &AppFolder,
+        limit: u32,
+    ) -> Result<Response, OperationError> {
+        if folder.is_whole() {
+            return Err(refused("a sandbox's folder is never a share's root".to_owned()));
+        }
+        let snapshot = self.share_snapshot(share, label).await?;
+        let mount =
+            self.paths.volumes.join(format!("volume{}", share.volume.get())).join(share.share.as_str());
+        let mut kept = crate::sandboxes::Changes::new(&mount, folder, limit.min(MAX_SANDBOX_CHANGES));
+        let args = ["diff", "-H", "-F", snapshot.as_str()];
+        // Its own lines alone, each whole: its warnings go to stderr.
+        let read =
+            zendiloos_exec::run_stdout_lines(&self.zfs, args, DIFF_LIMITS, MAX_DIFF_LINE, &mut |line| {
+                kept.line(line)
+            })
+            .await?;
+        if !read.status.success() {
+            return Err(OperationError::Failed(format!("zfs diff failed: {}", read.stderr.trim())));
+        }
+        if read.skipped > 0 {
+            tracing::warn!(skipped = read.skipped, snapshot, "sandboxes: lines of zfs diff too long to read");
+        }
+        let (changes, total, more) = kept.done();
+        Ok(Response::SandboxChanges { changes, total, more })
+    }
+
     /// The kernel's NFS server keeps file systems it exported busy until
     /// its export cache is flushed. Through a unit of the package, because
     /// the cache is per network namespace and this agent has its own.
@@ -850,6 +1028,101 @@ impl Pools {
             run(&self.systemctl, &["daemon-reload"]).await?;
         }
         Ok(())
+    }
+
+    /// Puts the sandboxes' storage on the pool: the dataset
+    /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off: its
+    /// zvols are the sandboxes' disks, its folder holds the base images'
+    /// kernels; `volmode=dev`, which its zvols inherit as they are made, so
+    /// ZFS makes each one's device once, without partitions, and never again
+    /// in the background for a `volmode` given with it) and its mount unit. One pool holds it: refused while
+    /// another volume has the storage's unit, looked at under the pools'
+    /// lock, which [`Pools::mount_volume`] writes it under too. libvirt is
+    /// not bound to it (a missing pool would keep libvirt and every VM
+    /// from starting); a drop-in an earlier build of this wrote goes.
+    pub(crate) async fn enable_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        use zendiloos_agent_proto::SANDBOXES_DATASET;
+
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        if let Some(other) = crate::sandboxes::storage_elsewhere(&self.paths, volume) {
+            return Err(refused(format!("the sandboxes' storage is on {other} already")));
+        }
+        self.require_managed(pool, Some(volume)).await?;
+        let unit = crate::sandboxes::sandboxes_unit_name(volume);
+        let dataset = format!("{}/{SANDBOXES_DATASET}", pool.as_str());
+        let existing = output(&self.zfs, &["list", "-H", "-o", "name", "-d", "1", pool.as_str()]).await?;
+        if !existing.lines().any(|line| line == dataset) {
+            let options = [
+                "create",
+                "-o",
+                "mountpoint=legacy",
+                "-o",
+                "setuid=off",
+                "-o",
+                "devices=off",
+                "-o",
+                "exec=off",
+                "-o",
+                "volmode=dev",
+            ];
+            run(&self.zfs, &[&options[..], &[dataset.as_str()]].concat()).await?;
+        } else {
+            // Made by an earlier build: its zvols have `volmode=dev` of
+            // their own, which this leaves as it is.
+            run(&self.zfs, &["set", "volmode=dev", &dataset]).await?;
+        }
+        self.install_unit(&unit, &sandboxes_unit(pool, volume)).await?;
+        if self.libvirt_forgets_sandboxes()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes the sandboxes' storage off the pool: its mount stopped (one in
+    /// use leaves everything as it was), `<pool>/zendiloos.sandboxes`
+    /// destroyed with what is below it (`-r`: the tree's dataset and
+    /// snapshots; never `-R`, which would follow clones elsewhere), its unit
+    /// removed. The caller checked that no zvol is below it.
+    pub(crate) async fn disable_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        use zendiloos_agent_proto::SANDBOXES_DATASET;
+
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        self.require_managed(pool, Some(volume)).await?;
+        let unit = crate::sandboxes::sandboxes_unit_name(volume);
+        let dataset = format!("{}/{SANDBOXES_DATASET}", pool.as_str());
+        run(&self.systemctl, &["stop", &unit]).await?;
+        let existing = output(&self.zfs, &["list", "-H", "-o", "name", "-d", "1", pool.as_str()]).await?;
+        if existing.lines().any(|line| line == dataset)
+            && let Err(error) = run(&self.zfs, &["destroy", "-r", &dataset]).await
+        {
+            self.mount_again(&[unit.as_str()]).await;
+            return Err(error);
+        }
+        self.remove_unit(&unit).await?;
+        if self.libvirt_forgets_sandboxes()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes the drop-in an earlier build of the sandboxes' plugin gave
+    /// libvirt (`RequiresMountsFor=` the storage): with the pool missing,
+    /// libvirt and every VM would not start. `true` when it was there.
+    fn libvirt_forgets_sandboxes(&self) -> Result<bool, OperationError> {
+        let file = self.paths.units.join("libvirtd.service.d").join("zendiloos-sandboxes.conf");
+        match fs::remove_file(&file) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(OperationError::Write(file, error)),
+        }
     }
 
     /// libvirt's drop-in: it starts only with every location mounted
@@ -1313,6 +1586,21 @@ impl Pools {
         if has(VMS_DATASET) {
             units.push((crate::vms::vms_unit_name(volume), vms_unit(pool, volume)));
         }
+        // The sandboxes' storage is the one zendiloOS set up: a second pool
+        // that carries the dataset (imported from another installation)
+        // keeps it unmounted, and the plugin's page says so.
+        if has(zendiloos_agent_proto::SANDBOXES_DATASET) {
+            match crate::sandboxes::storage_elsewhere(&self.paths, volume) {
+                None => {
+                    units.push((crate::sandboxes::sandboxes_unit_name(volume), sandboxes_unit(pool, volume)))
+                }
+                Some(storage) => tracing::warn!(
+                    pool = pool.as_str(),
+                    storage,
+                    "the pool carries sandboxes' storage too, which stays unmounted: the sandboxes' storage is elsewhere"
+                ),
+            }
+        }
         let mut written = Vec::new();
         for (unit, content) in &units {
             if crate::durable::replace_if_changed(&self.paths.units.join(unit), content.as_bytes())? {
@@ -1330,6 +1618,7 @@ impl Pools {
             drop_ins |= self.docker_waits_for(volume)?;
         }
         drop_ins |= self.libvirt_waits_for(&crate::vms::vms_locations(&self.paths))?;
+        drop_ins |= self.libvirt_forgets_sandboxes()?;
         if !written.is_empty() || drop_ins {
             run(&self.systemctl, &["daemon-reload"]).await?;
         } else {
@@ -1552,6 +1841,52 @@ impl Pools {
     }
 }
 
+/// `zfs list -H -p -t snapshot -d 1 -o name,creation,used,zendiloos:sandbox,
+/// zendiloos:checkpoint` of the share `dataset`: its snapshots that name a
+/// sandbox, with a label of ours.
+pub(crate) fn checkpoints_listed(text: &str, dataset: &str) -> Vec<SandboxCheckpointFacts> {
+    /// What `zfs get` said of one snapshot.
+    #[derive(Default)]
+    struct Said<'a> {
+        created: Option<i64>,
+        used: u64,
+        sandbox: Option<&'a str>,
+        why: Option<&'a str>,
+    }
+    let prefix = format!("{dataset}@");
+    let mut snapshots: Vec<(&str, Said<'_>)> = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [name, property, value, source] = fields[..] else { continue };
+        let Some(label) = name.strip_prefix(&prefix) else { continue };
+        if snapshots.last().is_none_or(|(last, _)| *last != label) {
+            snapshots.push((label, Said::default()));
+        }
+        let Some((_, said)) = snapshots.last_mut() else { continue };
+        // Only values set on the snapshot itself name a sandbox.
+        let own = source == "local";
+        match property {
+            "creation" => said.created = value.trim().parse().ok(),
+            "used" => said.used = value.trim().parse().unwrap_or(0),
+            CHECKPOINT_SANDBOX_PROPERTY if own => said.sandbox = Some(value.trim()),
+            CHECKPOINT_WHY_PROPERTY if own => said.why = Some(value.trim()),
+            _ => {}
+        }
+    }
+    snapshots
+        .into_iter()
+        .filter_map(|(label, said)| {
+            Some(SandboxCheckpointFacts {
+                label: SnapshotLabel::parse(label).ok()?,
+                created: said.created?,
+                used_bytes: said.used,
+                sandbox: SandboxId::parse(said.sandbox?).ok()?,
+                why: said.why.and_then(CheckpointWhy::parse),
+            })
+        })
+        .collect()
+}
+
 fn unit_name(volume: VolumeNumber) -> String {
     format!("volume{}.mount", volume.get())
 }
@@ -1695,6 +2030,30 @@ fn docker_unit(pool: &PoolName, volume: VolumeNumber) -> String {
     )
 }
 
+/// The mount unit of the sandboxes' dataset at `/volume<N>/@sandboxes`.
+fn sandboxes_unit(pool: &PoolName, volume: VolumeNumber) -> String {
+    use zendiloos_agent_proto::{SANDBOXES_DATASET, SANDBOXES_DIRECTORY};
+    format!(
+        "# Created by zendiloOS: the sandboxes' disks and base images on pool {pool}.\n\
+         [Unit]\n\
+         Description=zendiloOS: the sandboxes' storage (ZFS dataset {pool}/{SANDBOXES_DATASET})\n\
+         Requires=zfs-import.target\n\
+         After=zfs-import.target\n\
+         Before=libvirtd.service\n\
+         \n\
+         [Mount]\n\
+         What={pool}/{SANDBOXES_DATASET}\n\
+         Where=/volume{number}/{SANDBOXES_DIRECTORY}\n\
+         Type=zfs\n\
+         Options=nosuid,nodev,noexec\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n",
+        pool = pool.as_str(),
+        number = volume.get(),
+    )
+}
+
 /// The mount unit of the virtual machines' dataset at `/volume<N>/@vms`.
 fn vms_unit(pool: &PoolName, volume: VolumeNumber) -> String {
     use zendiloos_agent_proto::{VMS_DATASET, VMS_DIRECTORY};
@@ -1818,4 +2177,43 @@ pub(crate) async fn reload_if_behind(systemctl: &Program, unit: &str) -> Result<
 async fn output(program: &Program, args: &[&str]) -> Result<String, OperationError> {
     let output = zendiloos_exec::run(program, args, LIMITS).await?.success(program)?;
     String::from_utf8(output.stdout).map_err(|_| OperationError::NotUtf8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_is_a_snapshot_that_names_a_sandbox_itself() {
+        let listed = "tank/projects@zdl-2026-12-07_10.00.00\tcreation\t1796637600\t-\n\
+             tank/projects@zdl-2026-12-07_10.00.00\tused\t4096\t-\n\
+             tank/projects@zdl-2026-12-07_10.00.00\tzendiloos:sandbox\t0a1b2c3d4e5f\tlocal\n\
+             tank/projects@zdl-2026-12-07_10.00.00\tzendiloos:checkpoint\tstart\tlocal\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tcreation\t1796641200\t-\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tused\t0\t-\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tzendiloos:sandbox\t0a1b2c3d4e6f\tinherited from tank/projects\n\
+             tank/projects@zdl-2026-12-07_11.00.00\tzendiloos:checkpoint\thand\tinherited from tank/projects\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tcreation\t1796644800\t-\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tused\t8192\t-\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tzendiloos:sandbox\t-\t-\n\
+             tank/projects@zdl-2026-12-07_12.00.00\tzendiloos:checkpoint\t-\t-\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tcreation\t1796648400\t-\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tused\t0\t-\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tzendiloos:sandbox\t0a1b2c3d4e5f\tlocal\n\
+             tank/projects@zdl-2026-12-07_13.00.00\tzendiloos:checkpoint\t-\t-\n\
+             tank/other@zdl-2026-12-07_10.00.00\tzendiloos:sandbox\t0a1b2c3d4e5f\tlocal\n";
+        let found = checkpoints_listed(listed, "tank/projects");
+        let seen: Vec<(&str, i64, u64, &str, Option<CheckpointWhy>)> = found
+            .iter()
+            .map(|f| (f.label.as_str(), f.created, f.used_bytes, f.sandbox.as_str(), f.why))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("zdl-2026-12-07_10.00.00", 1_796_637_600, 4096, "0a1b2c3d4e5f", Some(CheckpointWhy::Start)),
+                // Named on the snapshot without a reason: still its own.
+                ("zdl-2026-12-07_13.00.00", 1_796_648_400, 0, "0a1b2c3d4e5f", None),
+            ]
+        );
+    }
 }

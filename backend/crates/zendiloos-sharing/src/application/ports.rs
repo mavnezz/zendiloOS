@@ -176,6 +176,13 @@ pub trait RemovableRoots: Send + Sync {
     async fn mounted(&self, id: &str, context: &RequestContext) -> Result<Option<RemovableRoot>, PortError>;
 }
 
+/// Sandboxes (the Sandboxes context's) that work on a folder of a share.
+#[async_trait]
+pub trait ShareSandboxes: Send + Sync {
+    /// Their names, for the share `share`.
+    async fn using(&self, share: ShareId) -> Result<Vec<String>, PortError>;
+}
+
 /// Administrators' Compose projects (the Containers context's) that live in
 /// a share or mount something of it.
 #[async_trait]

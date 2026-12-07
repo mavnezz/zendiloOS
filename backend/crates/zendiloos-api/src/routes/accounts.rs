@@ -224,7 +224,7 @@ async fn update_account(
     responses(
         (status = NO_CONTENT, description = "Deleted."),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
-        (status = CONFLICT, body = Problem, description = "`last_admin`, `own_account`"),
+        (status = CONFLICT, body = Problem, description = "`last_admin`, `own_account`; `account_used_by_sandboxes`: sandboxes work for it, the detail names them"),
     )
 )]
 async fn delete_account(

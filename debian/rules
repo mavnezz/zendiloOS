@@ -41,7 +41,8 @@ ZENDILOOS_REPOSITORY ?= .
 override_dh_auto_configure:
 
 override_dh_auto_build:
-	cd backend && cargo build --release --locked --target $(RUST_TARGET) -p zendiloosd -p zendiloos-agent
+	cd backend && cargo build --release --locked --target $(RUST_TARGET) \
+		-p zendiloosd -p zendiloos-agent -p zendiloos-sandbox-relay -p zendiloos-sandbox-guest
 	cd frontend && npm ci --no-audit --no-fund && npm run build
 
 # The test suites run with `just check`, not in the package build.
@@ -51,6 +52,13 @@ override_dh_auto_install:
 	install -D -m 0755 backend/target/$(RUST_TARGET)/release/zendiloosd debian/zendiloos/usr/sbin/zendiloosd
 	install -D -m 0755 backend/target/$(RUST_TARGET)/release/zendiloos-agent \
 		debian/zendiloos/usr/libexec/zendiloos/zendiloos-agent
+	install -D -m 0755 backend/target/$(RUST_TARGET)/release/zendiloos-sandbox-relay \
+		debian/zendiloos/usr/libexec/zendiloos/zendiloos-sandbox-relay
+	# The sandboxes' guest tools for this architecture, beside their units:
+	# the agent makes the tools disk every sandbox gets from this folder
+	# (docs/architecture.md, 4.18).
+	install -D -m 0755 backend/target/$(RUST_TARGET)/release/zendiloos-sandbox-guest \
+		debian/zendiloos/usr/lib/zendiloos/sandbox-guest/zendiloos-sandbox-guest
 	install -d debian/zendiloos/usr/share/zendiloos/webui
 	cp -r frontend/dist/. debian/zendiloos/usr/share/zendiloos/webui/
 	# What changed in this version, which Control panel → Updates shows
@@ -73,6 +81,14 @@ override_dh_auto_install:
 
 override_dh_auto_clean:
 	rm -rf frontend/dist
+
+# The sandbox relay is shipped, not enabled: the Sandboxes plugin's
+# installation enables it; afterwards an update keeps it enabled. Every
+# other unit is enabled as it is installed.
+override_dh_installsystemd:
+	dh_installsystemd -Xzendiloos-sandbox-relay.service -Xzendiloos-sandbox-relay.socket
+	dh_installsystemd --no-enable --name=zendiloos-sandbox-relay \
+		zendiloos-sandbox-relay.socket zendiloos-sandbox-relay.service
 
 # Cargo strips the release binaries already.
 override_dh_dwz:

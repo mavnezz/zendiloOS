@@ -52,13 +52,14 @@ export ZENDILOOS_VM_REGISTRY_MIRROR=${ZENDILOOS_VM_REGISTRY_MIRROR-https://mirro
 # vm-security-test and vm-two-factor-test fail sign-ins on purpose, which
 # zendiloosd counts per address (20 in 15 minutes) for both: they run in
 # different groups.
-groups=(storage sharing security docker vms network restore pool-import upgrade)
+groups=(storage sharing security docker vms sandboxes network restore pool-import upgrade)
 declare -A tests=(
     [storage]="storage pool-delete enclosure removable notify"
     [sharing]="sharing permissions services accounts two-factor backup"
     [security]="security ssh hostname web-server ups"
     [docker]="docker-install docker app-center project-pins docker-volumes firewall"
     [vms]="network vms vm-backup"
+    [sandboxes]="sandboxes"
     [network]="network-takeover network-bridge"
     [restore]="config-backup"
     [pool-import]="pool-import"
@@ -316,6 +317,17 @@ prepare() {
             make_pool "$main_vm" apps NVME
             make_pool "$main_vm" tank SATA
             usb_kernel "$main_vm" ;;
+        sandboxes)
+            # vm-sandboxes-test installs the plugin, puts its storage on
+            # apps and builds a base image there (Debian from its mirrors);
+            # tank is the other pool, refused for it and given a dataset of
+            # the sandboxes' of its own, as another installation's pool. A
+            # sandbox of 2 GiB runs in it beside the NAS's reserve.
+            export ZENDILOOS_VM_MEMORY=8192 ZENDILOOS_VM_CPUS=4
+            new_vm "$main_vm" installed
+            set_up "$main_vm"
+            make_pool "$main_vm" apps NVME
+            make_pool "$main_vm" tank SATA ;;
         network)
             # Throwaway, with the two spare cards vm-network-bridge-test
             # bonds; vm-network-takeover-test leaves it with ifupdown, which
@@ -368,6 +380,8 @@ run_test() {
     local name=$1 began=$SECONDS env=(ZENDILOOS_VM="$main_vm") args=() refused
     case $name in
         config-backup) env+=(ZENDILOOS_SOURCE_VM="$main_vm" ZENDILOOS_TARGET_VM="$second_vm") ;;
+        # The VM is the test's own: it restarts it for the start with the NAS.
+        sandboxes) env+=(ZENDILOOS_SANDBOXES_REBOOT=1) ;;
         pool-import) env=(ZENDILOOS_VM="$second_vm" ZENDILOOS_DEB="$deb") ;;
         upgrade) args=("$old_deb" "$deb") ;;
         update) args=("$next_deb" "$deb") ;;

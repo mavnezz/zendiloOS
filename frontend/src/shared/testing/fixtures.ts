@@ -1,5 +1,17 @@
 /** What the server sends, with plausible defaults, for tests. */
-import type { Account, FileEntry, FileShare, Group, Homes, Job, Share } from '@/shared/api/types'
+import type {
+  Account,
+  FileEntry,
+  FileShare,
+  Group,
+  Homes,
+  Job,
+  Sandbox,
+  SandboxCheckpoint,
+  SandboxesOverview,
+  SandboxPlugin,
+  Share,
+} from '@/shared/api/types'
 
 export function account(id: number, name: string, extra: Partial<Account> = {}): Account {
   return {
@@ -104,6 +116,87 @@ export function entry(
     size: kind === 'file' ? 2048 : 0,
     modified: 1_700_000_000,
     unreadable: false,
+    ...extra,
+  }
+}
+
+export function sandbox(id: string, name: string, extra: Partial<Sandbox> = {}): Sandbox {
+  return {
+    id,
+    name,
+    agent: 'claude-code',
+    account: 'alice',
+    folder: { share_id: 3, path: `${name}/src`, read_only: false },
+    share: 'projects',
+    volume: 1,
+    resources: { vcpus: 2, memory_mib: 4096, system_gib: 32, home_gib: 8 },
+    autostart: false,
+    power: 'stopped',
+    busy: null,
+    load: null,
+    problem: null,
+    keys: { anthropic: null, openai: null },
+    run_at_start: null,
+    agent_status: null,
+    missing: null,
+    checkpoints_keep: 10,
+    base: 1,
+    created_at: 1_790_000_000,
+    started_at: null,
+    stopped_at: 1_790_000_100,
+    ...extra,
+  }
+}
+
+export function sandboxCheckpoint(
+  label: string,
+  extra: Partial<SandboxCheckpoint> = {},
+): SandboxCheckpoint {
+  return { label, taken_at: 1_790_000_300, why: 'start', used_bytes: 4096, ...extra }
+}
+
+export function sandboxesOverview(
+  sandboxes: Sandbox[],
+  extra: Partial<SandboxesOverview> = {},
+): SandboxesOverview {
+  const running = sandboxes.filter((one) => one.power === 'running')
+  const given = running.reduce((sum, one) => sum + one.resources.memory_mib * 1024 ** 2, 0)
+  return {
+    sandboxes,
+    running: running.length,
+    sandboxes_memory_bytes: given,
+    given_bytes: given,
+    host_memory_bytes: 32 * 1024 ** 3,
+    reserve_bytes: 6 * 1024 ** 3,
+    relay: true,
+    ...extra,
+  }
+}
+
+/** The Sandboxes plugin installed, its storage on tank and a base image ready. */
+export function sandboxPlugin(extra: Partial<SandboxPlugin> = {}): SandboxPlugin {
+  return {
+    hardware: {
+      architecture: 'amd64',
+      architecture_supported: true,
+      kvm: true,
+      cpu_virtualization: 'vmx',
+      vsock: true,
+      cores: 8,
+      memory_bytes: 32 * 1024 ** 3,
+      memory_low: false,
+    },
+    installed: true,
+    missing_packages: [],
+    relay: true,
+    relay_enabled: true,
+    host_prepared: true,
+    storage: { pool: 'tank', volume: 1 },
+    unused_storage: [],
+    pools: [{ pool: 'tank', volume: 1, health: 'online', used_bytes: 0, available_bytes: 1 << 30 }],
+    bases: [],
+    building: null,
+    ready: true,
     ...extra,
   }
 }

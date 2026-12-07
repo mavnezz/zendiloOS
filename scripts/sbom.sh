@@ -49,10 +49,11 @@ sources() {
     # machine that builds; they are not in what is shipped.
     (cd "$root/backend" && SOURCE_DATE_EPOCH=$time cargo cyclonedx --manifest-path crates/zendiloosd/Cargo.toml \
         --format json --spec-version 1.5 --target "$target" --no-build-deps --quiet)
-    for crate in zendiloosd zendiloos-agent; do
+    for crate in zendiloosd zendiloos-agent zendiloos-sandbox-relay zendiloos-sandbox-guest; do
         mv "$root/backend/crates/$crate/$crate.cdx.json" "$work/$crate.json"
     done
     jq -n --slurpfile daemon "$work/zendiloosd.json" --slurpfile agent "$work/zendiloos-agent.json" \
+        --slurpfile relay "$work/zendiloos-sandbox-relay.json" --slurpfile guest "$work/zendiloos-sandbox-guest.json" \
         --slurpfile web "$root/frontend/dist/licences.json" --arg version "$version" --arg root "$root" \
         --arg arch "$arch" --argjson time "$time" '
         def npm: {
@@ -65,14 +66,19 @@ sources() {
             properties: [{name: "zendiloos:part", value: "web interface"}]
         };
         def rust: .properties = ((.properties // []) + [{name: "zendiloos:part", value: "programs"}]);
-        ($daemon[0]) as $d | ($agent[0]) as $a | ($web[0] | map(npm)) as $npm
+        # The programs: zendiloosd, the agent, the sandbox relay and the
+        # guest tools of the sandboxes (which the package carries for the
+        # tools disk).
+        [$daemon[0], $agent[0], $relay[0], $guest[0]] as $programs
+        | ($programs | map(.metadata.component)) as $mains
+        | ($web[0] | map(npm)) as $npm
         | {
             bomFormat: "CycloneDX",
             specVersion: "1.5",
             version: 1,
             metadata: {
                 timestamp: ($time | todate),
-                tools: ($d.metadata.tools + [{vendor: "zendiloOS", name: "scripts/sbom.sh"}]),
+                tools: ($programs[0].metadata.tools + [{vendor: "zendiloOS", name: "scripts/sbom.sh"}]),
                 component: {
                     type: "application",
                     "bom-ref": "zendiloos",
@@ -83,11 +89,11 @@ sources() {
                 },
                 properties: [{name: "zendiloos:architecture", value: $arch}]
             },
-            components: (([$d.metadata.component, $a.metadata.component] | map(rust))
-                + ($d.components + $a.components | unique_by(."bom-ref") | map(rust)) + $npm),
+            components: (($mains | map(rust))
+                + ($programs | map(.components) | add | unique_by(."bom-ref") | map(rust)) + $npm),
             dependencies: (
-                [{ref: "zendiloos", dependsOn: ([$d.metadata.component, $a.metadata.component] + $npm | map(."bom-ref"))}]
-                + ($d.dependencies + $a.dependencies | unique_by(.ref))
+                [{ref: "zendiloos", dependsOn: ($mains + $npm | map(."bom-ref"))}]
+                + ($programs | map(.dependencies) | add | unique_by(.ref))
                 + ($npm | map({ref: ."bom-ref", dependsOn: []})))
         }
         # Paths of the machine that made it say nothing of what it holds.

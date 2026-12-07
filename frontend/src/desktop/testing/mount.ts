@@ -15,6 +15,7 @@ export const ADMIN = [
   'users.manage',
   'containers.manage',
   'vms.manage',
+  'sandboxes.manage',
   'apps.manage',
   'files.read',
   'files.write',

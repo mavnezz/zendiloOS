@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM sandbox_bases WHERE number = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "a2cc229dd849d12d7e7da68a65a8f3ce1c8a5e669955c5d3af3c6505ce933f93"
+}

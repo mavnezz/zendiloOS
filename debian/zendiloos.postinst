@@ -141,14 +141,19 @@ announce_share_walks() {
 # warnings. It is masked, unless something is in its place already (the
 # administrator's, or a package's: Ubuntu's systemd ships this very link);
 # the marker beside zendiloOS's settings says that the mask is zendiloOS's,
-# for the purge.
+# for the purge. The marker lists every generator zendiloOS masked, one a
+# line (the Sandboxes plugin's installation adds systemd's SSH generator):
+# a line is added, never the file written anew.
 gpt_auto=/etc/systemd/system-generators/systemd-gpt-auto-generator
+masked_generators=/etc/zendiloos/masked-generators
 mask_gpt_auto() {
     if [ ! -e "$gpt_auto" ] && [ ! -L "$gpt_auto" ]; then
-        mkdir -p /etc/systemd/system-generators
+        mkdir -p "$(dirname "$gpt_auto")"
         ln -s /dev/null "$gpt_auto"
-        mkdir -p /etc/zendiloos
-        echo "$gpt_auto" >/etc/zendiloos/masked-generators
+        mkdir -p "$(dirname "$masked_generators")"
+        if ! grep -qxF "$gpt_auto" "$masked_generators" 2>/dev/null; then
+            echo "$gpt_auto" >>"$masked_generators"
+        fi
     fi
 }
 
@@ -176,6 +181,11 @@ case "$1" in
         ;;
 esac
 
+# The sandbox relay's units are installed but not enabled (debian/rules).
+# debhelper's part restarts them on an update once the Sandboxes plugin
+# enabled them (deb-systemd-invoke leaves a disabled unit that does not run
+# alone), so the relay runs the new program; zendiloosd names the running
+# sandboxes to it again as it reconnects.
 #DEBHELPER#
 
 exit 0

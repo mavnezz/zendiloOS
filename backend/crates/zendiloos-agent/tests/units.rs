@@ -16,7 +16,12 @@ use std::path::{Path, PathBuf};
 use zendiloos_agent::{ETC_FILES, Paths};
 
 /// The services with a system call filter.
-const FILTERED: [&str; 3] = ["zendiloosd.service", "zendiloos-agent.service", "zendiloos-files.service"];
+const FILTERED: [&str; 4] = [
+    "zendiloosd.service",
+    "zendiloos-agent.service",
+    "zendiloos-files.service",
+    "zendiloos-sandbox-relay.service",
+];
 
 fn units() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packaging/systemd")
@@ -52,6 +57,16 @@ fn the_files_agent_may_connect_to_no_socket() {
     assert!(filters[1..].iter().any(|filter| filter == "~connect:EPERM"), "connect() is not taken out");
 }
 
+/// The agent is in no group but root's: the sandboxes' terminal channels
+/// are root's (docs/architecture.md, 4.17), and `/dev/kvm` stays closed to
+/// it.
+#[test]
+fn the_agent_is_in_no_supplementary_group() {
+    let text = fs::read_to_string(units().join("zendiloos-agent.service")).expect("the agent's unit");
+    assert!(!text.lines().any(|line| line.trim().starts_with("SupplementaryGroups=")));
+    assert!(!devices_allowed("zendiloos-agent.service").iter().any(|device| device.contains("kvm")));
+}
+
 /// The values of the unit's `DeviceAllow=` lines.
 fn devices_allowed(unit: &str) -> Vec<String> {
     let text = fs::read_to_string(units().join(unit)).expect("a unit the package ships");
@@ -72,7 +87,7 @@ fn the_agent_may_open_optical_drives_and_memory_cards_read_only() {
 
 /// The places below `/etc` the agent only reads; what writes them runs
 /// outside its sandbox.
-const READ_ONLY: [&str; 5] = [
+const READ_ONLY: [&str; 9] = [
     // The shadow tools, in units of their own.
     "/etc/passwd",
     "/etc/group",
@@ -82,6 +97,14 @@ const READ_ONLY: [&str; 5] = [
     "/etc/localtime",
     // libvirtd (virsh autostart --disable).
     "/etc/libvirt/qemu/autostart",
+    // Only read: which Debian a sandbox's base image is, and from which
+    // mirrors.
+    "/etc/os-release",
+    "/etc/apt/sources.list",
+    "/etc/apt/sources.list.d",
+    // Only looked at: whether the plugin's installation masked it (the
+    // package runner, outside the agent's sandbox, does).
+    "/etc/systemd/system-generators/systemd-ssh-generator",
 ];
 
 /// Folders the agent may write that no place in its paths names: what

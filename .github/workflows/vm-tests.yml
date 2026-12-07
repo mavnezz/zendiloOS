@@ -23,7 +23,7 @@ on:
       group:
         description: Group of tests (scripts/vm-ci.sh list)
         type: choice
-        options: [all, storage, sharing, security, docker, vms, network, restore, pool-import, upgrade]
+        options: [all, storage, sharing, security, docker, vms, sandboxes, network, restore, pool-import, upgrade]
         default: all
   workflow_call:
     inputs:

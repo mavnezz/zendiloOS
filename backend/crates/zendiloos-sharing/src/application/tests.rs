@@ -110,6 +110,7 @@ struct Setup {
     host: Arc<Host>,
     file_host: Arc<Files>,
     projects: Arc<Projects>,
+    sandboxes: Arc<crate::testing::Sandboxes>,
     removable: Arc<crate::testing::Removable>,
     jobs: Jobs,
     clock: Arc<Moving>,
@@ -128,12 +129,14 @@ fn setup_with(directory: Arc<dyn Directory>) -> Setup {
     let clock = Arc::new(Moving::default());
     let notices = Arc::new(MemoryNotifications::default());
     let projects = Arc::new(Projects::default());
+    let sandboxes = Arc::new(crate::testing::Sandboxes::default());
     let removable = Arc::new(crate::testing::Removable::default());
     let ports = SharingPorts {
         shares: shares.clone(),
         directory,
         volumes: Arc::new(Volumes),
         projects: projects.clone(),
+        sandboxes: sandboxes.clone(),
         host: host.clone(),
         files: file_host.clone(),
         removable: removable.clone(),
@@ -149,6 +152,7 @@ fn setup_with(directory: Arc<dyn Directory>) -> Setup {
         host,
         file_host,
         projects,
+        sandboxes,
         removable,
         jobs,
         clock,
@@ -776,6 +780,12 @@ async fn a_share_a_project_uses_stays() {
     let refused = s.sharing.delete(share.id, "photos", &alice(), &request).await;
     assert!(matches!(refused, Err(SharingError::UsedByProjects(ref p)) if p == "teslamate"), "{refused:?}");
     assert!(!s.host.calls().iter().any(|c| c.starts_with("destroy")));
+    // So does one a sandbox works in.
+    s.projects.0.lock().unwrap().clear();
+    s.sandboxes.0.lock().unwrap().push("website".into());
+    let refused = s.sharing.delete(share.id, "photos", &alice(), &request).await;
+    assert!(matches!(refused, Err(SharingError::UsedBySandboxes(ref p)) if p == "website"), "{refused:?}");
+    s.sandboxes.0.lock().unwrap().clear();
 
     // The agent knows of a project zendiloosd does not (one that mounts a
     // folder of it): refused there, the share is offered again at once.
@@ -1454,6 +1464,30 @@ async fn schedules_take_snapshots_when_due_and_let_go_of_their_own_old_ones() {
             "destroy tank/photos@zdl-2026-11-05_01.00.00",
         ]
     );
+}
+
+#[tokio::test]
+async fn a_schedule_takes_the_next_second_where_a_snapshot_of_this_one_is_there() {
+    use crate::domain::{Frequency, SnapshotSchedule};
+    let s = setup();
+    let request = RequestContext::default();
+    let id = photos(&s).await;
+    // Taken by hand this very second (a sandbox's checkpoint, say).
+    let by_hand = s.sharing.take_snapshot(id, "sandbox website", &alice(), &request).await.unwrap();
+    let hourly = vec![SnapshotSchedule { frequency: Frequency::Hourly, keep: 3 }];
+    s.sharing.set_snapshot_schedules(id, hourly, &alice(), &request).await.unwrap();
+
+    s.sharing.take_due_snapshots().await;
+
+    let calls: Vec<String> = s.host.calls().into_iter().filter(|c| c.contains("[hourly]")).collect();
+    assert_eq!(
+        calls,
+        [
+            format!("snapshot tank/photos@{} [hourly]", by_hand.label),
+            "snapshot tank/photos@zdl-2026-11-05_00.00.01 [hourly]".to_owned(),
+        ]
+    );
+    assert!(s.notices.all().is_empty(), "no failure to report");
 }
 
 #[tokio::test]

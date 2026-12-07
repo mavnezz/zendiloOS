@@ -20,6 +20,7 @@ mod backup;
 mod compose;
 mod docker;
 mod host;
+mod sandboxes;
 mod vms;
 mod volumes;
 
@@ -31,9 +32,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use zendiloos_agent_proto::{
-    AgentTransport, BootKernel, BootReason, DiskName, ErrorCode, FileLocation, FileRoot, Layout,
-    PROTOCOL_VERSION, PackageReport, PackageRun, PackageRunState, PackageTask, Report, Request, RequestId,
-    Response, ShareName, TerminalSize, TransportError, UpgradablePackage,
+    AgentTransport, BootKernel, BootReason, CheckpointWhy, DiskName, ErrorCode, FileLocation, FileRoot,
+    Layout, PROTOCOL_VERSION, PackageReport, PackageRun, PackageRunState, PackageTask, Report, Request,
+    RequestId, Response, SandboxChange, SandboxChangeKind, SandboxCheckpointFacts, SandboxId, ShareName,
+    SnapshotLabel, TerminalSize, TransportError, UpgradablePackage,
 };
 use zendiloos_fileops::{FileError, ShareRoot};
 
@@ -95,6 +97,8 @@ pub struct SimulatedAgent {
     firewall: Mutex<SimFirewall>,
     /// libvirt's domains and the VMs' storage; nothing runs.
     vms: Mutex<vms::SimVms>,
+    /// The sandboxes' plugin, storage and base images; nothing is built.
+    sandboxes: Mutex<sandboxes::SimSandboxes>,
     backup: Mutex<backup::SimBackup>,
     ups: Mutex<SimUps>,
 }
@@ -222,6 +226,7 @@ impl SimPackages {
             | PackageTask::InstallBackup
             | PackageTask::InstallUps
             | PackageTask::InstallNetworkd => &[(0, "lists"), (1, "install"), (3, "")],
+            PackageTask::InstallSandboxes => &[(0, "lists"), (1, "install"), (3, "host"), (4, "")],
             PackageTask::Check => &[(0, "lists"), (2, "")],
             PackageTask::Update if run.release.is_some() => {
                 &[(0, "lists"), (1, "debian"), (3, "zendiloos"), (4, "modules"), (5, "")]
@@ -244,6 +249,7 @@ impl SimPackages {
                         | PackageTask::InstallVms
                         | PackageTask::InstallBackup
                         | PackageTask::InstallUps
+                        | PackageTask::InstallSandboxes
                         | PackageTask::InstallNetworkd
                 ) {
                     let done = run.task == PackageTask::Update;
@@ -426,6 +432,7 @@ impl SimulatedAgent {
             acme: Mutex::default(),
             firewall: Mutex::default(),
             vms: Mutex::default(),
+            sandboxes: Mutex::default(),
             backup: Mutex::default(),
             ups: Mutex::default(),
         }
@@ -812,6 +819,11 @@ impl AgentTransport for SimulatedAgent {
                     self.vms.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
                 }
                 if run.as_ref().is_some_and(|run| {
+                    run.state == PackageRunState::Succeeded && run.task == PackageTask::InstallSandboxes
+                }) {
+                    self.sandboxes.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
+                }
+                if run.as_ref().is_some_and(|run| {
                     run.state == PackageRunState::Succeeded && run.task == PackageTask::InstallBackup
                 }) {
                     self.backup.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
@@ -964,6 +976,142 @@ impl AgentTransport for SimulatedAgent {
                 self.vms.lock().unwrap_or_else(PoisonError::into_inner).handle(&request).unwrap_or_else(
                     || error(ErrorCode::InvalidRequest, "not a request about virtual machines"),
                 )
+            }
+            Request::SandboxHost {}
+            | Request::SetUpSandboxStorage { .. }
+            | Request::RemoveSandboxStorage { .. }
+            | Request::BuildSandboxBase { .. }
+            | Request::RemoveSandboxBase { .. }
+            | Request::CreateSandbox { .. }
+            | Request::DefineSandbox { .. }
+            | Request::DefineSandboxAgain { .. }
+            | Request::StopSandbox { .. }
+            | Request::ResetSandboxSystem { .. }
+            | Request::RemoveSandbox { .. }
+            | Request::SandboxStats {}
+            | Request::SandboxSerialLog { .. }
+            | Request::OpenSandboxTerminal { .. } => self
+                .sandboxes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .handle(&request)
+                .unwrap_or_else(|| error(ErrorCode::InvalidRequest, "not a request about sandboxes")),
+            Request::StartSandbox { spec } => {
+                // Its checkpoint first, as the agent takes it.
+                let checkpoint = match (&spec.checkpoint, &spec.folder) {
+                    (Some(at), Some(folder)) if !folder.read_only => {
+                        let taken = self.host().checkpoint(
+                            (at.pool.as_str(), folder.volume.get(), folder.share.as_str()),
+                            spec.id.as_str(),
+                            CheckpointWhy::Start.as_str(),
+                            at.note.as_str(),
+                            (self.clock)(),
+                        );
+                        match taken {
+                            Ok(label) => SnapshotLabel::parse(&label).ok(),
+                            Err(refusal) => return Ok(changed(Err(refusal))),
+                        }
+                    }
+                    _ => None,
+                };
+                match self.sandboxes.lock().unwrap_or_else(PoisonError::into_inner).handle(&request) {
+                    Some(Response::Done) => Response::SandboxStarted { checkpoint },
+                    other => other.unwrap_or_else(|| error(ErrorCode::InvalidRequest, "not a start")),
+                }
+            }
+            Request::CheckpointSandbox { sandbox, share, why, note } => {
+                let taken = self.host().checkpoint(
+                    (share.pool.as_str(), share.volume.get(), share.share.as_str()),
+                    sandbox.as_str(),
+                    why.as_str(),
+                    note.as_str(),
+                    (self.clock)(),
+                );
+                match taken.map(|label| SnapshotLabel::parse(&label)) {
+                    Ok(Ok(label)) => Response::SandboxCheckpoint { label },
+                    Ok(Err(_)) => error(ErrorCode::Failed, "not a label"),
+                    Err(refusal) => changed(Err(refusal)),
+                }
+            }
+            Request::SandboxCheckpoints { share } => {
+                match self.host().checkpoints(share.pool.as_str(), share.volume.get(), share.share.as_str()) {
+                    Ok(found) => Response::SandboxCheckpoints {
+                        checkpoints: found
+                            .into_iter()
+                            .filter_map(|(label, created, sandbox, why)| {
+                                Some(SandboxCheckpointFacts {
+                                    label: SnapshotLabel::parse(&label).ok()?,
+                                    created: i64::try_from(created).ok()?,
+                                    used_bytes: 1 << 20,
+                                    sandbox: SandboxId::parse(&sandbox).ok()?,
+                                    why: CheckpointWhy::parse(&why),
+                                })
+                            })
+                            .collect(),
+                    },
+                    Err(refusal) => changed(Err(refusal)),
+                }
+            }
+            Request::ReleaseSandboxCheckpoint { sandbox, share, label } => {
+                let (pool, volume, name) = (share.pool.as_str(), share.volume.get(), share.share.as_str());
+                let mut host = self.host();
+                match host.checkpoint_of(pool, volume, name, label.as_str()) {
+                    Ok(Some(named)) if named == sandbox.as_str() => {
+                        changed(host.destroy_snapshot(pool, volume, name, label.as_str()))
+                    }
+                    Ok(_) => error(ErrorCode::Forbidden, "refused: no checkpoint of this sandbox"),
+                    // Gone already.
+                    Err(_) => Response::Done,
+                }
+            }
+            Request::SandboxChanges { share, label, limit, .. } => {
+                let named = self.host().checkpoint_of(
+                    share.pool.as_str(),
+                    share.volume.get(),
+                    share.share.as_str(),
+                    label.as_str(),
+                );
+                match named {
+                    Ok(_) => {
+                        // What an agent typically leaves: a file changed, one
+                        // added, one removed.
+                        let all = [
+                            (SandboxChangeKind::Changed, "README.md"),
+                            (SandboxChangeKind::Added, "src/feature.rs"),
+                            (SandboxChangeKind::Removed, "notes/draft.txt"),
+                        ];
+                        let changes = all
+                            .iter()
+                            .take(usize::try_from(*limit).unwrap_or(usize::MAX))
+                            .map(|(kind, path)| SandboxChange {
+                                kind: *kind,
+                                path: (*path).to_owned(),
+                                to: None,
+                                folder: false,
+                            })
+                            .collect::<Vec<_>>();
+                        Response::SandboxChanges { more: changes.len() < all.len(), changes, total: 3 }
+                    }
+                    Err(refusal) => changed(Err(refusal)),
+                }
+            }
+            Request::UndoSandboxFolder { sandbox, share, label, .. } => {
+                if self.sandboxes.lock().unwrap_or_else(PoisonError::into_inner).runs(sandbox) {
+                    return Ok(error(ErrorCode::Forbidden, "refused: the sandbox runs: stop it first"));
+                }
+                let named = self.host().checkpoint_of(
+                    share.pool.as_str(),
+                    share.volume.get(),
+                    share.share.as_str(),
+                    label.as_str(),
+                );
+                match named {
+                    Ok(Some(named)) if named == sandbox.as_str() => {
+                        Response::SandboxFolderUndone { written: 2, removed: 1, kept: 40 }
+                    }
+                    Ok(_) => error(ErrorCode::Forbidden, "refused: no checkpoint of this sandbox"),
+                    Err(refusal) => changed(Err(refusal)),
+                }
             }
             Request::BackupFacts {}
             | Request::MakeBackupKey {}
@@ -1386,6 +1534,7 @@ impl AgentTransport for SimulatedAgent {
                     created: (self.clock)(),
                     schedules: if names.is_empty() { "-".to_owned() } else { names.join(",") },
                     note: note.as_ref().map_or("-".to_owned(), |n| n.as_str().to_owned()),
+                    checkpoint: None,
                 };
                 changed(self.host().create_snapshot(pool.as_str(), volume.get(), share.as_str(), snapshot))
             }
@@ -1494,6 +1643,11 @@ impl AgentTransport for SimulatedAgent {
                 self.received.lock().unwrap_or_else(PoisonError::into_inner).push(request);
                 Ok(opened)
             }
+            Request::OpenSandboxTerminal { ref id } => {
+                let opened = self.sandboxes.lock().unwrap_or_else(PoisonError::into_inner).terminal(id);
+                self.received.lock().unwrap_or_else(PoisonError::into_inner).push(request);
+                Ok(opened)
+            }
             Request::OpenVmImageUpload { ref image, volume, bytes } => {
                 let opened =
                     self.vms.lock().unwrap_or_else(PoisonError::into_inner).open_upload(image, volume, bytes);
@@ -1521,6 +1675,9 @@ impl AgentTransport for SimulatedAgent {
         report: &dyn Report,
     ) -> Result<Response, TransportError> {
         for line in docker::compose_lines(&request) {
+            report.line(&line);
+        }
+        for line in sandboxes::build_lines(&request) {
             report.line(&line);
         }
         if let Request::IssueCertificate { order } = &request

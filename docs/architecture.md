@@ -75,6 +75,8 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 |---|---|
 | `/usr/sbin/zendiloosd` | management service, user `zendiloos` (created through `sysusers.d`) |
 | `/usr/libexec/zendiloos/zendiloos-agent` | privileged agent, root, started on demand |
+| `/usr/libexec/zendiloos/zendiloos-sandbox-relay` | the sandboxes' one way out (4.18), user `zendiloos-sandbox-relay`; its units are shipped and enabled only by the Sandboxes plugin's installation |
+| `/usr/lib/zendiloos/sandbox-guest/` | the sandboxes' guest tools for the package's architecture and their units, from which the agent makes the tools disk every sandbox gets (4.18) |
 | `/usr/share/zendiloos/webui/` | built web interface, served by nginx |
 | `/etc/zendiloos/zendiloosd.toml`, `agent.toml` | static configuration (conffiles, defaults commented out) |
 | `/etc/zendiloos/tls/` | self-signed certificate, created at installation or first boot by `/usr/libexec/zendiloos/make-certificate` (`zendiloos-certificate.service`) |
@@ -86,6 +88,8 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/firewall/zendiloos.nft` | the firewall's rules, written by the agent once the firewall is on; `zendiloos-firewall.service` loads them with `nft` before the network comes up (4.12) |
 | `/etc/zendiloos/apps/`, `/etc/zendiloos/projects/` | what the agent checked and runs, root's alone: apps installed the earlier way and administrators' Compose projects (4.9) |
 | `/etc/zendiloos/vms/`, `/etc/tmpfiles.d/zendiloos-vms.conf`, `/run/zendiloos-vms/` | virtual machines (4.13): each domain's XML as the agent defined it; the consoles' folder, made at every boot, with QEMU's VNC sockets; their disks and the image library on a pool (`/volume<N>/@vms`) |
+| `/volume<N>/@sandboxes`, `/etc/systemd/system-generators/systemd-ssh-generator` | sandboxes (4.17): their storage on one pool, its base images' kernels and initramfs beside their zvols, each sandbox's own copy of its base's kernel (`@sandboxes/<id>/`) and the guest tools' disk of the release (`tools-<version>.img`; libvirt is not bound to it); systemd's SSH generator masked by the plugin's installation (listed in `/etc/zendiloos/masked-generators` beside the package's own mask, for the purge), so only the relay listens on vsock |
+| `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (root's, 0700, passed through by its QEMU's group and `zendiloos-files` by ACL) with its terminal's and its folder's sockets, its serial log, its guest's configuration and its folder pinned (4.17) |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
@@ -99,6 +103,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/run/zendiloos/api.sock` | `zendiloosd.socket`, `zendiloos:www-data 0660`: only nginx reaches the API |
 | `/run/zendiloos/agent.sock` | `zendiloos-agent.socket`, `root:zendiloos 0660`: only zendiloosd reaches the system agent |
 | `/run/zendiloos/files.sock` | `zendiloos-files.socket`, `root:zendiloos 0660`: the files agent, the same program with `--role files` |
+| `/run/zendiloos-sandbox-relay/control.sock` | `zendiloos-sandbox-relay.socket`, `zendiloos-sandbox-relay:zendiloos 0660`: only zendiloosd (and root) reach the sandbox relay |
 | `/etc/samba/smb.conf` | installed from `/usr/share/zendiloos/smb.conf` only if it is Debian's unchanged default (kept as `smb.conf.debian`); it includes `/etc/samba/zendiloos.conf`, which the agent writes |
 | `/var/lib/zendiloos/` | database, backups, downloaded releases (`updates/`), setup code or the marker of an open setup (`setup-open`) (`0700`); a configuration backup's database staged for the next start (`restore/zendiloos.db`, 4.15), the one it replaced kept in `backup/` as `zendiloos-<time>-before-restore.db` |
 | `/run/issue.d/zendiloos.issue` | the console text, written by the agent from its own template (0600): the login prompt shows the address and, until setup is done, the setup code, or for an open setup that the first administrator is created in the browser. zendiloosd only names the code; nothing it controls is read by agetty |
@@ -141,7 +146,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 
 | Concept | In Zendiloos |
 |---|---|
-| Bounded context | one core crate each: `identity`, `system`, `storage`, `sharing`, `apps`, `containers`, `updates`, `network`, `certificates`, `firewall`, `vms`, `backup`, `recovery` |
+| Bounded context | one core crate each: `identity`, `system`, `storage`, `sharing`, `apps`, `containers`, `updates`, `network`, `certificates`, `firewall`, `vms`, `sandboxes`, `backup`, `recovery` |
 | Domain layer | entities, value objects, aggregates, domain rules and errors; pure Rust, no I/O |
 | Application layer | use cases (commands and queries) and the **ports** they need, as traits |
 | Primary (driving) adapter | `zendiloos-api`: HTTP and WebSocket |
@@ -163,12 +168,13 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-certificates` | the ACME client plugin (acme.sh): accounts, challenges and certificates from Let's Encrypt, renewed daily; the web interface's ports and certificate, changed with confirmation (4.11) | kernel, jobs, notify |
 | `zendiloos-firewall` | the firewall: one ordered list of rules (interface, service or ports, source, allow or deny) and what happens when none matches, enforced by nftables for the NAS and the ports Docker publishes, changed with confirmation; services nobody reaches, told (4.12) | kernel, notify |
 | `zendiloos-vms` | virtual machines: the plugin (libvirt, QEMU and swtpm installed, their storage in locations on one or more pools, the hardware check), VMs from an OS preset with their disks (each on its location), network cards (through the NAS, on a host bridge, directly on a card, on an internal network), CD drives, a TPM, Secure Boot and the host's USB and PCI devices, made in a job and changed (hardware only while off), snapshots of their disks by hand and on schedules, backups into a share or onto a removable drive and restores, as jobs, the image library (ISOs copied from a share or uploaded), what running VMs use, their state from libvirt and their consoles (4.13) | kernel, jobs |
+| `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them; the sandboxes themselves (made, started, stopped, reset and removed in jobs, edited, on a folder of a share, their vsock address given once, the memory a start leaves the NAS, their use and their terminal's windows, their agent installed and where it stands, a command run at start), the keys the gateway adds (write-only, one per provider and sandbox), the relay told which run with their keys, and its connection log kept (4.17, 4.18) | kernel, jobs |
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
 | `zendiloos-ups` | the uninterruptible power supply: where it is (USB, SNMP, another device's NUT server), when the NAS shuts down on battery, whether the UPS cuts its output afterwards and whether other devices may follow it through the NAS; Network UPS Tools installed from Debian; its state read and a power cut, its end, a low battery, a battery to replace and a UPS gone silent told (4.16) | kernel, jobs, notify |
-| `zendiloos-infra` | all secondary adapters, SQLite migrations | kernel, jobs, notify, contexts, agent-proto, exec; in tests also sim |
+| `zendiloos-infra` | all secondary adapters, SQLite migrations | kernel, jobs, notify, contexts, agent-proto, sandbox-proto, exec; in tests also sim |
 | `zendiloos-api` | primary adapter: axum routes, DTOs, OpenAPI, auth middleware, WebSocket | kernel, jobs, notify, contexts |
-| `zendiloosd` | composition root (binary) | everything except agent |
+| `zendiloosd` | composition root (binary) | everything except agent, sandbox-relay and sandbox-guest |
 | `zendiloos-agent-proto` | wire protocol to the agent, `AgentTransport` trait, Unix client | – |
 | `zendiloos-exec` | the only way to run programs | – |
 | `zendiloos-agent` | privileged root service (binary): the system agent, and with `--role files` the files agent | agent-proto, exec, fileops, logging |
@@ -177,6 +183,9 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-jobs` | long-running operations: recorded, published to subscribers, marked as interrupted after a restart; the running ones are the kernel's `RunningWork` | kernel |
 | `zendiloos-notify` | notifications for administrators: a code with parameters, stored (the 500 most recent) and published; how far each account has read and cleared them; the mail server and the channels that carry them by email and to webhooks, and where each kind goes (4.3) | kernel |
 | `zendiloos-logging` | logging setup shared by `zendiloosd` and the agent | – |
+| `zendiloos-sandbox-proto` | the sandboxes' wire formats (4.18): the relay's connect handshake, DNS framing, the terminal channel's frames, the guest's configuration, the relay's control socket, the addresses closed to every sandbox; pure, every decoder property-tested | – |
+| `zendiloos-sandbox-relay` | the sandboxes' one way out (binary, an account of its own): their TCP connections, DNS and the key gateway over vsock, to public addresses only; the control socket for zendiloosd (4.18) | sandbox-proto, logging |
+| `zendiloos-sandbox-guest` | the guest tools (binary, root in every sandbox, amd64 and arm64): the configuration from fw_cfg, the network over vsock, the terminal channel with a tmux client per window (4.18) | sandbox-proto, exec, logging |
 | `zendiloos-architecture` | tests only: checks this table and the rules below against the workspace (`cargo metadata`, and the sources parsed with `syn`) | – |
 
 Crates are created in the step that needs them; there are no empty
@@ -195,6 +204,7 @@ placeholder crates.
       sharing · apps · containers          │
       updates · network                    │
       certificates · firewall · vms        │
+      sandboxes                            │
       backup · recovery                    │
                │                           │
                └─────────────┬─────────────┘
@@ -222,6 +232,9 @@ Rules:
   port. This is the anti-corruption layer between contexts.
 - **`zendiloos-api` calls use cases, never adapters.** It does not depend on
   `zendiloos-infra`.
+- **The sandboxes' crates know nothing of zendiloosd's:** no context, no
+  database, no web server; the protocol does no I/O and the guest tools
+  speak no HTTP (4.18).
 - **The agent side knows nothing about contexts, the database or HTTP.**
   A bug in a parser, a repository or a handler therefore never runs as
   root. Infra's agent gateways translate between context ports and the agent
@@ -302,7 +315,7 @@ frontend/src/
 │   └── NotificationCenter.vue · ToastStack.vue · UserMenu.vue
 ├── features/             one module per area, handing pages to the desktop
 │   ├── accounts/  apps/  auth/  channels/  docker/  files/
-│   ├── logs/  network/  security/  storage/  system/  updates/  vms/
+│   ├── logs/  network/  sandboxes/  security/  storage/  system/  updates/  vms/
 │   │   ├── api.ts        query/mutation composables (vue-query)
 │   │   ├── lib/          pure logic, unit tested (where a feature has any)
 │   │   └── components/   components and pages
@@ -450,7 +463,8 @@ simple to audit.
   `useradd`, `userdel`, `groupadd`, `groupdel` and `gpasswd`, and this
   binary as `put-etc-file`, which change files directly in `/etc`, 4.6,
   `nut-scanner`, 4.16, `systemd-tmpfiles`, this binary as `copy-vm-iso`, `receive-vm-image`,
-  `back-up-vm`, `restore-vm` and `remove-vm-backup`, 4.13, as `backup-unit`, which runs `rsync` and through it `ssh`, and `rclone`, 4.14, and `ip link
+  `back-up-vm`, `restore-vm` and `remove-vm-backup`, 4.13, as `build-sandbox-base`, which runs
+  `mount`, `mmdebstrap`, `mkfs.ext4` and `umount`, 4.17, as `backup-unit`, which runs `rsync` and through it `ssh`, and `rclone`, 4.14, and `ip link
   delete` for a network device zendiloOS made that goes, 6).
   `zendiloos-docker-bridges.service`, a unit of the package, runs
   `iptables` and `ip6tables` as this binary's `docker-bridges` (4.12).
@@ -640,6 +654,7 @@ bundle permissions, so the model can change in one place.
 | `files.write` (change files in own shares) | ✓ | ✓ | |
 | `containers.manage` | ✓ | | |
 | `vms.manage` (virtual machines, their plugin and consoles) | ✓ | | |
+| `sandboxes.manage` (sandboxes, their plugin, storage and base images, their terminals, the gateway's keys, the connection log) | ✓ | | |
 | `backup.manage` (backup tasks, their plugin, log and restores) | ✓ | | |
 | `account.self` (own password, sessions, preferences) | ✓ | ✓ | ✓ |
 
@@ -803,7 +818,11 @@ TLS is rustls with ring and the system's certificate authorities
   manager works as, renames or removes the bins in it. Whoever works on
   the files as that group (NFS clients, apps) reads and writes what Samba,
   the file manager or another app made. There are no entries per person or
-  group, so nothing has to follow rules, group members or accounts.
+  group, so nothing has to follow rules, group members or accounts. A
+  sandbox's folder (4.17) is served by virtiofsd as the account the
+  sandbox works for and this group: what its agent writes there belongs to
+  that account and `zendiloos-files`, 0660/2770 (the guest's umask is
+  0007); containers in the sandbox write with their own umask.
 - **Personal folders:** one dataset `<pool>/zendiloos.homes` on one pool,
   mounted at `/volume<N>/@homes` (root, 0711); each account given one has
   `@homes/<name>` (its own, 0700) and a ZFS `userquota`. Samba offers them
@@ -2423,7 +2442,11 @@ unit, which runs as root: a line break would start a section of its own,
 the pin is the folder the walk reaches now (same device and inode). A
 folder swapped for a link keeps the running app on the folder it had and
 makes the next start fail with the folder named. Verified in the second
-test VM, across a reboot, while apps were still installed this way.
+test VM, across a reboot, while apps were still installed this way. A
+sandbox's folder (4.17) is pinned the same way, in its run directory, for
+as long as it runs, and served from the pin by virtiofsd; copying it back
+from a checkpoint walks to it from the share's root alike, never through a
+link.
 
 ### 4.10 Updates and Debian's packages
 
@@ -3371,7 +3394,9 @@ added); as many VMs as want one have it in a drive, read-only, and an
 image is not deleted while a VM has it (`image_in_use`, naming the VMs).
 QEMU must not reach the shares, and libvirt, which gives each file it
 attaches to QEMU's account while the VM runs, must never change a file in
-one: only the library's files are ever attached. An image is added in one
+one: only the library's files are ever attached. (A sandbox's QEMU does
+not reach them either: its folder of a share is served by virtiofsd, as
+the sandbox's account, from a pin of that folder alone, 4.17.) An image is added in one
 of two ways, each audited (`vms.image_add`, `vms.image_upload`,
 `vms.image_rename`, `vms.image_delete`).
 
@@ -4215,7 +4240,9 @@ timedated has them, SSH's settings, the oldest TLS version),
 `accounts.json` (the people's Linux users and groups with their UIDs,
 GIDs and members, as the account files have them: the database keeps no
 GIDs, and the files on the volumes carry the UIDs), `zendiloos.db` (a
-consistent copy, `VACUUM INTO`, never the live file) and below `files/`
+consistent copy, `VACUUM INTO`, never the live file, without the
+sandboxes' connection log, which is no configuration: a restore starts it
+empty) and below `files/`
 what zendiloOS wrote that its database does not say again, read by the
 agent (`ReadConfiguration`, each a place of its own named by what it is,
 never by a path, a plain file read without following a link): the
@@ -4791,6 +4818,1159 @@ audited) and `POST /api/v1/ups/scan`.
 **Not there.** Several UPSs; SNMP v3; NUT's protocol over TLS; the UPS's
 own commands (a battery test, the beeper). Telling devices that speak no NUT.
 
+### 4.17 Sandboxes
+
+**What it is.** A plugin of the App Center, *Sandboxes*: small virtual
+machines in which a coding agent (Claude Code, Codex, or just a shell)
+works on a folder of a share without reaching the rest of the NAS. Each
+runs its own kernel under KVM and its own Docker, has no network card,
+and reaches the internet through a relay on the NAS that never connects it
+to the NAS itself or the LAN (4.18). This section covers the plugin (the
+hardware check, its packages, its storage and the base image every
+sandbox's system disk is cloned from) and the sandboxes themselves: their
+disks, accounts, domains, folders and life, and their app. Its context is
+`zendiloos-sandboxes` (migrations 0070 to 0075), administrators' alone
+(`sandboxes.manage`).
+
+**The hardware check.** The plugin's page (`GET /sandboxes/plugin`) says
+what the agent finds (`SandboxHost`): the architecture, whether `/dev/kvm`
+is there and the CPU's flag for it (`vmx`, `svm` on amd64; arm64 names
+none), whether `/dev/vhost-vsock` is there (the kernel's `vhost_vsock`, the
+sandbox's only way out; `kmod-static-nodes` makes the device at boot where
+the module is), the cores and memory, which of the plugin's packages are
+missing, whether the relay's unit came with the package, where the
+storage is and the base images on it. Without KVM the installation is
+refused (`kvm_missing`); on an architecture other than amd64 and arm64 too
+(`sandboxes_architecture`, by the package runner as well). Unlike VMs,
+arm64 is offered: a sandbox starts its kernel directly, on `q35` with qboot
+on amd64 and on QEMU's `virt` machine on arm64, neither with UEFI. Less
+than 8 GB of memory (the NAS, ZFS's cache and one sandbox of 4 GB) is said
+as a warning, not refused; so is a missing vsock or relay, each with a line
+of explanation.
+
+**The packages.** The task `install-sandboxes` (job `sandboxes.install`,
+audited) runs `apt-get install --no-install-recommends libvirt-daemon
+libvirt-daemon-driver-qemu libvirt-clients virtiofsd mmdebstrap e2fsprogs`
+with `qemu-system-x86 qemu-system-data` (qboot) on amd64 or
+`qemu-system-arm` on arm64: not `libvirt-daemon-system`, for the reasons of
+4.13, so nothing of libvirt's makes a network; no OVMF, swtpm or passt.
+Then the runner, outside the agent's sandbox, prepares the host: QEMU's
+folder of libvirt's, `/var/lib/libvirt/qemu`, becomes 0751 through a
+`dpkg-statoverride`, which keeps the mode through libvirt's upgrades (each
+sandbox's QEMU will run as an account of its own, which must pass through
+it to its domain's folder without listing the others; an override an
+administrator set stays); systemd's SSH generator is masked (a link to
+`/dev/null` in `/etc/systemd/system-generators`, unless something is in its
+place, noted in `/etc/zendiloos/masked-generators` for the purge, as the
+package notes its own mask): on a NAS that itself runs in a VM with a vsock
+device it would bind sshd to vsock port 22, where every sandbox would reach
+it, and only the relay may listen on vsock; and the relay's unit,
+`zendiloos-sandbox-relay.service`, is enabled and started where the package
+brought it. The page shows each of these steps as the agent finds it (the
+relay's unit there and enabled, the statoverride in place, the generator
+masked: `host_prepared`), and installing again, offered where a package or
+a step is missing, brings what is missing; only with all of them there is
+it refused (`sandboxes_installed`). Both plugins may be installed, in
+either order: they share libvirt's daemon and its packages.
+
+**The storage.** Setting up (`POST /sandboxes/plugin/storage`, the job
+`sandboxes.storage`, audited) puts it on one pool zendiloOS made: the
+dataset `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off;
+`volmode=dev`, which its zvols inherit as they are made, so ZFS makes each
+one's device once and without partitions; the dot keeps it from ever being
+a share), mounted by its own unit at
+`/volume<N>/@sandboxes` (`nosuid,nodev,noexec`); libvirt's daemon is then
+enabled and started as the VMs' set-up does it (`virtlogd.socket`,
+`libvirtd.socket`, `libvirtd.service`), whichever plugin comes first.
+libvirt is not bound to the storage (no `RequiresMountsFor=` drop-in, as
+the VMs' locations have): with its pool missing, libvirt and every VM would
+not start. A sandbox's start looks at the mount itself instead (below),
+and a drop-in an earlier build wrote is
+removed when the storage is set up or its pool mounted. One pool holds it:
+another is refused (`sandboxes_storage_elsewhere`; the agent looks for
+another volume's unit under the pools' lock, so two set-ups at once make
+one), the same again repairs what is missing. zendiloosd keeps where it is
+(`sandbox_settings`) for a configuration restored onto a NAS installed
+afresh; the pool it is on is not deleted (`pool_in_use`, "the sandboxes'
+storage", and the agent refuses by the mount unit), and its mount unit
+comes back with the pool's import (`MountVolume`). The storage zendiloOS
+set up stays the one: a second pool that carries a dataset
+`zendiloos.sandboxes` (imported from another installation) gets no mount
+unit while another volume has the storage's, its dataset stays unmounted
+(the agent logs it), the page names it as not in use (`unused_storage`),
+and that pool can be deleted.
+
+Taken off its pool (`POST /sandboxes/plugin/storage/delete`, audited as
+`sandboxes.storage_remove`), the storage goes once nothing is on it:
+refused while a base image is recorded or ready on the host
+(`sandboxes_storage_in_use`, naming them) or one is built
+(`sandbox_base_building`), and by the agent (`RemoveSandboxStorage`) while
+any zvol is below the dataset. The agent clears what a cut-off build left,
+stops the mount (one in use leaves everything as it was), destroys
+`<pool>/zendiloos.sandboxes` with what is below it (`zfs destroy -r`, never
+`-R`), and removes the unit; zendiloosd forgets the setting, so the pool
+can be deleted or the storage set up on another. The numbers given stay
+taken.
+
+**The base image.** `POST /sandboxes/bases` builds the next one in a job
+(`sandboxes.image`, audited, a few minutes on a NAS), its number one more
+than any recorded, on the host or ever given, never used twice: the highest
+given is kept apart (`sandbox_base_numbers`, migration 0071), so the number
+of a base removed or of a build that failed is not given again. One build
+at a time (`sandbox_base_building`); its record and the build's seat change
+together under one lock, so a look at the page while a build starts or ends
+never takes it for one a restart cut off. The agent (`BuildSandboxBase`, a long request)
+makes the sparse zvol `<pool>/zendiloos.sandboxes/base-<n>` (4 GiB,
+`volblocksize=16k`, lz4, `volmode=dev`) and a dataset for the tree,
+`<pool>/zendiloos.sandboxes/build`, the only one of the sandboxes' that
+programs may run from (`exec` on, `setuid` and `devices` off, mounted only
+inside the build's unit), and starts this binary as `build-sandbox-base` in
+a unit of its own, hardened as far as dpkg and a chroot allow, which is
+less than the agent's other units: `ProtectSystem=strict` with the
+storage's folder its only writable place, `PrivateTmp`, no home,
+`NoNewPrivileges`, the kernel's modules and logs, the control groups, clock
+and host name protected, its own `/proc/sys` and `/sys` read-only
+(`ProtectKernelTunables`; the tree's own `/proc` and `/sys`, which
+mmdebstrap mounts for the maintainer scripts, are not), the system's
+secrets hidden (those
+the agent's other units hide, and the Backup plugin's key, ACME's accounts,
+libvirt's and the TPMs' state, Samba's databases and TLS keys), of the
+devices only those a chroot's maintainer scripts use, ZFS and the base's
+zvol (`DevicePolicy=closed`); unlike them it keeps the network (Debian's
+mirrors, names resolved as the NAS resolves them) and the capabilities
+dpkg and a chroot need, with `CAP_SYS_ADMIN` and no system call filter
+against mounting, as it mounts the tree's dataset and mmdebstrap's root
+mode mounts `/proc`, `/sys` and the devices into the tree; never
+`RestrictSUIDSGID`, as dpkg gives sudo its set-user-ID bit. The unit mounts
+the tree's dataset in its mount namespace and runs `mmdebstrap
+--variant=apt --mode=root` for the NAS's own Debian release
+(`VERSION_CODENAME`), from the mirrors the NAS's apt sources use for
+Debian's archive and its security archive, Debian's own
+(`deb.debian.org`, `security.debian.org`) where they name none. A source
+counts only where it is checked with Debian's archive keyring (`Signed-By`
+`/usr/share/keyrings/debian-archive-keyring.pgp` or `.gpg`, as Debian 13's
+`debian.sources` names it), names the NAS's release's suites alone and
+`main`: never a third party's archive the NAS may have added, even one
+whose path ends in `debian`. The signatures are checked with Debian's
+archive keyring alone (`--keyring`), never with another key the NAS
+trusts. The packages:
+`systemd-sysv`, `linux-image-cloud-<arch>`, `docker.io`, `docker-cli`,
+`git`, `tmux`, `curl`, `ca-certificates`, `openssh-client`, `nodejs`,
+`npm`, `python3`, `build-essential`, `sudo`, `less`, `nano`, `vim-tiny`,
+and what a booting VM and the guest tools need that the `apt` variant
+leaves out (`udev`, `kmod`, `initramfs-tools`, `zstd`, `e2fsprogs`,
+`netbase`, `procps`, `dbus`, `nftables`, `iproute2`). Its customize hooks
+make the account `agent` (UID 1000, in `sudo` without a password and in
+`docker`), the guest's umask 0007 (`login.defs`, `/etc/profile.d`, sudo),
+so that what the agent writes in a share's folder keeps the share's
+0660/2770, Docker started on demand only (`docker.socket` enabled,
+`docker.service` and `containerd.service` not), root's password locked, an
+empty machine id (each sandbox makes its own at its first boot), a
+`resolv.conf` that names the guest tools instead of the NAS's resolver,
+which mmdebstrap copies in, and a small
+initramfs (`MODULES=list` with `virtio_blk`; the cloud kernel has virtio's
+PCI and ext4 built in). The guest's `fstab` mounts its disks by label: `/`
+(`zendiloos-root`, grown at boot to the sandbox's size with
+`x-systemd.growfs`), the home disk at `/home/agent` (`zendiloos-home`), the
+guest tools' read-only disk at `/opt/zendiloos-guest` (`zendiloos-tools`)
+and the folder at `/workspace` (virtiofs, tag `workspace`); the unit
+`zendiloos-guest.service` starts `/opt/zendiloos-guest/zendiloos-sandbox-guest`
+from that disk, before Docker, so the guest tools (4.18) come with each
+release of zendiloOS and never need a new base. The kernel and initramfs
+of the tree's `/boot` (found by name, never through the links in `/`, and
+opened one folder at a time with `O_NOFOLLOW`, so a `/boot` that is a link,
+to the NAS's own say, leads nowhere) are copied out to
+`/volume<N>/@sandboxes/base-<n>/vmlinuz` and `initrd.img`,
+and the tree is written onto the zvol as ext4 (`mkfs.ext4 -d`, labelled
+`zendiloos-root`); the agent then snapshots it as `@ready` and destroys the
+tree. What mmdebstrap writes reaches the job line by line (its log on the
+page), and the answer says Debian's version and the kernel's. A failed or
+cut-off build leaves nothing: the zvol and the tree go, its record too (a
+record of one being built that no job builds any more goes at the next look,
+or becomes ready where the host has it ready). The agent clears them
+whatever ended the build: also when zendiloosd hung up or the agent is
+stopping (an update, a restart), as the build's unit is stopped then and
+the clearing never waits for a turn. What a power loss, or an agent ended
+without stopping, left (a zvol `base-<n>` without `@ready`, the tree's
+dataset, their folders, the folder of a base whose zvol is gone) goes at
+the agent's next start, the build's unit stopped first where it still
+runs, and before the next build.
+
+Building again makes `base-<n+1>` from Debian's newest packages; sandboxes
+keep the base they were made from until they are reset. A base no sandbox
+uses is removed (`POST /sandboxes/bases/{n}/delete`, audited as
+`sandboxes.image_remove`): zendiloosd asks which sandboxes use it (their
+records name their base; `sandbox_base_in_use` names them), and the agent
+refuses while any zvol is a clone of its `@ready` (a sandbox's system disk),
+then destroys the zvol and removes the kernel's folder (`rm` in a unit that
+may write only the storage's folder).
+
+**The guest tools' units.** The base image carries the three units the
+package ships beside the guest tools (`zendiloos-sandbox-config`,
+`-network` and `-terminal.service`, 4.18) in `/etc/systemd/system`,
+enabled: each starts the program from the tools disk
+(`RequiresMountsFor=/opt/zendiloos-guest`), the configuration first, the
+network before `network-online.target` and Docker (whose drop-in orders it
+after the network), the terminal after the configuration. A base built
+before carries a single `zendiloos-guest.service` without arguments, which
+the guest tools of this release do not serve: build the base again and
+reset the sandbox.
+
+**The tools disk** is made by the agent, not at the package's build: at a
+sandbox's start, where `/volume<N>/@sandboxes/tools-<version>.img` of the
+running package's version is missing, a unit (this binary as
+`sandbox-files`, writing the storage's folder alone, no capability) makes
+it with `mkfs.ext4 -d` from `/usr/lib/zendiloos/sandbox-guest/`, labelled
+`zendiloos-tools`, beside and renamed into place. Every sandbox gets it
+read-only and libvirt never gives it to a sandbox's QEMU account
+(`<seclabel model='dac' relabel='no'/>` on its source: the file stays
+root's, 0644, so no QEMU can change what the others boot). Those of older
+releases go at a start or stop once no running sandbox's domain names them.
+
+**A sandbox** is a record (`sandboxes`, migrations 0072, 0073 and 0074): twelve
+hex digits, a name that is its guest's host name (1 to 63 of `a-z`, `0-9`,
+`-`), the agent it is made for (Claude Code, Codex, OpenCode or a shell
+only: written into its guest's configuration, whose guest tools install it,
+4.18), the key the gateway adds for it per provider (*Keys* below), a
+command run at its every start (one line of 1024 bytes at most, no control
+character) or none, the account
+zendiloOS manages it works for (by default the administrator who made it;
+such an account is not deleted while a sandbox works for it,
+`account_used_by_sandboxes` naming them: its folder is served as that
+account), its folder or none, its resources (vCPUs, 2 by default; memory, 4 GiB, at
+least 1; a system disk of 32 GiB, at least 8; a home disk of 8 GiB, at
+least 1), whether it starts with the NAS, its vsock address, its domain's
+UUID (kept for good, so a domain defined anew is the same machine), the
+base its system disk is a clone of, and when it was made, last started and
+stopped. Each has on the host:
+
+- *its QEMU's account* `zdl-sbx-<id>`, a system account whose primary
+  group is `kvm` (for `/dev/kvm`), with a group of its own it is a member
+  of, made at its making (and again at a start where a restore lacks it)
+  and removed with it. Its domain names it and its own group in a static
+  DAC label (`+uid:+gid`), so its QEMU runs as that account and group, not
+  as `libvirt-qemu`: libvirt gives that QEMU the account's own groups (its
+  group and `kvm`, never `libvirt-qemu`'s), and what it makes or labels for
+  the domain (the folder in `/var/lib/libvirt/qemu`, the kernel, the
+  disks' nodes in the QEMU's own `/dev`, `config.json`) belongs to that
+  account and group, so no other QEMU, being in `kvm` too, reaches it.
+  Debian 13's kernel has no AppArmor mediation of Unix sockets' connects,
+  so what keeps QEMUs apart is this: each runs as an account of its own,
+  in a mount namespace of its own whose `/dev` holds only its own devices
+  (libvirt's default), and the modes of what lies on the host (a sandbox's
+  run directory root's, its terminal's socket root's, its folder's socket
+  its own QEMU's alone). A VM's QEMU runs as `libvirt-qemu` with that
+  account's groups; its folders are `libvirt-qemu`'s and its group's, not
+  `kvm`'s. `kvm` itself owns only the devices `/dev/kvm`, `/dev/vhost-net`,
+  `/dev/vhost-vsock` and `/dev/udmabuf` on the host, of which a QEMU's own
+  `/dev` holds `/dev/kvm` (libvirt opens vsock's for it).
+- *its disks*: `<pool>/zendiloos.sandboxes/<id>-system`, a clone of the
+  newest ready base's `@ready` (`volmode=dev`, lz4) with its `volsize` the
+  system disk's size, given with the clone (thin; the guest grows its file
+  system at boot): a `zfs set volsize` after it can hold the zvol while ZFS
+  makes its device again for the `volmode` given, and ZFS then never makes
+  it. A disk's device is waited for up to three minutes, udev asked to go
+  through the zvols again from ten seconds on and ZFS to make the device
+  again (`volmode=none`, then `dev`) from twenty;
+  and `<id>-home`, a sparse zvol of its own with ext4 (`zendiloos-home`,
+  its root `1000:1000`, the guest's `agent`), made in a unit that may open
+  that one device. `cache=none io=native discard=unmap`.
+- *its kernel*: its own copies of its base's `vmlinuz` and `initrd.img` in
+  `@sandboxes/<id>/` (a unit as `sandbox-files`, never through a link):
+  libvirt gives a domain's kernel to its QEMU's account while it runs, so a
+  base's would go to one sandbox.
+- *its domain* `zendiloos-sandbox-<id>` (the VMs' code ignores it), built
+  by the agent from the checked spec alone, every value escaped, and kept
+  in `/etc/zendiloos/sandboxes/` with the spec: `kvm`; `q35` with qboot
+  (`<loader type='rom'>`) on amd64, `virt` with no firmware on arm64;
+  `host-passthrough`; the kernel started directly (`root=/dev/vda`, the
+  serial console); memory backed by `memfd`, shared (virtiofs needs it);
+  the system, home and tools disks; the folder (`<filesystem>` of the
+  virtiofs driver with `<source socket=…/folder.sock>`, tag `workspace`)
+  where it has one; vsock with its fixed CID; the virtio-serial channel
+  `org.zendiloos.terminal` on `term.sock`; the serial console into
+  `serial.log`; virtio-rng; the balloon with free page reporting;
+  `<cputune><shares>` and `<blkiotune><weight>` of 50 (half of what VMs
+  get), so Samba and the NAS stay responsive while an agent compiles; no
+  network card, USB, graphics or TPM; and `<sysinfo type='fwcfg'>` naming
+  the file `config.json` in its run directory, written at every start (an
+  inline entry goes to QEMU as `string=` with its commas unescaped, which
+  QEMU would read as its own), with the guest's configuration document
+  (4.18: its name, the NAS's time zone, the
+  account `agent`, its agent, and the gateway's environment with
+  `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), which zendiloosd writes
+  with `zendiloos-sandbox-proto` and the agent only checks as one printable
+  JSON object. libvirt's own autostart stays off. It is defined without
+  `--validate`: libvirt's schema still holds cgroup v1's range (100 to
+  1000) for the I/O weight, which libvirt writes as cgroup v2's
+  `io.weight` (100 by default), where 50 belongs.
+- *its vsock address*, given by zendiloosd from 1000 up (libvirt counts its
+  automatic ones from 3) and kept for the sandbox's life: never one another
+  sandbox has, nor one the relay may still hold, which is any CID of the
+  last set the relay took or was asked to take (4.18), so a CID leaves the
+  relay's set before another sandbox can get it.
+
+**The folder** is a folder of a share, never the share's root (the
+share's `.zfs` and its other folders stay out of reach), read and write or
+read only, or none (the agent then works on its home disk and pushes with
+git); it is named by the share's id and the path in it, so a share that a
+sandbox works in is not removed (`share_used_by_sandboxes`, naming them).
+While the sandbox runs it is pinned as projects' folders are (4.9): walked
+to from the share's root name by name (`O_PATH|O_NOFOLLOW`, no change of
+file system) and cloned as a mount (`open_tree` + `move_mount`) at
+`/run/zendiloos-sandboxes/<id>/folder`. virtiofsd serves the pin, started
+by zendiloOS, never by libvirt (which would run it as root): a transient
+socket unit `zendiloos-sandbox-<id>-folder.socket` made by systemd as root
+(`ListenStream=…/folder.sock`, `SocketUser=` the sandbox's QEMU account,
+`SocketMode=0600`) starts the service on QEMU's connect with
+`--fd=3`, as the account the sandbox works for and the group
+`zendiloos-files` (and the account's own groups; it reaches the pin
+through the run directory by name), no capabilities, `--sandbox=namespace`,
+`--cache=auto` (the folder is also changed over SMB), read-only folders
+with `--readonly` and no writable path, and exactly the unit options the
+prototype found working (`ProtectSystem=strict` with the pin its one
+writable place, `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`,
+`SystemCallFilter=@system-service @mount unshare`, …; never
+`RestrictSUIDSGID`, which fails a plain `chmod 755` of a folder in a share,
+nor `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectHostname`,
+`RestrictNamespaces` or `ProcSubset=pid`, which break its own namespaces);
+the pools' folders `/volume<N>` mounted when the unit is made are
+inaccessible in its namespace (`InaccessiblePaths=`), so a virtiofsd that
+got out of its own namespace finds no share there but the pin, a mount of
+its own in the run directory. Its map of accounts is the faithful one: the account is the guest's 1000
+(`agent`) and back, `zendiloos-files` the guest's group 1000, every other
+host ID the guest's `nobody`/`nogroup`, every other guest ID the account
+or the group, in ranges that never meet; so the guest's own checks match
+the host's, and what the agent writes belongs to the account and
+`zendiloos-files`, 0660/2770 with the guest's umask of 0007. Small files
+are slower there than on the sandbox's own disks (`npm install` about four
+times as long, nested); the page says so. The socket unit is bound to the
+sandbox's run unit and stops with it.
+
+**Its run directory**, `/run/zendiloos-sandboxes/<id>/`
+(`/run/zendiloos-sandboxes` root's, 0711), is made at every start by a
+transient unit of its own, `zendiloos-sandbox-<id>.service` (oneshot,
+this binary as `sandbox-up`, in the host's mount namespace so the pin is
+seen, with the capabilities to mount, to walk the share and to give a file
+a group, `CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_CHOWN`). It is root's and
+0700, with an ACL that lets the QEMU account's own group and
+`zendiloos-files` pass through it (execute only; its mode reads 0710):
+what a sandbox's QEMU or virtiofsd opens there it reaches by name, no
+other account passes through it, and nobody but root lists it or puts,
+renames or removes anything in it. Not 0711: the pin's root has the
+folder's own mode, and the share's root (2770), which keeps other
+accounts out of the folder in its place, is not on the way to the pin.
+That matters for the serial log: virtlogd, which writes it as root (QEMU
+writes into a pipe to it), rotates it by its name (renames it, then opens
+the name again, creating it and following a link), so a directory the
+QEMU's account could write would let a guest that broke out into QEMU have
+virtlogd append its bytes to any file of the host. In it:
+`config.json`, the guest's configuration, root's with the QEMU account's
+own group and 0440 (libvirt gives it to the QEMU account while the domain
+runs, as it labels any fw_cfg file); `serial.log`, root's and 0600,
+never labelled for the QEMU (`<seclabel model='dac' relabel='no'/>` on the
+serial port and the console); the pin; `folder.sock`, made by systemd as
+the QEMU account's, 0600, which that QEMU connects to by name; and
+`term.sock`, which libvirt makes as root and hands QEMU as a descriptor,
+never labelled for it either, so it stays root's and closed to any other
+account (0775 as libvirt makes it: connecting needs write access). Stopping
+that unit runs `sandbox-down`: the pin unmounted, then the directory's
+entries removed one by one, never recursively, so a pin that would not go
+never leads into the share. Where a run directory is left without its unit,
+the agent runs `sandbox-down` in a unit of its own with the same
+capabilities. The system agent opens the terminal's socket as its owner
+and reads the log as root; it has no supplementary group.
+
+**Life.** Each of these is a job of its own, one at a time per sandbox
+(`sandbox_busy` meanwhile), and audited:
+
+- *Made* (`sandboxes.create`) from the newest ready base, its record kept
+  as being made until the agent (`CreateSandbox`) made its account,
+  disks, kernel and domain; what a step that failed left goes again, and
+  the record with it.
+- *Started* (`sandboxes.start`), refused while it runs, without the relay
+  (`sandbox_relay_absent`: zendiloosd is not connected to its control
+  socket, and a sandbox without its only way out is of no use), and when
+  the memory given to the running sandboxes and VMs (every running domain
+  libvirt lists) and this sandbox's would leave the NAS less than 2 GiB and
+  ZFS's least cache (`c_min`; `sandbox_memory`, saying how much): the same
+  reckoning the agent makes again at the start. The agent
+  (`StartSandbox`) checks the storage's mount (libvirt is not bound to it),
+  its disks and kernel, that the account it works for is one zendiloOS
+  manages and its folder is there, makes the tools disk, starts the run
+  unit and virtiofsd's socket unit, defines the domain anew from the spec
+  (so the tools disk of this release and the NAS's time zone are in it)
+  and starts it; a failure leaves no unit. Once its domain runs, the relay
+  is told the running set with its CID (4.18): where it refuses or is gone
+  the start fails as `sandbox_relay_absent`, where the sandboxes' keys
+  cannot be read here as `sandbox_keys_unreadable`, and the domain is
+  stopped again. Then the guest's `Ready` on
+  the terminal's channel is waited for, five minutes at most: otherwise
+  the job fails (`sandbox_not_ready`), the sandbox runs on and its page
+  shows its serial log (`GET /sandboxes/{id}/serial-log`, the end of it,
+  printable, read by the agent without following a link). While it waits
+  (`booting`), the sandbox may be stopped: the stop ends the wait, the
+  start job fails as `sandbox_stopped`, and the stop job takes the
+  sandbox down as any stop does.
+- *Stopped* (`sandboxes.stop`): an ACPI shutdown, the domain destroyed a
+  minute later (at once with `force`), then virtiofsd, the pin and the run
+  directory go; its terminal's connection closes and the relay is told the
+  set without it. *Restarted* is both in one job.
+- *Reset* (`sandboxes.reset`), stopped only: its system disk destroyed and
+  cloned anew from the newest ready base, with that base's kernel; its
+  home disk and folder stay.
+- *Removed* (`sandboxes.remove`, its name typed again): powered off, its
+  domain undefined, its units, disks, kernel, QEMU account and kept files
+  gone; then the record, and with it its CID (which the relay no longer
+  holds). The files in its folder stay in the share, and so do its
+  checkpoints, as the share's snapshots (taken by hand, as the share's
+  list shows them, and so never removed by a schedule); the dialog says
+  so.
+- *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
+  account and start with the NAS at any time, for its next start; its
+  resources and folder only while it is stopped (`sandbox_running`);
+  disks only grow. Its keys, command run at start and how many
+  checkpoints it keeps stay as they are where the request leaves them
+  out; `null` (or an empty command) takes keys and command away. The
+  domain is defined anew.
+- *Started with the NAS*: by the agent once a boot, as VMs are, never by
+  libvirt's autostart: those marked (`.autostart` beside their kept spec)
+  start as any start does, the memory reckoned and a read-write folder's
+  checkpoint taken; the boot is recorded with those still to start, so a
+  restart of the agent starts none twice.
+  zendiloosd follows the sandboxes every half minute (`virsh list` through
+  the agent): one that runs and is no job's joins the relay's set, and
+  one that stopped by itself (its guest powered off) leaves it, its
+  terminal's connection closes, and its virtiofsd, pin and run directory
+  are taken away.
+
+**Checkpoints.** A ZFS snapshot can only be of a whole dataset, so a
+checkpoint is a snapshot of the folder's share: a share's snapshot like
+any other (`<pool>/<share>@zdl-YYYY-MM-DD_HH.MM.SS`, shown in the share's
+snapshots and as Windows' "Previous Versions"), with the note `sandbox
+<name>` (`zendiloos:note`) and two properties of its own:
+`zendiloos:sandbox`, the sandbox's id, and `zendiloos:checkpoint`, why it
+was taken (`start`, `hand`, `undo`). The agent takes it
+(`CheckpointSandbox`) on a pool zendiloOS made and a share dataset there,
+under the pools' lock, with the label of the second it is taken in: where
+one of that second is there (a schedule's, a snapshot by hand, another
+sandbox's; a second snapshot in one second is refused as a conflict), the
+next second's, then the one after; ZFS's own `creation` says when it was
+taken. The share's schedules, likewise, take the next second's label
+rather than fail where one of theirs is taken. A checkpoint is taken:
+
+- before each start of a sandbox with a read-write folder, by the agent
+  as part of the start (the spec carries the share's pool and the note),
+  before anything of the sandbox's touches the folder; also at a start
+  with the NAS. A start whose checkpoint fails does not start. A folder
+  read only gets none at its start;
+- by hand, *Checkpoint now* (`POST /sandboxes/{id}/checkpoints`), running
+  or stopped;
+- before an undo.
+
+Each is audited as `sandboxes.checkpoint` (`<name>@<label>`): for whoever
+started the sandbox, took it by hand or asked for the undo; one the agent
+took for a start that then failed too (zendiloosd tells it from the
+start's checkpoints it listed before); one taken at a start with the NAS
+as the system's, once zendiloosd sees the sandbox run that no job of its
+started: the newest checkpoint of a start, newer than the start its record
+knows of, which the record then keeps as its start, so zendiloosd started
+again does not audit it twice.
+
+Each sandbox keeps its newest checkpoints (`checkpoints_keep`, 10 unless
+its settings say otherwise, 1 to 100) and lets go of older ones of its own
+alone: after each checkpoint, when its settings keep fewer, and once
+zendiloosd sees it run that no job started (with the NAS). The agent
+destroys a snapshot for a sandbox (`ReleaseSandboxCheckpoint`) only where
+`zendiloos:sandbox`, set on the snapshot itself (not inherited), names
+that sandbox: never another sandbox's, never the share's own. The share's
+schedules let go only of snapshots taken for them (`zendiloos:schedule`),
+never of one taken by hand, so never of a checkpoint. A sandbox lists the
+checkpoints on its folder's share that name it, set on the snapshot itself
+too (`zfs get` with each value's source; a value set on the share and
+inherited by its snapshots makes none of them a checkpoint) (`GET
+/sandboxes/{id}/checkpoints`, newest first, with when, why and what each
+holds that the share no longer does).
+
+*Changes* (`GET /sandboxes/{id}/checkpoints/{label}/changes?limit=`): the
+agent runs `zfs diff -H -F <share>@<label>` and reads its standard output
+line by line, so its output has no limit, each line whole (a rename's two
+escaped paths can be tens of kilobytes; one beyond 256 KiB, which ZFS's
+paths cannot make, would be passed by and logged), its warnings on
+standard error apart. It keeps only the folder's lines (decoded from
+`zfs diff`'s `\0ooo` escapes, paths below `/volume<N>/<share>/<folder>`),
+the first `limit` of them (at most 1000), and counts them all: added,
+changed (an entry whose count of links changed too, `M … (+N)`), removed,
+renamed (one renamed out of the folder counts as removed, into it as
+added); a folder whose entries changed says nothing they do not and is
+passed by. The page asks for each checkpoint's count (`limit=0`) one after
+another, as each `zfs diff` reads all of the share's changes since, and
+never again for a checkpoint taken or the window's focus coming back
+(only reopened after a minute). The agent runs them, and the copies back
+below, in places of their own (two at a time each), never in the two its
+long requests share with starts, stops, deployments and pools.
+
+*Undo to a checkpoint* (`POST /sandboxes/{id}/checkpoints/{label}/undo`,
+a job `sandboxes.undo`, audited): only while the sandbox is stopped and no
+job works on it, its name typed again, only to one of its own
+checkpoints. A checkpoint of the folder as it is now is taken first, so
+the undo can be undone too; should the agent refuse the undo (it refuses
+before it changes anything), that checkpoint is destroyed again and not
+audited. Then the agent (`UndoSandboxFolder`, refused while its domain
+runs, anything of its run is left or a copy back of its folder still
+runs) copies the folder back in a unit of its own,
+`zendiloos-sandbox-<id>-undo.service`, as a volume's restore is copied:
+this binary as `sandbox-undo` with the agent's unit sandbox, the share's
+mount its one writable place, `CAP_CHOWN CAP_DAC_OVERRIDE
+CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID` and, to mount the checkpoint
+and give that up again, `CAP_SYS_ADMIN CAP_SETPCAP` with the system calls
+of `@mount`. Before the process starts a second thread (its `main`, ahead
+of any runtime; it checks that it is one thread), it mounts the snapshot
+read-only (and `nosuid,nodev,noexec`) in its own private `/tmp`, in its
+own mount namespace, and gives up `CAP_SYS_ADMIN` and `CAP_SETPCAP` in its
+effective, permitted and inheritable sets and its bounding set, so no
+thread that copies has them; nothing of the mount outlives the unit. Not
+through `.zfs/snapshot/<label>`: ZFS mounts a snapshot entered there in
+the host's namespace, which another namespace sees only where the share's
+mount propagates into it, and where it does not the kernel retries the
+automount forty times and leaves as many mounts behind (seen on a test
+machine whose mounts are private). systemd stops the unit once it ran an
+hour and fifty minutes (`RuntimeMaxSec=`, killed a minute after it is
+asked to stop); the agent waits a little longer, and whatever ends its
+wait otherwise (zendiloosd gone, the agent asked to stop) stops the unit
+and waits until it is gone before it answers, so no copy back goes on
+once the sandbox's lock is let go. A stop or removal of the sandbox stops
+one still running, a start is refused while one runs,
+and as the agent starts it stops those nobody waits for any more (under
+each sandbox's lock, so one a request just started is left alone).
+
+It walks to the folder in the checkpoint and in the share name by name
+from descriptors, never through a link nor onto another file system, and
+first looks over both trees, their folders alone (by the type their
+entries say): one nested more than 256 deep, or another file system
+mounted in the folder, is refused before anything changes. Then per
+folder it plans what goes, both sides looked up by name: what the
+checkpoint lacks is removed (a tree name by name, never following a
+link), an entry that is still the very one of the checkpoint stays (the
+same inode with the same change time and size: no program sets a change
+time back, so an agent that wrote a file and put its times back is not
+believed; and only where that change time lies more than two seconds
+before the snapshot's `creation`, as ZFS keeps change times to a tick of
+the kernel's coarse clock, and a file rewritten in place to the same
+length within that tick after the snapshot would look unchanged), and
+everything else is written anew beside, given the checkpoint's owner,
+group, mode (a file's set-ID bits not) and times, and renamed into place;
+folders get theirs once filled. A folder the checkpoint does not have is
+refused; the folder itself, gone since, is made again. One that fails on
+the way (the disk full, a folder grown deeper meanwhile over SMB) says
+the folder is copied back only in part; the checkpoint taken before the
+undo holds it as it was. Never `zfs rollback`: that would take every
+other folder of the share back too, and every later snapshot with it.
+Hard links come back as separate files, extended attributes are not
+copied.
+
+**After a configuration is restored** onto a NAS installed afresh, the
+sandboxes come back with the database, as VMs do (4.15): the plugin's
+packages and the relay come back with its installation from the App
+Center, the storage's mount unit with its pool's import (`MountVolume`
+makes the unit of `<pool>/zendiloos.sandboxes` on an imported pool, as for
+VMs' locations). Then zendiloosd defines the sandboxes libvirt has no
+domain for again: at its start (after the VMs), once a volume's mounts
+came back (a pool imported), and after the plugin's installation or the
+storage's set-up. For each the agent (`DefineSandboxAgain`) leaves one
+libvirt knows as it is; defines one whose system and home disks are on
+the storage again as at a start (its QEMU account `zdl-sbx-<id>` made
+again, its own kernel copied from its base where missing, the tools disk
+of this release made, its domain written and kept with its spec, audited
+as `sandboxes.define_again`); and defines nothing where a disk is
+missing. Such a sandbox says on its card and page that its disks are gone
+(`missing`), and can only be removed (`sandbox_disks_missing` for
+anything else); one whose storage is not there (its pool not imported)
+says so too. A base image the records had that the storage lacks (the
+storage set up anew on another pool) is built again by its job, with the
+next number, so sandboxes can be made again. The checkpoints are on the
+pool and come back with it.
+
+**What they use.** `GET /sandboxes` lists them with what libvirt says
+each does (`running`, `stopped`, `missing` where libvirt has no domain,
+`creating`) and, for those that run, their CPU's busy share (from two looks
+at `virsh domstats`' CPU time) and the memory they use (through the
+balloon, as for VMs: in all less what the guest can use without swapping;
+else what QEMU holds), and what they take of the machine: how many run,
+what the running sandboxes were given, what every running domain was
+given against the machine's memory, and the NAS's reserve. The page asks
+every few seconds while it is open.
+
+**Keys.** The gateway (4.18) adds a key to an agent's requests to its
+provider, so the key never enters a sandbox. A key is a row of
+`sandbox_keys` (migration 0074): a name (1 to 64 characters), its kind (an
+Anthropic API key, a Claude subscription token from `claude setup-token`,
+or an OpenAI API key; GitHub tokens are not there yet) and its secret, 1
+to 4096 visible ASCII characters, kept in its row as the Backup plugin
+keeps its tokens: only zendiloosd reads the database, and the encrypted
+configuration backup (4.15) carries it (not the connection log below,
+which is no configuration). The API takes a secret and gives
+none back (`GET/POST /sandboxes/keys`, `PUT /sandboxes/keys/{id}` with a
+name and, to replace it, a secret, `POST /sandboxes/keys/{id}/delete`):
+the Keys page shows a key's name, kind, the sandboxes that use it and when
+it was added, its secret only as set; no answer, error or log line holds
+one (a request's `Debug` leaves it out, the audit log names the key). Each
+is audited (`sandboxes.key_add`, `.key_rename`, `.key_replace`,
+`.key_remove`). A sandbox picks a key per provider (Anthropic, OpenAI), at
+making and in its settings, also while it runs; a key of the other
+provider is refused (`invalid_input`), one that is not there too
+(`sandbox_key_unknown`; also where it was removed between that check and
+the sandbox's record, which the database refuses: an edit then defines
+the domain as it was again), and a key a sandbox uses is not removed
+(`key_used_by_sandboxes`, naming them; the database refuses it besides).
+The keys reach the relay with the running set (4.18), as they are kept at
+the moment it is sent: at every start and stop, every half minute, after
+every reconnect, and at once when a running sandbox's key is replaced or
+another is chosen. The guest's configuration holds a placeholder of its
+Anthropic key's kind (a token's for a token, so Claude Code talks as a
+subscription's client), never a key. A login inside a sandbox (`/login`,
+`codex login`) works through the gateway too, but puts its token on the
+home disk, where the agent can read it; the sandbox's page says so.
+
+**The agent** is installed by the guest tools (4.18) on the sandbox's
+first start, from its publisher, as the account `agent`, onto the home
+disk (so *Reset system* keeps it), and brought up to date at every later
+start. Where it stands (installing, updating, installed with its version,
+failed and why) is said over the terminal's channel and shown on the
+sandbox's page while it runs (as the sandbox reports it: its guest's
+text, cleaned of control and format characters and cut to 200 characters
+here); *Start agent* opens the terminal on the tmux session `agent`,
+which runs the agent in the folder; the installer's output is the session
+`install`; the installer is asked for again (`POST
+/sandboxes/{id}/agent/install`, `sandboxes.agent_install`, refused for a
+shell only, `sandbox_no_agent`): after a failure, or over an agent that is
+there, to repair it; asked for while it runs, it is that run. An agent is
+installed only once its program says its version: a program there that
+does not is a failure. The command run at start runs in the session
+`run-at-start` once the installer or update is done, whatever came of it
+(it need not be the agent), once a boot.
+
+**The connection log.** What the relay says of each connection (4.18) is
+kept in `sandbox_connections` (migration 0075): its sandbox (by id; its
+entries stay after it is removed, until they are old enough), CID,
+service, when it began and how long it took, destination, name, the
+provider's status, bytes each way, the outcome and the relay's reason,
+and how many refusals like it the relay left out. A connection a program
+in the guest makes to a private address (this NAS, the local network)
+never reaches the relay: the guest's own rules refuse it at once (4.18),
+so it is not in the log, and the Network page says so. zendiloosd gathers what
+comes for a second, or 512 entries, and writes them in one transaction,
+so a busy `npm install`'s thousands of connections cost a few writes;
+what it read too slowly, and what the relay says it lost (`lost`), is kept
+as an entry saying how many. A sandbox can make entries as fast as it
+likes (DNS queries in a loop, connections to the NAS again and again):
+the relay passes each sandbox's at a bounded rate (4.18), and zendiloosd,
+as a second line, keeps each sandbox's 2000 at once and then 40 a second;
+what goes beyond either is counted and kept as one entry a minute (ten
+seconds for the relay's) saying how many of that sandbox's were left out
+(`too_fast`). The log keeps 14 days, 100 000 entries at most and 25 000
+of one sandbox's, so one that makes many cannot push every other's out:
+the oldest go once 2000 entries were kept since they last did, and every
+ten minutes, in short transactions of 2000 rows each, so whatever else
+writes to the database waits a moment at most. `GET
+/sandboxes/connections` reads it newest first, across the sandboxes or one
+sandbox's (with its `too_fast` entries and those lost while the log was
+read too slowly, which may have been its), or the refused alone, in pages
+of at most 500. The configuration backup leaves the log out (4.15).
+
+**The app** *Sandboxes* appears on the desktop once the plugin is
+installed and its storage set up, for `sandboxes.manage`: the sandboxes
+(a summary line, a card each with its state, agent, folder, CPU and
+memory, Terminal, Start and Stop, and a menu; its page with an overview
+(its agent with where it stands, *Start agent*, the installer's output and
+*Install again*, its keys and command run at start, its serial log after a
+start that failed), its checkpoints (each with when, why and how many
+files changed since, *Checkpoint now*, *Changes* and *Undo to…*, the last
+only while it is stopped), its network (its recent connections, refused
+ones marked) and its settings with the checkpoints it keeps, *Reset
+system* and *Remove*), *New sandbox* (name, agent, keys, folder from the
+folder picker read and write, read only or none, account, and folded away
+the resources, the start with the NAS and the command run at start), the
+network (what sandboxes reach, said plainly: the internet, never the NAS
+or its LAN; the log across them, refused first, for one sandbox or every
+one), the keys, and the log (the audit log's `sandboxes.` entries:
+checkpoints, undos and key changes among them). Its terminal opens in a
+window of its own (a hidden app `sandbox-terminal`, opened on a sandbox or
+on one of its sessions, `<id>:<session>`), several windows per sandbox,
+each a tmux client (4.18).
+
+**Not there yet.** GitHub tokens through the gateway; usage per key. The
+base is built again by hand, not on a schedule (or by its job after a
+restore lacks it). The storage is taken off its pool only once empty (no
+base and no sandbox on it); it is not moved to another pool.
+### 4.18 The sandboxes' network and terminal
+
+A sandbox (4.17) has no network card and no console a person logs in on.
+Its one way out is a relay on the NAS, reached over vsock; its terminal is
+a virtio-serial channel. Both ends are zendiloOS's: the relay
+(`zendiloos-sandbox-relay`) on the host, the guest tools
+(`zendiloos-sandbox-guest`) in every sandbox, and the formats between
+them, and between the relay and zendiloosd, in `zendiloos-sandbox-proto`
+(pure; each decoder is fed 20 000 random and mutated inputs in its tests
+and refuses what is malformed or too long, never panicking). The phase 0
+prototype tried each piece in a nested sandbox first; what it found is
+kept here.
+
+```text
+ guest (no network card)                     NAS
+ agent, its containers                       zendiloos-sandbox-relay (account of its own)
+  TCP connect ─► nftables redirect ─► :15001 ─vsock 1080─► public IPv4 only ─► internet
+  DNS (UDP 53, TCP 127.0.0.1:53) ───────────── vsock 1053─► the host's resolver; AAAA empty
+  http://127.0.0.1:3129/anthropic ──────────── vsock 3129─► gateway: the key added, HTTPS ─► API
+ terminal: /dev/virtio-ports/org.zendiloos.terminal ◄── Unix socket ◄── zendiloosd (the agent hands it over)
+                                             control socket ◄─► zendiloosd: CIDs, keys, the log
+```
+
+**The relay** is a process of its own, not part of zendiloosd: what
+carries untrusted guests' traffic must not be what holds the database and
+the sessions. It runs as `zendiloos-sandbox-relay` (sysusers) with no
+capability, nothing writable (`ProtectSystem=strict`, no state, runtime
+or log directory), no devices, the address families
+`AF_VSOCK AF_INET AF_INET6 AF_UNIX AF_NETLINK` and `@system-service`
+without `@privileged` and `@resources`. It reads no file but
+`/etc/resolv.conf` and the system's certificate authorities; it keeps the
+keys in memory only. It listens on vsock only: port 1080 for TCP, 1053 for
+DNS, 3129 for the gateway. The package ships
+`zendiloos-sandbox-relay.service` and `.socket` but enables neither
+(`debian/rules` leaves them out of `dh_installsystemd`'s enabling): the
+Sandboxes plugin's installation enables them; once enabled they stay so
+through updates, and an update restarts them once, by debhelper's part of
+the postinst (`deb-systemd-invoke restart`, which leaves units alone that
+are neither enabled nor running).
+
+**Who may connect: running sandboxes, by CID.** A guest cannot forge its
+vsock address; QEMU sets it. The relay takes connections only from the
+CIDs zendiloosd named as running sandboxes. A process on the host arrives
+as CID 1 (also when it dials 2) and gets no answer at all, only an entry in
+the log (`unknown_peer`): once a minute per CID and service, the next one
+saying how many were left out (`suppressed`), so a peer that keeps trying
+floods neither the journal nor the clients. Each sandbox may have 1024 TCP
+connections, 128 DNS streams and 64 gateway connections open at once
+(`too_many` beyond), so one sandbox never takes every descriptor. A
+sandbox's `too_many` and the gateway's refused methods and paths
+(`no_route`) are logged the same way, once a minute per CID, service and
+reason. Every CID's entries besides pass a token bucket: 1000 at once,
+then 20 a second; what goes beyond (DNS queries in a loop, connections to
+a closed address or requests that are none, again and again) is counted
+and said as one `dropped` message per CID every ten seconds at most, so a
+sandbox floods neither the journal nor the clients nor what they keep.
+
+The CID is the sandbox's identity here, so the mapping is only as safe as
+the order in which zendiloosd changes it. **A requirement for the part
+that starts and stops sandboxes:** a CID leaves the relay's set (a
+`set_sandboxes` without it, answered `ok`) before the CID can be given to
+anything else, another sandbox or a VM; and a CID joins the set only once
+the domain that has it runs. Otherwise a new guest at an old CID would
+connect with the old sandbox's keys and log entries.
+
+**Where to: public IPv4 addresses, never the NAS or its LAN** (the
+owner's choice for the first version; allowlists come later, in the same
+relay). The policy is pure and tested range by range. IPv4: everything in
+`zendiloos_sandbox_proto::address::CLOSED_V4` is closed (0/8, 10/8,
+100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.0.2/24,
+192.88.99/24, 192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 224/4,
+240/4). **IPv6: none.** The first version has no IPv6 path (the guest tools
+read IPv4 destinations only, AAAA is answered empty), and the relay refuses
+every IPv6 destination: it could not tell the host's IPv6 LAN from the
+internet, as an address from DHCPv6 is a `/128` while its whole `/64` is
+on the link, and the LAN beside it is often another `/64` of the same
+delegated prefix. An IPv4-mapped address is judged, and connected to, as
+its IPv4 address. Port 0 is refused. Closed besides: every address of the
+host, **every network it is on, and every network it has a route or a
+routing rule to** other than a default route (a LAN behind a router
+reached by a static route, a VPN's networks, Docker's, a destination
+policy routing sends elsewhere, `ip rule add to …`), in every routing
+table, read over rtnetlink (`RTM_GETADDR`, `RTM_GETROUTE` and
+`RTM_GETRULE`, as `ip address`, `ip route show table all` and `ip rule`
+do, without running them): at the start, again at once whenever the kernel
+reports a change of an IPv4 address, route or rule (`RTMGRP_IPV4_IFADDR`,
+`RTMGRP_IPV4_ROUTE`, `RTMGRP_IPV4_RULE`, where it can be heard), and every
+30 seconds besides. So the NAS's own public address is closed, and a LAN of
+public addresses is as closed as a private one. A route or rule wider than
+`/8` counts as a default route: a VPN that sends everything through two
+half routes, `0/1` and `128/1` (OpenVPN's `redirect-gateway def1`), is the
+way to the internet then, not a network to close (which would close
+everything); what such a route covers that is not public is closed by the
+list anyway. A dump the kernel ends with an error is no reading, and one it
+marks as changed under way (`NLM_F_DUMP_INTR`) is read again, four times
+at most. Until the first reading succeeded the relay lets nothing through
+(`not_ready`); a later reading that fails keeps the last one.
+
+What the relay cannot see: a connection to the router's own public IPv4
+address can come back into the LAN, even to the NAS, through the router's
+port forwardings (hairpin NAT). The relay only sees a public address; a
+service the owner forwards from the router is reachable from a sandbox
+as from anywhere on the internet.
+
+**TCP.** For each connection the guest tools send one line with its
+original destination, `C <address> <port>\n`; the relay answers `OK\n` and
+carries the bytes both ways as they come, an end of file on one side passed
+on as a half-close, or `ERR <reason>\n` (`closed_address`, `host_address`,
+`not_ready`, `bad_port`, `bad_request`, `unreachable`, `timeout`,
+`too_many`) and closes.
+The guest has 10 seconds to send the line, the destination 15 to accept;
+TCP keepalive finds a far end that vanished. TLS is never opened: for the
+log the relay looks at a copy of the first 16 KiB the guest sends for the
+server name of a TLS ClientHello (one in two segments too, as post-quantum
+key shares make it) or an HTTP `Host`.
+
+**DNS.** Each query preceded by its length in two bytes, as DNS over TCP
+frames it, several on one stream. AAAA is answered empty by the relay
+itself: the sandboxes have no IPv6 path, and an empty answer makes clients
+use IPv4 at once instead of trying in vain. A class other than IN is
+REFUSED. Everything else is asked of the host's resolver (the first
+`nameserver` of `/etc/resolv.conf`, read again every 30 seconds) as a query
+made anew from the question alone: the id, RD and CD as asked, the name,
+the type, class IN and an EDNS record of the relay's own (1232 bytes, the
+DO flag as asked, no options), so nothing else the guest put in its message
+(EDNS options such as a client subnet or cookies, further records) reaches
+the resolver, while a client that validates DNSSEC itself still gets its
+records. Over UDP, twice for two seconds, an answer counted only with the
+query's id and question (the name's case aside, type and class exactly); a
+truncated answer is asked again over TCP. No answer is
+SERVFAIL; a message that is no standard query (or has more than one
+question) FORMERR or NOTIMP. Names that resolve only to closed addresses
+still resolve (the prototype's `10.0.2.2.nip.io`): the connection is what
+is refused, so a tool says "connection refused" rather than "unknown host".
+
+**The gateway** keeps the keys out of the guest (4.17, Keys). The guest
+speaks plain HTTP/1.1 to `127.0.0.1:3129`, which the guest tools pass to
+vsock 3129; the relay (hyper) has two routes, `/anthropic` to
+`https://api.anthropic.com` and `/openai` to `https://api.openai.com`, and
+answers anything else 404. Only what the agents' clients send is passed
+on: `GET`, `POST` and `HEAD`, below `/v1/` (both) and `/api/hello`
+(Anthropic); any other method (`TRACE`, whose answer a server may fill
+with the request, key and all; `CONNECT`, `OPTIONS`, `PUT`, `DELETE`) or
+path is answered 403 without the provider being asked (`no_route`). The
+path (the query aside, which passes as it came) may hold only letters,
+digits, `.`, `_`, `~`, `-` and single slashes, no segment `.` or `..` and
+no percent-escape at all, so no server reads another path into it (`..;`
+cut at the semicolon, an escape decoded twice or as overlong UTF-8, a
+NUL). Nothing the guest sends changes where a route goes (a path,
+an absolute URL or a `Host` of its own are the request's, not the
+destination's), so a key reaches its provider's host only. The
+credential the guest sent is replaced with the sandbox's key, as the
+prototype saw the agents send theirs:
+
+| Sandbox's key | Sent upstream as | What the agent sends |
+|---|---|---|
+| Anthropic API key | `x-api-key` | Claude Code with `ANTHROPIC_API_KEY`: `x-api-key: <placeholder>` |
+| Claude subscription token | `Authorization: Bearer`, with `anthropic-beta: oauth-2025-04-20` kept (added where missing) | Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`: `Authorization: Bearer <placeholder>` and that beta |
+| (Anthropic API key, the guest holding a token's placeholder) | `x-api-key`, the beta `oauth-2025-04-20` taken out | a sandbox whose key changed from a token while it ran |
+| OpenAI API key | `Authorization: Bearer` | Codex through its `model_providers` entry: `authorization: Bearer <placeholder>` |
+
+A sandbox without a key for a provider passes the guest's own credential on
+unchanged: a login inside the sandbox works through the gateway too. `HEAD
+/api/hello` (Claude Code's first request) passes. Headers of one connection
+(`Connection` and what it names, `Keep-Alive`, `Transfer-Encoding`,
+`Upgrade`, `TE`, `Trailer`, the proxy headers, `Expect`) stay behind;
+`Host` is the provider's. A request with both `Content-Length` and
+`Transfer-Encoding` is read chunked, its length dropped, and the guest's
+connection closed after the answer (hyper, as RFC 9112 asks), so nothing
+hidden in its body is read as a request; the provider's connection gets
+requests hyper frames itself. Bodies stream both ways, so server-sent
+events reach the agent as the provider sends them. A request head may have
+32 KiB and 100 headers (more: 431) and take 30 seconds. Each guest
+connection keeps one connection per provider (TLS by rustls with the
+system's authorities) for its next request and opens a new one when the
+provider closed it; a request a closed connection never took is sent once
+more. What the gateway answers itself (no route, a sandbox no longer
+running, a provider out of reach: 502) is in the provider's error shape, so
+the agent shows it. **A key is never in a log or an error:** a secret is
+visible ASCII only (no header can be broken by it), its `Debug` shows
+`Secret(…)`, its header value is marked sensitive, an error names the
+provider's host only, and the control socket's errors say the kind of
+mistake and where, never what was sent. The provider URLs are the library's
+to set, for tests; the program has no option for them.
+
+**The control socket**, `/run/zendiloos-sandbox-relay/control.sock`, made
+by `zendiloos-sandbox-relay.socket` as `zendiloos-sandbox-relay:zendiloos`
+0660: zendiloosd's group and root reach it; the relay checks the peer
+again (`SO_PEERCRED`: root, its own account or the socket's group). One
+JSON object per line, each with the protocol's version `"v"` and a
+`"type"`; a line at most 1 MiB:
+
+| Type | Way | What |
+|---|---|---|
+| `hello` | relay → | first, with the relay's version; it means the vsock ports listen |
+| `set_sandboxes` | → relay | the whole set of running sandboxes: CID (3 or more, each once), id (twelve hex digits), keys per provider (`api_key` or `token`, a token for Anthropic only) |
+| `ok`, `error` | relay → | a request carried out, or refused and why |
+| `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a refusal logged once a minute (`unknown_peer`, `too_many`, `no_route`), how many like it were left out since its last entry (`suppressed`) |
+| `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
+| `dropped` | relay → | entries of one CID left out since it last said so, as the CID made them faster than its bucket passes them: sandbox (none for a peer that is no running sandbox), CID, how many |
+
+Every client gets every entry (refused ones go to the journal too).
+`set_sandboxes` replaces the set: a sandbox not named is no running one
+any more; its new connections and its next gateway request are refused,
+while open connections end with its VM. A restarted relay knows no
+sandbox until zendiloosd names them again as it reconnects.
+
+**zendiloosd's side of the control socket** (`RelayClient` in
+`zendiloos-infra`) keeps one connection, made again whenever it ends (a
+second, then doubling to half a minute between tries), and reads the
+`hello` first. It sends the running set (CID, id and each sandbox's keys
+as they are kept at that moment, 4.17 *Keys*; a key only for its
+provider, a token only for Anthropic) whenever a sandbox's domain started
+or stopped, a running sandbox's key was replaced or another chosen, every
+half minute as the sandboxes are followed (4.17), and again at once after
+every reconnect, waiting for `ok` (ten seconds at most). The CIDs the relay
+may still hold are those of the last set it took and of the last one asked
+for: none of them is given to another sandbox. Without the connection a
+sandbox does not start (`sandbox_relay_absent`); one that runs keeps
+running, and is named again once the relay is back. What the relay says
+unasked (`connection`, `lost`, `dropped`) goes to whoever subscribes: zendiloosd
+keeps it as the connection log (4.17). The last set asked for, keys and
+all, is in zendiloosd's memory to be sent again; it shows in no log. In the
+simulated agent's development mode a relay of its own takes every set.
+
+**The guest tools** run as root in every sandbox, for amd64 and arm64. The
+package ships the program for its own architecture and its units in
+`/usr/lib/zendiloos/sandbox-guest/`; the agent makes the tools disk from
+that folder (4.17), mounted at `/opt/zendiloos-guest`, from where the base
+image starts the units, so an update of zendiloOS never needs a new base
+image. Nothing in the guest is a boundary: the guest is the agent's, root
+included, and the relay decides. The tools only must not break on bad
+input. One program, three units:
+
+- `zendiloos-sandbox-config.service` (`config`, once, before the others):
+  the configuration from fw_cfg (`modprobe qemu_fw_cfg`, then
+  `/sys/firmware/qemu_fw_cfg/by_name/opt/org.zendiloos/config/raw`, root's
+  only), applied: the host name (`/etc/hostname`, the running system's,
+  `127.0.1.1` in `/etc/hosts` so that sudo finds it), the time zone (the
+  link `/etc/localtime` and `/etc/timezone`, if the guest knows it), the
+  variables in a block of their own in `/etc/environment` (for what reads
+  it through PAM's `pam_env`: sshd, login, sudo) and in
+  `/etc/profile.d/zendiloos-sandbox.sh`, each value quoted (for login
+  shells: Debian's `runuser -l`, the terminal's way in, has no `pam_env`,
+  but its shell and the shells tmux starts are login shells; the terminal
+  hands the variables to each window besides), and for Codex, which reads
+  no base URL from the environment, the gateway as
+  `model_providers.zendiloos` in `~/.codex/config.toml` if it is not there
+  (its other settings kept, the owner's choice of provider too); for
+  OpenCode, which reads its providers' addresses from its settings, the
+  gateway's routes with `/v1` (as its clients want them) and the
+  placeholder as `provider.anthropic` and `provider.openai` in
+  `~/.config/opencode/opencode.json` where they name no address yet; for
+  Claude Code, which asks once whether to use a key it finds in the
+  environment, the placeholder said yes to in `~/.claude.json`
+  (`customApiKeyResponses.approved`). A file of the agent's that is not
+  JSON is left alone.
+- `zendiloos-sandbox-network.service` (`network`, `Type=notify`, before
+  `network-online.target` and `docker.service`, never before
+  `docker.socket`: a socket belongs to `sockets.target`, which comes before
+  `basic.target`, which the service comes after, and systemd broke that
+  cycle by dropping a job at random): the network below, then readiness.
+- `zendiloos-sandbox-terminal.service` (`terminal`, `KillMode=process`, so
+  its restart ends windows, never the work in tmux): the terminal below,
+  and beside it the agent's installer. Where the agent's program is not
+  in the home (`~/.local/bin/claude`, `~/.local/bin/codex`,
+  `~/.opencode/bin/opencode`), it is installed from its publisher once the
+  network unit is up (two minutes at most): Claude Code with its native
+  installer (`curl -fsSL https://claude.ai/install.sh | bash`), Codex with
+  npm into the home (`npm install --global --prefix ~/.local
+  @openai/codex@latest`), OpenCode with its installer
+  (`https://opencode.ai/install`), each by the account's login shell
+  (`bash -l`) in a transient unit of its own
+  (`systemd-run --uid=agent --pipe --wait --collect`,
+  `zendiloos-sandbox-agent-install.service`), half an hour at most: its
+  cgroup holds whatever the installer starts, also in sessions of its own,
+  so `systemctl stop` ends all of it, and the unit is stopped (and its
+  cgroup found empty) before every attempt and after it, so nothing of one
+  attempt runs beside the next, also after the guest tools restarted. One
+  that does nothing for five minutes (writes no line, and its processes
+  read and write nothing, none starting or ending: waiting on a
+  connection that went away, say; a slow download reads all along) is
+  ended and tried again, three times at most. Where the agent is, it is
+  brought up to date (`claude update`, npm again, `opencode upgrade`):
+  Claude Code updates itself only without
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which the gateway needs. Its
+  `--version` runs the same way (`zendiloos-sandbox-agent-version.service`,
+  a minute at most): installed means a program that says its version. What
+  the installer writes goes to `/var/log/zendiloos-sandbox/agent.log`
+  (root's, readable by the account), which the tmux session `install`
+  follows; a failed update keeps the agent there. Then, whatever came of
+  the installer, the command run at start, in the tmux session
+  `run-at-start` (`tmux new-session -d` as the account, the command quoted
+  for its shell), once a boot. The host's `Install` frame runs the
+  installer again, also over an agent that is there (a repair); one that
+  comes while it runs is that run.
+
+The configuration is one JSON document zendiloosd writes into the domain
+(`<sysinfo type='fwcfg'>`); it holds no secret. The tools disk and
+zendiloosd come from one package, so the guest reads exactly version 1 and
+refuses fields it does not know:
+
+| Field | What |
+|---|---|
+| `version` | 1 |
+| `name` | the sandbox's name, the guest's host name: 1 to 63 of `a-z`, `0-9`, `-` |
+| `time_zone` | as in `/usr/share/zoneinfo`, never a path out of it |
+| `account` | the agent's account, `agent` in the base image |
+| `agent` | `claude-code`, `codex`, `opencode` or `shell` |
+| `environment` | at most 64 variables: `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (or Claude Code calls api.anthropic.com and Datadog past the gateway), a placeholder key of the sandbox's kind (`zendiloos_sandbox_proto::config::gateway_environment`); values printable ASCII without space, quotes, backslash, `$` or backtick |
+| `run_at_start` | the command run at start, if there is one: one line of 1024 bytes at most, no control character |
+
+**The network inside the guest.** A dummy interface `sbx0` with
+`198.18.0.1/32` carries the default route: a `connect()` needs a route
+before netfilter can redirect it. The ruleset (`inet zendiloos_sandbox`,
+loaded with `nft -f`, embedded in the program):
+
+- before nat, connections to the closed IPv4 ranges are rejected with a TCP
+  reset, the relay's own list mirrored (a test holds the two together), so
+  a client sees "connection refused" at once rather than a connection
+  accepted and then reset. A courtesy only: the relay decides. (A public
+  host that does not answer still looks like that; only a TCP stack of
+  their own in the guest tools could change it.)
+- what is routed to `sbx0` is redirected: TCP to the guest tools' port
+  15001, UDP 53 to their DNS stub; for the guest's own connections
+  (output) and its containers' (prerouting with `fib daddr oifname
+  "sbx0"`, so only what leaves the guest, not traffic between containers or
+  to a published port). Docker's default bridge gives its containers
+  8.8.8.8 as resolver: their queries reach the stub too.
+- whatever else would leave by `sbx0` is rejected (`admin-prohibited`): no
+  UDP but DNS (HTTP/3 falls back to TCP), no ICMP. Every chain of one hook
+  sees the interface a packet was first routed to, also after nat
+  redirected it to `lo`: `ct status dnat accept` comes first, or every
+  redirected connection would be rejected (the prototype's one fix).
+
+The forwarder reads each connection's original destination
+(`SO_ORIGINAL_DST`), opens vsock 1080 and sends the handshake; a refusal,
+or no relay, resets the connection. The DNS stub listens on UDP port 53 of
+`127.0.0.1` and, beside it, of every address, and on `127.0.0.1:53` over
+TCP, which it passes to vsock 1053 as it is: DNS over TCP is the relay's
+framing. The guest's own queries to any resolver arrive at `127.0.0.1` (the
+redirect of what the guest sends) from the dummy's `198.18.0.1`, and are
+answered from `127.0.0.1`, so conntrack gives the answer the address the
+client asked (from a socket of every address the kernel would answer from
+`198.18.0.1`, and the client would drop it); a container's arrive at its
+bridge's address, which the kernel answers from. UDP queries and TCP
+connections share 128 streams to the relay, its limit per sandbox: a UDP
+query beyond is dropped, a TCP client waits up to 8 seconds. A stream's
+place is given back only once the relay closed its end (the guest tools
+close theirs after the answer and wait, 15 seconds at most), and the relay
+frees a stream's place before it closes it, so the next stream never finds
+the relay at its limit. An answer
+longer than the UDP client takes (512 bytes, or what its EDNS record says)
+is sent truncated, so it asks again over TCP. Without a relay the answer is
+SERVFAIL; a query the relay took but did not answer (at its limit, or in
+time) gets none, so the client asks again. `127.0.0.1:3129` is passed to
+vsock 3129.
+`/etc/resolv.conf` names the stub. No proxy variables: apt, git (over SSH
+too), npm, pip and `docker pull` just work.
+
+**The terminal.** A virtio-serial port is no tty, so no getty runs on it;
+and QEMU's channel takes one client at a time, so one host connection
+carries every window. The port says nothing when the host connects: while
+nobody is, it reports `POLLHUP`, so the guest tools look every 100 ms.
+Each connection begins with the guest's `Ready`; frames are a kind (one
+byte), a session (four bytes) and a length (four bytes), then at most
+64 KiB:
+
+| Kind | Way | Payload |
+|---|---|---|
+| 1 `Ready` | guest → host, first | the protocol's version (1), the guest tools' (the package's) |
+| 2 `Open` | host → guest | columns, rows (1 to 4096 each), the tmux session's name (1 to 32 of letters, digits, `-`, `_`) |
+| 3 `Data` | both | what was typed, or what the program wrote |
+| 4 `Resize` | host → guest | columns, rows |
+| 5 `Close` | both | why, as text (the host's close needs none; the guest says when the program ended or could not start) |
+| 6 `Agent` | guest → host, after `Ready` and whenever it changes; session 0 | where the agent stands (one byte: 1 installing, 2 updating, 3 installed, 4 failed), then its version or why it failed (text); never for a shell only |
+| 7 `Install` | host → guest; session 0 | none: run the agent's installer again, also over an agent that is there (one that comes while it runs is that run) |
+
+Two tmux sessions mean more: `agent` runs the agent's program in the
+folder (`/workspace`), a login shell once it ends (or a line saying it is
+not installed yet), and `install` follows the installer's log. zendiloosd
+keeps the last `Agent` of each running sandbox while its connection lasts,
+and connects to a running sandbox's channel as it follows the sandboxes,
+so what its guest tools say arrives also after zendiloosd started again.
+
+Each window gets a pseudo terminal of its own with `setsid --ctty runuser
+-w <variables> -l <account> -c 'tmux new-session -A -s <name>'` on it
+(through `zendiloos-exec`, as the Docker terminal's, 4.9): a login of the
+account with the sandbox's variables (`-w` keeps them through the login's
+fresh environment, so they hold before any shell started, and a tmux server
+started here hands them on), attached to the named tmux session, made if
+there is none. A new size is set on the terminal (the program gets
+`SIGWINCH`). Closing a window closes its terminal, which hangs up the tmux
+client: the session, and the agent working in it, go on, and the next
+window shows where it is. A program that ignores the hang-up is killed two
+seconds later, with every process of its session, its descendants and the
+sessions they started (runuser takes no hang-up, and su starts a session of
+its own for its command; a tmux server leaves for a session of its own
+under init as it starts, so it stays). At most 16 windows per connection.
+Reading and typing go apart, so a program that reads nothing never keeps
+its output from coming; the terminal is read and written without blocking,
+and what the host types waits for a window's program in a queue of 64
+frames: a window whose program takes nothing while more comes is closed
+(`Close` with the reason), so it never holds up the other windows. A frame
+that cannot be read closes every window and drops the rest until the host
+goes (where the next frame would start is unknown); when the host goes, its
+windows close, and a frame still waiting to be written is dropped rather
+than written into the next connection. `Ready` carries the tools' version,
+so zendiloosd can tell when a sandbox runs an older tools disk.
+
+**The terminal's host side.** The channel's socket is in the sandbox's run
+directory, root's: libvirt makes it and hands QEMU its descriptor, and it is
+never labelled for the sandbox's QEMU (4.17). The system
+agent (`OpenSandboxTerminal`) opens it without following a link
+(`O_PATH|O_NOFOLLOW`), checks that it is a socket, connects through
+`/proc/self/fd` (the very socket looked at) and hands the connected socket
+to zendiloosd (`SCM_RIGHTS`), as it hands a VM's console. QEMU's channel
+takes one client at a time, so zendiloosd keeps one connection per
+running sandbox (`TerminalHub`): opened at a start to wait for `Ready`, or
+when the first window opens on a sandbox the NAS started, and closed when
+the sandbox stops (a second `Ready` means the guest tools started again,
+which closes the windows). Windows are numbered on that connection and
+multiplexed in the frames above: `Open` with the window's size and its tmux
+session, `Data` both ways (in pieces of 64 KiB at most), `Resize`, and
+`Close` either way. Reading and writing the channel go apart; a window
+whose browser takes nothing while more comes is closed, never the others.
+Each window is a WebSocket of its own, `GET
+/api/v1/sandboxes/{id}/terminal?columns=&rows=&session=` (the Docker
+terminal's messages: binary frames for what is typed and written, a JSON
+`resize`, `ended` or `error`), same origin, the CSRF token as a
+subprotocol, `sandboxes.manage` checked again every minute, 64 KiB per
+message, an hour without typing ending the window; it attaches to the
+tmux session named (`main` by default, made if there is none), at most 16
+windows per sandbox, each audited (`sandboxes.terminal`). Closing a
+window ends its tmux client only: the session, and the agent working in
+it, go on.
+
+**Tests.** The relay's services are generic over the stream: the tests hand
+them Unix sockets with the CID each is to count as, against a stand-in
+resolver and stand-in providers (plain HTTP and TLS with a test authority):
+refused ranges, IPv6, the host's networks and routes, nothing before they
+are read, a name pointing into the LAN, CIDs of no running sandbox (logged
+once a minute), DNS and AAAA, the question alone asked, other classes
+refused, the credential replaced for each kind of key and never in a log,
+an answer, an error or the control socket, methods and paths refused,
+`Content-Length` with `Transfer-Encoding`, server-sent events and request
+bodies streamed, an oversized head refused, a provider's closed connection
+opened again, each service's limit per sandbox. The rtnetlink parser reads
+fabricated and mutated dumps (routes, rules, a VPN's half routes, dumps that
+failed or changed under way, 50 000 routes merged in time), and the loop
+that follows the kernel runs on a script of changes. Where the kernel has
+`vsock_loopback`, a real vsock peer arrives as CID 1. The guest tools run
+against a stand-in relay on Unix sockets (one that keeps the relay's DNS
+limit, which 160 clients at once never meet), with fake `ip` and `nft`,
+and their windows on real pseudo
+terminals with `sh`: one flooded window beside a live one, a session killed
+whole. A window's way in is run with a stand-in for runuser (and, as root,
+with the real one). The units are read in the tests: the relay's hardening,
+that the package does not enable it and that an update restarts it once,
+the guest units' commands. A real sandbox (vsock, the port, nftables in a
+guest) is the VM test group `sandboxes`, with the plugin.
+
+**Not yet.** Allowlists per sandbox, exceptions for hosts in the LAN and
+GitHub tokens through the gateway (phase 2); IPv6 for the sandboxes; the
+agents' installers, the sandboxes' keys and the connection log kept and
+shown (later parts of phase 1).
+
 ---
 
 ## 5. Storage Concept
@@ -4809,7 +5989,7 @@ the interface and the agent deal with a single tool chain (`zpool`, `zfs`).
 | Pools of another installation | the pools the configuration names (shares, installed apps, the personal folders, the virtual machines' storage and disks are on them, each with its volume number and, where kept, its GUID: `KnownPools` in `zendiloos-infra`, `pool_guids`; of several pools of a name found, only the one with that GUID is the configuration's) against those imported and those `zpool import -d /dev/disk/by-id` finds on the disks (the agent's `ImportablePools`, its text parsed in zendiloosd: name, numeric identifier, state, ZFS's status and action, the devices; *last used by another machine* where ZFS asks for `-f`, *cannot be imported* where it says so). **At every start** (`PoolImports::reconcile`, once the agent answers) the mounts of each pool it names that is imported are made sure of (`MountVolume`: the volume's, its shares' whose datasets are there, the personal folders', Docker's and the VMs' datasets' where the pool has them, each unit written only when its content differs from what creating it writes, all enabled with `--no-reload`, systemd reloaded once if any changed or `NeedDaemonReload` says so, then started, the volume's first; Docker's and libvirt's drop-ins as enabling them writes them; Docker started once its data is mounted anew; one that fails to start named, the others started), and Samba and NFS follow once a volume's mounts were made anew (`VolumeObserver`, the sharing configuration written again, so NFS exports the datasets rather than the folders beneath). A pool that says another volume number than the configuration, or has another GUID than the one kept, is left alone; the GUID of one imported is kept where none was; those not imported are told once a start (`pools_not_imported`), and so are those imported under a name the configuration names but with another GUID (`pools_not_the_configurations`: made or imported here before the configuration was restored, say). Storage → Pools lists the latter, and takes one as the configuration's pool once confirmed (`POST /storage/pools/claim`, the name given again, `storage.manage`, audited as `storage.claim_pool`): only if it is the volume the configuration names; its GUID is kept anew and its mounts are made, with the configuration's shares, as for a pool imported. **Importing is asked for, never done by itself** (Storage → Pools, `GET /storage/pools/absent`, which the page asks for once and after storage jobs, as `zpool import` reads every disk's labels and so wakes a disk asleep; `POST /storage/pools/import`, `storage.manage`, a job `storage.import_pool`, audited): a pool the configuration names as its volume, with its shares; another one *adopted* as the volume asked for or the lowest free (none an imported pool or the configuration has: `volume_taken`), only if zendiloOS made it (`zendiloos:volume` on its root dataset, which then says the new number; otherwise it is exported again); its folders are there, no share of this configuration points to them. The agent imports by the identifier listed, which must be the name's, unmounted and out of ZFS's cache file (`zpool import -N -o cachefile=none -d /dev/disk/by-id <id>`, so its members are named as creating names them), refuses a name imported or a volume number taken (also by a unit for another pool), and exports again what is not the volume it was asked for. Whoever made a pool chose its datasets' properties (`zendiloos:volume` too), and ZFS's units act on them from the next boot (mounting a dataset where its mount point says, `/root/.ssh` say, exporting `sharenfs`, honouring set-ID programs and device files): so the agent then gives every file system of the pool what zendiloOS gives its own (`zfs get -r` of `mountpoint`, `sharenfs`, `sharesmb`, `setuid`, `devices`; where one is set rather than inherited, a mount point other than `legacy` becomes `legacy`, `none` too, which the mount units could not mount, the others `off`; read whole, whatever the number of datasets), and only then puts the pool into the cache file for the next boot (`zpool set cachefile=`); a pool where that fails is exported again. ZFS refuses a pool another machine used last and did not export, and so does zendiloOS: only `force` with the pool's name typed imports it with `-f` (`other_host`); the page says why (a pool two machines use at once is damaged beyond repair) and that a configuration backup restored brings back the host id, so a pool of the machine backed up is this machine's own. A pool found under a name a pool here or one the configuration names has (`name_taken`) is adopted only under a name of its own (`rename`, `zpool import <id> <name>`): under the configuration's, it would be taken for that pool, its GUID kept for the name, and the configuration's own pool foreign for good. A new pool never takes the volume number or the name of a pool the configuration names that is not imported, and keeping a GUID never replaces another the configuration knows for that name. Tested in the agent against fake programs, by the use cases', the API's and the frontend's tests, and in a throwaway VM reinstalled on its spare disks (`just vm-pool-import-test`) |
 | Dataset defaults | `compression=lz4`, `atime=off`, `xattr=sa`, `acltype=posixacl` (for the shares' one ACL), `dnodesize=auto`, `setuid=off`, `devices=off`; `normalization=formD`, `utf8only=on` (fixed at creation) |
 | Share | a child dataset of the volume, mounted at `/volume<N>/<share>` by its own unit (`volume1-photos.mount`, with `Options=nosuid,nodev` as every mount unit of a pool has); created with `setuid=off` and `devices=off` also on pools made before those were defaults. Per share, stored in the database and set at every change and at startup: a quota on its own data (`refquota`, snapshots not counted, at least 1 GiB, never below what it holds), compression (`lz4`, `zstd` or off) and record size (16 KiB, 128 KiB, 1 MiB); what it holds comes live from ZFS |
-| Snapshots | per share (child dataset), by hand or on schedules (hourly, daily, weekly, monthly, each keeping 1 to 100). Named after their UTC time, `zdl-YYYY-MM-DD_HH.MM.SS`, the form Samba's `vfs_shadow_copy2` reads, so Windows offers every snapshot as "Previous Versions" (`shadow:snapdir = .zfs/snapshot`); the schedules a snapshot was taken for and a note are ZFS user properties (`zendiloos:schedule`, `zendiloos:note`), the schedules themselves live in the database. `zendiloosd` looks every five minutes: a schedule that never took one, or missed its time while the machine was off, takes one at once; when several are due, one snapshot counts for all of them. While an update installs or a configuration is restored, what is due waits for the next look. A snapshot taken later than now (while the clock was ahead, then put right) counts for nothing in when a schedule is due, so the schedule takes one at once rather than wait until the clock catches up, and for what is kept it counts as older than every other, so it never crowds out those taken since. Each schedule keeps its newest; a snapshot goes only when every schedule it was taken for lets it go, never one taken by hand or of a removed schedule. A failing schedule becomes one notification until it works again. The agent takes and destroys snapshots only of a share dataset on a pool zendiloos created, and the label's shape rules out ZFS's ranges and lists. The file manager looks into a snapshot as it was: the files agent opens `.zfs/snapshot/<label>` of the mounted share as a root of its own (the label's shape checked; opening it for reading makes ZFS mount it, which `RESOLVE_NO_XDEV` from the share would refuse), read only, and refuses every change in it; folders list, files download and preview, folders download as archives from it, and entries are copied back into the share, into the folder they were in and beside a name that is taken, so nothing is replaced (a job). A share can be rolled back to one of its snapshots (`zfs rollback -r`, the agent only on its own share datasets): what changed since is lost and so are the later snapshots, which the interface lists, so the share's name must be typed to confirm; the files get the permissions recorded now again, not those of the snapshot (4.4) |
+| Snapshots | per share (child dataset), by hand or on schedules (hourly, daily, weekly, monthly, each keeping 1 to 100). Named after their UTC time, `zdl-YYYY-MM-DD_HH.MM.SS`, the form Samba's `vfs_shadow_copy2` reads, so Windows offers every snapshot as "Previous Versions" (`shadow:snapdir = .zfs/snapshot`); the schedules a snapshot was taken for and a note are ZFS user properties (`zendiloos:schedule`, `zendiloos:note`), the schedules themselves live in the database. `zendiloosd` looks every five minutes: a schedule that never took one, or missed its time while the machine was off, takes one at once; when several are due, one snapshot counts for all of them. While an update installs or a configuration is restored, what is due waits for the next look. A snapshot taken later than now (while the clock was ahead, then put right) counts for nothing in when a schedule is due, so the schedule takes one at once rather than wait until the clock catches up, and for what is kept it counts as older than every other, so it never crowds out those taken since. Each schedule keeps its newest; a snapshot goes only when every schedule it was taken for lets it go, never one taken by hand or of a removed schedule. Where a snapshot of the second a schedule's falls in is there (one by hand, a sandbox's checkpoint), the schedule takes the next second's label. A sandbox's checkpoints (4.17) are such snapshots taken by hand, each naming its sandbox (`zendiloos:sandbox`), which removes only its own older ones. A failing schedule becomes one notification until it works again. The agent takes and destroys snapshots only of a share dataset on a pool zendiloos created, and the label's shape rules out ZFS's ranges and lists. The file manager looks into a snapshot as it was: the files agent opens `.zfs/snapshot/<label>` of the mounted share as a root of its own (the label's shape checked; opening it for reading makes ZFS mount it, which `RESOLVE_NO_XDEV` from the share would refuse), read only, and refuses every change in it; folders list, files download and preview, folders download as archives from it, and entries are copied back into the share, into the folder they were in and beside a name that is taken, so nothing is replaced (a job). A share can be rolled back to one of its snapshots (`zfs rollback -r`, the agent only on its own share datasets): what changed since is lost and so are the later snapshots, which the interface lists, so the share's name must be typed to confirm; the files get the permissions recorded now again, not those of the snapshot (4.4) |
 | Monitoring | `zpool status` (health, resilver and scrub progress, errors per device) every minute, SMART of disks holding data every six hours; changes become notifications (degraded or recovered pool, finished resilver or scrub, volume 80 or 90 % full, a disk's SMART getting worse); scrub monthly (second Sunday) by the cron job of `zfsutils-linux`, and on demand; a running scrub can be stopped (`zpool scrub -s`), a resilver cannot; while a scan runs, its speed and the time left are estimated as `zpool status` does (bytes issued in the current pass over its time minus pauses); the package depends on a cron daemon, which Debian's cloud image lacks. The concerns, when there are any, are listed above the Pools and Disks pages under one verdict, the worst first: pool unavailable or degraded, unrepairable files, device errors, volume 80 or 90 % full, a disk's SMART verdict, no redundancy, no check for 40 days; a disk is named there as the pages name it, by its kernel name with its slot (where the enclosure places it) and its model or serial number, also a device of a pool, whose `/dev/disk/by-id` or `by-path` link (`wwn-…`, `ata-…_<serial>`, with or without `-part<N>`) or kernel name ZFS reports is matched to the disk it is on, by the link lsblk reports, the WWN, a serial number only one disk reports or the port; one no disk matches keeps the name ZFS gives it, which the concern keeps besides (`device`), and a disk's SMART notification names its slot too; SMART verdicts are the monitor's last, so asking reads no disk; an eMMC device (a system disk on many small boards), which has no SMART, reports in its place what eMMC 5.0 and later keep in EXT_CSD: two estimates of the life used, in steps of ten percent, for its two kinds of memory, and how far its reserved blocks are used (normal, 80 %, 90 %); 80 % of its life or more, or its reserve at 80 %, is a warning (earlier than NVMe's 90 %, since eMMC is soldered to the board and the system has to move first), past its life or its reserve at 90 % failing, and it is told as a disk's SMART is; an older eMMC and an SD card report nothing; a disk can test itself (short or long SMART self-test, `smartctl --test`), its report shows the progress and the drive's own estimate of how long each test takes, and a running test can be stopped; a disk that sleeps, reports no SMART or cannot test itself is refused rather than woken. Self-tests also run on a schedule: one plan per kind (the long test weekly or monthly), the disks by serial number or all that can, starting from a local hour (the host's time zone, read with `jiff`) within four hours, so a NAS switched on late still tests the same night; the long test goes first, a disk already testing is left alone, a sleeping one is woken because the plan asked for it, and a failed test reaches the owner through the monitor's SMART notifications |
 | Existing storage | mdadm arrays found on the system are shown read-only on the Pools page; other filesystems (Btrfs, ext4, XFS) only through `GET /storage/volumes`. zendiloos does not create or change them |
 | Removable drives | USB sticks and disks, memory cards, for administrators only (`storage.manage`), never shared: a file system that passes the checks of 4.7 is named by its UUID and mounted at **`/run/zendiloos-removable/<id>`**, root's, outside the volumes (so no share, Samba or NFS export reaches it) and on a tmpfs (so nothing of it outlives a restart). `nosuid,nodev,noexec,noatime`; FAT (`utf8,shortname=mixed,flush`), exFAT and NTFS (the kernel's `ntfs3`, `windows_names`) have no owners of their own, so everything on them belongs to root and the group `zendiloos-users` (`uid=0,gid=…,fmask=0117,dmask=0007`): readable and writable by the accounts the files agent acts as, by nobody else, executable by nobody; ext4 keeps its owners and permissions, which the files agent overrides there with root's access to files, on threads of their own (4.4), so a drive formatted elsewhere is fully usable; what it writes there belongs to root. A drive that cannot be written (write-protected, NTFS that Windows left hibernated) is mounted read-only. Mounting happens in the host's namespace: the agent asks systemd for a transient mount unit (`systemd-mount --collect --fsck=no`), gone at the next boot and bound to its device, so systemd unmounts it when the drive is pulled out; `umount`, removing the place (`rmdir`) and powering off run in transient services (`systemd-run`), outside the agent's sandbox, which keeps `/run` read-only and only sees the mounts. `zendiloosd` mounts a drive when it sees it, as Windows does: whenever the drives are listed (the file explorer asks while it is open) and once a minute besides; the agent and `zendiloosd` speak `AF_UNIX` only, so no udev or netlink hook is needed. Ejecting is refused (`drive_in_use`, 409) while a backup task's run or restore (4.14), or a VM's backup or restore (4.13), works on the drive, which the detail names: zendiloosd asks the Backup and VMs contexts through a port of Storage's (`DriveUsers`). The agent refuses as well, whoever asks, naming what holds the drive in the detail: before it unmounts, it looks through every process's mounts (`/proc/<pid>/mountinfo`) for the drive's file system (its device number from `/sys/class/block`). The host's `umount` reaches only a copy of its mount, of the whole drive (root field `/`), that follows it (`shared:` or `master:`) and has nothing mounted below it, at the drive's place or at that place below another folder whose mount follows the host's too (the host's root bound into a container with `rslave`, as netdata or node-exporter have it: `/host/root/run/zendiloos-removable/<id>`), and fails as busy while files there are open; any other mount keeps the drive as it is: one without those marks (a unit with mounts of its own, as the backup plugin's are, `MountFlags=private`), a folder of the drive bound in for a unit (`BindPaths=`, `ReadWritePaths=`, as a VM's backup and restore units write to it) and the copy below it, although both follow the host's, or a mount of it at another place. The kernel leaves those alive when the host's `umount` succeeds, and the drive would be unmounted here while the unit still writes, or be powered off under its writes. After unmounting, a mount of it that came anywhere meanwhile keeps the disk on, and the drive is mounted at its place again, as it was (read-only or not as its file system's options say, the same in every namespace: the agent's sandbox shows a drive mounted before it started as a read-only copy), before the refusal. Ejecting then unmounts (refused while files on it are open, `drive_in_use`), removes the place and, by default, takes the disk off the bus (this binary as `power-off-drive <disk>`: the SCSI device is deleted, which writes its cache out and stops it, then its USB device is removed, which powers the port off where the hub can), so it can be pulled out; without powering off, the drive stays plugged in and unmounted until it is pulled out or mounted by hand, e.g. to make a pool of it. That it was ejected is kept in the database (`removable_ejected`, migration `0047`) with the plugging in of its disk, the boot's id and when udev set the disk up (`USEC_INITIALIZED`, which it sets anew whenever the disk is added and keeps through its change events; the kernel's `DISKSEQ` is no such mark, since a removable disk gets another at every media change the kernel assumes, as when another disk is plugged into the same bus), so a restart of `zendiloosd` or the agent does not mount it again; a drive on a USB device or below a PCI controller a VM is given is never mounted (the agent refuses, 4.13); it holds until the drive is pulled out or seen plugged in anew, also while nobody looked, and a restart of the NAS counts as plugging in anew. Until it is known which drives were ejected, none is mounted by itself. A drive pulled out while mounted becomes a notification (`removable_pulled`), and what is left of it is let go of lazily (`umount --lazy` once its device is gone) and its place removed; so are empty places from before a restart. The API: `GET /storage/removable` (id, label, file system, device and disk, model, size, state `mounted`, `ejected`, `failed` with the agent's reason, or `unmounted`, `read_only`, `path`, space while mounted), `POST /storage/removable/{id}/mount` and `…/eject` (`power_off`, true by default). The simulation offers a USB stick (`1A2B-3C4D`, FAT) |

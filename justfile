@@ -20,7 +20,7 @@ test:
     cargo test --workspace --locked
 
 # Everything CI checks; the tests run measured, against the coverage thresholds
-check: version-check test-pipes-check release-notes-test iso-network-test swtpm-localca-test lint deny coverage-backend sqlx-check api-check web-check licences-check
+check: version-check test-pipes-check release-notes-test iso-network-test swtpm-localca-test masked-generators-test lint deny coverage-backend sqlx-check api-check web-check licences-check
 
 # Pipes into `grep -q` that the scripts' own shell runs: under pipefail
 # they fail at random (scripts/check-test-pipes.mjs).
@@ -30,6 +30,10 @@ test-pipes-check:
 # The TPM CA's permissions on a new installation and after an update.
 swtpm-localca-test:
     scripts/swtpm-localca-test.sh
+
+# The generators zendiloOS masks: listed side by side, unmasked on purge.
+masked-generators-test:
+    scripts/masked-generators-test.sh
 
 # The crates carry the version of the newest entry in debian/changelog
 # (Debian's ~ for a test release is Cargo's -)
@@ -59,7 +63,7 @@ coverage: coverage-backend coverage-web
 coverage-backend:
     mkdir -p ../dev/coverage
     cargo llvm-cov --workspace --locked --json --summary-only \
-        --ignore-filename-regex '(zendiloos-agent|zendiloosd)/src/main\.rs' \
+        --ignore-filename-regex '(zendiloos-agent|zendiloosd|zendiloos-sandbox-relay|zendiloos-sandbox-guest)/src/main\.rs' \
         --output-path ../dev/coverage/backend.json
     ../scripts/coverage-check.sh ../dev/coverage/backend.json
 
@@ -331,6 +335,10 @@ vm-web-server-test:
 # Virtual machines in the second VM (nested KVM): the plugin installed and set up, a VM booted into its firmware with its console's VNC greeting, an ISO added to the library from a share and by an upload, a VM of 2 disks and 2 cards changed while off and refused while it runs, its ISO ejected and inserted live, its load on the live WebSocket, the image kept while in use, a second storage location with a disk on each and its removal refused while in use, a card on an internal network the NAS has no address on and one directly on the VM's card, the VMs' log, no network of libvirt's
 vm-vms-test:
     scripts/vm-vms-test.sh
+
+# Sandboxes: the plugin installed, its storage on a pool, a base image built and removed
+vm-sandboxes-test:
+    scripts/vm-sandboxes-test.sh
 
 # Snapshots, backups and restores of VMs, a TPM and Secure Boot, the IOMMU
 # and USB passthrough, in the second test VM (see the script)

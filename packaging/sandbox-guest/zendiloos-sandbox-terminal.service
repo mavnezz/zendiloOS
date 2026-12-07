@@ -1,0 +1,19 @@
+# A unit of a sandbox's guest tools (docs/architecture.md, 4.18): it runs in
+# the sandbox, from the tools disk mounted at /opt/zendiloos-guest, which
+# zendiloOS makes from /usr/lib/zendiloos/sandbox-guest/.
+[Unit]
+Description=zendiloOS sandbox: the terminal channel
+Documentation=https://github.com/mavnezz/zendiloOS
+RequiresMountsFor=/opt/zendiloos-guest
+After=zendiloos-sandbox-config.service systemd-user-sessions.service
+
+[Service]
+ExecStart=/opt/zendiloos-guest/zendiloos-sandbox-guest terminal
+Restart=always
+RestartSec=1
+# The tmux sessions and what runs in them are the agent's: a restart of
+# this service ends its windows, never their work.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

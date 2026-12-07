@@ -1,0 +1,126 @@
+//! Adapters of the Sandboxes context besides the agent's and the
+//! database's: the relay's control connection ([`RelayClient`]; in the
+//! simulation [`SimulatedRelay`]), its connection log kept ([`log`]), the
+//! terminals' channels ([`TerminalHub`]), new ids, and, for the Storage
+//! context, the sandboxes defined again once a volume's mounts came back
+//! ([`SandboxesFollowVolumes`]).
+
+pub mod log;
+mod relay;
+mod terminals;
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use async_trait::async_trait;
+pub use relay::{CONTROL_SOCKET, RelayClient};
+pub use terminals::TerminalHub;
+use zendiloos_kernel::RequestContext;
+use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes};
+use zendiloos_storage::application::ports::VolumeObserver;
+use zendiloos_storage::domain::VolumeNumber;
+
+/// [`VolumeObserver`] for the Sandboxes context: once a volume's mounts
+/// came back (a pool of the old installation imported after a
+/// configuration was restored, its mounts made at the start), the
+/// sandboxes libvirt has no domain for are defined again where their disks
+/// are now, and a base image missing is built again (docs/architecture.md,
+/// 4.17). Sandboxes is made after Storage, so it is handed over once it is
+/// there ([`SandboxesFollowVolumes::follow`]); before, nothing follows, and
+/// the start looks at them itself.
+#[derive(Clone, Default)]
+pub struct SandboxesFollowVolumes {
+    sandboxes: Arc<OnceLock<Sandboxes>>,
+}
+
+impl SandboxesFollowVolumes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn follow(&self, sandboxes: Sandboxes) {
+        let _ = self.sandboxes.set(sandboxes);
+    }
+}
+
+#[async_trait]
+impl VolumeObserver for SandboxesFollowVolumes {
+    async fn volume_back(&self, volume: VolumeNumber, context: &RequestContext) {
+        let Some(sandboxes) = self.sandboxes.get() else { return };
+        match sandboxes.define_missing(context).await {
+            Ok(done) if !done.defined.is_empty() => tracing::info!(
+                volume = volume.get(),
+                defined = done.defined.join(", "),
+                "sandboxes: defined again once the volume was back"
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(volume = volume.get(), %error, "sandboxes: cannot follow a volume back")
+            }
+        }
+    }
+
+    /// The sandboxes wait for the volume's mounts: their disks are zvols of
+    /// the pool and their storage is mounted with it.
+    async fn pool_imported(&self, _: &str, _: &RequestContext) {}
+}
+
+/// The relay of the simulated agent's NAS, for development: always
+/// there, taking every set.
+#[derive(Default)]
+pub struct SimulatedRelay(Mutex<BTreeSet<u32>>);
+
+#[async_trait]
+impl RelayControl for SimulatedRelay {
+    fn connected(&self) -> bool {
+        true
+    }
+
+    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            running.iter().map(|sandbox| sandbox.cid).collect();
+        Ok(())
+    }
+
+    fn held_cids(&self) -> BTreeSet<u32> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Ids and UUIDs at random from the system's source.
+pub struct RandomSandboxIds;
+
+impl SandboxIds for RandomSandboxIds {
+    fn new_id(&self) -> String {
+        let mut bytes = [0_u8; 6];
+        getrandom::fill(&mut bytes).expect("the system's random source is available");
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Version 4 (random), RFC 9562's variant.
+    fn new_uuid(&self) -> String {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).expect("the system's random source is available");
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_twelve_hex_digits_and_uuids_version_four() {
+        let id = RandomSandboxIds.new_id();
+        assert!(
+            id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{id}"
+        );
+        let uuid = RandomSandboxIds.new_uuid();
+        assert_eq!((uuid.len(), &uuid[14..15]), (36, "4"));
+        assert_ne!(RandomSandboxIds.new_id(), id);
+    }
+}

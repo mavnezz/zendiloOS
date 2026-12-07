@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sandbox_bases (number, state, debian, kernel, bytes, started_at, built_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?)\n             ON CONFLICT (number) DO UPDATE SET state = excluded.state, debian = excluded.debian,\n                 kernel = excluded.kernel, bytes = excluded.bytes, started_at = excluded.started_at,\n                 built_at = excluded.built_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "7b601b9ce67ab60f55b7c7c6a9c7bd7a1c9ab8415fba6bb588c18d6673b83636"
+}

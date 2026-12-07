@@ -41,6 +41,12 @@
 #qemu = "/usr/bin/qemu-system-x86_64"
 #swtpm = "/usr/bin/swtpm"
 #systemd_tmpfiles = "/usr/bin/systemd-tmpfiles"
+# Sandboxes, once the App Center's plugin installed them (QEMU for amd64 is
+# qemu above):
+#qemu_arm = "/usr/bin/qemu-system-aarch64"
+#virtiofsd = "/usr/libexec/virtiofsd"
+#mmdebstrap = "/usr/bin/mmdebstrap"
+#mkfs_ext4 = "/usr/sbin/mkfs.ext4"
 
 #[storage]
 # Which disks may be erased to create a pool or replace a disk: "unused"

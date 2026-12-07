@@ -18,5 +18,10 @@ packaging/systemd/zendiloos-firewall.service usr/lib/systemd/system/
 packaging/systemd/zendiloos-docker-bridges.service usr/lib/systemd/system/
 packaging/systemd/zendiloos-internal-networks.service usr/lib/systemd/system/
 packaging/systemd/zendiloos-passt.service usr/lib/systemd/system/
+packaging/systemd/zendiloos-sandbox-relay.service usr/lib/systemd/system/
+packaging/systemd/zendiloos-sandbox-relay.socket usr/lib/systemd/system/
+packaging/sandbox-guest/zendiloos-sandbox-config.service usr/lib/zendiloos/sandbox-guest/
+packaging/sandbox-guest/zendiloos-sandbox-network.service usr/lib/zendiloos/sandbox-guest/
+packaging/sandbox-guest/zendiloos-sandbox-terminal.service usr/lib/zendiloos/sandbox-guest/
 packaging/nfs/zendiloos.conf etc/nfs.conf.d/
 packaging/journald/zendiloos.conf usr/lib/systemd/journald.conf.d/

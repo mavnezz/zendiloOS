@@ -26,6 +26,8 @@ zendiloos-network.workspace = true
 zendiloos-storage.workspace = true
 zendiloos-system.workspace = true
 zendiloos-vms.workspace = true
+zendiloos-sandboxes.workspace = true
+zendiloos-sandbox-proto.workspace = true
 zendiloos-backup.workspace = true
 zendiloos-recovery.workspace = true
 age.workspace = true
@@ -70,6 +72,7 @@ zendiloos-storage = { workspace = true, features = ["testing"] }
 zendiloos-jobs = { workspace = true, features = ["testing"] }
 zendiloos-notify = { workspace = true, features = ["testing"] }
 zendiloos-vms = { workspace = true, features = ["testing"] }
+zendiloos-sandboxes = { workspace = true, features = ["testing"] }
 zendiloos-backup = { workspace = true, features = ["testing"] }
 zendiloos-recovery = { workspace = true, features = ["testing"] }
 zendiloos-network = { workspace = true, features = ["testing"] }

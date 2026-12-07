@@ -30,6 +30,7 @@ use crate::pools::{Erasable, HostPaths, Pools};
 use crate::projects::Projects;
 use crate::put_files::PutFiles;
 use crate::removable::Removable;
+use crate::sandboxes::{SandboxPaths, SandboxTools, Sandboxes};
 use crate::sharing::Sharing;
 use crate::ssh::{Ssh, SshPaths};
 use crate::time::{Time, TimePaths};
@@ -55,6 +56,7 @@ pub struct Paths {
     pub web_server: WebServerPaths,
     pub firewall: FirewallPaths,
     pub vms: VmPaths,
+    pub sandboxes: SandboxPaths,
     pub backup: BackupPaths,
     pub ups: UpsPaths,
 }
@@ -81,7 +83,7 @@ pub struct Operations {
     accounts: Accounts,
     apps: Apps,
     packages: Packages,
-    pools: Pools,
+    pools: std::sync::Arc<Pools>,
     sharing: Sharing,
     files: Files,
     network: std::sync::Arc<Network>,
@@ -101,6 +103,7 @@ pub struct Operations {
     enclosure: Enclosure,
     emmc: Emmc,
     vms: std::sync::Arc<Vms>,
+    sandboxes: std::sync::Arc<Sandboxes>,
     backups: Backups,
     console_issue: std::path::PathBuf,
     role: Role,
@@ -135,7 +138,7 @@ impl Operations {
             projects: paths.host.projects.clone(),
             vm_domains: paths.vms.domains.clone(),
         };
-        let pools = Pools::new(tools, erasable, paths.host.clone())?;
+        let pools = std::sync::Arc::new(Pools::new(tools, erasable, paths.host.clone())?);
         // What lies directly in `/etc` is changed in units of its own.
         let etc = EtcUnits::new(Program::new(&tools.systemd_run)?, paths.host.agent.clone());
         Ok(Self {
@@ -202,6 +205,35 @@ impl Operations {
                 paths.vms.clone(),
                 paths.host.clone(),
             )),
+            sandboxes: std::sync::Arc::new(Sandboxes::new(
+                SandboxTools {
+                    zfs: Program::new(&tools.zfs)?,
+                    systemctl: Program::new(&tools.systemctl)?,
+                    systemd_run: Program::new(&tools.systemd_run)?,
+                    udevadm: Program::new(&tools.udevadm)?,
+                    libvirtd: tools.libvirtd.clone(),
+                    virsh: tools.virsh.clone(),
+                    qemu: if zendiloos_agent_proto::ARCHITECTURE == "arm64" {
+                        tools.qemu_arm.clone()
+                    } else {
+                        tools.qemu.clone()
+                    },
+                    virtiofsd: tools.virtiofsd.clone(),
+                    mmdebstrap: tools.mmdebstrap.clone(),
+                    mkfs_ext4: tools.mkfs_ext4.clone(),
+                    rm: tools.rm.clone(),
+                    run_virsh: Program::new(&tools.virsh)?,
+                    useradd: Program::new(&tools.useradd)?,
+                    userdel: Program::new(&tools.userdel)?,
+                    groupadd: Program::new(&tools.groupadd)?,
+                    groupdel: Program::new(&tools.groupdel)?,
+                    etc: etc.clone(),
+                },
+                paths.sandboxes.clone(),
+                paths.host.clone(),
+                paths.accounts.clone(),
+                std::sync::Arc::clone(&pools),
+            )),
             backups: Backups::new(
                 BackupTools {
                     systemd_run: Program::new(&tools.systemd_run)?,
@@ -254,6 +286,13 @@ impl Operations {
             tokio::spawn(async move { vms.start_with_machine().await });
             let vms = std::sync::Arc::clone(&self.vms);
             tokio::spawn(async move { vms.keep_passt_rules().await });
+            // What a base image's build cut off left, in the background too.
+            let sandboxes = std::sync::Arc::clone(&self.sandboxes);
+            tokio::spawn(async move {
+                sandboxes.recover().await;
+                // Then the sandboxes that start with the machine, once a boot.
+                sandboxes.start_with_machine().await;
+            });
         }
     }
 
@@ -333,6 +372,47 @@ impl Operations {
                 Err(error) => Err(error),
             },
             Request::DisableVms { pool, volume } => self.pools.disable_vms(pool, *volume).await,
+            Request::SandboxHost {} => self.sandboxes.host_facts().await,
+            Request::SetUpSandboxStorage { pool, volume } => match self.sandboxes.may_set_up() {
+                Ok(()) => match self.pools.enable_sandboxes(pool, *volume).await {
+                    Ok(()) => crate::vms::enable_libvirt(&self.systemctl).await.map(|()| Response::Done),
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            },
+            Request::RemoveSandboxStorage { pool, volume } => {
+                self.sandboxes.remove_storage(pool, *volume, &self.pools).await
+            }
+            Request::BuildSandboxBase { pool, volume, base } => {
+                self.sandboxes.build_base(pool, *volume, *base).await
+            }
+            Request::RemoveSandboxBase { pool, volume, base } => {
+                self.sandboxes.remove_base(pool, *volume, *base).await
+            }
+            Request::CreateSandbox { spec } => self.sandboxes.create_sandbox(spec).await,
+            Request::DefineSandbox { spec } => self.sandboxes.define_sandbox(spec).await,
+            Request::StartSandbox { spec } => self.sandboxes.start_sandbox(spec).await,
+            Request::StopSandbox { id, force } => self.sandboxes.stop_sandbox(id, *force).await,
+            Request::ResetSandboxSystem { spec } => self.sandboxes.reset_sandbox(spec).await,
+            Request::RemoveSandbox { id, storage } => self.sandboxes.remove_sandbox(id, storage).await,
+            Request::SandboxStats {} => self.sandboxes.sandbox_stats().await,
+            Request::SandboxSerialLog { id } => self.sandboxes.serial_log(id),
+            Request::CheckpointSandbox { sandbox, share, why, note } => self
+                .pools
+                .checkpoint(sandbox, share, *why, note)
+                .await
+                .map(|label| Response::SandboxCheckpoint { label }),
+            Request::SandboxCheckpoints { share } => self.pools.checkpoints(share).await,
+            Request::ReleaseSandboxCheckpoint { sandbox, share, label } => {
+                self.pools.release_checkpoint(sandbox, share, label).await
+            }
+            Request::SandboxChanges { share, label, folder, limit } => {
+                self.pools.folder_changes(share, label, folder, *limit).await
+            }
+            Request::UndoSandboxFolder { sandbox, share, label, folder } => {
+                self.sandboxes.undo_folder(sandbox, share, label, folder).await
+            }
+            Request::DefineSandboxAgain { spec } => self.sandboxes.define_again(spec).await,
             Request::VmStorageUsage {} => self.vms.storage_usage().await,
             Request::CopyVmImage { image, volume, source } => {
                 self.vms.copy_image(image, *volume, source).await
@@ -421,6 +501,12 @@ impl Operations {
             Request::OpenTerminal { container, command, size } => {
                 return match self.docker.open_terminal(container, command, *size).await {
                     Ok((response, master)) => (response, Some(master)),
+                    Err(error) => (failure(&error), None),
+                };
+            }
+            Request::OpenSandboxTerminal { id } => {
+                return match self.sandboxes.open_terminal(id).await {
+                    Ok((response, socket)) => (response, Some(socket)),
                     Err(error) => (failure(&error), None),
                 };
             }

@@ -15,6 +15,8 @@ const de: Messages = {
     docker: 'Docker',
     vms: 'Virtuelle Maschinen',
     'vm-console': 'VM-Konsole',
+    sandboxes: 'Sandboxen',
+    'sandbox-terminal': 'Sandbox-Terminal',
     backup: 'Sicherung',
   },
   folderPicker: {
@@ -280,6 +282,92 @@ const de: Messages = {
       needsPool: 'Ein Pool für die Festplatten der VMs',
       toApp: 'Virtuelle Maschinen öffnen',
       count: 'Keine virtuellen Maschinen | Eine virtuelle Maschine | {n} virtuelle Maschinen',
+    },
+    sandboxes: {
+      name: 'Sandboxen',
+      subtitle:
+        'Kleine virtuelle Maschinen, in denen Coding-Agenten arbeiten, getrennt vom übrigen NAS',
+      installing: 'libvirt, QEMU und mmdebstrap werden installiert …',
+      settingUp: 'Der Speicher wird eingerichtet …',
+      installFailed: 'Die Pakete ließen sich nicht installieren. Was apt meldete:',
+      storageFailed: 'Der Speicher ließ sich nicht einrichten. Was das System meldete:',
+      missing: 'Fehlt',
+      checks: {
+        kvm: 'CPU-Virtualisierung',
+        architecture: 'Architektur',
+        vsock: 'vsock',
+        memory: 'Arbeitsspeicher',
+        relay: 'Relay',
+      },
+      kvmFlagless: 'KVM',
+      kvmOn:
+        'Nutzbar: Jede Sandbox läuft mit eigenem Kernel und Hilfe der CPU, nie mit dem des NAS.',
+      architectureOn: 'Sandboxen laufen auf dieser Architektur.',
+      architectureOff:
+        'Sandboxen gibt es nur auf amd64 (x86-64) und arm64, nicht auf {architecture}; das Plugin lässt sich daher nicht installieren.',
+      vsockOn:
+        'Der Kernel bringt vhost_vsock mit: Eine Sandbox hat keine Netzwerkkarte und erreicht das Internet nur darüber, über das Relay auf dem NAS.',
+      vsockOff:
+        'Es gibt kein /dev/vhost-vsock: Ohne es hat eine Sandbox gar keinen Weg nach draußen. Debians Kernel bringt es mit; starten Sie das NAS neu, falls er gerade aktualisiert wurde.',
+      memoryOk: 'Genug für das NAS, den Cache von ZFS und eine Sandbox mit 4 GB.',
+      memoryLow:
+        'Weniger als die empfohlenen 8 GB: Das NAS und der Cache von ZFS behalten einen Teil, daneben passen nur kleine Sandboxen.',
+      relayOn: 'Das Relay kam mit zendiloOS: Es trägt die Verbindungen aller Sandboxen.',
+      relayOff:
+        'Diese Version von zendiloOS bringt das Relay noch nicht mit: Sandboxen hätten keinen Weg nach draußen. Ein Update von zendiloOS bringt es.',
+      relayNotEnabled:
+        'Das Relay kam mit zendiloOS, ist aber nicht aktiviert, sodass Sandboxen keinen Weg nach draußen hätten: Installieren Sie das Plugin erneut.',
+      notEnabled: 'Nicht aktiviert',
+      hostUnprepared:
+        'Die Pakete sind da, aber nicht alles, was die Installation auf dem NAS vorbereitet (das Relay aktiviert, der Ordner von QEMU, der SSH-Generator von systemd maskiert).',
+      installAgain: 'Erneut installieren',
+      unusedStorage:
+        'Der Pool {pools} trägt ebenfalls Speicher für Sandboxen (zendiloos.sandboxes), von einer anderen Installation. Er wird nicht benutzt und bleibt ausgehängt. | Die Pools {pools} tragen ebenfalls Speicher für Sandboxen (zendiloos.sandboxes), von einer anderen Installation. Er wird nicht benutzt und bleibt ausgehängt.',
+      packagesMissing: 'Noch nicht installiert:',
+      noKvm:
+        'Diese Maschine kann keine Sandboxen betreiben: Es gibt kein /dev/kvm. Schalten Sie VT-x oder AMD-V in der Firmware (BIOS/UEFI) ein.',
+      noPool:
+        'Legen Sie zuerst einen Pool an: Dort liegen die Festplatten und Basis-Images der Sandboxen.',
+      placeQuestion: 'Auf welchem Pool liegen die Festplatten und Basis-Images der Sandboxen?',
+      placeHint:
+        "Auf dem Pool entsteht ein Dataset zendiloos.sandboxes, eingehängt unter /volume<N>/{'@'}sandboxes. Es wird nie eine Freigabe; Programme laufen nie von dort.",
+      bases: 'Basis-Image',
+      basesAbout:
+        'Das System jeder Sandbox ist eine Kopie des neuesten Basis-Images: Debian 13 mit Docker, git, Node.js und Python, auf dem NAS aus Debians signierten Paketen gebaut. Ein neuer Bau bringt neuen Sandboxen Debians neueste Pakete; ältere behalten ihres, bis sie zurückgesetzt werden.',
+      build: 'Basis-Image bauen',
+      rebuild: 'Neu bauen',
+      building: 'Wird gebaut',
+      newest: 'Neuestes',
+      older: 'Älter',
+      baseFacts: 'Debian {debian} · {size} · gebaut {built}',
+      usedBy: 'Benutzt von {names}',
+      noBase: 'Noch kein Basis-Image: Bauen Sie eines, das dauert einige Minuten.',
+      buildFailed: 'Der letzte Bau schlug fehl; davon wurde nichts behalten.',
+      log: 'Protokoll',
+      logTitle: 'Basis-Image wird gebaut',
+      logWaiting: 'Warten auf die ersten Zeilen …',
+      logNone: 'Von diesem Bau ist kein Protokoll mehr da.',
+      logRunning: 'Wird gebaut: mmdebstrap lädt Debians Pakete und installiert sie.',
+      remove: 'Entfernen',
+      removeTitle: '{name} entfernen?',
+      removeText:
+        'Seine Festplatte, sein Kernel und seine Initramfs werden gelöscht. Keine Sandbox benutzt es.',
+      storageRemove: 'Speicher entfernen',
+      storageRemoveTitle: 'Speicher von {pool} entfernen?',
+      storageRemoveText:
+        'Das Dataset zendiloos.sandboxes auf {pool} und seine Einhängung werden gelöscht; es liegt nichts darauf. Danach lässt sich der Pool löschen oder der Speicher auf einem anderen einrichten.',
+      about:
+        'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent (Claude Code, Codex oder nur eine Shell) an einem Ordner einer Freigabe arbeitet. Sie hat ihren eigenen Kernel und ihr eigenes Docker, nie die des NAS, und keinen Weg zu den übrigen Dateien des NAS.',
+      aboutNetwork:
+        'Eine Sandbox hat keine Netzwerkkarte: Ihre Verbindungen gehen über ein Relay auf dem NAS, nur ins Internet, nie zum NAS selbst oder ins LAN. API-Schlüssel bleiben auf dem NAS.',
+      aboutLater:
+        'Diese Seite installiert das Plugin, legt seinen Speicher auf einen Pool und baut das Basis-Image; die Sandboxen selbst kommen mit der App Sandboxen.',
+      needsKvm: 'Eine CPU mit VT-x, AMD-V oder ARM-Virtualisierung, in der Firmware eingeschaltet',
+      needsPackages:
+        'Die Debian-Pakete libvirt-daemon, sein QEMU-Treiber, QEMU, virtiofsd und mmdebstrap (etwa 120 MB)',
+      needsPool: 'Ein Pool für die Festplatten und Basis-Images der Sandboxen (etwa 1 GB je Image)',
+      needsMemory: 'Empfohlen sind 8 GB Arbeitsspeicher',
+      toApp: 'Sandboxen öffnen',
     },
     acme: {
       name: 'ACME-Client',
@@ -2931,6 +3019,16 @@ const de: Messages = {
       ups_install: 'Network UPS Tools installieren',
       certificates_issue: 'Zertifikat ausstellen',
       vms_install: 'libvirt und QEMU installieren',
+      sandboxes_install: 'Pakete der Sandboxen installieren',
+      sandboxes_storage: 'Speicher der Sandboxen einrichten',
+      sandboxes_image: 'Basis-Image bauen',
+      sandboxes_create: 'Sandbox anlegen',
+      sandboxes_start: 'Sandbox starten',
+      sandboxes_stop: 'Sandbox stoppen',
+      sandboxes_restart: 'Sandbox neu starten',
+      sandboxes_reset: 'System der Sandbox zurücksetzen',
+      sandboxes_remove: 'Sandbox entfernen',
+      sandboxes_undo: 'Ordner einer Sandbox zurückholen',
       vms_create: 'Virtuelle Maschine anlegen',
       vms_backup: 'Virtuelle Maschine sichern',
       vms_restore: 'Virtuelle Maschine wiederherstellen',
@@ -2954,6 +3052,13 @@ const de: Messages = {
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
       partly_moved:
         'Zum Teil verschoben: {example} ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann. Was davon kopiert wurde, liegt auch im Ziel. |Zum Teil verschoben: {count} Einträge sind geblieben, wo sie waren, etwa {example}, da sie sich während des Verschiebens geändert haben oder nicht verschoben werden können. Was davon kopiert wurde, liegt auch im Ziel.',
+      sandbox_not_ready:
+        'Die Sandbox läuft, aber ihr System hat sich nicht binnen fünf Minuten bereit gemeldet: Ihr serielles Protokoll sagt, warum.',
+      sandbox_relay_absent:
+        'Das Relay läuft nicht, die Sandbox hätte also keinen Weg nach draußen; sie wurde wieder gestoppt.',
+      sandbox_keys_unreadable:
+        'Die Schlüssel der Sandbox ließen sich nicht lesen, daher wurde dem Relay nicht gemeldet, dass sie läuft; sie wurde wieder gestoppt.',
+      sandbox_stopped: 'Die Sandbox wurde gestoppt, bevor ihr System sich bereit gemeldet hat.',
       copied_not_moved:
         'Kopiert, nicht verschoben: {count} Einträge sind zu viele, um jeden vor dem Entfernen zu prüfen, daher sind die Originale geblieben, etwa {example}. Löschen Sie sie, sobald Sie die Kopie geprüft haben.',
     },
@@ -3960,6 +4065,405 @@ const de: Messages = {
         'Secure Boot ist an: „Access Denied“ beim Start heißt, dass die Firmware den Bootloader abgewiesen hat. Was zu tun ist, steht unter TPM und Secure Boot in den Einstellungen der VM.',
     },
   },
+  sandboxes: {
+    sections: {
+      sandboxes: 'Sandboxen',
+      network: 'Netzwerk',
+      keys: 'Schlüssel',
+      log: 'Protokoll',
+    },
+    keywords: {
+      sandboxes:
+        'Coding-Agent KI AI Claude Code Codex OpenCode Shell Terminal tmux virtuelle Maschine VM Entwicklung Projekt Ordner',
+      network: 'Verbindungen Internet Relay abgewiesen LAN Firewall Protokoll Datenverkehr',
+      keys: 'API-Schlüssel Token Anthropic OpenAI Claude Abo Geheimnis Gateway',
+      log: 'Audit Verlauf wer Änderungen',
+    },
+    notReady:
+      'Installieren Sie zuerst im App Center das Plugin Sandboxen und wählen Sie seinen Speicher.',
+    toAppCenter: 'App Center öffnen',
+    noBase:
+      'Es gibt noch kein Basis-Image, daher lässt sich keine Sandbox anlegen: Bauen Sie eines im App Center.',
+    relayAbsent:
+      'Sandboxen können nicht starten: Das Relay, ihr einziger Weg nach draußen, läuft nicht. Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
+    summary:
+      '{running} läuft · {given} von {total} Arbeitsspeicher zugeteilt | {running} laufen · {given} von {total} Arbeitsspeicher zugeteilt',
+    reserve:
+      'Als zugeteilt zählt der Arbeitsspeicher jeder laufenden Sandbox und virtuellen Maschine. Das NAS behält {reserve} für sich und den Cache von ZFS: Ein Start, der ihm weniger ließe, wird abgelehnt.',
+    create: 'Neue Sandbox',
+    empty: 'Noch keine Sandbox.',
+    emptyHint:
+      'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent an einem Ordner einer Freigabe arbeitet, getrennt vom übrigen NAS.',
+    agents: { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', shell: 'Shell' },
+    providers: { anthropic: 'Anthropic', openai: 'OpenAI' },
+    agentState: {
+      installing: 'Wird installiert',
+      updating: 'Wird aktualisiert',
+      installed: 'Installiert',
+      failed: 'Nicht installiert',
+    },
+    power: {
+      creating: 'Wird angelegt',
+      running: 'Läuft',
+      stopped: 'Gestoppt',
+      missing: 'Fehlt',
+      unknown: 'Unbekannt',
+    },
+    busy: {
+      creating: 'Wird angelegt',
+      starting: 'Startet',
+      booting: 'Fährt hoch',
+      stopping: 'Stoppt',
+      resetting: 'Wird zurückgesetzt',
+      removing: 'Wird entfernt',
+      changing: 'Wird geändert',
+      undoing: 'Ordner wird zurückgeholt',
+      defining: 'Wird neu definiert',
+      working: 'Beschäftigt',
+    },
+    folder: { readWrite: 'Lesen und Schreiben', readOnly: 'nur Lesen', none: 'Kein Ordner' },
+    load: {
+      cpu: 'CPU',
+      memory: 'Arbeitsspeicher',
+      waiting: 'Wird gemessen …',
+      memoryValue: '{used} von {total}',
+    },
+    vcpus: '{n} vCPU | {n} vCPUs',
+    disks: 'Festplatten',
+    problem: 'Ihr System hat sich nicht bereit gemeldet: Das serielle Protokoll sagt, warum.',
+    showLog: 'Serielles Protokoll zeigen',
+    noMemory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher.',
+    terminal: 'Terminal',
+    start: 'Starten',
+    stop: 'Stoppen',
+    restart: 'Neu starten',
+    stopNow: 'Sofort stoppen',
+    stopMenu: 'Weitere Arten, {name} zu stoppen',
+    open: 'Öffnen',
+    settings: 'Einstellungen',
+    reset: 'System zurücksetzen',
+    remove: 'Entfernen',
+    more: 'Mehr zu {name}',
+    autostart: 'Startet mit dem NAS',
+    form: {
+      description:
+        'Angelegt aus dem neuesten Basis-Image: Debian mit Docker, git, Node.js und Python. Der Agent arbeitet an dem Ordner, den Sie wählen, und an nichts sonst auf dem NAS.',
+      name: 'Name',
+      namePlaceholder: 'mein-projekt',
+      nameHint:
+        'Zugleich der Hostname der Sandbox: 1 bis 63 Kleinbuchstaben, Ziffern und Bindestriche, nicht am Anfang oder Ende.',
+      agent: 'Agent',
+      agentHints: {
+        'claude-code': 'Der Coding-Agent von Anthropic',
+        codex: 'Der Coding-Agent von OpenAI',
+        opencode: 'Ein quelloffener Coding-Agent',
+        shell: 'Kein Agent, nur eine Shell',
+      },
+      keys: 'Schlüssel',
+      keysHint:
+        'Das Gateway auf dem NAS fügt den Schlüssel in die Anfragen des Agenten an seinen Anbieter ein: Der Schlüssel gelangt nie in die Sandbox. Er lässt sich ändern, während die Sandbox läuft.',
+      noKey: 'Keiner: eine Anmeldung in der Sandbox',
+      runAtStart: 'Beim Start ausführen',
+      runAtStartPlaceholder: 'claude -p "arbeite TODO.md ab"',
+      runAtStartHint:
+        'Wird bei jedem Start in einem eigenen tmux-Fenster (run-at-start) gestartet, sobald Installer oder Update des Agenten fertig sind, was auch immer daraus wurde: für Agenten, die unbeaufsichtigt arbeiten sollen.',
+      folder: 'Ordner',
+      modes: { read_write: 'Lesen und Schreiben', read_only: 'Nur Lesen', none: 'Kein Ordner' },
+      modeHints: {
+        read_write:
+          'Ein Ordner einer Freigabe, nicht die Freigabe selbst: Der Agent darf seine Dateien ändern.',
+        read_only:
+          'Ein Ordner einer Freigabe, nicht die Freigabe selbst: Der Agent liest seine Dateien nur.',
+        none: 'Der Agent arbeitet nur auf der eigenen Home-Festplatte der Sandbox.',
+      },
+      folderSpeed:
+        'Viele kleine Dateien, wie npm install sie schreibt, brauchen im Ordner ein Mehrfaches der Zeit wie auf der eigenen Festplatte der Sandbox: Abhängigkeiten und Builds gehören in ihr Home.',
+      folderPlaceholder: 'freigabe/ordner',
+      browse: 'Durchsuchen',
+      account: 'Konto',
+      accountMine: 'Ihres',
+      accountHint:
+        'Die Dateien, die der Agent im Ordner schreibt, gehören diesem Konto, und er erreicht nur, was das Konto darf.',
+      more: 'Weitere Einstellungen',
+      running:
+        'Die Sandbox läuft oder ist beschäftigt: Ordner und Ressourcen ändern sich nur, während sie gestoppt ist.',
+      vcpus: 'vCPUs',
+      memory: 'Arbeitsspeicher in GiB',
+      system: 'System-Festplatte in GiB',
+      systemHint: 'Debian, Docker und was installiert wird.',
+      home: 'Home-Festplatte in GiB',
+      homeHint:
+        'Das Zuhause des Agenten, in das er installiert wird (Claude Code braucht etwa 1 GB): Es bleibt, wenn das System zurückgesetzt wird.',
+      disksHint:
+        'Festplatten wachsen nur; auf dem Pool belegen sie nur, was auf sie geschrieben wird.',
+      autostart: 'Mit dem NAS starten',
+      invalid: {
+        name: 'Verwenden Sie 1 bis 63 Kleinbuchstaben, Ziffern und Bindestriche, nicht am Anfang oder Ende.',
+        nameTaken: 'Eine andere Sandbox hat diesen Namen.',
+        folder:
+          'Wählen Sie einen Ordner in einer Freigabe, die Sie erreichen, nicht die Freigabe selbst.',
+        vcpus: 'Von 1 bis {max}.',
+        memory: 'Mindestens 1 GiB und nicht mehr, als das NAS hat.',
+        disk: 'Mindestens {min} GiB: Eine Festplatte wächst nur.',
+        account: 'Nennen Sie das Konto, dem die Dateien des Ordners gehören.',
+        runAtStart: 'Eine Zeile mit höchstens 1024 Zeichen.',
+        keep: 'Von 1 bis {max}.',
+      },
+      submit: 'Anlegen',
+      creating: 'Wird angelegt …',
+    },
+    page: {
+      back: 'Zurück zu den Sandboxen',
+      tabs: {
+        overview: 'Übersicht',
+        checkpoints: 'Prüfpunkte',
+        network: 'Netzwerk',
+        settings: 'Einstellungen',
+      },
+      key: 'Schlüssel für {provider}',
+      noKey: 'Keiner',
+      runAtStart: 'Beim Start ausführen',
+      none: 'Nichts',
+      startAgent: 'Agent starten',
+      watchInstaller: 'Ausgabe des Installers',
+      installAgain: 'Erneut installieren',
+      installAgainHint:
+        'Führt den Installer seines Herausgebers erneut aus, auch über den vorhandenen Agenten.',
+      reported: 'Die Sandbox meldet: {detail}',
+      installFailed: 'Sein Installer ist gescheitert. Die Sandbox meldet: {detail}',
+      agentHint:
+        'Wird beim ersten Start von seinem Herausgeber auf die Home-Festplatte installiert (ein Zurücksetzen des Systems behält ihn) und bei jedem Start aktualisiert.',
+      loginNote:
+        'Eine Anmeldung in der Sandbox (/login in Claude Code, codex login) funktioniert auch, legt ihr Token aber auf die Home-Festplatte der Sandbox, wo der Agent und alles, was er ausführt, es lesen können. Ein hier gewählter Schlüssel bleibt auf dem NAS.',
+      since: 'seit {at}',
+      agent: 'Agent',
+      account: 'Konto',
+      folder: 'Ordner',
+      access: 'Zugriff',
+      system: 'System-Festplatte',
+      home: 'Home-Festplatte',
+      base: 'Basis-Image',
+      autostart: 'Startet mit dem NAS',
+      yes: 'Ja',
+      no: 'Nein',
+      created: 'Angelegt',
+      problem:
+        'Ihr letzter Start kam nicht zu einem bereiten System: Die Sandbox läuft weiter, aber ihr Agent und ihr Terminal antworten womöglich nicht. Was ihre serielle Konsole schrieb:',
+      serialEmpty: 'Die serielle Konsole hat noch nichts geschrieben.',
+      save: 'Speichern',
+      saving: 'Wird gespeichert …',
+      saved: 'Gespeichert.',
+      maintenance: 'Wartung',
+      resetHint:
+        'Eine neue System-Festplatte aus dem neuesten Basis-Image; Home-Festplatte und Ordner bleiben. Nur, während sie gestoppt ist.',
+      removeHint:
+        'Ausgeschaltet, ihre Festplatten gelöscht. Der Ordner in der Freigabe bleibt, wie er ist, und ebenso ihre Prüfpunkte, als Snapshots der Freigabe.',
+    },
+    checkpoints: {
+      title: 'Prüfpunkte von',
+      description:
+        'Ein Snapshot der Freigabe des Ordners, aufgenommen vor jedem Start, von Hand und vor dem Zurückholen. Die neuesten {keep} bleiben; ältere dieser Sandbox werden gelöscht. Sie erscheinen auch unter den Snapshots der Freigabe.',
+      readOnly:
+        'Der Ordner ist nur lesbar, daher wird beim Start kein Prüfpunkt aufgenommen; von Hand weiterhin. Die neuesten {keep} bleiben.',
+      noFolder: 'Diese Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
+      now: 'Jetzt Prüfpunkt',
+      empty: 'Noch kein Prüfpunkt: Beim nächsten Start wird einer aufgenommen.',
+      emptyByHand: 'Noch kein Prüfpunkt: Nehmen Sie einen von Hand auf.',
+      why: {
+        start: 'Beim Start',
+        hand: 'Von Hand',
+        undo: 'Vor dem Zurückholen',
+        unknown: 'Prüfpunkt',
+      },
+      changed:
+        'Seitdem keine Datei geändert | Seitdem {n} Datei oder Ordner geändert | Seitdem {n} Dateien oder Ordner geändert',
+      unchanged: 'Seitdem nichts geändert',
+      changes: 'Änderungen',
+      undo: 'Zurückholen…',
+      stopFirst: 'Stoppen Sie die Sandbox, um ihren Ordner auf einen Prüfpunkt zurückzuholen.',
+      changesTitle: 'Änderungen seit {at}',
+      changesDescription:
+        'Was im Ordner seit diesem Prüfpunkt hinzukam, geändert, gelöscht oder umbenannt wurde.',
+      reading: 'Die Änderungen werden gelesen …',
+      noChanges: 'Im Ordner hat sich seit diesem Prüfpunkt nichts geändert.',
+      more: '{shown} von {total} angezeigt.',
+      kinds: {
+        added: 'Hinzugefügt',
+        changed: 'Geändert',
+        removed: 'Gelöscht',
+        renamed: 'Umbenannt',
+      },
+      keep: 'Aufbewahrte Prüfpunkte',
+      keepHint:
+        'Ältere Prüfpunkte dieser Sandbox werden gelöscht; die eigenen Snapshots der Freigabe nie.',
+    },
+    undoDialog: {
+      title: 'Ordner auf {at} zurückholen?',
+      description:
+        'Der Ordner bekommt zurück, was er damals hatte, und was er damals nicht hatte, wird gelöscht; vorher wird ein Prüfpunkt seines jetzigen Stands aufgenommen. Die übrigen Ordner und Snapshots der Freigabe bleiben, wie sie sind.',
+      submit: 'Zurückholen',
+    },
+    missing: {
+      disks:
+        'Ihre Festplatten sind nicht auf dem Speicher der Sandboxen (eine Konfiguration, wiederhergestellt auf einem neu installierten NAS): Sie lässt sich nur noch entfernen.',
+      storage:
+        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein.',
+      failed: 'Ihre virtuelle Maschine konnte nicht neu definiert werden: {detail}',
+    },
+    resetDialog: {
+      title: 'System von {name} zurücksetzen?',
+      description:
+        'Ihre System-Festplatte wird aus dem neuesten Basis-Image neu angelegt: Was darauf installiert wurde, ist weg. Ihre Home-Festplatte und ihr Ordner bleiben, wie sie sind.',
+    },
+    stopNowDialog: {
+      title: '{name} sofort stoppen?',
+      description:
+        'Die Sandbox wird sofort abgeschaltet, als zöge man den Stecker: Was ihre Programme noch nicht auf die Festplatte geschrieben haben, geht verloren.',
+    },
+    removeDialog: {
+      title: '{name} entfernen?',
+      description:
+        'Die Sandbox wird ausgeschaltet, ihre System- und Home-Festplatte werden gelöscht. Der Ordner in der Freigabe bleibt, wie er ist; ihre Prüfpunkte bleiben ebenfalls, als gewöhnliche Snapshots der Freigabe.',
+      confirm: 'Geben Sie zur Bestätigung {name} ein',
+      submit: 'Entfernen',
+    },
+    log: {
+      description:
+        'Was mit den Sandboxen und ihrem Plugin getan wurde, und von wem: die Einträge des Audit-Protokolls.',
+      actions: {
+        install: 'Plugin installiert',
+        storage: 'Speicher eingerichtet',
+        storage_remove: 'Speicher entfernt',
+        image: 'Basis-Image gebaut',
+        image_remove: 'Basis-Image entfernt',
+        create: 'Angelegt',
+        edit: 'Geändert',
+        start: 'Gestartet',
+        stop: 'Gestoppt',
+        restart: 'Neu gestartet',
+        reset: 'System zurückgesetzt',
+        remove: 'Entfernt',
+        terminal: 'Terminal geöffnet',
+        checkpoint: 'Prüfpunkt aufgenommen',
+        undo: 'Ordner auf einen Prüfpunkt zurückgeholt',
+        define_again: 'Nach einer Wiederherstellung neu definiert',
+        key_add: 'Schlüssel hinzugefügt',
+        key_rename: 'Schlüssel umbenannt',
+        key_replace: 'Schlüssel ersetzt',
+        key_remove: 'Schlüssel entfernt',
+        agent_install: 'Agent erneut installiert',
+      },
+    },
+    keys: {
+      description:
+        'Die Schlüssel, die das Gateway in die Anfragen der Agenten einfügt: jeden nur für seinen Anbieter (api.anthropic.com, api.openai.com) und nur für die Sandboxen, denen er gegeben ist. Ein Schlüssel wird einmal eingegeben und nie wieder angezeigt.',
+      add: 'Schlüssel hinzufügen',
+      addTitle: 'Einen Schlüssel hinzufügen',
+      replaceTitle: '{name} ändern',
+      dialogDescription:
+        'Der Schlüssel bleibt auf dem NAS und geht nur für die laufenden Sandboxen, die ihn benutzen, an das Relay; nichts zeigt ihn wieder an.',
+      name: 'Name',
+      namePlaceholder: 'Team-Schlüssel',
+      kind: 'Art',
+      kinds: {
+        anthropic_api_key: 'Anthropic-API-Schlüssel',
+        claude_token: 'Claude-Abo-Token',
+        openai_api_key: 'OpenAI-API-Schlüssel',
+      },
+      kindHints: {
+        anthropic_api_key: 'Aus der Claude Console; gesendet als x-api-key.',
+        claude_token: 'Aus claude setup-token (ein Jahr gültig); für Claude Code.',
+        openai_api_key: 'Von der OpenAI-Plattform; für Codex und OpenCode.',
+      },
+      secret: 'Schlüssel',
+      newSecret: 'Neuer Schlüssel',
+      keepSecret: 'Leer gelassen, bleibt der Schlüssel',
+      invalidSecret: 'Ein Schlüssel hat 1 bis 4096 sichtbare Zeichen, ohne Leerzeichen.',
+      secretHint: 'Einmal eingefügt; er wird nie wieder angezeigt.',
+      save: 'Speichern',
+      empty: 'Noch kein Schlüssel.',
+      emptyHint:
+        'Ohne Schlüssel meldet sich ein Agent in seiner Sandbox an, wo sein Token auf der Home-Festplatte liegt. Fügen Sie einen Schlüssel hinzu, damit er auf dem NAS bleibt.',
+      usedBy: 'Benutzt von',
+      added: 'Hinzugefügt',
+      set: 'Gesetzt',
+      unused: 'Keiner Sandbox',
+      replace: '{name} ändern',
+      remove: '{name} entfernen',
+      inUse:
+        'Sandboxen benutzen diesen Schlüssel: {names}. Wählen Sie für sie zuerst einen anderen.',
+      removeTitle: '{name} entfernen?',
+      removeDescription: 'Der Schlüssel wird vom NAS gelöscht.',
+      removeConfirm: 'Entfernen',
+      howTheyGo:
+        'Der Agent in einer Sandbox hat nur einen Platzhalter; das Relay auf dem NAS setzt auf dem Weg zum Anbieter den Schlüssel an seine Stelle, über HTTPS. Ein geänderter Schlüssel erreicht laufende Sandboxen sofort.',
+    },
+    network: {
+      description:
+        'Jede Verbindung einer Sandbox geht über das Relay auf dem NAS, das entscheidet, wohin sie darf.',
+      reach: {
+        internet: {
+          title: 'Das Internet',
+          text: 'Jede öffentliche Adresse: Paketquellen, Git-Hosts, die Anbieter der Agenten.',
+        },
+        nas: {
+          title: 'Dieses NAS',
+          text: 'Seine Weboberfläche, Freigaben, SSH und jeder andere Dienst: von einer Sandbox nie erreicht.',
+        },
+        lan: {
+          title: 'Das lokale Netzwerk',
+          text: 'Geräte in den Netzen des NAS und in denen, zu denen es Routen hat: von einer Sandbox nie erreicht.',
+        },
+      },
+      open: 'Offen',
+      closed: 'Gesperrt',
+      logged:
+        'Jede Verbindung, die das Relay erreicht, wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge, 25.000 einer Sandbox. Eine Verbindung zu einer privaten Adresse, etwa zu diesem NAS oder einem Gerät im lokalen Netz, wird schon in der Sandbox sofort abgewiesen und erscheint hier nicht.',
+      filter: 'Sandbox',
+      everySandbox: 'Jede Sandbox',
+      refusedTitle: 'Abgewiesen',
+      allTitle: 'Alle Verbindungen',
+      noneRefused: 'Nichts wurde abgewiesen.',
+      none: 'Noch keine Verbindung.',
+      noneOfIts: 'Diese Sandbox hat noch keine Verbindung aufgebaut.',
+      summary: 'Das Internet ist offen; dieses NAS und das lokale Netzwerk sind gesperrt.',
+      services: { tcp: 'TCP', dns: 'DNS', gateway: 'Gateway' },
+      refused: 'Abgewiesen',
+      failed: 'Gescheitert',
+      lost: '{count} Eintrag wurde nicht protokolliert: Das Protokoll wurde zu langsam gelesen. | {count} Einträge wurden nicht protokolliert: Das Protokoll wurde zu langsam gelesen.',
+      lostTooFast:
+        '{count} Eintrag von {who} wurde nicht protokolliert: Sie hat sie schneller erzeugt, als das Protokoll sie aufnimmt. | {count} Einträge von {who} wurden nicht protokolliert: Sie hat sie schneller erzeugt, als das Protokoll sie aufnimmt.',
+      suppressed: '{count} weitere dieser Art | {count} weitere dieser Art',
+      noSandbox: 'Keine laufende Sandbox (CID {cid})',
+      reasons: {
+        closed_address: 'Keine öffentliche Adresse: ein privates Netz, Loopback oder reserviert',
+        host_address: 'Dieses NAS oder ein Netz, in dem es ist oder zu dem es routet',
+        not_ready: 'Das Relay kannte die Netze des NAS noch nicht',
+        bad_port: 'Port 0',
+        unknown_peer: 'Keine laufende Sandbox',
+        bad_request: 'Nicht verstanden',
+        unreachable: 'Das Ziel war nicht erreichbar',
+        timeout: 'Das Ziel antwortete nicht rechtzeitig',
+        no_route: 'Keine Anfrage, die das Gateway weitergibt',
+        too_many: 'Zu viele Verbindungen auf einmal',
+      },
+    },
+    terminalWindow: {
+      windows: 'Fenster',
+      add: 'Neues Fenster',
+      again: 'Neu verbinden',
+      close: '{session} schließen',
+      choose: 'Öffnen Sie ein Terminal aus der App Sandboxen.',
+      notRunning: '{name} läuft nicht.',
+      gone: 'Diese Sandbox gibt es nicht mehr.',
+      ended: {
+        exited: 'Das Fenster wurde geschlossen: Seine tmux-Sitzung endete oder wurde getrennt.',
+        idle: 'Nach einer Stunde ohne Eingabe geschlossen; die Sitzung läuft in der Sandbox weiter.',
+        session:
+          'Geschlossen: Ihre Anmeldung ist abgelaufen. Die Sitzung läuft in der Sandbox weiter.',
+      },
+    },
+  },
   updates: {
     description: 'zendiloOS und die Debian-Pakete des NAS aktuell halten.',
     tabUpdate: 'Update',
@@ -4832,6 +5336,38 @@ const de: Messages = {
     vms_not_installed: 'Installieren Sie zuerst das Plugin Virtuelle Maschinen.',
     vms_installed: 'libvirt und QEMU sind bereits installiert.',
     vms_not_set_up: 'Wählen Sie zuerst, wo die Festplatten der virtuellen Maschinen liegen.',
+    sandboxes_architecture:
+      'Sandboxen gibt es nur auf amd64 und arm64, nicht auf der Architektur dieser Maschine',
+    sandboxes_not_installed: 'Installieren Sie zuerst das Plugin Sandboxen.',
+    sandboxes_installed: 'Die Pakete der Sandboxen sind bereits installiert.',
+    sandboxes_not_set_up: 'Wählen Sie zuerst, wo die Festplatten der Sandboxen liegen.',
+    sandboxes_storage_elsewhere: 'Der Speicher der Sandboxen liegt bereits auf einem anderen Pool',
+    sandbox_base_building: 'Ein Basis-Image wird gerade gebaut; warten Sie, bis es fertig ist.',
+    sandbox_base_in_use:
+      'Sandboxen benutzen dieses Basis-Image: Es geht erst, wenn sie zurückgesetzt oder entfernt sind',
+    sandboxes_storage_in_use:
+      'Auf dem Speicher der Sandboxen liegen noch Basis-Images: Entfernen Sie sie zuerst',
+    sandbox_running:
+      'Stoppen Sie die Sandbox zuerst: Das ändert sich nur, während sie gestoppt ist.',
+    sandbox_not_running: 'Die Sandbox läuft nicht.',
+    sandbox_busy: 'Mit der Sandbox geschieht bereits etwas; warten Sie, bis es erledigt ist',
+    sandbox_relay_absent:
+      'Das Relay, der einzige Weg der Sandboxen nach draußen, läuft nicht: Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
+    sandbox_memory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher',
+    sandbox_no_base: 'Es gibt noch kein Basis-Image: Bauen Sie eines im App Center.',
+    sandbox_no_folder: 'Die Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
+    sandbox_disks_missing:
+      'Die Festplatten der Sandbox sind nicht da: Sie lässt sich nur noch entfernen.',
+    sandbox_account_unknown: 'zendiloOS verwaltet kein solches Konto',
+    share_not_found: 'Die Freigabe gibt es nicht mehr.',
+    share_used_by_sandboxes:
+      'Sandboxen arbeiten an Ordnern dieser Freigabe; entfernen Sie sie oder ändern Sie zuerst ihre Ordner',
+    key_used_by_sandboxes:
+      'Sandboxen benutzen diesen Schlüssel; wählen Sie für sie zuerst einen anderen',
+    sandbox_key_unknown: 'Diesen Schlüssel gibt es nicht mehr',
+    sandbox_no_agent: 'Diese Sandbox hat keinen Agenten: Sie ist nur eine Shell.',
+    account_used_by_sandboxes:
+      'Sandboxen arbeiten für dieses Konto; entfernen Sie sie oder lassen Sie sie zuerst für ein anderes Konto arbeiten',
     vm_creating: 'Die virtuelle Maschine wird noch angelegt.',
     vm_not_running: 'Die virtuelle Maschine läuft nicht.',
     vm_running:

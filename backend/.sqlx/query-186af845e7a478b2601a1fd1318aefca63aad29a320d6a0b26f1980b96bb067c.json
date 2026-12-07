@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sandbox_base_numbers (id, last) VALUES (1, ?)\n             ON CONFLICT (id) DO UPDATE SET last = max(last, excluded.last)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "186af845e7a478b2601a1fd1318aefca63aad29a320d6a0b26f1980b96bb067c"
+}

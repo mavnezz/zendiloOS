@@ -192,9 +192,9 @@ ${exceptions}
 
 ## The programs
 
-zendiloosd and zendiloos-agent, built for ${builds} Linux, hold ${crates.length} crates of
-others (build scripts and what only they use aside), and ${ownCrates.length} of zendiloOS's
-own (Apache-2.0).${some
+zendiloosd, zendiloos-agent, zendiloos-sandbox-relay and zendiloos-sandbox-guest, built
+for ${builds} Linux, hold ${crates.length} crates of others (build scripts and what only
+they use aside), and ${ownCrates.length} of zendiloOS's own (Apache-2.0).${some
     .map(({ component, builds: only }) => `\n${component.name} ${component.version} is in the build for ${only.map(named).join(' and ')} only.`)
     .join('')}
 

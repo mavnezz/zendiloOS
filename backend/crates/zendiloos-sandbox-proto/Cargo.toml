@@ -1,0 +1,18 @@
+[package]
+name = "zendiloos-sandbox-proto"
+description = "Wire formats between a sandbox's guest tools, the sandbox relay and zendiloosd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Pure: no I/O, no runtime. Shared by the relay, the guest tools (root in
+# every sandbox) and, later, zendiloosd.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

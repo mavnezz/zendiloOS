@@ -546,15 +546,7 @@ impl Vms {
         self.make_consoles().await?;
         // Before any VM runs: what a card through passt reaches.
         crate::vm_user_network::sync(&self.tools.systemctl, &self.passt_places()).await?;
-        run(&self.tools.systemctl, &["daemon-reload"], QUICK).await?;
-        // QEMU's output goes through virtlogd; without libvirt-daemon-system
-        // nothing else enables its socket before the next boot. Without
-        // Debian's SysV hooks: libvirtd has an init script, and update-rc.d
-        // would write /etc/rc?.d, which this sandbox may not.
-        link_units(&self.tools.systemctl, &["enable", "--now", "virtlogd.socket"]).await?;
-        link_units(&self.tools.systemctl, &["enable", "--now", "libvirtd.socket"]).await?;
-        link_units(&self.tools.systemctl, &["enable", "libvirtd.service"]).await?;
-        run(&self.tools.systemctl, &["restart", "libvirtd.service"], SLOW).await?;
+        enable_libvirt(&self.tools.systemctl).await?;
         Ok(Response::Done)
     }
 
@@ -2253,6 +2245,22 @@ fn unit_end(said: Option<UnitLine>, success: bool, stderr: &str) -> Result<u64, 
     }
 }
 
+/// libvirt's daemon enabled and started, as `libvirt-daemon-system` would
+/// do, which neither plugin installs; after its drop-ins changed, so the
+/// VMs' and the sandboxes' set-ups, whichever comes first, leave it the
+/// same.
+pub(crate) async fn enable_libvirt(systemctl: &Program) -> Result<(), OperationError> {
+    run(systemctl, &["daemon-reload"], QUICK).await?;
+    // QEMU's output goes through virtlogd; without libvirt-daemon-system
+    // nothing else enables its socket before the next boot. Without
+    // Debian's SysV hooks: libvirtd has an init script, and update-rc.d
+    // would write /etc/rc?.d, which this sandbox may not.
+    link_units(systemctl, &["enable", "--now", "virtlogd.socket"]).await?;
+    link_units(systemctl, &["enable", "--now", "libvirtd.socket"]).await?;
+    link_units(systemctl, &["enable", "libvirtd.service"]).await?;
+    run(systemctl, &["restart", "libvirtd.service"], SLOW).await
+}
+
 /// `domstats`' blocks of zendiloOS's domains only: `Domain: 'zendiloos-<id>'`
 /// and the lines under it.
 fn own_domains(text: &str) -> String {
@@ -2313,7 +2321,7 @@ fn write_own(path: &Path, content: &str) -> Result<(), OperationError> {
 }
 
 /// The threads `/proc/cpuinfo` lists, and the CPU's virtualisation flag.
-fn cpu_facts(cpuinfo: &str) -> (u32, Option<String>) {
+pub(crate) fn cpu_facts(cpuinfo: &str) -> (u32, Option<String>) {
     let mut cores = 0u32;
     let mut flag = None;
     for line in cpuinfo.lines() {
@@ -2331,7 +2339,7 @@ fn cpu_facts(cpuinfo: &str) -> (u32, Option<String>) {
 }
 
 /// `MemTotal` of `/proc/meminfo`, in bytes.
-fn memory_bytes(meminfo: &str) -> u64 {
+pub(crate) fn memory_bytes(meminfo: &str) -> u64 {
     meminfo
         .lines()
         .find_map(|line| line.strip_prefix("MemTotal:"))

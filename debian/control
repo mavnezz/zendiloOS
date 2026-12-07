@@ -31,18 +31,22 @@ Recommends: avahi-daemon,
             wsdd2
 Suggests: docker-compose,
           docker.io,
-          libvirt-clients [amd64],
-          libvirt-daemon-driver-qemu [amd64],
+          libvirt-clients,
+          libvirt-daemon-driver-qemu,
+          mmdebstrap,
           nut-client,
           nut-server,
           nut-snmp,
           openssh-client,
           ovmf [amd64],
           passt [amd64],
+          qemu-system-arm [arm64],
+          qemu-system-data [amd64],
           qemu-system-x86 [amd64],
           qemu-utils [amd64],
           rclone,
-          rsync
+          rsync,
+          virtiofsd
 Description: web-managed NAS operating system
  zendiloOS turns a Debian system into a NAS that is managed through a
  desktop in the web browser.
@@ -51,8 +55,12 @@ Description: web-managed NAS operating system
  kernel (DKMS), which needs the kernel's header package.
  .
  Virtual machines, the App Center's plugin, run on amd64 only for now;
- libvirt and QEMU are suggested there alone.
+ their firmware and QEMU's tools are suggested there alone. Sandboxes, the
+ plugin for coding agents, run on amd64 and arm64 with QEMU for the
+ machine's architecture.
  .
  This package contains the management service (zendiloosd), the
  privileged agent that carries out root operations on its behalf, the web
- interface and its nginx configuration.
+ interface and its nginx configuration; for the Sandboxes plugin, the
+ relay that is the sandboxes' one way out and the guest tools every
+ sandbox runs.

@@ -1,6 +1,28 @@
 #!/bin/sh
 set -e
 
+# The generators zendiloOS masked, each listed on a line of its own (the
+# package's, and systemd's SSH generator the Sandboxes plugin's
+# installation masks), if they are still masked as it left them: a link to
+# /dev/null. systemd runs them again from the next reload or boot.
+generators=/etc/systemd/system-generators
+masked_generators=/etc/zendiloos/masked-generators
+unmask_generators() {
+    if [ -f "$masked_generators" ]; then
+        while read -r generator; do
+            case "$generator" in
+                "$generators"/*) ;;
+                *) continue ;;
+            esac
+            if [ -L "$generator" ] && [ "$(readlink "$generator")" = /dev/null ]; then
+                rm -f "$generator"
+            fi
+        done <"$masked_generators"
+        rm -f "$masked_generators"
+        rmdir "$generators" 2>/dev/null || true
+    fi
+}
+
 case "$1" in
     remove)
         # Nothing chooses GRUB's kernel any more: it starts the newest
@@ -83,21 +105,7 @@ case "$1" in
                 rmdir "$folder" 2>/dev/null || true
             fi
         done
-        # The generators the package masked, if they are still masked as it
-        # left them; systemd runs them again from the next reload or boot.
-        if [ -f /etc/zendiloos/masked-generators ]; then
-            while read -r generator; do
-                case "$generator" in
-                    /etc/systemd/system-generators/*) ;;
-                    *) continue ;;
-                esac
-                if [ -L "$generator" ] && [ "$(readlink "$generator")" = /dev/null ]; then
-                    rm -f "$generator"
-                fi
-            done </etc/zendiloos/masked-generators
-            rm -f /etc/zendiloos/masked-generators
-            rmdir /etc/systemd/system-generators 2>/dev/null || true
-        fi
+        unmask_generators
         ;;
 esac
 
