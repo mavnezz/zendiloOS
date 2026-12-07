@@ -666,7 +666,12 @@ mod tests {
             assert!(text.contains("RequiresMountsFor=/opt/zendiloos-guest\n"), "{text}");
         }
         let (_, network, _) = file("etc/systemd/system/zendiloos-sandbox-network.service");
-        assert!(network.contains("Before=network-online.target docker.service docker.socket\n"));
+        assert!(network.contains("Before=network-online.target docker.service\n"));
+        // Never before a socket: that is an ordering cycle with basic.target.
+        assert!(
+            !network.lines().any(|line| line.starts_with("Before=") && line.contains(".socket")),
+            "{network}"
+        );
         let (_, sudo, mode) = file("etc/sudoers.d/zendiloos");
         assert_eq!(mode, 0o440);
         assert!(sudo.contains("agent ALL=(ALL) NOPASSWD:ALL\n") && sudo.contains("Defaults umask=0007\n"));

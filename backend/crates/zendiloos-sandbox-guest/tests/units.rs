@@ -45,7 +45,14 @@ fn each_unit_runs_the_program_from_the_tools_disk() {
 fn the_network_is_up_before_docker_and_the_terminal_keeps_its_sessions() {
     let network = read("packaging/sandbox-guest/zendiloos-sandbox-network.service");
     assert!(network.contains("Type=notify\n"));
-    assert!(network.contains("Before=network-online.target docker.service docker.socket\n"));
+    assert!(network.contains("Before=network-online.target docker.service\n"));
+    // Never before a socket: a socket belongs to sockets.target, before
+    // basic.target, which this service comes after; systemd broke that
+    // ordering cycle by dropping a job at random at the guest's boot.
+    assert!(
+        !network.lines().any(|line| line.starts_with("Before=") && line.contains(".socket")),
+        "{network}"
+    );
     let terminal = read("packaging/sandbox-guest/zendiloos-sandbox-terminal.service");
     assert!(terminal.contains("KillMode=process\n"));
     let config = read("packaging/sandbox-guest/zendiloos-sandbox-config.service");

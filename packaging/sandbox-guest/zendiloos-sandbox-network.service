@@ -6,9 +6,15 @@ Description=zendiloOS sandbox: the network over vsock
 Documentation=https://github.com/mavnezz/zendiloOS
 RequiresMountsFor=/opt/zendiloos-guest
 After=zendiloos-sandbox-config.service
-# Docker and whatever waits for the network start once it is there.
+# Docker and whatever waits for the network start once it is there. Never
+# before docker.socket: a socket belongs to sockets.target, which comes
+# before basic.target, which this service (with the default dependencies)
+# comes after; that ordering cycle made systemd drop a job at random at
+# boot (sockets.target, this unit or docker.socket), so the guest's disks,
+# its names or Docker were missing now and then. docker.service waits for
+# this unit (its drop-in), which is what Docker needs.
 Wants=network-online.target
-Before=network-online.target docker.service docker.socket
+Before=network-online.target docker.service
 
 [Service]
 Type=notify

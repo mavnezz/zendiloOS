@@ -482,6 +482,11 @@ in_sandbox() {
 in_sandbox "$id" 'echo "ZDLUSER=$(id -un)"; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
     || fail "the terminal: $(cat "$work/probe")"
 grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
+# systemd broke no ordering cycle at the guest's boot: it does so by
+# dropping a job, which left disks, names or Docker missing now and then.
+in_sandbox "$id" 'echo "ZDLCYCLES=$(sudo journalctl -b --no-pager | grep -ci "ordering cycle")"' \
+    || fail "the guest's journal: $(cat "$work/probe")"
+grep -Eq 'ZDLCYCLES=0([^0-9]|$)' "$work/probe" || fail "an ordering cycle at the guest's boot: $(cat "$work/probe")"
 owner=$(vm "sudo stat -c '%U:%G %a' $share_root/website/from-guest.txt" || true)
 [[ $owner == "$user:zendiloos-files 660" ]] || fail "the guest's file in the share: $owner"
 [[ $(vm "sudo cat $share_root/website/from-guest.txt") == from-the-guest ]] || fail "the guest's file holds something else"

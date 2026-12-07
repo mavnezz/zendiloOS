@@ -5762,7 +5762,10 @@ input. One program, three units:
   (`customApiKeyResponses.approved`). A file of the agent's that is not
   JSON is left alone.
 - `zendiloos-sandbox-network.service` (`network`, `Type=notify`, before
-  `network-online.target` and Docker): the network below, then readiness.
+  `network-online.target` and `docker.service`, never before
+  `docker.socket`: a socket belongs to `sockets.target`, which comes before
+  `basic.target`, which the service comes after, and systemd broke that
+  cycle by dropping a job at random): the network below, then readiness.
 - `zendiloos-sandbox-terminal.service` (`terminal`, `KillMode=process`, so
   its restart ends windows, never the work in tmux): the terminal below,
   and beside it the agent's installer. Where the agent's program is not
