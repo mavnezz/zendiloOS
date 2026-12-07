@@ -4,7 +4,9 @@
 use zendiloos_jobs::{Job, JobState};
 use zendiloos_kernel::{Actor, RequestContext};
 
-use crate::application::{BaseOnHost, KeyEdit, NewKey, NewSandbox, SandboxChange, Sandboxes, SandboxesError};
+use crate::application::{
+    BaseOnHost, ConnectionLog, KeyEdit, NewKey, NewSandbox, SandboxChange, Sandboxes, SandboxesError,
+};
 use crate::domain::{
     AgentKind, AgentState, AgentStatus, Connection, KeyKind, LogEntry, LogQuery, Outcome, Power, Resources,
     SandboxKeys, Service,
@@ -221,7 +223,8 @@ fn connection(sandbox: Option<&str>, outcome: Outcome) -> LogEntry {
         sandbox: sandbox.map(str::to_owned),
         cid: 1000,
         service: Service::Tcp,
-        started_ms: 1,
+        // A moment before the fake clock's now: young enough to be kept.
+        started_ms: 1_793_879_990_000,
         duration_ms: 2,
         destination: Some("192.168.1.20:445".into()),
         name: None,
@@ -245,7 +248,10 @@ async fn the_connection_log_is_kept_and_its_oldest_forgotten_now_and_then() {
     // Pruned once, by age and count: not again within ten minutes.
     let prunes = fakes.connections.prunes.lock().unwrap().clone();
     assert_eq!(prunes.len(), 1);
-    assert_eq!(prunes[0].1, crate::domain::LOG_KEEP_ENTRIES);
+    assert_eq!(
+        (prunes[0].keep, prunes[0].keep_each),
+        (crate::domain::LOG_KEEP_ENTRIES, crate::domain::LOG_KEEP_PER_SANDBOX)
+    );
     let query = LogQuery { sandbox: Some(id.clone()), refused: false, before: None, limit: 9999 };
     let view = use_cases.connections(query).await.unwrap();
     assert_eq!(view.entries.len(), 1);
@@ -254,6 +260,72 @@ async fn the_connection_log_is_kept_and_its_oldest_forgotten_now_and_then() {
     assert_eq!(use_cases.connections(all).await.unwrap().entries.len(), 1, "at least one asked for");
     let unknown = LogQuery { sandbox: Some("ffffffffffff".into()), refused: false, before: None, limit: 10 };
     assert!(matches!(use_cases.connections(unknown).await, Err(SandboxesError::NotFound)));
+    // An entry of more than 14 days ago goes at the next prune, ten
+    // minutes on.
+    let LogEntry::Connection(old) = connection(Some(&id), Outcome::Ok) else { unreachable!() };
+    let old = LogEntry::Connection(Connection { started_ms: (1_793_880_000 - 15 * 86_400) * 1000, ..old });
+    fakes.connections.append(&[old]).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(crate::application::PRUNE_EVERY).await;
+    use_cases.record_connections(&[]).await.unwrap();
+    assert_eq!(fakes.connections.prunes.lock().unwrap().len(), 2);
+    assert_eq!(fakes.connections.kept().len(), 2, "the two young ones");
+}
+
+/// A sandbox that makes entries as fast as it can (the relay's bounds
+/// gone, say): its burst is kept, the rest counted as lost once a minute,
+/// another's entries kept, and the oldest forgotten as the entries come.
+#[tokio::test(start_paused = true)]
+async fn a_flood_of_entries_is_kept_within_its_bounds() {
+    use crate::application::{PRUNE_SLACK, TOO_FAST_EVERY};
+    use crate::domain::{LOG_BURST, LOG_RATE, LostWhy};
+
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let (flood, quiet) = ("0a1b2c3d4e5f", "0a1b2c3d4e60");
+    let batch: Vec<LogEntry> = (0..512).map(|_| connection(Some(flood), Outcome::Refused)).collect();
+    for _ in 0..30 {
+        use_cases.record_connections(&batch).await.unwrap();
+    }
+    use_cases.record_connections(&[connection(Some(quiet), Outcome::Ok)]).await.unwrap();
+    let ones = |kept: &[LogEntry], id: &str| {
+        kept.iter()
+            .filter(|entry| matches!(entry, LogEntry::Connection(c) if c.sandbox.as_deref() == Some(id)))
+            .count()
+    };
+    let lost = |kept: &[LogEntry]| -> u64 {
+        kept.iter()
+            .filter_map(|entry| match entry {
+                LogEntry::Lost { why: LostWhy::TooFast, sandbox, entries, .. }
+                    if sandbox.as_deref() == Some(flood) =>
+                {
+                    Some(*entries)
+                }
+                _ => None,
+            })
+            .sum()
+    };
+    let kept = fakes.connections.kept();
+    assert_eq!((ones(&kept, flood), ones(&kept, quiet)), (LOG_BURST as usize, 1));
+    // Said at once the first time, then once a minute.
+    assert_eq!(lost(&kept), 512 * 4 - u64::from(LOG_BURST));
+    tokio::time::advance(TOO_FAST_EVERY).await;
+    use_cases.record_connections(&[]).await.unwrap();
+    let kept = fakes.connections.kept();
+    assert_eq!(lost(&kept) + ones(&kept, flood) as u64, 30 * 512, "every one kept or counted");
+    // Forgotten at first, then not before the slack was kept (or ten
+    // minutes passed).
+    assert_eq!(fakes.connections.prunes.lock().unwrap().len(), 1);
+    let more: Vec<LogEntry> = (0..LOG_BURST).map(|_| connection(Some(quiet), Outcome::Ok)).collect();
+    assert!(u64::from(LOG_BURST) + 2 * 512 >= PRUNE_SLACK);
+    use_cases.record_connections(&more).await.unwrap();
+    assert_eq!(fakes.connections.prunes.lock().unwrap().len(), 2, "the slack came");
+    // Later its bucket has filled again: its entries are kept again.
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let before = ones(&fakes.connections.kept(), flood);
+    use_cases.record_connections(&batch).await.unwrap();
+    let after = ones(&fakes.connections.kept(), flood);
+    assert!(after - before >= LOG_RATE as usize, "{before} {after}");
 }
 
 #[tokio::test]

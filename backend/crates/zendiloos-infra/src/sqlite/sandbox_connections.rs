@@ -1,11 +1,14 @@
 //! The sandboxes' connection log: what the relay said of each connection,
 //! written in batches (one transaction each), read newest first, and its
-//! oldest entries forgotten by age and count.
+//! oldest entries forgotten by age and count, overall and per sandbox, a
+//! few thousand at a time.
 
 use async_trait::async_trait;
 use zendiloos_kernel::PortError;
 use zendiloos_sandboxes::application::ConnectionLog;
-use zendiloos_sandboxes::domain::{Connection, LogEntry, LogQuery, Logged, Outcome, Service};
+use zendiloos_sandboxes::domain::{
+    Connection, LogEntry, LogQuery, LogRetention, Logged, LostWhy, Outcome, Service,
+};
 
 use super::Database;
 
@@ -13,15 +16,29 @@ fn db_error(error: sqlx::Error) -> PortError {
     PortError::new("sandbox connection log", error)
 }
 
+/// Rows forgotten in one transaction at most: short enough that whatever
+/// else writes to the database waits for it a moment only.
+const PRUNE_CHUNK: i64 = 2_000;
+
+/// A lost entry's reason where one peer made its entries too fast.
+const TOO_FAST: &str = "too_fast";
+
+/// Whether `id` is a sandbox's id as the table takes it.
+fn sandbox_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// [`ConnectionLog`] on the `sandbox_connections` table.
 #[derive(Debug, Clone)]
 pub struct SqliteSandboxConnections {
     db: Database,
+    /// [`PRUNE_CHUNK`]; fewer in tests.
+    chunk: i64,
 }
 
 impl SqliteSandboxConnections {
     pub fn new(db: Database) -> Self {
-        Self { db }
+        Self { db, chunk: PRUNE_CHUNK }
     }
 }
 
@@ -58,7 +75,15 @@ impl Row {
     fn logged(self) -> Option<Logged> {
         let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
         let entry = if self.service == "lost" {
-            LogEntry::Lost { at_ms: self.at_ms, entries: unsigned(self.count) }
+            let why =
+                if self.reason.as_deref() == Some(TOO_FAST) { LostWhy::TooFast } else { LostWhy::Lagged };
+            LogEntry::Lost {
+                at_ms: self.at_ms,
+                entries: unsigned(self.count),
+                why,
+                sandbox: self.sandbox,
+                cid: u32::try_from(self.cid).unwrap_or(0),
+            }
         } else {
             LogEntry::Connection(Connection {
                 sandbox: self.sandbox,
@@ -99,9 +124,7 @@ impl ConnectionLog for SqliteSandboxConnections {
                     let reason = cut(connection.reason.as_deref(), 64);
                     // An id the table does not take (never one the relay
                     // names): kept as no sandbox's.
-                    let sandbox = connection.sandbox.as_deref().filter(|id| {
-                        id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    });
+                    let sandbox = connection.sandbox.as_deref().filter(|id| sandbox_id(id));
                     sqlx::query!(
                         "INSERT INTO sandbox_connections (at_ms, sandbox, cid, service, duration_ms, destination,
                              name, status, up, down, outcome, reason, count)
@@ -124,11 +147,21 @@ impl ConnectionLog for SqliteSandboxConnections {
                     .await
                     .map_err(db_error)?;
                 }
-                LogEntry::Lost { at_ms, entries } => {
+                LogEntry::Lost { at_ms, entries, why, sandbox, cid } => {
                     let entries = count(*entries);
+                    let sandbox = sandbox.as_deref().filter(|id| sandbox_id(id));
+                    let cid = i64::from(*cid);
+                    let reason = match why {
+                        LostWhy::Lagged => None,
+                        LostWhy::TooFast => Some(TOO_FAST),
+                    };
                     sqlx::query!(
-                        "INSERT INTO sandbox_connections (at_ms, service, outcome, count) VALUES (?, 'lost', 'lost', ?)",
+                        "INSERT INTO sandbox_connections (at_ms, sandbox, cid, service, outcome, reason, count)
+                         VALUES (?, ?, ?, 'lost', 'lost', ?, ?)",
                         at_ms,
+                        sandbox,
+                        cid,
+                        reason,
                         entries
                     )
                     .execute(&mut *transaction)
@@ -150,7 +183,7 @@ impl ConnectionLog for SqliteSandboxConnections {
                     reason, count
              FROM sandbox_connections
              WHERE id < ?1
-               AND (?2 IS NULL OR sandbox = ?2 OR outcome = 'lost')
+               AND (?2 IS NULL OR sandbox = ?2 OR (outcome = 'lost' AND sandbox IS NULL AND reason IS NULL))
                AND (?3 = 0 OR outcome = 'refused')
              ORDER BY id DESC LIMIT ?4",
             before,
@@ -164,19 +197,84 @@ impl ConnectionLog for SqliteSandboxConnections {
         Ok(rows.into_iter().filter_map(Row::logged).collect())
     }
 
-    async fn prune(&self, before_ms: i64, keep: u32) -> Result<u64, PortError> {
-        let keep = i64::from(keep);
-        let done = sqlx::query!(
-            "DELETE FROM sandbox_connections
-             WHERE at_ms < ?1
-                OR id <= (SELECT id FROM sandbox_connections ORDER BY id DESC LIMIT 1 OFFSET ?2)",
-            before_ms,
-            keep
+    async fn prune(&self, retention: &LogRetention) -> Result<u64, PortError> {
+        let pool = self.db.pool();
+        let mut gone = 0;
+        // Each DELETE is a transaction of its own, of `chunk` rows at most;
+        // between them, other writers get their turn.
+        loop {
+            let done = sqlx::query!(
+                "DELETE FROM sandbox_connections WHERE id IN
+                     (SELECT id FROM sandbox_connections WHERE at_ms < ?1 ORDER BY at_ms LIMIT ?2)",
+                retention.before_ms,
+                self.chunk
+            )
+            .execute(pool)
+            .await
+            .map_err(db_error)?
+            .rows_affected();
+            gone += done;
+            if done < self.chunk as u64 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        // Each sandbox's beyond its share: the oldest of it go.
+        let keep_each = i64::from(retention.keep_each);
+        let over = sqlx::query_scalar!(
+            r#"SELECT sandbox AS "sandbox!" FROM sandbox_connections WHERE sandbox IS NOT NULL
+               GROUP BY sandbox HAVING count(*) > ?1"#,
+            keep_each
         )
-        .execute(self.db.pool())
+        .fetch_all(pool)
         .await
         .map_err(db_error)?;
-        Ok(done.rows_affected())
+        for sandbox in over {
+            loop {
+                let done = sqlx::query!(
+                    "DELETE FROM sandbox_connections WHERE id IN
+                         (SELECT id FROM sandbox_connections
+                          WHERE sandbox = ?1
+                            AND id <= (SELECT id FROM sandbox_connections WHERE sandbox = ?1
+                                       ORDER BY id DESC LIMIT 1 OFFSET ?2)
+                          ORDER BY id LIMIT ?3)",
+                    sandbox,
+                    keep_each,
+                    self.chunk
+                )
+                .execute(pool)
+                .await
+                .map_err(db_error)?
+                .rows_affected();
+                gone += done;
+                if done < self.chunk as u64 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+        // All but the newest `keep`.
+        let keep = i64::from(retention.keep);
+        loop {
+            let done = sqlx::query!(
+                "DELETE FROM sandbox_connections WHERE id IN
+                     (SELECT id FROM sandbox_connections
+                      WHERE id <= (SELECT id FROM sandbox_connections ORDER BY id DESC LIMIT 1 OFFSET ?1)
+                      ORDER BY id LIMIT ?2)",
+                keep,
+                self.chunk
+            )
+            .execute(pool)
+            .await
+            .map_err(db_error)?
+            .rows_affected();
+            gone += done;
+            if done < self.chunk as u64 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(gone)
     }
 }
 
@@ -203,8 +301,24 @@ mod tests {
         })
     }
 
+    fn too_fast(sandbox: &str, at_ms: i64, entries: u64) -> LogEntry {
+        LogEntry::Lost { at_ms, entries, why: LostWhy::TooFast, sandbox: Some(sandbox.into()), cid: 1000 }
+    }
+
     fn query(sandbox: Option<&str>, refused: bool) -> LogQuery {
         LogQuery { sandbox: sandbox.map(str::to_owned), refused, before: None, limit: 100 }
+    }
+
+    fn keeping(before_ms: i64, keep: u32, keep_each: u32) -> LogRetention {
+        LogRetention { before_ms, keep, keep_each }
+    }
+
+    async fn count(log: &SqliteSandboxConnections, sandbox: Option<&str>) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM sandbox_connections WHERE sandbox IS ?")
+            .bind(sandbox)
+            .fetch_one(log.db.pool())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -243,7 +357,9 @@ mod tests {
             connection(Some("0a1b2c3d4e60"), Outcome::Failed, 3),
             gateway.clone(),
             host.clone(),
-            LogEntry::Lost { at_ms: 6, entries: 12 },
+            LogEntry::lagged(6, 12),
+            too_fast(a, 7, 300),
+            too_fast("0a1b2c3d4e60", 8, 9),
         ];
         log.append(&entries[..3]).await.unwrap();
         log.append(&entries[3..]).await.unwrap();
@@ -253,10 +369,14 @@ mod tests {
         newest_first.reverse();
         assert_eq!(read, newest_first);
         assert!(all.windows(2).all(|pair| pair[0].id > pair[1].id));
-        // One sandbox's, with what was lost.
+        // One sandbox's, with what it made too fast and what was read too
+        // slowly (which may have been its), not what another made too fast.
         let ones: Vec<LogEntry> =
             log.list(&query(Some(a), false)).await.unwrap().into_iter().map(|logged| logged.entry).collect();
-        assert_eq!(ones, [entries[5].clone(), gateway, entries[1].clone(), entries[0].clone()]);
+        assert_eq!(
+            ones,
+            [entries[6].clone(), entries[5].clone(), gateway, entries[1].clone(), entries[0].clone()]
+        );
         // The refused only.
         let refused: Vec<LogEntry> =
             log.list(&query(None, true)).await.unwrap().into_iter().map(|logged| logged.entry).collect();
@@ -265,7 +385,7 @@ mod tests {
         let first = log.list(&LogQuery { limit: 2, ..query(None, false) }).await.unwrap();
         assert_eq!(first.len(), 2);
         let next = log.list(&LogQuery { before: Some(first[1].id), ..query(None, false) }).await.unwrap();
-        assert_eq!(next.len(), 4);
+        assert_eq!(next.len(), 6);
         assert!(next[0].id < first[1].id);
     }
 
@@ -276,9 +396,9 @@ mod tests {
         let entries: Vec<LogEntry> = (0..10).map(|at| connection(None, Outcome::Ok, at * 1000)).collect();
         log.append(&entries).await.unwrap();
         // Begun before 3 s: three go.
-        assert_eq!(log.prune(3000, 100).await.unwrap(), 3);
+        assert_eq!(log.prune(&keeping(3000, 100, 100)).await.unwrap(), 3);
         // All but the newest four.
-        assert_eq!(log.prune(0, 4).await.unwrap(), 3);
+        assert_eq!(log.prune(&keeping(0, 4, 100)).await.unwrap(), 3);
         let kept = log.list(&query(None, false)).await.unwrap();
         let started: Vec<i64> = kept
             .iter()
@@ -288,8 +408,75 @@ mod tests {
             })
             .collect();
         assert_eq!(started, [9000, 8000, 7000, 6000]);
-        assert_eq!(log.prune(0, 100).await.unwrap(), 0);
-        assert_eq!(log.prune(0, 0).await.unwrap(), 4);
+        assert_eq!(log.prune(&keeping(0, 100, 100)).await.unwrap(), 0);
+        assert_eq!(log.prune(&keeping(0, 0, 100)).await.unwrap(), 4);
+    }
+
+    /// Each sandbox keeps its newest share, the others' entries stay; the
+    /// rows go a few at a time, each chunk on its own.
+    #[tokio::test]
+    async fn each_sandbox_keeps_its_share_and_the_rows_go_in_chunks() {
+        let (_dir, db) = temporary_database().await;
+        let log = SqliteSandboxConnections { chunk: 3, ..SqliteSandboxConnections::new(db) };
+        let (a, b) = ("0a1b2c3d4e5f", "0a1b2c3d4e60");
+        let mut entries: Vec<LogEntry> = Vec::new();
+        for at in 0..20 {
+            entries.push(connection(Some(a), Outcome::Ok, 100 + at));
+            if at % 4 == 0 {
+                entries.push(connection(Some(b), Outcome::Ok, 100 + at));
+            }
+        }
+        entries.push(too_fast(a, 200, 5000));
+        entries.extend((0..3).map(|at| connection(None, Outcome::Refused, 300 + at)));
+        log.append(&entries).await.unwrap();
+        // a: 21 rows (its lost entry among them), 6 kept, its newest.
+        assert_eq!(log.prune(&keeping(0, 100, 6)).await.unwrap(), 15);
+        assert_eq!(
+            (count(&log, Some(a)).await, count(&log, Some(b)).await, count(&log, None).await),
+            (6, 5, 3)
+        );
+        let as_kept = log.list(&query(Some(a), false)).await.unwrap();
+        assert_eq!(as_kept[0].entry, too_fast(a, 200, 5000));
+        let LogEntry::Connection(oldest) = &as_kept[5].entry else { panic!() };
+        assert_eq!(oldest.started_ms, 115);
+        // Then the overall bound: the oldest of all go, whoever's.
+        assert_eq!(log.prune(&keeping(0, 8, 6)).await.unwrap(), 6);
+        assert_eq!(log.list(&query(None, false)).await.unwrap().len(), 8);
+        assert_eq!(count(&log, None).await, 3, "the newest stayed");
+    }
+
+    /// A sandbox that floods the log (as many as the relay and zendiloosd
+    /// let through, batch after batch) keeps its share alone, and the log
+    /// stays within its bound however many came; another's entries stay.
+    #[tokio::test]
+    async fn the_bound_holds_under_a_flood() {
+        let (_dir, db) = temporary_database().await;
+        let log = SqliteSandboxConnections { chunk: 500, ..SqliteSandboxConnections::new(db) };
+        let (flood, quiet) = ("0a1b2c3d4e5f", "0a1b2c3d4e60");
+        log.append(&(0..50).map(|at| connection(Some(quiet), Outcome::Ok, at)).collect::<Vec<_>>())
+            .await
+            .unwrap();
+        let rules = keeping(0, 3000, 1000);
+        let slack = 600;
+        let mut since = 0;
+        for batch in 0..40 {
+            let entries: Vec<LogEntry> = (0..512)
+                .map(|at| connection(Some(flood), Outcome::Refused, 1000 + batch * 512 + at))
+                .collect();
+            log.append(&entries).await.unwrap();
+            since += entries.len();
+            if since >= slack {
+                log.prune(&rules).await.unwrap();
+                since = 0;
+            }
+            let all: i64 = sqlx::query_scalar("SELECT count(*) FROM sandbox_connections")
+                .fetch_one(log.db.pool())
+                .await
+                .unwrap();
+            assert!(all <= 1050 + slack as i64 + 512, "{all} rows after batch {batch}");
+        }
+        log.prune(&rules).await.unwrap();
+        assert_eq!((count(&log, Some(flood)).await, count(&log, Some(quiet)).await), (1000, 50));
     }
 
     #[tokio::test]
@@ -300,9 +487,10 @@ mod tests {
             unreachable!()
         };
         let long = Connection { name: Some("n".repeat(400)), up: u64::MAX, ..long };
-        log.append(&[LogEntry::Connection(long)]).await.unwrap();
+        log.append(&[LogEntry::Connection(long), too_fast("NOT-AN-ID", 2, 1)]).await.unwrap();
         let kept = log.list(&query(None, false)).await.unwrap();
-        let LogEntry::Connection(kept) = &kept[0].entry else { panic!() };
+        assert!(matches!(&kept[0].entry, LogEntry::Lost { sandbox: None, why: LostWhy::TooFast, .. }));
+        let LogEntry::Connection(kept) = &kept[1].entry else { panic!() };
         assert_eq!(kept.sandbox, None);
         assert_eq!(kept.name.as_ref().unwrap().len(), 300);
         assert_eq!(kept.up, i64::MAX as u64);

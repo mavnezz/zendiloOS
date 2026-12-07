@@ -47,7 +47,12 @@ const rows = computed(() => props.entries)
       <template v-if="entry.outcome === 'lost'">
         <span class="text-muted-foreground">
           {{ formatDateTime(entry.at_ms) }} ·
-          {{ t('sandboxes.network.lost', { count: entry.count }, entry.count) }}
+          <template v-if="entry.reason === 'too_fast'">{{
+            t('sandboxes.network.lostTooFast', { count: entry.count, who: who(entry) }, entry.count)
+          }}</template>
+          <template v-else>{{
+            t('sandboxes.network.lost', { count: entry.count }, entry.count)
+          }}</template>
         </span>
       </template>
       <template v-else>

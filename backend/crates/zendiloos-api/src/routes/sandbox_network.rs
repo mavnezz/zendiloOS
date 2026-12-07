@@ -10,7 +10,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
-use zendiloos_sandboxes::domain::{LOG_PAGE_MOST, LogEntry, LogQuery, Outcome, Service};
+use zendiloos_sandboxes::domain::{LOG_PAGE_MOST, LogEntry, LogQuery, LostWhy, Outcome, Service};
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
@@ -23,12 +23,16 @@ pub(super) fn routes() -> OpenApiRouter<ApiState> {
 
 /// The entries a page holds unless asked for fewer.
 const DEFAULT_LIMIT: u32 = 200;
+/// A lost entry's reason where one peer made its entries faster than the
+/// log takes them.
+const TOO_FAST: &str = "too_fast";
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionParams {
-    /// One sandbox's, by id (and the entries lost, which may have been its).
+    /// One sandbox's, by id (and the entries lost while the log was read too
+    /// slowly, which may have been its).
     pub sandbox: Option<String>,
     /// The refused only.
     #[serde(default)]
@@ -74,7 +78,7 @@ pub struct SandboxConnection {
     /// When it began, in milliseconds since 1970 (UTC).
     pub at_ms: i64,
     /// The sandbox's id; none for a peer that was no running sandbox, and
-    /// for a lost entry.
+    /// for entries lost while the log was read too slowly.
     pub sandbox: Option<String>,
     /// Its name, while it is there.
     pub sandbox_name: Option<String>,
@@ -93,7 +97,9 @@ pub struct SandboxConnection {
     pub down: u64,
     pub outcome: ConnectionOutcome,
     /// The relay's word for a refusal or failure: `closed_address`,
-    /// `host_address`, `unknown_peer`, `too_many`, `timeout`, …
+    /// `host_address`, `unknown_peer`, `too_many`, `timeout`, …; for a lost
+    /// entry `too_fast` where one peer made them faster than the log takes
+    /// them (none: the log was read too slowly).
     pub reason: Option<String>,
     /// Refusals like it left out since its last entry; for a lost entry,
     /// how many were lost.
@@ -162,12 +168,12 @@ async fn sandbox_connections(
                 reason: connection.reason,
                 count: connection.suppressed,
             },
-            LogEntry::Lost { at_ms, entries } => SandboxConnection {
+            LogEntry::Lost { at_ms, entries, why, sandbox, cid } => SandboxConnection {
                 id: logged.id,
                 at_ms,
-                sandbox: None,
-                sandbox_name: None,
-                cid: 0,
+                sandbox_name: sandbox.as_ref().and_then(|id| view.names.get(id).cloned()),
+                sandbox,
+                cid,
                 service: ConnectionService::Lost,
                 duration_ms: 0,
                 destination: None,
@@ -176,7 +182,10 @@ async fn sandbox_connections(
                 up: 0,
                 down: 0,
                 outcome: ConnectionOutcome::Lost,
-                reason: None,
+                reason: match why {
+                    LostWhy::Lagged => None,
+                    LostWhy::TooFast => Some(TOO_FAST.to_owned()),
+                },
                 count: entries,
             },
         })

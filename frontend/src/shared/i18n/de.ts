@@ -4414,7 +4414,7 @@ const de: Messages = {
       open: 'Offen',
       closed: 'Gesperrt',
       logged:
-        'Jede Verbindung wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge.',
+        'Jede Verbindung wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge, 25.000 einer Sandbox.',
       filter: 'Sandbox',
       everySandbox: 'Jede Sandbox',
       refusedTitle: 'Abgewiesen',
@@ -4427,6 +4427,8 @@ const de: Messages = {
       refused: 'Abgewiesen',
       failed: 'Gescheitert',
       lost: '{count} Eintrag wurde nicht protokolliert: Das Protokoll wurde zu langsam gelesen. | {count} Einträge wurden nicht protokolliert: Das Protokoll wurde zu langsam gelesen.',
+      lostTooFast:
+        '{count} Eintrag von {who} wurde nicht protokolliert: Sie hat sie schneller erzeugt, als das Protokoll sie aufnimmt. | {count} Einträge von {who} wurden nicht protokolliert: Sie hat sie schneller erzeugt, als das Protokoll sie aufnimmt.',
       suppressed: '{count} weitere dieser Art | {count} weitere dieser Art',
       noSandbox: 'Keine laufende Sandbox (CID {cid})',
       reasons: {

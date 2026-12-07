@@ -5444,11 +5444,21 @@ and how many refusals like it the relay left out. zendiloosd gathers what
 comes for a second, or 512 entries, and writes them in one transaction,
 so a busy `npm install`'s thousands of connections cost a few writes;
 what it read too slowly, and what the relay says it lost (`lost`), is kept
-as an entry saying how many. Entries older than 14 days go, and all but
-the newest 100 000, every ten minutes at most. `GET
+as an entry saying how many. A sandbox can make entries as fast as it
+likes (DNS queries in a loop, connections to the NAS again and again):
+the relay passes each sandbox's at a bounded rate (4.18), and zendiloosd,
+as a second line, keeps each sandbox's 2000 at once and then 40 a second;
+what goes beyond either is counted and kept as one entry a minute (ten
+seconds for the relay's) saying how many of that sandbox's were left out
+(`too_fast`). The log keeps 14 days, 100 000 entries at most and 25 000
+of one sandbox's, so one that makes many cannot push every other's out:
+the oldest go once 2000 entries were kept since they last did, and every
+ten minutes, in short transactions of 2000 rows each, so whatever else
+writes to the database waits a moment at most. `GET
 /sandboxes/connections` reads it newest first, across the sandboxes or one
-sandbox's (with the lost entries, which may have been its), or the refused
-alone, in pages of at most 500.
+sandbox's (with its `too_fast` entries and those lost while the log was
+read too slowly, which may have been its), or the refused alone, in pages
+of at most 500. The configuration backup leaves the log out (4.15).
 
 **The app** *Sandboxes* appears on the desktop once the plugin is
 installed and its storage set up, for `sandboxes.manage`: the sandboxes
@@ -5526,7 +5536,11 @@ connections, 128 DNS streams and 64 gateway connections open at once
 (`too_many` beyond), so one sandbox never takes every descriptor. A
 sandbox's `too_many` and the gateway's refused methods and paths
 (`no_route`) are logged the same way, once a minute per CID, service and
-reason.
+reason. Every CID's entries besides pass a token bucket: 1000 at once,
+then 20 a second; what goes beyond (DNS queries in a loop, connections to
+a closed address or requests that are none, again and again) is counted
+and said as one `dropped` message per CID every ten seconds at most, so a
+sandbox floods neither the journal nor the clients nor what they keep.
 
 The CID is the sandbox's identity here, so the mapping is only as safe as
 the order in which zendiloosd changes it. **A requirement for the part
@@ -5670,6 +5684,7 @@ JSON object per line, each with the protocol's version `"v"` and a
 | `ok`, `error` | relay → | a request carried out, or refused and why |
 | `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a refusal logged once a minute (`unknown_peer`, `too_many`, `no_route`), how many like it were left out since its last entry (`suppressed`) |
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
+| `dropped` | relay → | entries of one CID left out since it last said so, as the CID made them faster than its bucket passes them: sandbox (none for a peer that is no running sandbox), CID, how many |
 
 Every client gets every entry (refused ones go to the journal too).
 `set_sandboxes` replaces the set: a sandbox not named is no running one
@@ -5690,7 +5705,7 @@ may still hold are those of the last set it took and of the last one asked
 for: none of them is given to another sandbox. Without the connection a
 sandbox does not start (`sandbox_relay_absent`); one that runs keeps
 running, and is named again once the relay is back. What the relay says
-unasked (`connection`, `lost`) goes to whoever subscribes: zendiloosd
+unasked (`connection`, `lost`, `dropped`) goes to whoever subscribes: zendiloosd
 keeps it as the connection log (4.17). The last set asked for, keys and
 all, is in zendiloosd's memory to be sent again; it shows in no log. In the
 simulated agent's development mode a relay of its own takes every set.

@@ -362,8 +362,9 @@ pub(super) struct LifeState {
     booting: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
     /// Told whenever a job lets go of a sandbox.
     released: Arc<tokio::sync::Notify>,
-    /// When the connection log's oldest entries were last forgotten.
-    pub(super) pruned: Mutex<Option<tokio::time::Instant>>,
+    /// The connection log's intake: each sandbox's bounds, and when its
+    /// oldest entries were last forgotten.
+    pub(super) log: Mutex<super::network::LogIntake>,
     /// Sandboxes whose domain could not be defined again, and why.
     pub(super) missing: Mutex<BTreeMap<String, DomainMissing>>,
 }

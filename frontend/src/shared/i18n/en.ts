@@ -4323,7 +4323,7 @@ const en = {
       open: 'Open',
       closed: 'Closed',
       logged:
-        'Each connection is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries.',
+        'Each connection is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries, 25,000 of one sandbox’s.',
       filter: 'Sandbox',
       everySandbox: 'Every sandbox',
       refusedTitle: 'Refused',
@@ -4336,6 +4336,8 @@ const en = {
       refused: 'Refused',
       failed: 'Failed',
       lost: '{count} entry was not logged: the log was read too slowly. | {count} entries were not logged: the log was read too slowly.',
+      lostTooFast:
+        '{count} entry of {who} was not logged: it made them faster than the log takes them. | {count} entries of {who} were not logged: it made them faster than the log takes them.',
       suppressed: '{count} more like it | {count} more like it',
       noSandbox: 'Not a running sandbox (CID {cid})',
       reasons: {

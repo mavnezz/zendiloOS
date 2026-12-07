@@ -2,14 +2,16 @@
 //! 4.18): what the relay says unasked ([`super::RelayClient::subscribe`]),
 //! gathered for up to [`GATHER`] or [`BATCH`] entries and kept in one go, so
 //! a busy `npm install`'s thousands of connections cost a few writes. What
-//! this side reads too slowly is kept as lost, as the relay's own `lost`.
+//! this side reads too slowly is kept as lost, as the relay's own `lost`;
+//! what the relay left out of a peer that made too many (`dropped`) is
+//! kept as lost too, with whose it was.
 
 use std::future::Future;
 use std::time::Duration;
 
 use tokio::sync::broadcast;
 use zendiloos_sandbox_proto::control::{self, Message};
-use zendiloos_sandboxes::domain::{Connection, LogEntry, Outcome, Service};
+use zendiloos_sandboxes::domain::{Connection, LogEntry, LostWhy, Outcome, Service};
 
 /// The most entries kept in one go.
 pub const BATCH: usize = 512;
@@ -42,7 +44,15 @@ pub fn entry(message: Message, now_ms: i64) -> Option<LogEntry> {
             reason: connection.reason.map(|reason| reason.code().to_owned()),
             suppressed: connection.suppressed,
         })),
-        Message::Lost { entries } => Some(LogEntry::Lost { at_ms: now_ms, entries }),
+        Message::Lost { entries } => Some(LogEntry::lagged(now_ms, entries)),
+        // A sandbox id the table does not take is kept as no sandbox's.
+        Message::Dropped { sandbox, cid, entries } => Some(LogEntry::Lost {
+            at_ms: now_ms,
+            entries,
+            why: LostWhy::TooFast,
+            sandbox: sandbox.filter(|id| control::sandbox_id(id)),
+            cid,
+        }),
         Message::Hello { .. } | Message::Ok | Message::Error { .. } => None,
     }
 }
@@ -99,7 +109,7 @@ fn take(received: Result<Message, broadcast::error::RecvError>, batch: &mut Vec<
         }
         // Read too slowly here: as lost as what the relay says it lost.
         Err(broadcast::error::RecvError::Lagged(missed)) => {
-            batch.push(LogEntry::Lost { at_ms: now_ms(), entries: missed });
+            batch.push(LogEntry::lagged(now_ms(), missed));
             false
         }
         Err(broadcast::error::RecvError::Closed) => true,
@@ -143,7 +153,20 @@ mod tests {
         assert_eq!(kept.outcome, Outcome::Refused);
         assert_eq!(kept.reason.as_deref(), Some("host_address"));
         assert_eq!((kept.started_ms, kept.status, kept.suppressed), (1_765_000_000_000, Some(401), 3));
-        assert_eq!(entry(Message::Lost { entries: 7 }, 5), Some(LogEntry::Lost { at_ms: 5, entries: 7 }));
+        assert_eq!(entry(Message::Lost { entries: 7 }, 5), Some(LogEntry::lagged(5, 7)));
+        let dropped = Message::Dropped { sandbox: Some("0a1b2c3d4e5f".into()), cid: 1000, entries: 4000 };
+        assert_eq!(
+            entry(dropped, 6),
+            Some(LogEntry::Lost {
+                at_ms: 6,
+                entries: 4000,
+                why: LostWhy::TooFast,
+                sandbox: Some("0a1b2c3d4e5f".into()),
+                cid: 1000
+            })
+        );
+        let odd = Message::Dropped { sandbox: Some("NOT-AN-ID".into()), cid: 1, entries: 1 };
+        assert!(matches!(entry(odd, 6), Some(LogEntry::Lost { sandbox: None, cid: 1, .. })));
         assert_eq!(entry(Message::Ok, 5), None);
         assert_eq!(entry(Message::Hello { relay: "0.6.0".into() }, 5), None);
         let odd = control::Connection { started_ms: u64::MAX, ..connection(1, control::Outcome::Ok) };

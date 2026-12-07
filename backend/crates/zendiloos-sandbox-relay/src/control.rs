@@ -70,7 +70,7 @@ async fn client(relay: Arc<Relay>, stream: UnixStream) {
         tokio::spawn(async move {
             loop {
                 let message = match log.recv().await {
-                    Ok(entry) => Message::Connection(entry),
+                    Ok(message) => message,
                     Err(broadcast::error::RecvError::Lagged(entries)) => Message::Lost { entries },
                     Err(broadcast::error::RecvError::Closed) => return,
                 };

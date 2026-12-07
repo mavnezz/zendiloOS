@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sandbox_connections (at_ms, sandbox, cid, service, outcome, reason, count)\n                         VALUES (?, ?, ?, 'lost', 'lost', ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "91a2dd1f058a401f0ddf1c2f80f829d80f2f2e69173a0068123c9c6e58ab6467"
+}

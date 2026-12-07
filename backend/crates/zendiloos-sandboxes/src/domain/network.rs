@@ -7,6 +7,16 @@ pub const LOG_KEEP_DAYS: i64 = 14;
 /// The most entries the connection log keeps: a busy `npm install` makes
 /// thousands of connections; the oldest go first.
 pub const LOG_KEEP_ENTRIES: u32 = 100_000;
+/// The most entries of one sandbox the connection log keeps, its oldest
+/// going first: one that makes many cannot push every other's out.
+pub const LOG_KEEP_PER_SANDBOX: u32 = 25_000;
+/// Entries of one sandbox kept at once before its steady rate applies, as
+/// they come from the relay (which bounds them itself, tighter: this is
+/// the second line).
+pub const LOG_BURST: u32 = 2_000;
+/// Entries of one sandbox kept per second once its burst is spent; what
+/// goes beyond is counted and kept as one lost entry a minute.
+pub const LOG_RATE: u32 = 40;
 /// The most entries one look at the log shows.
 pub const LOG_PAGE_MOST: u32 = 500;
 
@@ -92,16 +102,48 @@ pub struct Connection {
     pub suppressed: u64,
 }
 
+/// Why entries never reached the connection log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostWhy {
+    /// It was read too slowly: they may have been any sandbox's.
+    Lagged,
+    /// One peer made them faster than the log takes them (the relay's
+    /// bound, or zendiloosd's).
+    TooFast,
+}
+
 /// An entry of the connection log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogEntry {
     Connection(Connection),
-    /// Entries that never reached the log (it was read too slowly), and
-    /// when that was said.
+    /// Entries that never reached the log, when that was said, and, made
+    /// too fast, whose they were.
     Lost {
         at_ms: i64,
         entries: u64,
+        why: LostWhy,
+        /// The sandbox that made them; none for a peer that is no running
+        /// sandbox, and for those read too slowly.
+        sandbox: Option<String>,
+        /// Its vsock address; 0 for those read too slowly.
+        cid: u32,
     },
+}
+
+impl LogEntry {
+    /// Entries read too slowly, said at `at_ms`.
+    pub fn lagged(at_ms: i64, entries: u64) -> Self {
+        Self::Lost { at_ms, entries, why: LostWhy::Lagged, sandbox: None, cid: 0 }
+    }
+}
+
+/// What the connection log keeps: entries begun at `before_ms` or later,
+/// the newest `keep` of them, and of each sandbox's the newest `keep_each`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogRetention {
+    pub before_ms: i64,
+    pub keep: u32,
+    pub keep_each: u32,
 }
 
 /// An entry as it is kept, with its place in the log.

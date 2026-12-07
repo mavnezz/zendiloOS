@@ -8,7 +8,10 @@
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use zendiloos_identity::domain::Role;
-use zendiloos_sandboxes::domain::{AgentState, AgentStatus, Connection, KeyKind, LogEntry, Outcome, Service};
+use zendiloos_sandboxes::application::ConnectionLog;
+use zendiloos_sandboxes::domain::{
+    AgentState, AgentStatus, Connection, KeyKind, LogEntry, LostWhy, Outcome, Service,
+};
 
 use super::vms::finished;
 use crate::tests::{Harness, Reply, Session, assert_problem, changing, empty, get, json, with_csrf};
@@ -260,24 +263,45 @@ async fn the_connection_log_across_the_sandboxes_and_one_sandboxs() {
             .await;
     finished(&h, &created.body["job"]).await;
     let id = created.body["sandbox"]["id"].as_str().unwrap().to_owned();
-    h.sandboxes.connections.entries.lock().unwrap().extend([
-        connection(Some(&id), Outcome::Ok, "151.101.2.132:443", Some("deb.debian.org")),
-        connection(Some(&id), Outcome::Refused, "10.0.2.15:80", None),
-        connection(Some("0a1b2c3d4e60"), Outcome::Ok, "140.82.121.4:443", Some("github.com")),
-        LogEntry::Lost { at_ms: 1_765_000_000_500, entries: 12 },
-    ]);
+    h.sandboxes
+        .connections
+        .append(&[
+            connection(Some(&id), Outcome::Ok, "151.101.2.132:443", Some("deb.debian.org")),
+            connection(Some(&id), Outcome::Refused, "10.0.2.15:80", None),
+            connection(Some("0a1b2c3d4e60"), Outcome::Ok, "140.82.121.4:443", Some("github.com")),
+            LogEntry::lagged(1_765_000_000_500, 12),
+            LogEntry::Lost {
+                at_ms: 1_765_000_000_600,
+                entries: 5000,
+                why: LostWhy::TooFast,
+                sandbox: Some(id.clone()),
+                cid: 1000,
+            },
+        ])
+        .await
+        .unwrap();
     let all = look(&h, &admin, "/api/v1/sandboxes/connections").await;
     assert_eq!(all.status, StatusCode::OK, "{:?}", all.body);
     let entries = all.body["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 4);
-    assert_eq!((entries[0]["outcome"].as_str(), entries[0]["count"].as_u64()), (Some("lost"), Some(12)));
-    assert_eq!(entries[1]["sandbox_name"], Value::Null, "a sandbox that is gone");
-    assert_eq!(entries[2]["sandbox_name"], "website");
+    assert_eq!(entries.len(), 5);
+    // Made too fast by the sandbox: its, and said so.
     assert_eq!(
-        (entries[2]["outcome"].as_str(), entries[2]["reason"].as_str()),
+        (entries[0]["outcome"].as_str(), entries[0]["count"].as_u64(), entries[0]["reason"].as_str()),
+        (Some("lost"), Some(5000), Some("too_fast"))
+    );
+    assert_eq!(
+        (entries[0]["sandbox_name"].as_str(), entries[0]["cid"].as_u64()),
+        (Some("website"), Some(1000))
+    );
+    assert_eq!((entries[1]["outcome"].as_str(), entries[1]["count"].as_u64()), (Some("lost"), Some(12)));
+    assert_eq!((entries[1]["sandbox"].clone(), entries[1]["reason"].clone()), (Value::Null, Value::Null));
+    assert_eq!(entries[2]["sandbox_name"], Value::Null, "a sandbox that is gone");
+    assert_eq!(entries[3]["sandbox_name"], "website");
+    assert_eq!(
+        (entries[3]["outcome"].as_str(), entries[3]["reason"].as_str()),
         (Some("refused"), Some("host_address"))
     );
-    assert_eq!(entries[3]["name"], "deb.debian.org");
+    assert_eq!(entries[4]["name"], "deb.debian.org");
     assert_eq!(all.body["older"], Value::Null);
     let refused = look(&h, &admin, "/api/v1/sandboxes/connections?refused=true").await;
     assert_eq!(refused.body["entries"].as_array().unwrap().len(), 1);
@@ -285,8 +309,10 @@ async fn the_connection_log_across_the_sandboxes_and_one_sandboxs() {
     let page = ones.body["entries"].as_array().unwrap();
     assert_eq!(page.len(), 2);
     let older = ones.body["older"].as_i64().unwrap();
+    assert_eq!((page[0]["reason"].as_str(), page[1]["reason"].clone()), (Some("too_fast"), Value::Null));
     let next = look(&h, &admin, &format!("/api/v1/sandboxes/connections?sandbox={id}&before={older}")).await;
-    assert_eq!(next.body["entries"][0]["name"], "deb.debian.org");
+    let next = next.body["entries"].as_array().unwrap();
+    assert_eq!((next.len(), next[1]["name"].as_str()), (2, Some("deb.debian.org")), "{next:?}");
     let unknown = look(&h, &admin, "/api/v1/sandboxes/connections?sandbox=ffffffffffff").await;
     assert_problem(&unknown, StatusCode::NOT_FOUND, "not_found");
     let odd = look(&h, &admin, "/api/v1/sandboxes/connections?what=1").await;

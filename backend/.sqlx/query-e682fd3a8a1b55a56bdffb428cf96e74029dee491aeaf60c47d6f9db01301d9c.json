@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT sandbox AS \"sandbox!\" FROM sandbox_connections WHERE sandbox IS NOT NULL\n               GROUP BY sandbox HAVING count(*) > ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "sandbox!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandbox_connections",
+            "name": "sandbox"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e682fd3a8a1b55a56bdffb428cf96e74029dee491aeaf60c47d6f9db01301d9c"
+}

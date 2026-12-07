@@ -9,6 +9,7 @@
 //!           "keys":{"anthropic":{"kind":"api_key","secret":"sk-ant-…"}}}]}
 //! relay  → {"v":1,"type":"ok"}
 //! relay  → {"v":1,"type":"connection","sandbox":"0123456789ab","cid":42,"service":"tcp",…}
+//! relay  → {"v":1,"type":"dropped","sandbox":"0123456789ab","cid":42,"entries":5000}
 //! ```
 //!
 //! `set_sandboxes` replaces the whole set: a CID not named is no running
@@ -129,6 +130,15 @@ pub enum Message {
     Connection(Connection),
     /// Log entries this client missed because it read too slowly.
     Lost { entries: u64 },
+    /// Log entries of one peer the relay left out since it last said so:
+    /// the peer made them faster than the log takes them (a burst, then a
+    /// steady rate per CID), so they were counted rather than sent.
+    Dropped {
+        /// The sandbox's id; `None` for a peer that is no running sandbox.
+        sandbox: Option<String>,
+        cid: u32,
+        entries: u64,
+    },
 }
 
 /// The service a connection used.
@@ -362,6 +372,8 @@ mod tests {
                 ..connection()
             }),
             Message::Lost { entries: 12 },
+            Message::Dropped { sandbox: Some("0123456789ab".to_owned()), cid: 42, entries: 5000 },
+            Message::Dropped { sandbox: None, cid: 9, entries: 1 },
         ] {
             let line = message.line();
             assert_eq!(Message::parse(line.trim_end().as_bytes()), Ok(message), "{line}");

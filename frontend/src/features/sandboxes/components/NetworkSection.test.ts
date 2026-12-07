@@ -59,6 +59,12 @@ const LOST = connection(5, {
   outcome: 'lost',
   count: 12,
 })
+const TOO_FAST = connection(6, {
+  service: 'lost',
+  outcome: 'lost',
+  reason: 'too_fast',
+  count: 5000,
+})
 
 function list(testid: string): HTMLElement {
   return document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)!
@@ -74,6 +80,7 @@ describe('the network page', () => {
         call.query.refused === 'true'
           ? [HOST, REFUSED]
           : [
+              TOO_FAST,
               LOST,
               HOST,
               REFUSED,
@@ -103,6 +110,10 @@ describe('the network page', () => {
     expect(all.textContent).toContain('deb.debian.org')
     expect(all.textContent).toContain('401')
     expect(all.textContent).toContain(t('sandboxes.network.lost', { count: 12 }, 12))
+    // One sandbox's made too fast: whose, and why.
+    expect(all.textContent).toContain(
+      t('sandboxes.network.lostTooFast', { count: 5000, who: 'web' }, 5000),
+    )
     expect(called('GET', '/api/v1/sandboxes/connections').map((call) => call.query)).toContainEqual(
       {
         refused: 'true',

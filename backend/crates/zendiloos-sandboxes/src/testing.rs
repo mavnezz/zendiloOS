@@ -17,7 +17,7 @@ use crate::application::{
 };
 use crate::domain::{
     AgentStatus, Base, Change, ChangeKind, Changes, CheckpointWhy, Counters, GatewayKey, Key, KeyKind,
-    KeySecret, LogEntry, LogQuery, Logged, Outcome, Sandbox, Storage,
+    KeySecret, LogEntry, LogQuery, LogRetention, Logged, LostWhy, Outcome, Sandbox, Storage,
 };
 
 /// The bases kept, the highest number ever saved, and a hold the next
@@ -772,17 +772,35 @@ impl KeyRepository for MemoryKeys {
     }
 }
 
-/// The connection log: every entry in order, and how often it was pruned.
+/// The connection log: every entry in order (each with its id, counted
+/// up), and how it was pruned, as the database prunes it.
 #[derive(Default)]
 pub struct MemoryConnections {
-    pub entries: Mutex<Vec<LogEntry>>,
-    pub prunes: Mutex<Vec<(i64, u32)>>,
+    pub entries: Mutex<Vec<(i64, LogEntry)>>,
+    pub prunes: Mutex<Vec<LogRetention>>,
+}
+
+impl MemoryConnections {
+    /// The entries kept, oldest first.
+    pub fn kept(&self) -> Vec<LogEntry> {
+        self.entries.lock().unwrap().iter().map(|(_, entry)| entry.clone()).collect()
+    }
+}
+
+/// When an entry began or was said, and whose it is.
+fn when_and_whose(entry: &LogEntry) -> (i64, Option<&String>) {
+    match entry {
+        LogEntry::Connection(connection) => (connection.started_ms, connection.sandbox.as_ref()),
+        LogEntry::Lost { at_ms, sandbox, .. } => (*at_ms, sandbox.as_ref()),
+    }
 }
 
 #[async_trait]
 impl ConnectionLog for MemoryConnections {
     async fn append(&self, entries: &[LogEntry]) -> Result<(), PortError> {
-        self.entries.lock().unwrap().extend_from_slice(entries);
+        let mut kept = self.entries.lock().unwrap();
+        let first = kept.last().map_or(1, |(id, _)| id + 1);
+        kept.extend((first..).zip(entries.iter().cloned()));
         Ok(())
     }
 
@@ -790,8 +808,7 @@ impl ConnectionLog for MemoryConnections {
         let entries = self.entries.lock().unwrap();
         Ok(entries
             .iter()
-            .enumerate()
-            .map(|(at, entry)| Logged { id: at as i64 + 1, entry: entry.clone() })
+            .map(|(id, entry)| Logged { id: *id, entry: entry.clone() })
             .rev()
             .filter(|logged| query.before.is_none_or(|before| logged.id < before))
             .filter(|logged| match &logged.entry {
@@ -799,15 +816,39 @@ impl ConnectionLog for MemoryConnections {
                     (!query.refused || connection.outcome == Outcome::Refused)
                         && query.sandbox.as_ref().is_none_or(|id| connection.sandbox.as_ref() == Some(id))
                 }
-                LogEntry::Lost { .. } => !query.refused,
+                LogEntry::Lost { sandbox, why, .. } => {
+                    !query.refused
+                        && query.sandbox.as_ref().is_none_or(|id| {
+                            sandbox.as_ref() == Some(id) || (sandbox.is_none() && *why == LostWhy::Lagged)
+                        })
+                }
             })
             .take(query.limit as usize)
             .collect())
     }
 
-    async fn prune(&self, before_ms: i64, keep: u32) -> Result<u64, PortError> {
-        self.prunes.lock().unwrap().push((before_ms, keep));
-        Ok(0)
+    async fn prune(&self, retention: &LogRetention) -> Result<u64, PortError> {
+        self.prunes.lock().unwrap().push(*retention);
+        let mut entries = self.entries.lock().unwrap();
+        let before = entries.len();
+        entries.retain(|(_, entry)| when_and_whose(entry).0 >= retention.before_ms);
+        let mut newer: BTreeMap<String, usize> = BTreeMap::new();
+        let mut kept: Vec<(i64, LogEntry)> = Vec::new();
+        for (id, entry) in entries.iter().rev() {
+            if let Some(sandbox) = when_and_whose(entry).1 {
+                let seen = newer.entry(sandbox.clone()).or_default();
+                *seen += 1;
+                if *seen > retention.keep_each as usize {
+                    continue;
+                }
+            }
+            if kept.len() < retention.keep as usize {
+                kept.push((*id, entry.clone()));
+            }
+        }
+        kept.reverse();
+        *entries = kept;
+        Ok((before - entries.len()) as u64)
     }
 }
 
