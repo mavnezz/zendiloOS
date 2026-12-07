@@ -5254,9 +5254,18 @@ rather than fail where one of theirs is taken. A checkpoint is taken:
   before anything of the sandbox's touches the folder; also at a start
   with the NAS. A start whose checkpoint fails does not start. A folder
   read only gets none at its start;
-- by hand, *Checkpoint now* (`POST /sandboxes/{id}/checkpoints`, audited
-  as `sandboxes.checkpoint`), running or stopped;
+- by hand, *Checkpoint now* (`POST /sandboxes/{id}/checkpoints`), running
+  or stopped;
 - before an undo.
+
+Each is audited as `sandboxes.checkpoint` (`<name>@<label>`): for whoever
+started the sandbox, took it by hand or asked for the undo; one the agent
+took for a start that then failed too (zendiloosd tells it from the
+start's checkpoints it listed before); one taken at a start with the NAS
+as the system's, once zendiloosd sees the sandbox run that no job of its
+started: the newest checkpoint of a start, newer than the start its record
+knows of, which the record then keeps as its start, so zendiloosd started
+again does not audit it twice.
 
 Each sandbox keeps its newest checkpoints (`checkpoints_keep`, 10 unless
 its settings say otherwise, 1 to 100) and lets go of older ones of its own
@@ -5267,52 +5276,88 @@ destroys a snapshot for a sandbox (`ReleaseSandboxCheckpoint`) only where
 that sandbox: never another sandbox's, never the share's own. The share's
 schedules let go only of snapshots taken for them (`zendiloos:schedule`),
 never of one taken by hand, so never of a checkpoint. A sandbox lists the
-checkpoints on its folder's share that name it (`GET
+checkpoints on its folder's share that name it, set on the snapshot itself
+too (`zfs get` with each value's source; a value set on the share and
+inherited by its snapshots makes none of them a checkpoint) (`GET
 /sandboxes/{id}/checkpoints`, newest first, with when, why and what each
 holds that the share no longer does).
 
 *Changes* (`GET /sandboxes/{id}/checkpoints/{label}/changes?limit=`): the
-agent runs `zfs diff -H -F <share>@<label>` and reads it line by line, so
-its output has no limit, but keeps only the folder's lines (decoded from
+agent runs `zfs diff -H -F <share>@<label>` and reads its standard output
+line by line, so its output has no limit, each line whole (a rename's two
+escaped paths can be tens of kilobytes; one beyond 256 KiB, which ZFS's
+paths cannot make, would be passed by and logged), its warnings on
+standard error apart. It keeps only the folder's lines (decoded from
 `zfs diff`'s `\0ooo` escapes, paths below `/volume<N>/<share>/<folder>`),
 the first `limit` of them (at most 1000), and counts them all: added,
-changed, removed, renamed (one renamed out of the folder counts as
-removed, into it as added); a folder whose entries changed says nothing
-they do not and is passed by. The page asks for each checkpoint's count
-(`limit=0`) one after another, as each `zfs diff` reads all of the
-share's changes since.
+changed (an entry whose count of links changed too, `M … (+N)`), removed,
+renamed (one renamed out of the folder counts as removed, into it as
+added); a folder whose entries changed says nothing they do not and is
+passed by. The page asks for each checkpoint's count (`limit=0`) one after
+another, as each `zfs diff` reads all of the share's changes since, and
+never again for a checkpoint taken or the window's focus coming back
+(only reopened after a minute). The agent runs them, and the copies back
+below, in places of their own (two at a time each), never in the two its
+long requests share with starts, stops, deployments and pools.
 
 *Undo to a checkpoint* (`POST /sandboxes/{id}/checkpoints/{label}/undo`,
 a job `sandboxes.undo`, audited): only while the sandbox is stopped and no
 job works on it, its name typed again, only to one of its own
 checkpoints. A checkpoint of the folder as it is now is taken first, so
-the undo can be undone too. Then the agent (`UndoSandboxFolder`, refused
-while its domain runs or anything of its run is left) copies the folder
-back in a unit of its own, as a volume's restore is copied: this binary
-as `sandbox-undo` with the agent's unit sandbox, the share's mount its one
-writable place, `CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
-CAP_FOWNER CAP_FSETID` and, to mount the checkpoint, `CAP_SYS_ADMIN`
-with the system calls of `@mount`. It mounts the snapshot read-only (and
-`nosuid,nodev,noexec`) in its own private `/tmp`, in its own mount
-namespace, and gives up `CAP_SYS_ADMIN` on the thread that copies once it
-is mounted; nothing of the mount outlives the unit. Not through
-`.zfs/snapshot/<label>`: ZFS mounts a snapshot entered there in the host's
-namespace, which another namespace sees only where the share's mount
-propagates into it, and where it does not the kernel retries the
+the undo can be undone too; should the agent refuse the undo (it refuses
+before it changes anything), that checkpoint is destroyed again and not
+audited. Then the agent (`UndoSandboxFolder`, refused while its domain
+runs, anything of its run is left or a copy back of its folder still
+runs) copies the folder back in a unit of its own,
+`zendiloos-sandbox-<id>-undo.service`, as a volume's restore is copied:
+this binary as `sandbox-undo` with the agent's unit sandbox, the share's
+mount its one writable place, `CAP_CHOWN CAP_DAC_OVERRIDE
+CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID` and, to mount the checkpoint
+and give that up again, `CAP_SYS_ADMIN CAP_SETPCAP` with the system calls
+of `@mount`. Before the process starts a second thread (its `main`, ahead
+of any runtime; it checks that it is one thread), it mounts the snapshot
+read-only (and `nosuid,nodev,noexec`) in its own private `/tmp`, in its
+own mount namespace, and gives up `CAP_SYS_ADMIN` and `CAP_SETPCAP` in its
+effective, permitted and inheritable sets and its bounding set, so no
+thread that copies has them; nothing of the mount outlives the unit. Not
+through `.zfs/snapshot/<label>`: ZFS mounts a snapshot entered there in
+the host's namespace, which another namespace sees only where the share's
+mount propagates into it, and where it does not the kernel retries the
 automount forty times and leaves as many mounts behind (seen on a test
-machine whose mounts are private). It walks to the folder in the
-checkpoint and in the share name by name from descriptors, never through
-a link nor onto another file system, and per folder plans what goes: what the checkpoint lacks is removed (a tree name
-by name, never following a link), an entry that is still the very one of
-the checkpoint stays (the same inode with the same change time and size:
-no program sets a change time back, so an agent that wrote a file and put
-its times back is not believed), and everything else is written anew
-beside, given the checkpoint's owner, group, mode (a file's set-ID bits
-not) and times, and renamed into place; folders get theirs once filled. A
-folder the checkpoint does not have is refused; the folder itself, gone
-since, is made again. Never `zfs rollback`: that would take every other
-folder of the share back too, and every later snapshot with it. Hard links
-come back as separate files, extended attributes are not copied.
+machine whose mounts are private). systemd stops the unit once it ran an
+hour and fifty minutes (`RuntimeMaxSec=`, killed a minute after it is
+asked to stop); the agent waits a little longer, and whatever ends its
+wait otherwise (zendiloosd gone, the agent asked to stop) stops the unit
+and waits until it is gone before it answers, so no copy back goes on
+once the sandbox's lock is let go. A stop or removal of the sandbox stops
+one still running, a start is refused while one runs,
+and as the agent starts it stops those nobody waits for any more (under
+each sandbox's lock, so one a request just started is left alone).
+
+It walks to the folder in the checkpoint and in the share name by name
+from descriptors, never through a link nor onto another file system, and
+first looks over both trees, their folders alone (by the type their
+entries say): one nested more than 256 deep, or another file system
+mounted in the folder, is refused before anything changes. Then per
+folder it plans what goes, both sides looked up by name: what the
+checkpoint lacks is removed (a tree name by name, never following a
+link), an entry that is still the very one of the checkpoint stays (the
+same inode with the same change time and size: no program sets a change
+time back, so an agent that wrote a file and put its times back is not
+believed; and only where that change time lies more than two seconds
+before the snapshot's `creation`, as ZFS keeps change times to a tick of
+the kernel's coarse clock, and a file rewritten in place to the same
+length within that tick after the snapshot would look unchanged), and
+everything else is written anew beside, given the checkpoint's owner,
+group, mode (a file's set-ID bits not) and times, and renamed into place;
+folders get theirs once filled. A folder the checkpoint does not have is
+refused; the folder itself, gone since, is made again. One that fails on
+the way (the disk full, a folder grown deeper meanwhile over SMB) says
+the folder is copied back only in part; the checkpoint taken before the
+undo holds it as it was. Never `zfs rollback`: that would take every
+other folder of the share back too, and every later snapshot with it.
+Hard links come back as separate files, extended attributes are not
+copied.
 
 **After a configuration is restored** onto a NAS installed afresh, the
 sandboxes come back with the database, as VMs do (4.15): the plugin's

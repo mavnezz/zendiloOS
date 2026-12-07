@@ -41,17 +41,21 @@
 #      its system disk new; removed, nothing of it left (account, zvols,
 #      kernel, run directory, units, domain)
 #   4b. checkpoints: one taken at the start (a snapshot of the folder's share
-#      naming the sandbox, in the share's list too), one by hand while it
-#      runs; a file the guest changed and one it added show in Changes; an
-#      undo is refused while it runs, then brings the folder back once it is
-#      stopped (a checkpoint taken first), the share's other folder and its
-#      snapshots untouched, never a `zfs rollback`; fewer kept removes only
-#      the sandbox's own, never the share's own snapshot nor another's
+#      naming the sandbox, in the share's list too, in the log as the
+#      administrator's), one by hand while it runs; a file the guest changed
+#      and one it added show in Changes; an undo is refused while it runs,
+#      then brings the folder back once it is stopped (a checkpoint taken
+#      first), the share's other folder and its snapshots untouched, never a
+#      `zfs rollback`, no mount of the snapshot left in the host's namespace,
+#      its unit gone, the checkpoint undone to destroyed afterwards; fewer
+#      kept removes only the sandbox's own, never the share's own snapshot
+#      nor another's
 #   4c. through the relay: git over SSH reaches a public host (its refusal
 #      of our key proves the connection) and Docker pulls a small image;
 #      started with the NAS: the NAS restarted (ZENDILOOS_SANDBOXES_REBOOT=1,
 #      as in CI; else the agent restarted for a new boot, as it is) and the
-#      sandbox running again, a checkpoint taken at that start
+#      sandbox running again, a checkpoint taken at that start (in the log as
+#      the system's)
 #   4d. a configuration restored onto a NAS installed afresh, as far as one
 #      machine shows it: its domain, QEMU account and kept files gone,
 #      zendiloosd's start defines it again; its home disk gone, it says so
@@ -96,6 +100,8 @@ call() {
     [[ -n $body ]] && args+=(-H 'Content-Type: application/json' -d "$body")
     curl "${args[@]}" "$api$path"
 }
+
+urlencode() { jq -rn --arg v "$1" '$v | @uri'; }
 
 status() {
     local method=$1 path=$2 body=${3:-}
@@ -406,7 +412,11 @@ expected=$(printf '%s\t%s\t%s\n' zendiloos:sandbox "$id" local zendiloos:checkpo
 listed=$(call GET "/shares/$share_id/snapshots")
 [[ $(jq -r --arg l "$at_start" '[.snapshots[]? | select(.label == $l) | .note] | first' <<<"$listed") == 'sandbox ztest' ]] \
     || fail "the checkpoint is not among the share's snapshots: $listed"
-note "a checkpoint at the start: $pool/zsandbox@$at_start, among the share's snapshots too"
+log=$(call GET "/logs/audit?prefix=sandboxes.&search=$(urlencode "ztest@$at_start")&limit=10")
+jq -e --arg t "ztest@$at_start" --arg u "$user" \
+    '.entries | any(.action == "sandboxes.checkpoint" and .target == $t and .actor == $u)' <<<"$log" >/dev/null \
+    || fail "the start's checkpoint is not in the log as $user's: $log"
+note "a checkpoint at the start: $pool/zsandbox@$at_start, among the share's snapshots too, in the log as $user's"
 run=/run/zendiloos-sandboxes/$id
 [[ $(vm "sudo stat -c '%U:%G %a' $run") == "root:root 710" ]] || fail "the run directory: $(vm "sudo stat -c '%U:%G %a' $run")"
 # Its ACL: execute for the QEMU's own group and zendiloos-files, nobody else.
@@ -557,7 +567,17 @@ gone=$(comm -23 <(echo "$snapshots_before") <(echo "$snapshots_after"))
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
 [[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == undo,hand,start ]] \
     || fail "the checkpoints after the undo: $checkpoints"
-note "undone to $by_hand: index.html back, added.txt gone, the other folder and the snapshots untouched"
+# The unit mounted the checkpoint in its own namespace alone: nothing of it
+# is left in the host's, its unit is gone, and the checkpoint undone to is
+# not busy.
+mounts=$(vm "sudo cat /proc/1/mountinfo")
+[[ $mounts != *"$pool/zsandbox@"* && $mounts != *"/zsandbox/.zfs/snapshot"* ]] \
+    || fail "a mount of the share's snapshots is left in the host's namespace: $(grep -F "zsandbox" <<<"$mounts")"
+undo_state=$(vm "systemctl show --property=ActiveState --value zendiloos-sandbox-$id-undo.service")
+[[ $undo_state == inactive ]] || fail "the copy back's unit: $undo_state"
+vm "sudo zfs destroy $pool/zsandbox@$by_hand" || fail "the checkpoint undone to cannot be destroyed"
+note "undone to $by_hand: index.html back, added.txt gone, the other folder and the snapshots untouched, \
+no mount left; $by_hand destroyed by hand afterwards"
 
 # Fewer kept: only the sandbox's own oldest go.
 own=$(call POST "/shares/$share_id/snapshots" '{"note":"the share'"'"'s own"}' | jq -r '.label // empty')
@@ -565,17 +585,17 @@ own=$(call POST "/shares/$share_id/snapshots" '{"note":"the share'"'"'s own"}' |
 foreign=$pool/zsandbox@zdl-2001-01-01_00.00.00
 vm "sudo zfs snapshot -o zendiloos:sandbox=0a1b2c3d4e6f -o zendiloos:checkpoint=hand -o 'zendiloos:note=sandbox elsewhere' $foreign"
 settings=$(jq -nc --argjson s "$share_id" --arg a "$user" '{name: "ztest", agent: "shell", account: $a,
-    folder: {share_id: $s, path: "website", read_only: false}, autostart: false, checkpoints_keep: 2,
+    folder: {share_id: $s, path: "website", read_only: false}, autostart: false, checkpoints_keep: 1,
     resources: {vcpus: 2, memory_mib: 2048, system_gib: 8, home_gib: 1}}')
 code=$(status PUT "/sandboxes/$id" "$settings")
-[[ $code == 200 && $(jq -r .checkpoints_keep "$work/last") == 2 ]] || fail "keeping two: $code $(cat "$work/last")"
+[[ $code == 200 && $(jq -r .checkpoints_keep "$work/last") == 1 ]] || fail "keeping one: $code $(cat "$work/last")"
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
-[[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == undo,hand ]] || fail "kept: $checkpoints"
+[[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == undo ]] || fail "kept: $checkpoints"
 if vm "sudo zfs list -H $pool/zsandbox@$at_start" >/dev/null 2>&1; then fail "the oldest checkpoint stayed"; fi
 vm "sudo zfs list -H $pool/zsandbox@$own" >/dev/null || fail "the share's own snapshot went"
 vm "sudo zfs list -H $foreign" >/dev/null || fail "another sandbox's checkpoint went"
 vm "sudo zfs destroy $foreign"
-note "two kept: the start's went, the share's own and another sandbox's stayed"
+note "one kept: the start's went, the share's own and another sandbox's stayed"
 
 say "4c. Started with the NAS"
 settings=$(jq -c '.autostart = true' <<<"$settings")
@@ -599,12 +619,17 @@ else
 fi
 wait_for "the sandbox to run again" "[[ \$(call GET /sandboxes/$id | jq -r .power) == running ]]" 600
 wait_for "its terminal" "in_sandbox $id 'echo ZDL''BACK' 60 && grep -q ZDLBACK $work/probe" 300
-# Its retention follows once zendiloosd sees it run that no job started.
-wait_for "the checkpoint of the start with the NAS, two kept" \
-    "[[ \$(call GET /sandboxes/$id/checkpoints | jq -r '[.checkpoints[].why] | join(\",\")') == start,undo ]]" 120
+# Its retention follows once zendiloosd sees it run that no job started,
+# and the checkpoint of that start is in the log as the system's.
+wait_for "the checkpoint of the start with the NAS, one kept" \
+    "[[ \$(call GET /sandboxes/$id/checkpoints | jq -r '[.checkpoints[].why] | join(\",\")') == start ]]" 120
 checkpoints=$(call GET "/sandboxes/$id/checkpoints")
-[[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == start,undo ]] \
+[[ $(jq -r '[.checkpoints[].why] | join(",")' <<<"$checkpoints") == start ]] \
     || fail "no checkpoint at the start with the NAS: $checkpoints"
+with_nas=$(jq -r '.checkpoints[0].label' <<<"$checkpoints")
+log=$(call GET "/logs/audit?prefix=sandboxes.&search=$(urlencode "ztest@$with_nas")&limit=10")
+jq -e --arg t "ztest@$with_nas" '.entries | any(.action == "sandboxes.checkpoint" and .target == $t and .actor == null)' \
+    <<<"$log" >/dev/null || fail "the checkpoint of the start with the NAS is not in the log as the system's: $log"
 settings=$(jq -c '.autostart = false | .checkpoints_keep = 10' <<<"$settings")
 code=$(status PUT "/sandboxes/$id" "$settings")
 [[ $code == 200 ]] || fail "settings back: $code $(cat "$work/last")"
