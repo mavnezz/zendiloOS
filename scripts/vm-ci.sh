@@ -321,7 +321,9 @@ prepare() {
             # vm-sandboxes-test installs the plugin, puts its storage on
             # apps and builds a base image there (Debian from its mirrors);
             # tank is the other pool, refused for it and given a dataset of
-            # the sandboxes' of its own, as another installation's pool.
+            # the sandboxes' of its own, as another installation's pool. A
+            # sandbox of 2 GiB runs in it beside the NAS's reserve.
+            export ZENDILOOS_VM_MEMORY=8192 ZENDILOOS_VM_CPUS=4
             new_vm "$main_vm" installed
             set_up "$main_vm"
             make_pool "$main_vm" apps NVME
