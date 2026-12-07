@@ -5061,8 +5061,11 @@ stopped. Each has on the host:
   `serial.log`; virtio-rng; the balloon with free page reporting;
   `<cputune><shares>` and `<blkiotune><weight>` of 50 (half of what VMs
   get), so Samba and the NAS stay responsive while an agent compiles; no
-  network card, USB, graphics or TPM; and `<sysinfo type='fwcfg'>` with the
-  guest's configuration document (4.18: its name, the NAS's time zone, the
+  network card, USB, graphics or TPM; and `<sysinfo type='fwcfg'>` naming
+  the file `config.json` in its run directory, written at every start (an
+  inline entry goes to QEMU as `string=` with its commas unescaped, which
+  QEMU would read as its own), with the guest's configuration document
+  (4.18: its name, the NAS's time zone, the
   account `agent`, its agent, and the gateway's environment with
   `ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic` and
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), which zendiloosd writes
@@ -5116,7 +5119,8 @@ sandbox's run unit and stops with it.
 transient unit of its own, `zendiloos-sandbox-<id>.service` (oneshot,
 this binary as `sandbox-up`, in the host's mount namespace so the pin is
 seen, with the capabilities to mount and to give an owner): its serial
-log and the pin made in it first, then the directory given to the
+log (root's: libvirt opens it and hands QEMU the descriptor), the guest's
+configuration and the pin made in it first, then the directory given to the
 sandbox's QEMU account and its group, 0750. That QEMU enters as its owner
 (libvirt gives a QEMU with a static label the supplementary groups of its
 own default account, not this one's), the sandbox's virtiofsd by the

@@ -880,6 +880,8 @@ async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_the
     assert!(host.path(&tools).is_file(), "the tools disk of this release");
     let run = host.path(&format!("run/{ID}"));
     assert!(run.join("serial.log").is_file());
+    let config = fs::read_to_string(run.join("config.json")).unwrap();
+    assert_eq!(config, "{\"version\":1,\"name\":\"website\"}", "the guest's configuration, for fw_cfg");
     let mode = fs::metadata(&run).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o750);
     let calls = host.calls();

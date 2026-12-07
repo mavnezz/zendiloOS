@@ -7,6 +7,11 @@
 //! serial console into a file, virtio-rng and the balloon. No network
 //! card, no USB, no graphics, no TPM. Built from the checked spec alone,
 //! every value escaped.
+//!
+//! The guest's configuration goes to fw_cfg from a file in the run
+//! directory (`config.json`, written at every start), not inline: libvirt
+//! hands an inline entry to QEMU as `string=` without doubling its commas,
+//! and QEMU would read a JSON document's commas as its own.
 
 use std::path::{Path, PathBuf};
 
@@ -52,8 +57,7 @@ pub(crate) struct Places {
 }
 
 /// `&`, `<`, `>` and quotes as XML wants them. Checked values hold none of
-/// these but the guest's configuration, a JSON document; escaped all the
-/// same.
+/// these; escaped all the same.
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -103,7 +107,7 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
   <vcpu placement='static'>{vcpus}</vcpu>\n\
   <cputune>\n    <shares>{CPU_SHARES}</shares>\n  </cputune>\n\
   <blkiotune>\n    <weight>{IO_WEIGHT}</weight>\n  </blkiotune>\n\
-  <sysinfo type='fwcfg'>\n    <entry name='{CONFIG_ENTRY}'>{config}</entry>\n  </sysinfo>\n\
+  <sysinfo type='fwcfg'>\n    <entry name='{CONFIG_ENTRY}' file='{config}'/>\n  </sysinfo>\n\
   <os>\n    {os_type}{loader}\n    <kernel>{kernel}</kernel>\n    <initrd>{initrd}</initrd>\n    \
 <cmdline>root=/dev/vda rw rootfstype=ext4 console={console} quiet</cmdline>\n  </os>\n\
 {features}\
@@ -136,7 +140,7 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
         uuid = escape(spec.uuid.as_str()),
         memory = spec.memory_mib,
         vcpus = spec.vcpus,
-        config = escape(spec.guest.as_str()),
+        config = run("config.json"),
         kernel = path(&places.kernel),
         initrd = path(&places.initrd),
         uid = places.uid,
@@ -231,7 +235,7 @@ mod tests {
             "<target type='virtio' name='org.zendiloos.terminal'/>",
             "<memballoon model='virtio' freePageReporting='on'>",
             "<cid auto='no' address='1000'/>",
-            "<entry name='opt/org.zendiloos/config'>{&quot;version&quot;:1,&quot;name&quot;:&quot;web&lt;site&gt;&quot;",
+            "<entry name='opt/org.zendiloos/config' file='/run/zendiloos-sandboxes/0a1b2c3d4e5f/config.json'/>",
         ] {
             assert!(xml.contains(wanted), "{wanted}\n{xml}");
         }

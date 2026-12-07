@@ -43,6 +43,9 @@ pub(crate) struct UpJob {
     pub owner: u32,
     pub group: u32,
     pub folder: Option<PinJob>,
+    /// The guest's configuration, which the domain hands the guest through
+    /// fw_cfg from `config.json`.
+    pub config: String,
 }
 
 /// The folder to pin: `path` in the share mounted at `share`.
@@ -106,7 +109,19 @@ pub(crate) fn up(job: &UpJob, as_root: bool) -> Result<(), String> {
         down(&directory, as_root)?;
     }
     fs::DirBuilder::new().mode(0o700).create(&directory).map_err(|e| failed(directory.display(), e))?;
-    // libvirt gives it to the sandbox's QEMU account as it starts.
+    // QEMU reads it as the guest starts; it holds no secret.
+    let config = directory.join("config.json");
+    let mut written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(&config)
+        .map_err(|e| failed(config.display(), e))?;
+    written.write_all(job.config.as_bytes()).map_err(|e| failed(config.display(), e))?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644))
+        .map_err(|e| failed(config.display(), e))?;
+    // libvirt opens it and hands QEMU the descriptor; it stays root's.
     let log = directory.join("serial.log");
     fs::OpenOptions::new()
         .write(true)
@@ -331,12 +346,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("run");
         let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
-        let job = UpJob { id: id.clone(), run: run.clone(), owner: 0, group: 0, folder: None };
+        let config = "{\"version\":1,\"name\":\"a\"}".to_owned();
+        let job = UpJob { id: id.clone(), run: run.clone(), owner: 0, group: 0, folder: None, config };
         up(&job, false).unwrap();
         let directory = run_directory(&run, &id);
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         assert_eq!((mode(&run), mode(&directory)), (0o711, 0o750));
         assert_eq!(mode(&directory.join("serial.log")), 0o600);
+        assert_eq!(mode(&directory.join("config.json")), 0o644);
+        assert_eq!(
+            fs::read_to_string(directory.join("config.json")).unwrap(),
+            "{\"version\":1,\"name\":\"a\"}"
+        );
         // A start again clears what the last one left.
         fs::write(directory.join("term.sock"), "").unwrap();
         up(&job, false).unwrap();

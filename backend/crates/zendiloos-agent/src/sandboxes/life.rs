@@ -653,6 +653,7 @@ impl Sandboxes {
                 owner: ids.uid,
                 group: ids.group,
                 folder: pin.clone(),
+                config: spec.guest.as_str().to_owned(),
             };
             let args = run_unit_args(spec.id.as_str(), &self.host.agent, &encode(&job));
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
