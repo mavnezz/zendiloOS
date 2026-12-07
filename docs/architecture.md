@@ -4870,7 +4870,9 @@ either order: they share libvirt's daemon and its packages.
 **The storage.** Setting up (`POST /sandboxes/plugin/storage`, the job
 `sandboxes.storage`, audited) puts it on one pool zendiloOS made: the
 dataset `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off;
-the dot keeps it from ever being a share), mounted by its own unit at
+`volmode=dev`, which its zvols inherit as they are made, so ZFS makes each
+one's device once and without partitions; the dot keeps it from ever being
+a share), mounted by its own unit at
 `/volume<N>/@sandboxes` (`nosuid,nodev,noexec`); libvirt's daemon is then
 enabled and started as the VMs' set-up does it (`virtlogd.socket`,
 `libvirtd.socket`, `libvirtd.service`), whichever plugin comes first.
@@ -5054,8 +5056,13 @@ stopped. Each has on the host:
   `/dev/vhost-vsock` and `/dev/udmabuf` on the host, of which a QEMU's own
   `/dev` holds `/dev/kvm` (libvirt opens vsock's for it).
 - *its disks*: `<pool>/zendiloos.sandboxes/<id>-system`, a clone of the
-  newest ready base's `@ready` (`volmode=dev`, lz4), its `volsize` set to
-  the system disk's size (thin; the guest grows its file system at boot),
+  newest ready base's `@ready` (`volmode=dev`, lz4) with its `volsize` the
+  system disk's size, given with the clone (thin; the guest grows its file
+  system at boot): a `zfs set volsize` after it can hold the zvol while ZFS
+  makes its device again for the `volmode` given, and ZFS then never makes
+  it. A disk's device is waited for up to three minutes, udev asked to go
+  through the zvols again from ten seconds on and ZFS to make the device
+  again (`volmode=none`, then `dev`) from twenty;
   and `<id>-home`, a sparse zvol of its own with ext4 (`zendiloos-home`,
   its root `1000:1000`, the guest's `agent`), made in a unit that may open
   that one device. `cache=none io=native discard=unmap`.

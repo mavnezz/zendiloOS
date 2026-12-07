@@ -122,7 +122,8 @@ fn host() -> Host {
              'get -H -p -o value referenced '*) echo 812000000 ;;\n\
              'get -H -p -o value volsize '*) [ -f \"$state/zvols/$name\" ] || missing; cat \"$state/zvols/$name\" ;;\n\
              'set volsize='*) v=${{2#volsize=}}; echo $(( ${{v%G}} * 1073741824 )) > \"$state/zvols/$name\" ;;\n\
-             'clone '*) echo 4294967296 > \"$state/zvols/$name\"; ln -sf $root/zd16 \"$root/dev/zvol/$last\" ;;\n\
+             'clone '*) v=$(echo \"$*\" | sed -n 's/.*volsize=\\([0-9]*\\)G.*/\\1/p'); \
+                 echo $(( ${{v:-4}} * 1073741824 )) > \"$state/zvols/$name\"; ln -sf $root/zd16 \"$root/dev/zvol/$last\" ;;\n\
              'create -s -V '*) [ -e $root/zvol-fails ] && {{ echo 'cannot create: out of space' >&2; exit 1; }}; \
                  echo $(( ${{4%G}} * 1073741824 )) > \"$state/zvols/$name\"; mkdir -p \"$(dirname \"$root/dev/zvol/$last\")\"; \
                  touch $root/zd16; ln -sf $root/zd16 \"$root/dev/zvol/$last\" ;;\n\
@@ -369,7 +370,7 @@ async fn the_storage_goes_on_one_pool_and_libvirt_never_waits_for_it() {
     let calls = host.calls();
     assert!(
         calls.contains(
-            &"zfs create -o mountpoint=legacy -o setuid=off -o devices=off -o exec=off tank/zendiloos.sandboxes"
+            &"zfs create -o mountpoint=legacy -o setuid=off -o devices=off -o exec=off -o volmode=dev tank/zendiloos.sandboxes"
                 .to_owned()
         ),
         "{calls:?}"
@@ -813,11 +814,12 @@ async fn a_sandbox_is_made_with_its_account_disks_kernel_and_domain() {
     let has = |wanted: &str| calls.iter().any(|call| call.contains(wanted));
     assert!(
         has(
-            "zfs clone -o volmode=dev -o compression=lz4 tank/zendiloos.sandboxes/base-1@ready tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"
+            "zfs clone -o volsize=32G -o volmode=dev -o compression=lz4 tank/zendiloos.sandboxes/base-1@ready tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"
         ),
         "{calls:#?}"
     );
-    assert!(has("zfs set volsize=32G tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"));
+    // Grown as it is cloned, never after: ZFS makes its device meanwhile.
+    assert!(!has("zfs set volsize=32G tank/zendiloos.sandboxes/0a1b2c3d4e5f-system"));
     assert!(has(
         "zfs create -s -V 8G -o volblocksize=16k -o compression=lz4 -o volmode=dev tank/zendiloos.sandboxes/0a1b2c3d4e5f-home"
     ));

@@ -858,7 +858,9 @@ impl Pools {
     /// Puts the sandboxes' storage on the pool: the dataset
     /// `<pool>/zendiloos.sandboxes` (`setuid`, `devices` and `exec` off: its
     /// zvols are the sandboxes' disks, its folder holds the base images'
-    /// kernels) and its mount unit. One pool holds it: refused while
+    /// kernels; `volmode=dev`, which its zvols inherit as they are made, so
+    /// ZFS makes each one's device once, without partitions, and never again
+    /// in the background for a `volmode` given with it) and its mount unit. One pool holds it: refused while
     /// another volume has the storage's unit, looked at under the pools'
     /// lock, which [`Pools::mount_volume`] writes it under too. libvirt is
     /// not bound to it (a missing pool would keep libvirt and every VM
@@ -889,8 +891,14 @@ impl Pools {
                 "devices=off",
                 "-o",
                 "exec=off",
+                "-o",
+                "volmode=dev",
             ];
             run(&self.zfs, &[&options[..], &[dataset.as_str()]].concat()).await?;
+        } else {
+            // Made by an earlier build: its zvols have `volmode=dev` of
+            // their own, which this leaves as it is.
+            run(&self.zfs, &["set", "volmode=dev", &dataset]).await?;
         }
         self.install_unit(&unit, &sandboxes_unit(pool, volume)).await?;
         if self.libvirt_forgets_sandboxes()? {

@@ -956,16 +956,29 @@ impl Sandboxes {
     /// at a time for up to five seconds, again and again. From ten seconds
     /// on, and every thirty after, udev is asked to go through the zvols'
     /// devices again (`change`), so an event that went missing does not
-    /// leave a link missing for good.
+    /// leave a link missing for good; from twenty seconds on, and every
+    /// minute after, ZFS is asked to make the zvol's device again
+    /// (`volmode=none`, then `dev`), for a device ZFS failed to make: it
+    /// never tries again by itself. Only for a zvol nobody uses: the
+    /// callers' are new, or a stopped sandbox's.
     async fn zvol_device_within(&self, zvol: &str, within: Duration) -> Result<PathBuf, OperationError> {
         const NUDGE_FIRST: Duration = Duration::from_secs(10);
         const NUDGE_EVERY: Duration = Duration::from_secs(30);
+        const REMAKE_FIRST: Duration = Duration::from_secs(20);
+        const REMAKE_EVERY: Duration = Duration::from_secs(60);
         let link = self.paths.zvols.join(zvol);
         let started = Instant::now();
         let until = started + within;
-        let mut nudge = started + NUDGE_FIRST;
-        let mut nudged = 0_u32;
+        let (mut nudge, mut remake) = (started + NUDGE_FIRST, started + REMAKE_FIRST);
+        let (mut nudged, mut remade) = (0_u32, 0_u32);
         loop {
+            if Instant::now() >= remake {
+                for mode in ["volmode=none", "volmode=dev"] {
+                    let _ = zendiloos_exec::run(&self.tools.zfs, ["set", mode, zvol], QUICK).await;
+                }
+                remade += 1;
+                remake = Instant::now() + REMAKE_EVERY;
+            }
             if Instant::now() >= nudge {
                 let args = ["trigger", "--action=change", "--subsystem-match=block", "--sysname-match=zd*"];
                 let _ = zendiloos_exec::run(&self.tools.udevadm, args, QUICK).await;
@@ -984,6 +997,7 @@ impl Sandboxes {
                             zvol,
                             seconds = waited,
                             nudged,
+                            remade,
                             "sandboxes: a zvol's device came late"
                         );
                     }
@@ -1008,7 +1022,7 @@ impl Sandboxes {
             .unwrap_or_default();
         there.sort();
         Err(OperationError::Failed(format!(
-            "{} did not show up within {} s, udev asked again {nudged} times (there: {})",
+            "{} did not show up within {} s, udev asked again {nudged} times, ZFS {remade} times (there: {})",
             link.display(),
             within.as_secs(),
             there.join(", ")

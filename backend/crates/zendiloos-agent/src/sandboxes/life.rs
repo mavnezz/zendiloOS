@@ -454,15 +454,29 @@ impl Sandboxes {
     }
 
     /// The sandbox's system disk: a clone of its base's `@ready` (devices
-    /// only, no partitions on the host), grown to its size.
+    /// only, no partitions on the host), grown to its size, in one `zfs
+    /// clone`. Not grown by a `zfs set volsize` after it: a `volmode` given
+    /// with a clone has ZFS make its device again in the background, and a
+    /// `zfs set volsize` while it does holds the zvol, so that ZFS fails to
+    /// make the device and never tries again (seen on the nested CI machine).
     async fn clone_system(&self, spec: &SandboxSpec) -> Result<(), OperationError> {
         let dataset = Self::dataset(&spec.storage);
         let origin = format!("{dataset}/{}@ready", spec.base.name());
         let system = format!("{dataset}/{}", spec.id.system_disk());
-        let args = ["clone", "-o", "volmode=dev", "-o", "compression=lz4", origin.as_str(), system.as_str()];
+        let size = format!("volsize={}G", spec.system_gib);
+        let args = [
+            "clone",
+            "-o",
+            &size,
+            "-o",
+            "volmode=dev",
+            "-o",
+            "compression=lz4",
+            origin.as_str(),
+            system.as_str(),
+        ];
         run(&self.tools.zfs, &args, QUICK).await?;
-        run(&self.tools.zfs, &["set", &format!("volsize={}G", spec.system_gib), &system], QUICK).await?;
-        // ZFS makes a zvol's device in the background; libvirt wants it there.
+        // libvirt wants its device there.
         self.zvol_device_within(&system, DEVICE_WAIT).await.map(drop)
     }
 
