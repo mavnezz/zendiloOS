@@ -145,6 +145,19 @@ cleanup_cfgdel() {
 # comes, so zendiloosd answers one it refuses at once; collected first,
 # nothing would come before the whole body. From a file, not a pipe: curl
 # reads a pipe before it reads the answer, and would wait for the pipe.
+# nginx may answer 502 instead: zendiloosd's refusal ends the connection
+# while nginx still sends it the body, and when nginx's next write fails
+# before it read the answer it has no answer to pass on. Still refused
+# before the body is through, but not said: tried again, three times at
+# most, for the answer itself.
+slow_refusal() {
+    local vm=$1 path=$2 code
+    for _ in 1 2 3; do
+        code=$(slow_restore "$vm" "$path")
+        [[ $code == 502 ]] || break
+    done
+    echo "$code"
+}
 slow_restore() {
     local vm=$1 path=$2
     [[ -e $work/slow.bin ]] || truncate -s 100M "$work/slow.bin"
@@ -308,9 +321,9 @@ head -c 4096 /dev/urandom >"$work/noise"
 [[ $(restore "$source_vm" /configuration/restore "$work/noise" "$passphrase") == 422 ]] \
     && jq -e '.code == "not_a_backup"' "$work/restored.json" >/dev/null || fail "noise: $(cat "$work/restored.json")"
 check "a wrong passphrase, noise"
-code=$(slow_restore "$source_vm" /configuration/restore)
+code=$(slow_refusal "$source_vm" /configuration/restore)
 [[ $code == 401 ]] || fail "a restore without a session was not refused before its body ($code): $(cat "$work/slow.json" 2>/dev/null)"
-code=$(slow_restore "$source_vm" /setup/restore)
+code=$(slow_refusal "$source_vm" /setup/restore)
 [[ $code == 409 ]] || fail "a restore instead of a finished setup was not refused before its body ($code): $(cat "$work/slow.json" 2>/dev/null)"
 check "without a session, and instead of a finished setup: refused before the body is through"
 
