@@ -5597,7 +5597,13 @@ public addresses is as closed as a private one. A route or rule wider than
 half routes, `0/1` and `128/1` (OpenVPN's `redirect-gateway def1`), is the
 way to the internet then, not a network to close (which would close
 everything); what such a route covers that is not public is closed by the
-list anyway. A dump the kernel ends with an error is no reading, and one it
+list anyway. A cached exception in the route dump (`RTM_F_CLONED`, what
+`ip route show cache` lists: a path MTU or redirect the host learnt for one
+destination it talked to) is no route: the kernel lists them beside the
+routes when the dump is not strictly checked, and the relay's own
+connections for a sandbox make them, so a public address a sandbox reached
+over a link with a smaller MTU would be closed a moment later otherwise.
+A dump the kernel ends with an error is no reading, and one it
 marks as changed under way (`NLM_F_DUMP_INTR`) is read again, four times
 at most. Until the first reading succeeded the relay lets nothing through
 (`not_ready`); a later reading that fails keeps the last one.
