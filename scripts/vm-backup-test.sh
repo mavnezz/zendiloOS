@@ -648,20 +648,31 @@ swap_task() {
 swap_rsync=$(swap_task "ztest swap rsync" false)
 swap_crypt=$(swap_task "ztest swap rclone" true)
 looked=0
-for task in "$swap_rsync" "$swap_crypt" "$swap_crypt" "$swap_crypt" "$swap_crypt"; do
+# One run of TASK racing the exchange, its unit looked into meanwhile.
+race_run() {
+    local task=$1 looking state
     looked=$((looked + 1))
     reach_of "zendiloos-backup-run-$task.service" 60 >"$work/reach-$looked" &
     looking=$!
     state=$(run_task "$task")
     wait "$looking"
     [[ $state == succeeded* ]] || note "a run with the folder swapped: $state"
+}
+race_run "$swap_rsync"
+# About half of rclone's runs end when the folder is gone under them, and
+# make no version: four runs at least, then more until one made a version
+# to look into, ten at most.
+runs=0
+while (( runs < 4 )) || { (( runs < 10 )) && [[ -z $(call GET "/backup/tasks/$swap_crypt/versions" | jq -r '.versions[]') ]]; }; do
+    runs=$((runs + 1))
+    race_run "$swap_crypt"
 done
 vm "sudo touch /run/ztest-swap-stop"
 vm "sudo grep -rqsF '$swap_secret' \"$dst/ztest swap rsync\"" && fail "rsync read through the swapped link"
 ok "rsync took nothing from behind the swapped link"
 versions=$(call GET "/backup/tasks/$swap_crypt/versions" | jq -r '.versions[]')
-[[ -n $versions ]] || fail "the encrypted task made no version"
-[[ $(wc -l <<<"$versions") == 4 ]] || note "of four runs, $(wc -l <<<"$versions") made a version"
+[[ -n $versions ]] || fail "the encrypted task made no version in $runs runs"
+note "of $runs runs, $(wc -l <<<"$versions") made a version"
 n=0
 for version in $versions; do
     n=$((n + 1))
