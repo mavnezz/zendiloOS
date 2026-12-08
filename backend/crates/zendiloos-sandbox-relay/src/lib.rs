@@ -5,15 +5,18 @@
 //!
 //! - TCP ([`zendiloos_sandbox_proto::CONNECT_PORT`]): to public IPv4
 //!   addresses only, never the host's own, its networks or those it has
-//!   routes or routing rules to, bytes carried as they are (TLS is never opened);
+//!   routes or routing rules to but what is opened to the sandbox (the
+//!   host itself only on a port named, never its own services'), bytes
+//!   carried as they are (TLS is never opened);
 //! - DNS ([`zendiloos_sandbox_proto::DNS_PORT`]): the question asked of the
 //!   host's resolver, AAAA answered empty;
 //! - the gateway ([`zendiloos_sandbox_proto::GATEWAY_PORT`]): plain HTTP
 //!   from the guest, made an HTTPS request to the provider with the
 //!   sandbox's key, which never enters the guest; only the methods and
 //!   paths the agents use;
-//! - the control socket: zendiloosd names the running sandboxes and their
-//!   keys, and reads the connection log.
+//! - the control socket: zendiloosd names the running sandboxes, their
+//!   keys and openings and the host's services' ports, and reads the
+//!   connection log.
 //!
 //! The services are generic over the stream ([`listener::Listener`]), so
 //! the tests run them over Unix sockets where there is no vsock.
@@ -101,10 +104,10 @@ impl Relay {
     }
 
     /// The host's addresses and networks and the networks it has routes or
-    /// routing rules to, which no sandbox reaches. Until they are set once, the relay
-    /// lets no connection through.
-    pub fn set_host_networks(&self, networks: Vec<Network>) {
-        self.policy.set_host_networks(networks);
+    /// routing rules to, which no sandbox reaches but where one is opened
+    /// to it. Until they are set once, the relay lets no connection through.
+    pub fn set_host_networks(&self, host: netlink::HostNetworks) {
+        self.policy.set_host_networks(host);
     }
 
     pub fn set_resolver(&self, resolver: SocketAddr) {

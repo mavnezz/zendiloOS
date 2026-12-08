@@ -188,8 +188,33 @@ clean() {
     return 0
 }
 
+# A device in the LAN as the NAS sees one (an address in a network of its
+# own: a veth into a namespace) serving HTTP, and the NAS itself serving
+# on a port beside its services.
+lan_up() {
+    vm "set -e
+        sudo ip netns add zdl-lan
+        sudo ip link add zdl-lan0 type veth peer name zdl-lan1
+        sudo ip link set zdl-lan1 netns zdl-lan
+        sudo ip address add 192.168.77.1/24 dev zdl-lan0
+        sudo ip link set zdl-lan0 up
+        sudo ip netns exec zdl-lan ip address add 192.168.77.2/24 dev zdl-lan1
+        sudo ip netns exec zdl-lan ip link set zdl-lan1 up
+        sudo ip netns exec zdl-lan ip link set lo up
+        mkdir -p /tmp/zdl-lan && echo zdl-lan-device > /tmp/zdl-lan/index.html
+        sudo systemd-run --quiet --unit zdl-lan-http --collect \
+            ip netns exec zdl-lan python3 -m http.server 8080 --bind 192.168.77.2 --directory /tmp/zdl-lan
+        sudo systemd-run --quiet --unit zdl-nas-http --collect \
+            python3 -m http.server 18080 --bind 0.0.0.0 --directory /tmp/zdl-lan"
+}
+lan_down() {
+    vm "sudo systemctl stop zdl-lan-http zdl-nas-http; sudo ip link delete zdl-lan0; sudo ip netns delete zdl-lan
+        rm -rf /tmp/zdl-lan; true" >/dev/null 2>&1
+}
+
 cleanup() {
     set +e
+    lan_down
     [[ -s $work/admin.csrf ]] && clean
     rm -rf "$work"
 }
@@ -656,6 +681,48 @@ fi
 pulled=$(cat "$work/probe")
 [[ $pulled == *'ZDLIMAGE='*hello-world* ]] || fail "docker pull: $pulled"
 note "github.com refused our key over SSH (so it was reached); Docker pulled hello-world"
+
+say "4c. Openings: a device in the LAN and a port of the NAS, at once"
+lan_down
+lan_up || fail "no device in the LAN to try"
+wait_for "the LAN device's and the NAS's servers" \
+    "vm 'curl -sf -m 2 http://192.168.77.2:8080/ >/dev/null && curl -sf -m 2 http://127.0.0.1:18080/ >/dev/null'" 30
+# What curl in the sandbox says of a destination: its HTTP code, or its
+# exit status (7, 52, 56: refused, nothing came, reset).
+reach() {
+    in_sandbox "$id" "curl -sS -m 10 -o /dev/null -w 'ZDLCODE=%{http_code}\\n' http://$1/; echo ZDLCURL=\$?" 60 \
+        || fail "$1: the probe: $(cat "$work/probe")"
+}
+reached() { reach "$1"; grep -q 'ZDLCODE=200' "$work/probe"; }
+refused() { reach "$1"; grep -Eq 'ZDLCURL=(7|52|56)([^0-9]|$)' "$work/probe"; }
+open_to() {
+    local code
+    code=$(status PUT "/sandboxes/$id/openings" "$(jq -nc '{openings: $ARGS.positional}' --args "$@")")
+    [[ $code == 200 ]] || fail "openings $*: $code $(cat "$work/last")"
+}
+refused 192.168.77.2:8080 || fail "a device in the LAN was reached unopened: $(cat "$work/probe")"
+log_has 'select(.outcome == "refused" and .destination == "192.168.77.2:8080" and .opening == "192.168.77.2:8080")' \
+    || fail "the log offers no opening for the device: $(call GET "/sandboxes/connections?sandbox=$id&refused=true" | jq -c '.entries[:10]')"
+# Opened while it runs: at once. The device's network, and the NAS on one
+# port and on SSH's.
+open_to 192.168.77.0/24 "$nas:18080" "$nas:22"
+[[ $(jq -c .openings "$work/last") == "[\"192.168.77.0/24\",\"$nas:18080\",\"$nas:22\"]" ]] \
+    || fail "the openings kept: $(cat "$work/last")"
+reached 192.168.77.2:8080 || fail "the device opened was not reached: $(cat "$work/probe")"
+reached "$nas:18080" || fail "the NAS's port opened was not reached: $(cat "$work/probe")"
+for closed in "$nas:22" "$nas:18081" 192.168.77.1:18080; do
+    refused "$closed" || fail "$closed was reached: $(cat "$work/probe")"
+done
+log_has "select(.outcome == \"refused\" and .destination == \"$nas:22\" and .reason == \"host_service\")" \
+    || fail "SSH of the NAS was not refused as its service: $(call GET "/sandboxes/connections?sandbox=$id&refused=true" | jq -c '.entries[:10]')"
+log_has 'select(.outcome == "refused" and .destination == "192.168.77.1:18080" and .reason == "host_address")' \
+    || fail "the NAS was opened by a network: $(call GET "/sandboxes/connections?sandbox=$id&refused=true" | jq -c '.entries[:10]')"
+# Taken away: refused from the next connection on.
+open_to
+refused 192.168.77.2:8080 || fail "a device no longer opened was reached: $(cat "$work/probe")"
+refused "$nas:18080" || fail "a port of the NAS no longer opened was reached: $(cat "$work/probe")"
+lan_down
+note "the device and the NAS's port were reached once opened, at once; SSH and the NAS by a network never; closed again at once"
 
 # A second sandbox's QEMU account: never into the first's run directory.
 created=$(call POST /sandboxes '{"name":"zother","agent":"codex","resources":{"vcpus":1,"memory_mib":1024,"system_gib":8,"home_gib":1}}')

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::time::Instant;
-use zendiloos_kernel::PortError;
+use zendiloos_kernel::{PortError, RequestContext};
 
 use super::{Sandboxes, SandboxesError};
 use crate::domain::{
@@ -48,6 +48,18 @@ pub trait ConnectionLog: Send + Sync {
     /// Forgets the entries `retention` does not keep, a few thousand at a
     /// time, each in a short transaction of its own; how many went.
     async fn prune(&self, retention: &LogRetention) -> Result<u64, PortError>;
+}
+
+/// The ports of the NAS's own services (4.18), which the relay keeps closed
+/// at the NAS's addresses whatever is opened to a sandbox; from the other
+/// contexts.
+#[async_trait]
+pub trait HostServices: Send + Sync {
+    /// The ports the NAS's own services listen on or may: its web
+    /// interface's (also those of a change waiting for confirmation), its
+    /// SSH server's, Samba's, NFS's, being found's and NUT's server's. What
+    /// cannot be read now is as it was read last.
+    async fn ports(&self, context: &RequestContext) -> Vec<u16>;
 }
 
 /// A look at the log: its entries, and the names of the sandboxes they

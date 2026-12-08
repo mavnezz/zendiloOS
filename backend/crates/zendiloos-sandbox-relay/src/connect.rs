@@ -54,7 +54,7 @@ where
         entry.destination = Some(destination.to_string());
         entry
     };
-    let target = match relay.policy.check(destination) {
+    let target = match relay.policy.check(destination, &sandbox.open) {
         Ok(target) => target,
         Err(reason) => {
             refuse(&mut guest, reason).await;

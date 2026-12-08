@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    use zendiloos_sandbox_proto::address::CLOSED_V4;
+    use zendiloos_sandbox_proto::address::NEVER_OPEN_V4;
 
     /// A fake program that logs its arguments (and its input) to `log`,
     /// failing for arguments that contain `fail`.
@@ -126,15 +126,16 @@ mod tests {
         assert!(!resolv.exists());
     }
 
-    /// The guest refuses early what the relay refuses: the same networks.
+    /// The guest refuses early what the relay never opens: the same
+    /// networks.
     #[test]
-    fn the_rules_mirror_the_relays_closed_networks() {
+    fn the_rules_mirror_what_the_relay_never_opens() {
         let start = RULES.find("elements = {").unwrap() + "elements = {".len();
         let end = start + RULES[start..].find('}').unwrap();
         let mirrored: Vec<String> =
             RULES[start..end].split(',').map(|element| element.trim().to_owned()).collect();
-        let closed: Vec<String> = CLOSED_V4.iter().map(ToString::to_string).collect();
-        assert_eq!(mirrored, closed);
+        let never: Vec<String> = NEVER_OPEN_V4.iter().map(ToString::to_string).collect();
+        assert_eq!(mirrored, never);
     }
 
     #[test]

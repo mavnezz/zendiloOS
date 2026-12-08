@@ -4316,17 +4316,17 @@ const en = {
         },
         nas: {
           title: 'This NAS',
-          text: 'Its web interface, shares, SSH and every other service: never reached from a sandbox.',
+          text: 'Its web interface, shares, SSH and its other services: never reached from a sandbox. Another of its ports, a container’s say, can be allowed for one.',
         },
         lan: {
           title: 'The local network',
-          text: 'Devices in the NAS’s networks and those it has routes to: never reached from a sandbox.',
+          text: 'Devices in the NAS’s networks and those it has routes to: closed but for what is allowed for a sandbox, on its page under Network.',
         },
       },
       open: 'Open',
       closed: 'Closed',
       logged:
-        'Each connection that reaches the relay is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries, 25,000 of one sandbox’s. A connection to a private address, such as this NAS or a device in the local network, is refused inside the sandbox at once and is not listed.',
+        'Each connection is logged with its sandbox, destination and name; the log keeps 14 days and at most 100,000 entries, 25,000 of one sandbox’s. A device in the local network that a sandbox was refused can be allowed for it from here.',
       filter: 'Sandbox',
       everySandbox: 'Every sandbox',
       refusedTitle: 'Refused',
@@ -4334,7 +4334,11 @@ const en = {
       noneRefused: 'Nothing was refused.',
       none: 'No connection yet.',
       noneOfIts: 'This sandbox has made no connection yet.',
-      summary: 'The internet is open; this NAS and the local network are closed.',
+      summary:
+        'The internet is open; this NAS and the local network are closed but for what is allowed below.',
+      connections: 'Connections',
+      allow: 'Allow',
+      allowLabel: 'Allow {destination} for {name}',
       services: { tcp: 'TCP', dns: 'DNS', gateway: 'Gateway' },
       refused: 'Refused',
       failed: 'Failed',
@@ -4346,6 +4350,7 @@ const en = {
       reasons: {
         closed_address: 'Not a public address: a private network, loopback or reserved',
         host_address: 'This NAS, or a network it is on or routes to',
+        host_service: 'A service of this NAS (web interface, SSH, file services): never allowed',
         not_ready: 'The relay did not know the NAS’s networks yet',
         bad_port: 'Port 0',
         unknown_peer: 'Not a running sandbox',
@@ -4355,6 +4360,24 @@ const en = {
         no_route: 'Not a request the gateway passes on',
         too_many: 'Too many connections at once',
       },
+    },
+    openings: {
+      title: 'Local network',
+      description:
+        'A sandbox reaches the internet only. What is allowed here it reaches too: a device (192.168.1.20) or a network (192.168.1.0/24), each also on one port only (192.168.1.20:5432). This NAS itself only on a port named, never on its web interface, SSH or file services.',
+      label: 'Address or network',
+      add: 'Allow',
+      remove: 'Remove {opening}',
+      none: 'Nothing is allowed: the internet only.',
+      live: 'Takes effect at once, also while the sandbox runs.',
+      invalid:
+        'An IPv4 address or network (/8 to /32), with a port or without; never the loopback, link-local, multicast or reserved addresses.',
+      duplicate: 'Allowed already.',
+      full: 'At most 64 for one sandbox.',
+      dialogTitle: 'Allow in the local network',
+      dialogDescription: '{name} may then connect to it, from now on.',
+      dialogHint:
+        'Without the port, every port of it is allowed; a network (192.168.1.0/24) allows all its devices.',
     },
     terminalWindow: {
       windows: 'Windows',

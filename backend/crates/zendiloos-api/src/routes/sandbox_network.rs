@@ -1,6 +1,6 @@
-//! What the sandboxes reach (`sandboxes.manage`): the relay's connection
-//! log across the sandboxes or one's, refused ones on their own; and a
-//! sandbox's agent installed again.
+//! What the sandboxes reach (`sandboxes.manage`): what is opened to a
+//! sandbox in the LAN; the relay's connection log across the sandboxes or
+//! one's, refused ones on their own; and a sandbox's agent installed again.
 
 use axum::Json;
 use axum::extract::State;
@@ -10,15 +10,67 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
-use zendiloos_sandboxes::domain::{LOG_PAGE_MOST, LogEntry, LogQuery, LostWhy, Outcome, Service};
+use zendiloos_sandboxes::domain::{
+    LOG_PAGE_MOST, LogEntry, LogQuery, LostWhy, Outcome, Service, opening_for,
+};
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
-use crate::extract::{ApiPath as Path, ApiQuery, Client};
+use crate::extract::{ApiJson, ApiPath as Path, ApiQuery, Client};
+use crate::routes::sandboxes::{Sandbox, sandbox_dto};
 use crate::state::ApiState;
 
 pub(super) fn routes() -> OpenApiRouter<ApiState> {
-    OpenApiRouter::new().routes(routes!(sandbox_connections)).routes(routes!(install_sandbox_agent))
+    OpenApiRouter::new()
+        .routes(routes!(sandbox_connections))
+        .routes(routes!(set_sandbox_openings))
+        .routes(routes!(install_sandbox_agent))
+}
+
+/// What is to be opened to a sandbox.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxOpeningsRequest {
+    /// Each an IPv4 address or network (`/8` at the widest), with a port
+    /// or without: `192.168.1.20`, `192.168.1.0/24`, `10.20.30.79:5432`.
+    /// The same one once; empty: none.
+    #[schema(max_items = 64)]
+    pub openings: Vec<String>,
+}
+
+/// Sets what is opened to a sandbox although the relay's rules close it
+/// (`sandboxes.openings`): hosts and networks in the LAN, a VPN's or
+/// Docker's, with all their ports or one. The NAS itself opens only on a
+/// port named, and never on one of its own services' (its web interface,
+/// SSH, Samba, NFS, being found, NUT's server); the loopback, link-local,
+/// multicast and reserved addresses never. At any time: the relay takes
+/// them at once while the sandbox runs (one taken away is refused from
+/// then on); its guest lets a new one through from its next start. Needs
+/// `sandboxes.manage`.
+#[utoipa::path(
+    put,
+    path = "/sandboxes/{id}/openings",
+    tag = "sandboxes",
+    security(("session" = [])),
+    params(("id" = String, Path)),
+    request_body = SandboxOpeningsRequest,
+    responses(
+        (status = OK, body = Sandbox),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_busy`; `refused`"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: not an address or network, too wide, never opened, more than 64"),
+    )
+)]
+async fn set_sandbox_openings(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<SandboxOpeningsRequest>,
+) -> Result<Json<Sandbox>, ApiError> {
+    auth.require(Permission::SandboxesManage)?;
+    let view = state.sandboxes.set_openings(&id, &request.openings, &auth.0.actor(), &client).await?;
+    Ok(Json(sandbox_dto(view)))
 }
 
 /// The entries a page holds unless asked for fewer.
@@ -104,6 +156,10 @@ pub struct SandboxConnection {
     /// Refusals like it left out since its last entry; for a lost entry,
     /// how many were lost.
     pub count: u64,
+    /// For a TCP connection refused as closed (`closed_address`,
+    /// `host_address`): the opening that lets it through, its address and
+    /// port (`192.168.1.20:445`); none where no opening can.
+    pub opening: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -144,6 +200,12 @@ async fn sandbox_connections(
         .into_iter()
         .map(|logged| match logged.entry {
             LogEntry::Connection(connection) => SandboxConnection {
+                opening: (connection.service == Service::Tcp
+                    && connection.outcome == Outcome::Refused
+                    && matches!(connection.reason.as_deref(), Some("closed_address" | "host_address")))
+                .then(|| connection.destination.as_deref().and_then(opening_for))
+                .flatten()
+                .map(|opening| opening.to_string()),
                 id: logged.id,
                 at_ms: connection.started_ms,
                 sandbox_name: connection.sandbox.as_ref().and_then(|id| view.names.get(id).cloned()),
@@ -187,6 +249,7 @@ async fn sandbox_connections(
                     LostWhy::TooFast => Some(TOO_FAST.to_owned()),
                 },
                 count: entries,
+                opening: None,
             },
         })
         .collect();

@@ -10,10 +10,11 @@ use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext, Timestam
 
 use crate::application::{
     BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, CheckpointFound, CheckpointHost, ConnectionLog,
-    DomainAgain, FolderPlace, HostError, HostFacts, KeyChange, KeyRemoval, KeyRepository, Lines,
-    NothingWithIt, RelayControl, RelayError, RunningSandbox, RuntimeStats, SandboxAccounts, SandboxHost,
-    SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals, Sandboxes,
-    SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window, WindowInput, WindowOutput,
+    DomainAgain, FolderPlace, HostError, HostFacts, HostServices, KeyChange, KeyRemoval, KeyRepository,
+    Lines, NothingWithIt, RelayControl, RelayError, RunningSandbox, RuntimeStats, SandboxAccounts,
+    SandboxHost, SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals,
+    Sandboxes, SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window, WindowInput,
+    WindowOutput,
 };
 use crate::domain::{
     AgentStatus, Base, Change, ChangeKind, Changes, CheckpointWhy, Counters, GatewayKey, Key, KeyKind,
@@ -593,6 +594,8 @@ pub struct FakeRelay {
     pub absent: std::sync::atomic::AtomicBool,
     pub sets: Mutex<Vec<Vec<(u32, String)>>>,
     pub told: Mutex<Vec<Vec<RunningSandbox>>>,
+    /// The ports of the NAS's services each set came with.
+    pub services: Mutex<Vec<Vec<u16>>>,
     pub refuses: Mutex<Option<String>>,
     pub slow_next: Mutex<Option<std::time::Duration>>,
 }
@@ -614,7 +617,7 @@ impl RelayControl for FakeRelay {
         !self.absent.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
+    async fn set_running(&self, running: &[RunningSandbox], host_services: &[u16]) -> Result<(), RelayError> {
         let slow = self.slow_next.lock().unwrap().take();
         if let Some(slow) = slow {
             tokio::time::sleep(slow).await;
@@ -630,11 +633,23 @@ impl RelayControl for FakeRelay {
             .unwrap()
             .push(running.iter().map(|sandbox| (sandbox.cid, sandbox.id.clone())).collect());
         self.told.lock().unwrap().push(running.to_vec());
+        self.services.lock().unwrap().push(host_services.to_vec());
         Ok(())
     }
 
     fn held_cids(&self) -> BTreeSet<u32> {
         self.last().into_iter().map(|(cid, _)| cid).collect()
+    }
+}
+
+/// The NAS's services: the web interface on 80 and 443, SSH on 22.
+#[derive(Debug, Default)]
+pub struct FakeServices;
+
+#[async_trait]
+impl HostServices for FakeServices {
+    async fn ports(&self, _: &RequestContext) -> Vec<u16> {
+        vec![22, 80, 443]
     }
 }
 
@@ -968,6 +983,7 @@ pub fn sandboxes(fakes: &Fakes) -> Sandboxes {
         sandboxes: fakes.sandboxes.clone(),
         runtime: fakes.runtime.clone(),
         relay: fakes.relay.clone(),
+        services: Arc::new(FakeServices),
         terminals: fakes.terminals.clone(),
         shares: fakes.shares.clone(),
         accounts: fakes.accounts.clone(),

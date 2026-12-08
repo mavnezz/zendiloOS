@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,\n                    system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,\n                    started_at, stopped_at, anthropic_key, openai_key, run_at_start\n             FROM sandboxes WHERE id = ?",
+  "query": "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,\n                    system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,\n                    started_at, stopped_at, anthropic_key, openai_key, run_at_start, openings\n             FROM sandboxes ORDER BY name",
   "describe": {
     "columns": [
       {
@@ -255,10 +255,21 @@
             "name": "run_at_start"
           }
         }
+      },
+      {
+        "name": "openings",
+        "ordinal": 23,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sandboxes",
+            "name": "openings"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 0
     },
     "nullable": [
       false,
@@ -283,8 +294,9 @@
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "2f78d125389df10273c31ed577a7d5b98fa10bcce6cf2d69b4e7686332620a80"
+  "hash": "e46e3da3b85b71ed42a04bc52ae8983fbd1e766f67e8d0e1b3a0e9c375484add"
 }

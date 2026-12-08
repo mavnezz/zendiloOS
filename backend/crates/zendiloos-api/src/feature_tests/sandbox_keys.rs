@@ -1,9 +1,9 @@
 //! The sandboxes' keys, their connection log and their agent through the
 //! API: keys added, renamed, replaced and removed, never shown again (no
 //! answer and no audit entry holds a secret); a key a sandbox uses is not
-//! removed; a running sandbox's keys reach the relay; the log read across
-//! the sandboxes and one's; the agent's state and its installer asked for
-//! again; for administrators only.
+//! removed; a running sandbox's keys and openings reach the relay; the
+//! log read across the sandboxes and one's; the agent's state and its
+//! installer asked for again; for administrators only.
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -301,6 +301,9 @@ async fn the_connection_log_across_the_sandboxes_and_one_sandboxs() {
         (entries[3]["outcome"].as_str(), entries[3]["reason"].as_str()),
         (Some("refused"), Some("host_address"))
     );
+    // A refused one says the opening that lets it through; others none.
+    assert_eq!(entries[3]["opening"], "10.0.2.15:80");
+    assert_eq!((entries[0]["opening"].clone(), entries[4]["opening"].clone()), (Value::Null, Value::Null));
     assert_eq!(entries[4]["name"], "deb.debian.org");
     assert_eq!(all.body["older"], Value::Null);
     let refused = look(&h, &admin, "/api/v1/sandboxes/connections?refused=true").await;
@@ -317,6 +320,55 @@ async fn the_connection_log_across_the_sandboxes_and_one_sandboxs() {
     assert_problem(&unknown, StatusCode::NOT_FOUND, "not_found");
     let odd = look(&h, &admin, "/api/v1/sandboxes/connections?what=1").await;
     assert_eq!(odd.status, StatusCode::BAD_REQUEST, "{:?}", odd.body);
+}
+
+/// What is opened to a sandbox: set, shown with it, taken by the relay at
+/// once while it runs; what no opening can be refused; administrators
+/// only.
+#[tokio::test]
+async fn openings_are_set_shown_and_told_the_relay() {
+    let h = Harness::new();
+    ready(&h);
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let created =
+        send(&h, &admin, Method::POST, "/api/v1/sandboxes", json!({ "name": "website", "agent": "shell" }))
+            .await;
+    finished(&h, &created.body["job"]).await;
+    assert_eq!(created.body["sandbox"]["openings"], json!([]));
+    let id = created.body["sandbox"]["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/sandboxes/{id}/openings");
+    let started = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/start"), Value::Null).await;
+    assert_eq!(finished(&h, &started.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let set = send(
+        &h,
+        &admin,
+        Method::PUT,
+        &path,
+        json!({ "openings": ["192.168.1.20", "192.168.1.77/24", " 10.20.30.79:5432 "] }),
+    )
+    .await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    assert_eq!(set.body["openings"], json!(["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]));
+    let told: Vec<String> = h.sandboxes.relay.last_told()[0].open.iter().map(ToString::to_string).collect();
+    assert_eq!(told, ["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]);
+    let shown = look(&h, &admin, &format!("/api/v1/sandboxes/{id}")).await;
+    assert_eq!(shown.body["openings"], set.body["openings"]);
+    for wrong in [json!({ "openings": ["127.0.0.1:5432"] }), json!({ "openings": ["nas.local"] })] {
+        let refused = send(&h, &admin, Method::PUT, &path, wrong).await;
+        assert_problem(&refused, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
+    }
+    let odd = send(&h, &admin, Method::PUT, &path, json!({ "openings": [], "all": true })).await;
+    assert_eq!(odd.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", odd.body);
+    let unknown =
+        send(&h, &admin, Method::PUT, "/api/v1/sandboxes/ffffffffffff/openings", json!({ "openings": [] }))
+            .await;
+    assert_problem(&unknown, StatusCode::NOT_FOUND, "not_found");
+    let user = h.sign_in("bob", Role::User).await;
+    let forbidden = send(&h, &user, Method::PUT, &path, json!({ "openings": [] })).await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN, "{:?}", forbidden.body);
+    let cleared = send(&h, &admin, Method::PUT, &path, json!({ "openings": [] })).await;
+    assert_eq!(cleared.body["openings"], json!([]));
+    assert!(h.sandboxes.relay.last_told()[0].open.is_empty());
 }
 
 #[tokio::test]

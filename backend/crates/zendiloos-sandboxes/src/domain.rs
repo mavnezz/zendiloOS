@@ -7,11 +7,13 @@ use zendiloos_kernel::Timestamp;
 mod checkpoint;
 mod keys;
 mod network;
+mod opening;
 mod sandbox;
 
 pub use checkpoint::*;
 pub use keys::*;
 pub use network::*;
+pub use opening::*;
 pub use sandbox::*;
 
 /// The architectures sandboxes are offered on: a sandbox is QEMU's `q35`

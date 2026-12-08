@@ -19,9 +19,9 @@ use zendiloos_kernel::{Actor, Outcome, PortError, RequestContext};
 use super::checkpoints::DomainMissing;
 use super::{HostError, Sandboxes, SandboxesError, job_error, outcome};
 use crate::domain::{
-    AgentKind, AgentStatus, Counters, DEFAULT_KEEP, Folder, GatewayKey, Key, Load, NAS_RESERVE, Power,
-    Record, Resources, Sandbox, SandboxKeys, Storage, check_folder, check_keep, check_name,
-    check_run_at_start, memory_fits, next_cid,
+    AgentKind, AgentStatus, Counters, DEFAULT_KEEP, Folder, GatewayKey, Key, Load, NAS_RESERVE, Opening,
+    Power, Record, Resources, Sandbox, SandboxKeys, Storage, check_folder, check_keep, check_name,
+    check_openings, check_run_at_start, memory_fits, next_cid,
 };
 
 /// How long a start waits for the guest tools' `Ready` on the terminal's
@@ -142,14 +142,15 @@ pub(super) enum TellError {
     Relay(#[from] RelayError),
 }
 
-/// A running sandbox as the relay is told it: its CID, its id, and the
-/// keys the gateway adds for it.
+/// A running sandbox as the relay is told it: its CID, its id, the keys
+/// the gateway adds for it, and what is opened to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningSandbox {
     pub cid: u32,
     pub id: String,
     pub anthropic: Option<GatewayKey>,
     pub openai: Option<GatewayKey>,
+    pub open: Vec<Opening>,
 }
 
 /// The relay's control socket (4.18).
@@ -157,8 +158,9 @@ pub struct RunningSandbox {
 pub trait RelayControl: Send + Sync {
     /// zendiloosd is connected to it.
     fn connected(&self) -> bool;
-    /// The whole set of running sandboxes with their keys, answered `ok`.
-    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError>;
+    /// The whole set of running sandboxes with their keys and openings,
+    /// and the ports of the NAS's own services, answered `ok`.
+    async fn set_running(&self, running: &[RunningSandbox], host_services: &[u16]) -> Result<(), RelayError>;
     /// The CIDs the relay may still hold: those of its last set, as long as
     /// it may have it.
     fn held_cids(&self) -> BTreeSet<u32>;
@@ -638,6 +640,7 @@ impl Sandboxes {
             keys: request.keys,
             run_at_start,
             checkpoints_keep: DEFAULT_KEEP,
+            openings: Vec::new(),
             cid: next_cid(&self.taken_cids().await?),
             uuid: self.ports.ids.new_uuid(),
             base,
@@ -714,7 +717,8 @@ impl Sandboxes {
     }
 
     /// Tells the relay the set of running sandboxes as it is now, each with
-    /// the keys it is given as they are kept now: taken and told by one
+    /// the keys it is given and what is opened to it as they are kept now,
+    /// and the ports of the NAS's own services: taken and told by one
     /// caller at a time, so a set taken later is never sent before one
     /// taken earlier.
     pub(super) async fn tell_relay(&self) -> Result<(), TellError> {
@@ -723,20 +727,26 @@ impl Sandboxes {
             lock(&self.life().running).iter().map(|(id, cid)| (id.clone(), *cid)).collect();
         let unreadable = TellError::Keys;
         let records = self.ports.sandboxes.list().await.map_err(unreadable)?;
+        let mut openings: BTreeMap<String, Vec<Opening>> = BTreeMap::new();
         let chosen: BTreeMap<String, SandboxKeys> = records
             .into_iter()
             .filter(|sandbox| running.iter().any(|(id, _)| *id == sandbox.id))
-            .map(|sandbox| (sandbox.id, sandbox.keys))
+            .map(|sandbox| {
+                openings.insert(sandbox.id.clone(), sandbox.openings);
+                (sandbox.id, sandbox.keys)
+            })
             .collect();
         let mut keys = self.gateway_keys(&chosen).await.map_err(unreadable)?;
         let set: Vec<RunningSandbox> = running
             .into_iter()
             .map(|(id, cid)| {
                 let (anthropic, openai) = keys.remove(&id).unwrap_or_default();
-                RunningSandbox { cid, id, anthropic, openai }
+                let open = openings.remove(&id).unwrap_or_default();
+                RunningSandbox { cid, id, anthropic, openai, open }
             })
             .collect();
-        Ok(self.ports.relay.set_running(&set).await?)
+        let services = self.ports.services.ports(&RequestContext::default()).await;
+        Ok(self.ports.relay.set_running(&set, &services).await?)
     }
 
     /// Starts a sandbox in a job (`sandboxes.start`): its domain started,
@@ -1135,6 +1145,40 @@ impl Sandboxes {
         }
         if after.checkpoints_keep < before.checkpoints_keep {
             self.prune(&after, context).await;
+        }
+        self.get(id, context).await
+    }
+
+    /// Sets what is opened to a sandbox although the relay's rules close it
+    /// (`sandboxes.openings`): hosts and networks in the LAN, the NAS itself
+    /// on a port named, at any time. The relay alone decides on them (the
+    /// guest passes the LAN to it): while the sandbox runs, it takes them at
+    /// once.
+    pub async fn set_openings(
+        &self,
+        id: &str,
+        texts: &[String],
+        actor: &Actor,
+        context: &RequestContext,
+    ) -> Result<SandboxView, SandboxesError> {
+        let before = self.ready(id).await?;
+        self.not_missing(id)?;
+        let openings = check_openings(texts).map_err(|e| SandboxesError::Invalid(e.0))?;
+        let busy = self.take(id, "changing")?;
+        let after = Sandbox { openings, ..before.clone() };
+        let done = match self.ports.sandboxes.update(&after).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SandboxesError::NotFound),
+            Err(error) => Err(error.into()),
+        };
+        self.audit_sandbox("sandboxes.openings", outcome(&done), &after, actor, context).await;
+        done?;
+        drop(busy);
+        if after.openings != before.openings
+            && lock(&self.life().running).contains_key(id)
+            && let Err(error) = self.tell_relay().await
+        {
+            tracing::warn!(%error, "sandboxes: the relay gets the sandbox's openings when it is back");
         }
         self.get(id, context).await
     }

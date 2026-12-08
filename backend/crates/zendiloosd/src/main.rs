@@ -49,7 +49,8 @@ use zendiloos_infra::recovery::{
 };
 use zendiloos_infra::removable::DriveUsersElsewhere;
 use zendiloos_infra::sandboxes::{
-    CONTROL_SOCKET as SANDBOX_RELAY_CONTROL, RandomSandboxIds, RelayClient, SimulatedRelay, TerminalHub,
+    CONTROL_SOCKET as SANDBOX_RELAY_CONTROL, RandomSandboxIds, RelayClient, ServicesForSandboxes,
+    SimulatedRelay, TerminalHub,
 };
 use zendiloos_infra::sharing::{DrivesForFiles, SharingFollowsVolumes};
 use zendiloos_infra::sqlite::{
@@ -497,6 +498,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             sandbox_keys.clone(),
         )),
         relay,
+        services: Arc::new(ServicesForSandboxes::new(certificates.clone(), system.clone())),
         terminals: Arc::new(TerminalHub::new(agent.clone())),
         shares: sandbox_places.clone(),
         accounts: sandbox_places,

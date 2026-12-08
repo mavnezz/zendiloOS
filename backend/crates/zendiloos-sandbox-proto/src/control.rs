@@ -6,14 +6,17 @@
 //! ```text
 //! relay  → {"v":1,"type":"hello","relay":"0.5.3"}
 //! client → {"v":1,"type":"set_sandboxes","sandboxes":[{"cid":42,"id":"0123456789ab",
-//!           "keys":{"anthropic":{"kind":"api_key","secret":"sk-ant-…"}}}]}
+//!           "keys":{"anthropic":{"kind":"api_key","secret":"sk-ant-…"}},
+//!           "open":["192.168.1.20","192.168.1.5:5432"]}],"host_services":[22,443]}
 //! relay  → {"v":1,"type":"ok"}
 //! relay  → {"v":1,"type":"connection","sandbox":"0123456789ab","cid":42,"service":"tcp",…}
 //! relay  → {"v":1,"type":"dropped","sandbox":"0123456789ab","cid":42,"entries":5000}
 //! ```
 //!
 //! `set_sandboxes` replaces the whole set: a CID not named is no running
-//! sandbox any more. Keys live in the relay's memory only; nothing here
+//! sandbox any more. Each sandbox comes with the destinations opened to it
+//! ([`Opening`]), and the set with the ports of the host's own services,
+//! which no opening opens on the host's addresses. Keys live in the relay's memory only; nothing here
 //! shows a secret in `Debug`, and the relay never sends one back.
 
 use std::collections::BTreeSet;
@@ -24,6 +27,8 @@ use serde_json::{Map, Value};
 
 pub use crate::connect::Reason;
 
+use crate::address::{MAX_OPENINGS, Opening};
+
 /// This protocol's version.
 pub const VERSION: u64 = 1;
 /// The longest line either way.
@@ -32,11 +37,20 @@ pub const MAX_LINE: usize = 1024 * 1024;
 pub const MAX_SANDBOXES: usize = 1024;
 /// The longest secret.
 pub const MAX_SECRET: usize = 4096;
+/// The most ports of the host's own services.
+pub const MAX_HOST_SERVICES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    SetSandboxes { sandboxes: Vec<Sandbox> },
+    SetSandboxes {
+        sandboxes: Vec<Sandbox>,
+        /// The ports of the host's own services (its web interface, SSH,
+        /// the file services, being found, NUT's server): closed at the
+        /// host's addresses whatever a sandbox has opened.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        host_services: Vec<u16>,
+    },
 }
 
 /// A running sandbox.
@@ -49,6 +63,9 @@ pub struct Sandbox {
     pub id: String,
     #[serde(default)]
     pub keys: Keys,
+    /// The destinations opened to it although the rules close them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<Opening>,
 }
 
 /// The keys the gateway adds for a sandbox, one per provider at most.
@@ -219,6 +236,10 @@ pub enum ControlError {
     TooMany,
     #[error("a subscription token is for Anthropic only")]
     TokenForOpenai,
+    #[error("more than {MAX_OPENINGS} openings for one sandbox")]
+    TooManyOpenings,
+    #[error("more than {MAX_HOST_SERVICES} ports of the host's services, or port 0")]
+    BadHostServices,
 }
 
 impl Request {
@@ -227,12 +248,16 @@ impl Request {
     }
 
     /// Reads a request and checks what it says: CIDs a guest can have,
-    /// each once, ids, and tokens only where they go.
+    /// each once, ids, tokens only where they go, and how many openings
+    /// and ports.
     pub fn parse(line: &[u8]) -> Result<Self, ControlError> {
         let request: Self = parse(line)?;
-        let Self::SetSandboxes { sandboxes } = &request;
+        let Self::SetSandboxes { sandboxes, host_services } = &request;
         if sandboxes.len() > MAX_SANDBOXES {
             return Err(ControlError::TooMany);
+        }
+        if host_services.len() > MAX_HOST_SERVICES || host_services.contains(&0) {
+            return Err(ControlError::BadHostServices);
         }
         let mut seen = BTreeSet::new();
         for sandbox in sandboxes {
@@ -247,6 +272,9 @@ impl Request {
             }
             if sandbox.keys.openai.as_ref().is_some_and(|key| key.kind == KeyKind::Token) {
                 return Err(ControlError::TokenForOpenai);
+            }
+            if sandbox.open.len() > MAX_OPENINGS {
+                return Err(ControlError::TooManyOpenings);
             }
         }
         Ok(request)
@@ -321,9 +349,14 @@ mod tests {
                         anthropic: Some(key(KeyKind::Token, "sk-ant-oat01-SECRET")),
                         openai: Some(key(KeyKind::ApiKey, "sk-proj-SECRET")),
                     },
+                    open: vec![
+                        Opening::parse("192.168.1.20").unwrap(),
+                        Opening::parse("10.20.30.0/24:5432").unwrap(),
+                    ],
                 },
-                Sandbox { cid: 43, id: "abcdefabcdef".to_owned(), keys: Keys::default() },
+                Sandbox { cid: 43, id: "abcdefabcdef".to_owned(), keys: Keys::default(), open: Vec::new() },
             ],
+            host_services: vec![22, 80, 443],
         }
     }
 
@@ -351,9 +384,12 @@ mod tests {
         assert!(line.starts_with(r#"{"v":1,"type":"set_sandboxes""#), "{line}");
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
         assert_eq!(Request::parse(line.as_bytes()), Ok(request()));
+        assert!(line.contains(r#""open":["192.168.1.20","10.20.30.0/24:5432"]"#), "{line}");
+        assert!(line.contains(r#""host_services":[22,80,443]"#), "{line}");
         let empty = br#"{"v":1,"type":"set_sandboxes","sandboxes":[{"cid":3,"id":"000000000000"}]}"#;
-        let Request::SetSandboxes { sandboxes } = Request::parse(empty).unwrap();
+        let Request::SetSandboxes { sandboxes, host_services } = Request::parse(empty).unwrap();
         assert_eq!(sandboxes[0].keys, Keys::default());
+        assert!(sandboxes[0].open.is_empty() && host_services.is_empty());
     }
 
     #[test]
@@ -434,6 +470,22 @@ mod tests {
         assert_eq!(with(&format!("[{}]", many.join(","))), Err(ControlError::TooMany));
         let unknown = r#"[{"cid":5,"id":"0123456789ab","policy":"open"}]"#;
         assert!(matches!(with(unknown), Err(ControlError::Malformed(_))));
+        let never = r#"[{"cid":5,"id":"0123456789ab","open":["127.0.0.1:22"]}]"#;
+        assert!(matches!(with(never), Err(ControlError::Malformed(_))));
+        let openings: Vec<String> = (0..=MAX_OPENINGS).map(|i| format!(r#""10.0.{i}.1""#)).collect();
+        let many = format!(r#"[{{"cid":5,"id":"0123456789ab","open":[{}]}}]"#, openings.join(","));
+        assert_eq!(with(&many), Err(ControlError::TooManyOpenings));
+        let ports = |ports: &str| {
+            Request::parse(
+                format!(r#"{{"v":1,"type":"set_sandboxes","sandboxes":[],"host_services":{ports}}}"#)
+                    .as_bytes(),
+            )
+        };
+        assert!(ports("[22,443]").is_ok());
+        assert_eq!(ports("[22,0]"), Err(ControlError::BadHostServices));
+        let all: Vec<String> = (1..=MAX_HOST_SERVICES + 1).map(|port| port.to_string()).collect();
+        assert_eq!(ports(&format!("[{}]", all.join(","))), Err(ControlError::BadHostServices));
+        assert!(matches!(ports("[65536]"), Err(ControlError::Malformed(_))));
     }
 
     #[test]

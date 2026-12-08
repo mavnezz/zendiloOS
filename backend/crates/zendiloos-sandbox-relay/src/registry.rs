@@ -1,16 +1,19 @@
 //! The running sandboxes as zendiloosd last named them, by CID, with their
-//! keys; and how many connections each has open.
+//! keys and openings; and how many connections each has open.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use zendiloos_sandbox_proto::address::Opening;
 use zendiloos_sandbox_proto::control::{Keys, Sandbox};
 
-/// A running sandbox: its id and its keys, in memory only.
+/// A running sandbox: its id, its keys (in memory only) and what is opened
+/// to it.
 #[derive(Debug)]
 pub struct Running {
     pub id: String,
     pub keys: Keys,
+    pub open: Vec<Opening>,
 }
 
 #[derive(Debug, Default)]
@@ -25,7 +28,10 @@ impl Registry {
     pub fn set(&self, sandboxes: Vec<Sandbox>) {
         let running = sandboxes
             .into_iter()
-            .map(|sandbox| (sandbox.cid, Arc::new(Running { id: sandbox.id, keys: sandbox.keys })))
+            .map(|sandbox| {
+                let running = Running { id: sandbox.id, keys: sandbox.keys, open: sandbox.open };
+                (sandbox.cid, Arc::new(running))
+            })
             .collect();
         *self.running.write().unwrap_or_else(PoisonError::into_inner) = running;
     }
@@ -84,7 +90,7 @@ mod tests {
     use super::*;
 
     fn sandbox(cid: u32, id: &str) -> Sandbox {
-        Sandbox { cid, id: id.to_owned(), keys: Keys::default() }
+        Sandbox { cid, id: id.to_owned(), keys: Keys::default(), open: Vec::new() }
     }
 
     #[test]

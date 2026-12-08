@@ -4829,7 +4829,7 @@ to the NAS itself or the LAN (4.18). This section covers the plugin (the
 hardware check, its packages, its storage and the base image every
 sandbox's system disk is cloned from) and the sandboxes themselves: their
 disks, accounts, domains, folders and life, and their app. Its context is
-`zendiloos-sandboxes` (migrations 0070 to 0075), administrators' alone
+`zendiloos-sandboxes` (migrations 0070 to 0076), administrators' alone
 (`sandboxes.manage`).
 
 **The hardware check.** The plugin's page (`GET /sandboxes/plugin`) says
@@ -5027,7 +5027,7 @@ read-only and libvirt never gives it to a sandbox's QEMU account
 root's, 0644, so no QEMU can change what the others boot). Those of older
 releases go at a start or stop once no running sandbox's domain names them.
 
-**A sandbox** is a record (`sandboxes`, migrations 0072, 0073 and 0074): twelve
+**A sandbox** is a record (`sandboxes`, migrations 0072, 0073, 0074 and 0076): twelve
 hex digits, a name that is its guest's host name (1 to 63 of `a-z`, `0-9`,
 `-`), the agent it is made for (Claude Code, Codex, OpenCode or a shell
 only: written into its guest's configuration, whose guest tools install it,
@@ -5041,8 +5041,9 @@ account), its folder or none, its resources (vCPUs, 2 by default; memory, 4 GiB,
 least 1; a system disk of 32 GiB, at least 8; a home disk of 8 GiB, at
 least 1), whether it starts with the NAS, its vsock address, its domain's
 UUID (kept for good, so a domain defined anew is the same machine), the
-base its system disk is a clone of, and when it was made, last started and
-stopped. Each has on the host:
+base its system disk is a clone of, what is opened to it in the LAN
+(*Openings* in 4.18; written as zendiloosd writes them, one space between
+two), and when it was made, last started and stopped. Each has on the host:
 
 - *its QEMU's account* `zdl-sbx-<id>`, a system account whose primary
   group is `kvm` (for `/dev/kvm`), with a group of its own it is a member
@@ -5227,6 +5228,9 @@ and reads the log as root; it has no supplementary group.
   checkpoints, as the share's snapshots (taken by hand, as the share's
   list shows them, and so never removed by a schedule); the dialog says
   so.
+- *Opened* (`sandboxes.openings`, `PUT /sandboxes/{id}/openings`, the
+  whole list): what is opened to it in the LAN (4.18, *Openings*), at any
+  time; the relay takes it at once while it runs.
 - *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
   account and start with the NAS at any time, for its next start; its
   resources and folder only while it is stopped (`sandbox_running`);
@@ -5569,9 +5573,10 @@ anything else, another sandbox or a VM; and a CID joins the set only once
 the domain that has it runs. Otherwise a new guest at an old CID would
 connect with the old sandbox's keys and log entries.
 
-**Where to: public IPv4 addresses, never the NAS or its LAN** (the
-owner's choice for the first version; allowlists come later, in the same
-relay). The policy is pure and tested range by range. IPv4: everything in
+**Where to: public IPv4 addresses, never the NAS or its LAN but what is
+opened to the sandbox** (the owner's choice for the first version, with
+openings since; allowlists of the internet come later, in the same relay).
+The policy is pure and tested range by range. IPv4: everything in
 `zendiloos_sandbox_proto::address::CLOSED_V4` is closed (0/8, 10/8,
 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.0.2/24,
 192.88.99/24, 192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 224/4,
@@ -5608,6 +5613,38 @@ marks as changed under way (`NLM_F_DUMP_INTR`) is read again, four times
 at most. Until the first reading succeeded the relay lets nothing through
 (`not_ready`); a later reading that fails keeps the last one.
 
+**Openings.** An administrator opens hosts and networks to one sandbox
+(`zendiloos_sandbox_proto::address::Opening`, the domain's own reader the
+same): an IPv4 address or network, `/8` at the widest, with all its ports
+or one: `192.168.1.20`, `192.168.1.0/24`, `192.168.1.20:5432`,
+`192.168.1.0/24:5432`; the network's first address is kept (`/24` of
+`192.168.1.77` is `192.168.1.0/24`), the same one once, 64 at most. Never
+opened, and refused as an opening: the networks of
+`NEVER_OPEN_V4` (0/8; the loopback 127/8, where the NAS's services listen
+for it alone; link-local 169.254/16, where clouds keep their metadata
+service; multicast 224/4; reserved 240/4 with the broadcast address) and
+IPv6. An opening opens what the closed list or the host's networks close:
+a device in the LAN, a network behind a router, a VPN's (Tailscale's
+100.64/10), a container by its address on Docker's bridge. **The NAS
+itself only on a port named**: its own addresses are read apart from its
+networks (each `IFA_LOCAL` as a `/32`, and the destinations of its local
+routes, `RTN_LOCAL`, so an address it answers for by `ip route add local`
+too), and one of them opens only by an opening with a port (a network
+without one opens the LAN around it, not the NAS); and **never on a port
+of its own services**, whatever is opened: zendiloosd names them with
+every set (`host_services`): the web interface's (also those of a change
+waiting for confirmation) and SSH's as they are set now, Samba's (139,
+445), NFS's (111, 2049, 20048, 32765, 32767), being found's (5355, 5357)
+and NUT's server's (3493), the firewall's lists, whether they run or not;
+read again every half minute with the rest, the defaults (80, 443, 22)
+before they could be read. Refused there: `host_service`. So a database a
+Docker project publishes on the NAS can be opened (`10.20.30.79:5432`),
+never its web interface; a container published on the loopback only
+never. The relay alone decides (the guest passes the LAN to it), so an
+opening counts at once, for a running sandbox too: zendiloosd tells the
+relay the set again as the list is saved; one taken away is refused from
+the next connection on.
+
 What the relay cannot see: a connection to the router's own public IPv4
 address can come back into the LAN, even to the NAS, through the router's
 port forwardings (hairpin NAT). The relay only sees a public address; a
@@ -5618,8 +5655,8 @@ as from anywhere on the internet.
 original destination, `C <address> <port>\n`; the relay answers `OK\n` and
 carries the bytes both ways as they come, an end of file on one side passed
 on as a half-close, or `ERR <reason>\n` (`closed_address`, `host_address`,
-`not_ready`, `bad_port`, `bad_request`, `unreachable`, `timeout`,
-`too_many`) and closes.
+`host_service`, `not_ready`, `bad_port`, `bad_request`, `unreachable`,
+`timeout`, `too_many`) and closes.
 The guest has 10 seconds to send the line, the destination 15 to accept;
 TCP keepalive finds a far end that vanished. TLS is never opened: for the
 log the relay looks at a copy of the first 16 KiB the guest sends for the
@@ -5705,7 +5742,7 @@ JSON object per line, each with the protocol's version `"v"` and a
 | Type | Way | What |
 |---|---|---|
 | `hello` | relay → | first, with the relay's version; it means the vsock ports listen |
-| `set_sandboxes` | → relay | the whole set of running sandboxes: CID (3 or more, each once), id (twelve hex digits), keys per provider (`api_key` or `token`, a token for Anthropic only) |
+| `set_sandboxes` | → relay | the whole set of running sandboxes: CID (3 or more, each once), id (twelve hex digits), keys per provider (`api_key` or `token`, a token for Anthropic only), what is opened to each (`open`, 64 at most); and the ports of the NAS's own services (`host_services`, 256 at most, none 0) |
 | `ok`, `error` | relay → | a request carried out, or refused and why |
 | `connection` | relay → | the log: sandbox, CID, service (`tcp`, `dns`, `gateway`), start and duration, destination, name (server name, `Host`, the DNS question and type, the gateway's method and path), the provider's status, bytes up and down, `ok`/`refused`/`failed` and the reason; for a refusal logged once a minute (`unknown_peer`, `too_many`, `no_route`), how many like it were left out since its last entry (`suppressed`) |
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
@@ -5827,10 +5864,13 @@ refuses fields it does not know:
 before netfilter can redirect it. The ruleset (`inet zendiloos_sandbox`,
 loaded with `nft -f`, embedded in the program):
 
-- before nat, connections to the closed IPv4 ranges are rejected with a TCP
-  reset, the relay's own list mirrored (a test holds the two together), so
-  a client sees "connection refused" at once rather than a connection
-  accepted and then reset. A courtesy only: the relay decides. (A public
+- before nat, connections to what nothing opens (`NEVER_OPEN_V4`) are
+  rejected with a TCP reset, the relay's own list mirrored (a test holds
+  the two together), so a client sees "connection refused" at once rather
+  than a connection accepted and then reset. A courtesy only: the relay
+  decides. The LAN's private networks go to the relay, which opens what
+  is opened to the sandbox and logs what it refuses: there a client sees
+  its connection accepted and then reset. (A public
   host that does not answer still looks like that; only a TCP stack of
   their own in the guest tools could change it.)
 - what is routed to `sbx0` is redirected: TCP to the guest tools' port

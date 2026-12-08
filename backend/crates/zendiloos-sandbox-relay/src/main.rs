@@ -47,9 +47,7 @@ async fn main() -> anyhow::Result<()> {
         netlink::Watcher::subscribe().context("cannot follow the host's addresses, routes and rules")?;
     let following = Arc::clone(&relay);
     std::thread::Builder::new().name("host-networks".to_owned()).spawn(move || {
-        netlink::follow(&mut watcher, netlink::host_networks, |networks| {
-            following.set_host_networks(networks)
-        })
+        netlink::follow(&mut watcher, netlink::host_networks, |host| following.set_host_networks(host))
     })?;
 
     // vsock first: once a client hears the hello, the guests can connect.

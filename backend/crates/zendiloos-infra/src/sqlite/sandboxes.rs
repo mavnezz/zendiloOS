@@ -6,7 +6,7 @@ use zendiloos_sandboxes::application::{
     ShareRef,
 };
 use zendiloos_sandboxes::domain::{
-    AgentKind, Base, BaseState, Folder, Record, Resources, Sandbox, SandboxKeys, Storage,
+    AgentKind, Base, BaseState, Folder, Opening, Record, Resources, Sandbox, SandboxKeys, Storage,
 };
 use zendiloos_sharing::application::ports::ShareSandboxes;
 use zendiloos_sharing::domain::ShareId;
@@ -211,6 +211,7 @@ struct SandboxRow {
     anthropic_key: Option<i64>,
     openai_key: Option<i64>,
     run_at_start: Option<String>,
+    openings: String,
 }
 
 impl SandboxRow {
@@ -224,6 +225,13 @@ impl SandboxRow {
             }
             _ => None,
         };
+        let openings = self
+            .openings
+            .split_whitespace()
+            .map(|text| {
+                Opening::parse(text).map_err(|_| stored(format!("opening {text:?} of sandbox {}", self.id)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Sandbox {
             agent: AgentKind::parse(&self.agent)
                 .ok_or_else(|| stored(format!("agent {:?} of sandbox {}", self.agent, self.id)))?,
@@ -243,6 +251,7 @@ impl SandboxRow {
             keys: SandboxKeys { anthropic: self.anthropic_key, openai: self.openai_key },
             run_at_start: self.run_at_start,
             checkpoints_keep: number(self.checkpoints_keep, "checkpoints kept")?,
+            openings,
             created_at: Timestamp::from_unix_seconds(self.created_at),
             started_at: self.started_at.map(Timestamp::from_unix_seconds),
             stopped_at: self.stopped_at.map(Timestamp::from_unix_seconds),
@@ -265,7 +274,7 @@ impl SandboxRepository for SqliteSandboxes {
             SandboxRow,
             "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
                     system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
-                    started_at, stopped_at, anthropic_key, openai_key, run_at_start
+                    started_at, stopped_at, anthropic_key, openai_key, run_at_start, openings
              FROM sandboxes ORDER BY name"
         )
         .fetch_all(self.db.pool())
@@ -279,7 +288,7 @@ impl SandboxRepository for SqliteSandboxes {
             SandboxRow,
             "SELECT id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus, memory_mib,
                     system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
-                    started_at, stopped_at, anthropic_key, openai_key, run_at_start
+                    started_at, stopped_at, anthropic_key, openai_key, run_at_start, openings
              FROM sandboxes WHERE id = ?",
             id
         )
@@ -294,8 +303,8 @@ impl SandboxRepository for SqliteSandboxes {
         let done = sqlx::query!(
             "INSERT INTO sandboxes (id, name, agent, account, folder_share, folder_path, folder_read_only, vcpus,
                  memory_mib, system_gib, home_gib, autostart, checkpoints_keep, cid, uuid, base, record, created_at,
-                 started_at, stopped_at, anthropic_key, openai_key, run_at_start)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 started_at, stopped_at, anthropic_key, openai_key, run_at_start, openings)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             sandbox.id,
             sandbox.name,
             row.agent,
@@ -318,7 +327,8 @@ impl SandboxRepository for SqliteSandboxes {
             row.stopped_at,
             sandbox.keys.anthropic,
             sandbox.keys.openai,
-            sandbox.run_at_start
+            sandbox.run_at_start,
+            row.openings
         )
         .execute(self.db.pool())
         .await;
@@ -335,7 +345,7 @@ impl SandboxRepository for SqliteSandboxes {
             "UPDATE sandboxes SET name = ?, agent = ?, account = ?, folder_share = ?, folder_path = ?,
                  folder_read_only = ?, vcpus = ?, memory_mib = ?, system_gib = ?, home_gib = ?, autostart = ?,
                  checkpoints_keep = ?, base = ?, record = ?, started_at = ?, stopped_at = ?, anthropic_key = ?,
-                 openai_key = ?, run_at_start = ?
+                 openai_key = ?, run_at_start = ?, openings = ?
              WHERE id = ?",
             sandbox.name,
             row.agent,
@@ -356,6 +366,7 @@ impl SandboxRepository for SqliteSandboxes {
             sandbox.keys.anthropic,
             sandbox.keys.openai,
             sandbox.run_at_start,
+            row.openings,
             sandbox.id
         )
         .execute(self.db.pool())
@@ -394,6 +405,8 @@ struct Values<'a> {
     created_at: i64,
     started_at: Option<i64>,
     stopped_at: Option<i64>,
+    /// Written as the domain writes them, one space between two.
+    openings: String,
 }
 
 impl<'a> Values<'a> {
@@ -415,6 +428,7 @@ impl<'a> Values<'a> {
             created_at: sandbox.created_at.unix_seconds(),
             started_at: sandbox.started_at.map(Timestamp::unix_seconds),
             stopped_at: sandbox.stopped_at.map(Timestamp::unix_seconds),
+            openings: sandbox.openings.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
         }
     }
 }
@@ -577,6 +591,7 @@ mod tests {
             keys: SandboxKeys::default(),
             run_at_start: None,
             checkpoints_keep: 10,
+            openings: Vec::new(),
             cid,
             uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
             base: 1,
@@ -604,6 +619,8 @@ mod tests {
         changed.run_at_start = Some("opencode run 'tidy up'".into());
         changed.base = 2;
         changed.checkpoints_keep = 25;
+        changed.openings =
+            vec![Opening::parse("192.168.1.20").unwrap(), Opening::parse("10.20.30.0/24:5432").unwrap()];
         changed.started_at = Some(Timestamp::from_unix_seconds(200));
         assert!(sandboxes.update(&changed).await.unwrap());
         assert_eq!(sandboxes.list().await.unwrap(), [changed.clone()]);
