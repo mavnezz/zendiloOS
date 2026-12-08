@@ -456,13 +456,27 @@ fn answer(query: &[u8], count: u16, truncated: bool) -> Vec<u8> {
     out
 }
 
+/// A UDP socket and a TCP listener on one port of 127.0.0.1: a port free
+/// for UDP may be taken for TCP meanwhile by another test's listener, so
+/// another port is tried then.
+async fn same_port() -> (UdpSocket, TcpListener) {
+    for _ in 0..50 {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        match TcpListener::bind(udp.local_addr().unwrap()).await {
+            Ok(tcp) => return (udp, tcp),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => panic!("cannot listen over TCP: {error}"),
+        }
+    }
+    panic!("no port of 127.0.0.1 free for both UDP and TCP")
+}
+
 /// A resolver on 127.0.0.1, over UDP and TCP: `big.example` is too long for
 /// UDP (truncated there, 80 records over TCP), everything else one record
 /// pointing into the LAN. Keeps the queries it got over UDP.
 async fn resolver() -> (SocketAddr, Arc<Mutex<Vec<Vec<u8>>>>) {
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (udp, tcp) = same_port().await;
     let address = udp.local_addr().unwrap();
-    let tcp = TcpListener::bind(address).await.unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&asked);
     tokio::spawn(async move {
