@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 75,
-            applied: (1..=75).collect(),
+            schema_after: 76,
+            applied: (1..=76).collect(),
             backup: None
         }
     );
@@ -192,8 +192,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(75),
-            schema_after: 75,
+            schema_before: Some(76),
+            schema_after: 76,
             applied: vec![],
             backup: None
         }
@@ -515,7 +515,10 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // keys and connection log.
     assert_eq!(
         report.applied,
-        [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75]
+        [
+            51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
+            75, 76
+        ]
     );
     let cold = Location { pool: "cold".into(), volume: 2 };
     let tank = Location { pool: "tank".into(), volume: 1 };
@@ -559,7 +562,7 @@ async fn the_sandboxes_of_before_keep_everything_and_get_no_keys() {
     db.close().await;
 
     let (db, report) = open(&env).await;
-    assert_eq!(report.applied, [73, 74, 75]);
+    assert_eq!(report.applied, [73, 74, 75, 76]);
     let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
     assert_eq!(kept.len(), 1);
     let website = &kept[0];
@@ -597,7 +600,7 @@ async fn the_checkpoints_a_sandbox_keeps_stay_when_its_table_is_made_anew() {
     db.close().await;
 
     let (db, report) = open(&env).await;
-    assert_eq!(report.applied, [74, 75]);
+    assert_eq!(report.applied, [74, 75, 76]);
     let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
     assert_eq!((kept[0].name.as_str(), kept[0].checkpoints_keep), ("website", 3));
 }
@@ -617,7 +620,7 @@ fn the_migrations_are_numbered_without_a_gap() {
 
 /// Applied in order on an empty database, the sandboxes' migrations leave
 /// every column of each part: checkpoints (0073), keys and the command run
-/// at start (0074), the connection log (0075).
+/// at start (0074), the connection log (0075), the openings (0076).
 #[tokio::test]
 async fn every_column_of_the_sandboxes_parts_is_there_after_all_migrations() {
     let (_dir, db) = temporary_database().await;
@@ -658,6 +661,7 @@ async fn every_column_of_the_sandboxes_parts_is_there_after_all_migrations() {
             "anthropic_key",
             "openai_key",
             "run_at_start",
+            "openings",
         ]
     );
     assert_eq!(columns("sandbox_keys").await, ["id", "name", "kind", "secret", "created_at", "replaced_at"]);
