@@ -482,6 +482,12 @@ in_sandbox() {
 in_sandbox "$id" 'echo "ZDLUSER=$(id -un)"; echo from-the-guest > /workspace/from-guest.txt; echo kept > ~/kept.txt; sudo touch /etc/zdl-system-marker' \
     || fail "the terminal: $(cat "$work/probe")"
 grep -Eq 'ZDLUSER=agent([^a-z0-9_-]|$)' "$work/probe" || fail "the window does not run as agent: $(cat "$work/probe")"
+# A UTF-8 locale in the window: without one, tmux draws every character
+# past ASCII as `_`.
+in_sandbox "$id" 'echo "ZDLLANG=$LANG"; echo "ZDLUTF8=$(tmux display -p "#{client_utf8}")"' \
+    || fail "the window's locale: $(cat "$work/probe")"
+grep -Eq 'ZDLLANG=C\.UTF-8([^A-Za-z0-9.-]|$)' "$work/probe" || fail "the window has no UTF-8 locale: $(cat "$work/probe")"
+grep -Eq 'ZDLUTF8=1([^0-9]|$)' "$work/probe" || fail "tmux takes the window for one without UTF-8: $(cat "$work/probe")"
 # systemd broke no ordering cycle at the guest's boot: it does so by
 # dropping a job, which left disks, names or Docker missing now and then.
 in_sandbox "$id" 'echo "ZDLCYCLES=$(sudo journalctl -b --no-pager | grep -ci "ordering cycle")"' \

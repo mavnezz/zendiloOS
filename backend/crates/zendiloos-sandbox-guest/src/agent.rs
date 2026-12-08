@@ -1028,7 +1028,10 @@ esac
         let (said, log) = states(installer).await;
         assert!(said.is_empty(), "nothing said for a shell only: {said:?}");
         let args = std::fs::read_to_string(dir.path().join("tmux-args")).unwrap();
-        assert_eq!(args, "-l\nagent\n-c\ntmux new-session -d -s run-at-start 'npm run dev -- --port 3000'\n");
+        assert_eq!(
+            args,
+            "-w\nLANG\n-l\nagent\n-c\ntmux new-session -d -s run-at-start 'npm run dev -- --port 3000'\n"
+        );
         assert!(log.contains("run-at-start"), "{log}");
         assert!(!dir.path().join("stopped").exists(), "no unit for a shell only");
         // Started once a boot: the guest tools started again leave it be.

@@ -50,12 +50,19 @@ pub trait Spawner: Send + Sync + 'static {
     fn spawn(&self, name: &str, size: Size) -> impl Future<Output = io::Result<OnTerminal>> + Send;
 }
 
+/// The locale of every login in a window, unless the sandbox's variables
+/// name another: `runuser -l` starts a login with none, and tmux then takes
+/// the terminal for one without UTF-8 and draws every character past ASCII
+/// as `_`, the agent's own output and a file name with an umlaut alike.
+const LOCALE: (&str, &str) = ("LANG", "C.UTF-8");
+
 /// `runuser -w <variables> -l <account> -c 'tmux new-session -A -s <name>'`:
 /// a login of the account attached to the tmux session of that name, made
 /// if there is none. The sandbox's variables come along (`-w` keeps them
 /// through the login's fresh environment): Debian's `runuser -l` reads no
 /// `/etc/environment`, and a tmux server started here hands them to every
-/// shell in it, whose login also reads them from `/etc/profile.d`.
+/// shell in it, whose login also reads them from `/etc/profile.d`. So does
+/// the locale ([`LOCALE`]).
 ///
 /// Two sessions mean more ([`crate::agent`]): `agent` runs the sandbox's
 /// agent in the folder (a shell once it ends), `install` shows what its
@@ -78,12 +85,14 @@ pub struct Tmux {
 
 impl Tmux {
     pub fn new(account: &str, variables: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        let mut variables = variables.clone();
+        variables.entry(LOCALE.0.to_owned()).or_insert_with(|| LOCALE.1.to_owned());
         Ok(Self {
             setsid: crate::program("setsid")?,
             runuser: crate::program("runuser")?,
             prefix: Vec::new(),
             account: account.to_owned(),
-            variables: variables.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
+            variables: variables.into_iter().collect(),
             tmux: "tmux".to_owned(),
             agent: None,
             workspace: PathBuf::from("/workspace"),
@@ -677,9 +686,17 @@ mod tests {
         // runuser and setsid come with util-linux, everywhere the tests run.
         let tmux = Tmux::new("agent", &BTreeMap::new()).unwrap();
         assert_eq!(tmux.account, "agent");
-        assert_eq!(tmux.arguments("main"), ["-l", "agent", "-c", "tmux new-session -A -s main"]);
+        assert_eq!(
+            tmux.arguments("main"),
+            ["-w", "LANG", "-l", "agent", "-c", "tmux new-session -A -s main"]
+        );
+        assert!(tmux.surroundings().variables.contains(&("LANG".to_owned(), "C.UTF-8".to_owned())));
         // Without an agent, its session is a shell like any other.
-        assert_eq!(tmux.arguments("agent")[3], "tmux new-session -A -s agent");
+        assert_eq!(tmux.arguments("agent").last().unwrap(), "tmux new-session -A -s agent");
+        // A locale the sandbox's variables name is kept.
+        let german = BTreeMap::from([("LANG".to_owned(), "de_DE.UTF-8".to_owned())]);
+        let tmux = Tmux::new("agent", &german).unwrap();
+        assert_eq!(tmux.variables, [("LANG".to_owned(), "de_DE.UTF-8".to_owned())]);
     }
 
     /// The session `agent` runs the agent in the folder, a login shell once
@@ -692,7 +709,7 @@ mod tests {
             .unwrap()
             .with_agent(Some(PathBuf::from("/home/agent/.local/bin/claude")));
         tmux.workspace = dir.path().to_path_buf();
-        let line = tmux.arguments("agent")[3].clone();
+        let line = tmux.arguments("agent").last().unwrap().clone();
         assert!(
             line.starts_with(&format!(
                 "tmux new-session -A -s agent -c '{}' 'if [ -x ",
@@ -715,9 +732,9 @@ mod tests {
              exec \"${SHELL:-/bin/sh}\" -l"
         );
         tmux.workspace = dir.path().join("none");
-        assert!(!tmux.arguments("agent")[3].contains(" -c "), "no folder, no -c");
+        assert!(!tmux.arguments("agent").last().unwrap().contains(" -c "), "no folder, no -c");
         assert_eq!(
-            tmux.arguments("install")[3],
+            tmux.arguments("install").last().unwrap(),
             "tmux new-session -A -s install 'tail -n +1 -F /var/log/zendiloos-sandbox/agent.log'"
         );
     }
@@ -799,13 +816,14 @@ mod tests {
         let arguments = std::fs::read_to_string(dir.path().join("arguments")).unwrap();
         assert_eq!(
             arguments,
-            "-w\nANTHROPIC_API_KEY,ANTHROPIC_BASE_URL\n-l\nagent\n-c\ntmux new-session -A -s main\n"
+            "-w\nANTHROPIC_API_KEY,ANTHROPIC_BASE_URL,LANG\n-l\nagent\n-c\ntmux new-session -A -s main\n"
         );
         let environment = std::fs::read_to_string(dir.path().join("environment")).unwrap();
         for line in [
             "ANTHROPIC_BASE_URL=http://127.0.0.1:3129/anthropic",
             "ANTHROPIC_API_KEY=zendiloos-gateway",
             "TERM=xterm-256color",
+            "LANG=C.UTF-8",
         ] {
             assert!(environment.lines().any(|got| got == line), "{line} not in {environment}");
         }
@@ -838,6 +856,7 @@ mod tests {
         );
         assert!(environment.contains("ANTHROPIC_API_KEY=zendiloos-gateway\n"), "{environment}");
         assert!(environment.contains("TERM=xterm-256color\n"), "{environment}");
+        assert!(environment.contains("LANG=C.UTF-8\n"), "{environment}");
     }
 
     fn process(pid: u32, parent: u32, session: u32) -> Process {
