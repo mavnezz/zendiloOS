@@ -5894,8 +5894,10 @@ Each window gets a pseudo terminal of its own with `setsid --ctty runuser
 (through `zendiloos-exec`, as the Docker terminal's, 4.9): a login of the
 account with the sandbox's variables (`-w` keeps them through the login's
 fresh environment, so they hold before any shell started, and a tmux server
-started here hands them on), attached to the named tmux session, made if
-there is none. A new size is set on the terminal (the program gets
+started here hands them on) and `LANG=C.UTF-8` unless they name another
+(the login has no locale of its own, and tmux would take the terminal for
+one without UTF-8 and draw every character past ASCII as `_`), attached to
+the named tmux session, made if there is none. A new size is set on the terminal (the program gets
 `SIGWINCH`). Closing a window closes its terminal, which hangs up the tmux
 client: the session, and the agent working in it, go on, and the next
 window shows where it is. A program that ignores the hang-up is killed two
