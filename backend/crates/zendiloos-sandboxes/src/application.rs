@@ -194,6 +194,8 @@ pub struct SandboxesPorts {
     pub sandboxes: Arc<dyn SandboxRepository>,
     pub runtime: Arc<dyn SandboxRuntime>,
     pub relay: Arc<dyn RelayControl>,
+    /// The ports of the NAS's own services, which the relay keeps closed.
+    pub services: Arc<dyn HostServices>,
     pub terminals: Arc<dyn SandboxTerminals>,
     pub shares: Arc<dyn SandboxShares>,
     pub accounts: Arc<dyn SandboxAccounts>,

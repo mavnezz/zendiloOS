@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{broadcast, mpsc, oneshot};
+use zendiloos_sandbox_proto::address::Opening;
 use zendiloos_sandbox_proto::control::{self, Keys, MAX_LINE, Message, Request};
 use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox};
 use zendiloos_sandboxes::domain::{GatewayKey, KeyKind};
@@ -50,8 +51,9 @@ struct Asked {
 struct State {
     /// The connection's way in, while there is one.
     connection: Option<mpsc::Sender<Asked>>,
-    /// The last set asked for: sent again on every new connection.
-    wanted: Option<Vec<RunningSandbox>>,
+    /// The last set asked for, with the ports of the NAS's services: sent
+    /// again on every new connection.
+    wanted: Option<(Vec<RunningSandbox>, Vec<u16>)>,
     /// The CIDs of the last set the relay took.
     taken: BTreeSet<u32>,
     /// The CIDs of each set sent (or about to be) and not answered yet, by
@@ -192,9 +194,9 @@ impl RelayClient {
             // this connection.
             let _order = self.inner.order.lock().await;
             let mut state = self.state();
-            if let Some(running) = state.wanted.clone() {
+            if let Some((running, host_services)) = state.wanted.clone() {
                 let number = state.number(&running);
-                let line = Request::SetSandboxes { sandboxes: sandboxes(&running) }.line();
+                let line = Request::SetSandboxes { sandboxes: sandboxes(&running), host_services }.line();
                 // Nobody waits for it; what the relay answers counts all the same.
                 let (answer, _) = oneshot::channel();
                 if asking.try_send(Asked { line, number, answer }).is_err() {
@@ -284,7 +286,8 @@ fn key(key: &GatewayKey, anthropic: bool) -> Option<control::Key> {
     Some(control::Key { kind, secret })
 }
 
-/// The running set as the relay reads it, with each sandbox's keys.
+/// The running set as the relay reads it, with each sandbox's keys and
+/// openings.
 fn sandboxes(running: &[RunningSandbox]) -> Vec<control::Sandbox> {
     running
         .iter()
@@ -295,6 +298,13 @@ fn sandboxes(running: &[RunningSandbox]) -> Vec<control::Sandbox> {
                 anthropic: sandbox.anthropic.as_ref().and_then(|given| key(given, true)),
                 openai: sandbox.openai.as_ref().and_then(|given| key(given, false)),
             },
+            // Each is checked as the relay reads it: one written by the
+            // domain always is one.
+            open: sandbox
+                .open
+                .iter()
+                .filter_map(|opening| Opening::parse(&opening.to_string()).ok())
+                .collect(),
         })
         .collect()
 }
@@ -305,15 +315,16 @@ impl RelayControl for RelayClient {
         self.state().connection.is_some()
     }
 
-    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
+    async fn set_running(&self, running: &[RunningSandbox], host_services: &[u16]) -> Result<(), RelayError> {
         let order = self.inner.order.lock().await;
         let (connection, number) = {
             let mut state = self.state();
-            state.wanted = Some(running.to_vec());
+            state.wanted = Some((running.to_vec(), host_services.to_vec()));
             let connection = state.connection.clone().ok_or(RelayError::Absent)?;
             (connection, state.number(running))
         };
-        let line = Request::SetSandboxes { sandboxes: sandboxes(running) }.line();
+        let host_services = host_services.to_vec();
+        let line = Request::SetSandboxes { sandboxes: sandboxes(running), host_services }.line();
         let (answer, answered) = oneshot::channel();
         if connection.send(Asked { line, number, answer }).await.is_err() {
             self.state().pending.remove(&number);
@@ -330,7 +341,7 @@ impl RelayControl for RelayClient {
         let state = self.state();
         let mut held = state.taken.clone();
         held.extend(state.pending.values().flatten());
-        held.extend(state.wanted.iter().flatten().map(|sandbox| sandbox.cid));
+        held.extend(state.wanted.iter().flat_map(|(running, _)| running).map(|sandbox| sandbox.cid));
         held
     }
 }
@@ -344,7 +355,7 @@ mod tests {
 
     /// A running sandbox without keys.
     fn running(cid: u32, id: &str) -> RunningSandbox {
-        RunningSandbox { cid, id: id.to_owned(), anthropic: None, openai: None }
+        RunningSandbox { cid, id: id.to_owned(), anthropic: None, openai: None, open: Vec::new() }
     }
 
     /// A relay of the test's: says hello, answers each request with `ok`
@@ -359,7 +370,7 @@ mod tests {
             while let Ok(Some(line)) = lines.next_line().await {
                 let request = Request::parse(line.as_bytes()).unwrap();
                 heard.lock().unwrap().push(line);
-                let Request::SetSandboxes { sandboxes } = request;
+                let Request::SetSandboxes { sandboxes, .. } = request;
                 let answer = if sandboxes.iter().any(|sandbox| sandbox.cid == 13) {
                     Message::Error { message: "CID 13 cannot be a sandbox's".into() }
                 } else {
@@ -391,7 +402,7 @@ mod tests {
         let socket = dir.path().join("control.sock");
         let client = RelayClient::start(&socket);
         assert!(!client.connected());
-        assert_eq!(client.set_running(&[running(1000, "0a1b2c3d4e5f")]).await, Err(RelayError::Absent));
+        assert_eq!(client.set_running(&[running(1000, "0a1b2c3d4e5f")], &[]).await, Err(RelayError::Absent));
         assert_eq!(client.held_cids(), [1000].into(), "asked for: maybe held");
         let heard = Arc::new(Mutex::new(Vec::new()));
         let listener = UnixListener::bind(&socket).unwrap();
@@ -402,19 +413,19 @@ mod tests {
         let first = events.recv().await.unwrap();
         assert_eq!(first, Message::Lost { entries: 2 });
         let set = [running(1001, "0a1b2c3d4e60")];
-        client.set_running(&set).await.unwrap();
+        client.set_running(&set, &[]).await.unwrap();
         assert_eq!(client.held_cids(), [1001].into());
         assert_eq!(heard.lock().unwrap().len(), 2);
         assert!(heard.lock().unwrap()[0].contains("\"cid\":1000"));
         assert!(heard.lock().unwrap()[1].starts_with("{\"v\":1,\"type\":\"set_sandboxes\""));
-        match client.set_running(&[running(13, "0a1b2c3d4e61")]).await {
+        match client.set_running(&[running(13, "0a1b2c3d4e61")], &[]).await {
             Err(RelayError::Refused(message)) => assert!(message.contains("CID 13")),
             other => panic!("{other:?}"),
         }
         assert_eq!(client.held_cids(), [13, 1001].into(), "refused: the last taken stays held");
         // The relay drops the connection: the client comes back and says
         // the set again.
-        let _ = client.set_running(&[running(99, "0a1b2c3d4e62")]).await;
+        let _ = client.set_running(&[running(99, "0a1b2c3d4e62")], &[]).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         connected(&client).await;
         for _ in 0..300 {
@@ -461,14 +472,14 @@ mod tests {
         connected(&client).await;
         let started = {
             let client = client.clone();
-            tokio::spawn(async move { client.set_running(&[running(1000, "0a1b2c3d4e5f")]).await })
+            tokio::spawn(async move { client.set_running(&[running(1000, "0a1b2c3d4e5f")], &[]).await })
         };
         heard_at_least(&heard, 1).await;
         // It stopped again before the relay answered: the relay may still
         // take the first set, so its CID stays held.
         let stopped = {
             let client = client.clone();
-            tokio::spawn(async move { client.set_running(&[]).await })
+            tokio::spawn(async move { client.set_running(&[], &[]).await })
         };
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(client.held_cids(), [1000].into());
@@ -495,7 +506,7 @@ mod tests {
             .map(|i| {
                 let client = client.clone();
                 tokio::spawn(async move {
-                    client.set_running(&[running(1000 + i, &format!("0a1b2c3d{i:04x}"))]).await
+                    client.set_running(&[running(1000 + i, &format!("0a1b2c3d{i:04x}"))], &[]).await
                 })
             })
             .collect();
@@ -504,7 +515,7 @@ mod tests {
         }
         // The relay's last set is the one wanted last, and nothing is held
         // but it.
-        let wanted = client.state().wanted.clone().unwrap();
+        let (wanted, _) = client.state().wanted.clone().unwrap();
         let last = heard.lock().unwrap().last().cloned().unwrap();
         assert!(last.contains(&format!("\"cid\":{}", wanted[0].cid)), "{last} {wanted:?}");
         assert_eq!(client.held_cids(), [wanted[0].cid].into());
@@ -516,7 +527,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("control.sock");
         let client = RelayClient::start(&socket);
-        assert_eq!(client.set_running(&[running(1000, "0a1b2c3d4e5f")]).await, Err(RelayError::Absent));
+        assert_eq!(client.set_running(&[running(1000, "0a1b2c3d4e5f")], &[]).await, Err(RelayError::Absent));
         let listener = UnixListener::bind(&socket).unwrap();
         let (dropped, was_dropped) = oneshot::channel();
         let heard = Arc::new(Mutex::new(Vec::new()));
@@ -566,6 +577,10 @@ mod tests {
                 id: "0a1b2c3d4e5f".into(),
                 anthropic: Some(gateway_key(KeyKind::ClaudeToken, "sk-ant-oat01-SECRET")),
                 openai: Some(gateway_key(KeyKind::OpenaiApiKey, "sk-proj-SECRET")),
+                open: vec![
+                    zendiloos_sandboxes::domain::Opening::parse("192.168.1.20").unwrap(),
+                    zendiloos_sandboxes::domain::Opening::parse("10.20.30.79:5432").unwrap(),
+                ],
             },
             RunningSandbox {
                 cid: 1001,
@@ -573,11 +588,17 @@ mod tests {
                 // Of another provider: never sent.
                 anthropic: Some(gateway_key(KeyKind::OpenaiApiKey, "sk-proj-ELSEWHERE")),
                 openai: None,
+                open: Vec::new(),
             },
         ];
-        client.set_running(&set).await.unwrap();
+        client.set_running(&set, &[22, 443]).await.unwrap();
         let line = heard.lock().unwrap().last().cloned().unwrap();
-        let Request::SetSandboxes { sandboxes } = Request::parse(line.as_bytes()).unwrap();
+        let Request::SetSandboxes { sandboxes, host_services } = Request::parse(line.as_bytes()).unwrap();
+        // What is opened, and the NAS's services, go with it.
+        let open: Vec<String> = sandboxes[0].open.iter().map(ToString::to_string).collect();
+        assert_eq!(open, ["192.168.1.20", "10.20.30.79:5432"]);
+        assert!(sandboxes[1].open.is_empty());
+        assert_eq!(host_services, [22, 443]);
         let anthropic = sandboxes[0].keys.anthropic.as_ref().unwrap();
         assert_eq!(
             (anthropic.kind, anthropic.secret.expose()),
@@ -590,9 +611,9 @@ mod tests {
         // The relay's first connection ends on a set naming CID 99; the
         // next one hears the set wanted last, keys and all.
         let ending = [running(99, "0a1b2c3d4e62")];
-        let _ = client.set_running(&ending).await;
+        let _ = client.set_running(&ending, &[]).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        client.set_running(&set).await.ok();
+        client.set_running(&set, &[22, 443]).await.ok();
         heard_at_least(&heard, 3).await;
         connected(&client).await;
         for _ in 0..300 {
@@ -602,6 +623,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(heard.lock().unwrap().iter().filter(|line| line.contains("sk-proj-SECRET")).count() >= 2);
+        let again = heard.lock().unwrap().last().cloned().unwrap();
+        assert!(again.contains(r#""open":["192.168.1.20","10.20.30.79:5432"]"#), "{again}");
+        assert!(again.contains(r#""host_services":[22,443]"#), "{again}");
         // Nothing of a key in what the client shows of its state.
         let shown = format!("{:?}", client.state().wanted);
         assert!(!shown.contains("SECRET"), "{shown}");

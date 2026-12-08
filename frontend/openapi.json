@@ -11952,6 +11952,81 @@
         ]
       }
     },
+    "/api/v1/sandboxes/{id}/openings": {
+      "put": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Sets what is opened to a sandbox although the relay's rules close it\n(`sandboxes.openings`): hosts and networks in the LAN, a VPN's or\nDocker's, with all their ports or one. The NAS itself opens only on a\nport named, and never on one of its own services' (its web interface,\nSSH, Samba, NFS, being found, NUT's server); the loopback, link-local,\nmulticast and reserved addresses never. At any time: the relay takes\nthem at once while the sandbox runs (one taken away is refused from\nthen on); its guest lets a new one through from its next start. Needs\n`sandboxes.manage`.",
+        "operationId": "set_sandbox_openings",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxOpeningsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_busy`; `refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_input`: not an address or network, too wide, never opened, more than 64",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/sandboxes/{id}/reset": {
       "post": {
         "tags": [
@@ -28597,6 +28672,7 @@
           "power",
           "keys",
           "checkpoints_keep",
+          "openings",
           "base",
           "created_at"
         ],
@@ -28688,6 +28764,13 @@
           "name": {
             "type": "string",
             "description": "Also its guest's host name."
+          },
+          "openings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What is opened to it although the relay's rules close it: hosts and\nnetworks in the LAN (`192.168.1.20`, `192.168.1.0/24`), the NAS\nitself on a port named (`10.20.30.79:5432`)."
           },
           "power": {
             "$ref": "#/components/schemas/SandboxPower"
@@ -29064,6 +29147,13 @@
             ],
             "description": "The TLS server name or HTTP `Host`, the DNS question and its type,\nthe gateway's method and path."
           },
+          "opening": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a TCP connection refused as closed (`closed_address`,\n`host_address`): the opening that lets it through, its address and\nport (`192.168.1.20:445`); none where no opening can."
+          },
           "outcome": {
             "$ref": "#/components/schemas/ConnectionOutcome"
           },
@@ -29374,6 +29464,24 @@
             "description": "`disks`: its disks are not on the storage (it can only be removed);\n`storage`: the sandboxes' storage is not there (its pool not\nimported); `failed`: libvirt or the agent refused."
           }
         }
+      },
+      "SandboxOpeningsRequest": {
+        "type": "object",
+        "description": "What is to be opened to a sandbox.",
+        "required": [
+          "openings"
+        ],
+        "properties": {
+          "openings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each an IPv4 address or network (`/8` at the widest), with a port\nor without: `192.168.1.20`, `192.168.1.0/24`, `10.20.30.79:5432`.\nThe same one once; empty: none.",
+            "maxItems": 64
+          }
+        },
+        "additionalProperties": false
       },
       "SandboxPlugin": {
         "type": "object",

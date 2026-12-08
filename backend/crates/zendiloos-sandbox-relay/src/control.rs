@@ -93,8 +93,9 @@ async fn client(relay: Arc<Relay>, stream: UnixStream) {
             break;
         };
         let reply = match Request::parse(line) {
-            Ok(Request::SetSandboxes { sandboxes }) => {
+            Ok(Request::SetSandboxes { sandboxes, host_services }) => {
                 tracing::info!(running = sandboxes.len(), "control: running sandboxes set");
+                relay.policy.set_host_services(host_services);
                 relay.registry.set(sandboxes);
                 Message::Ok
             }

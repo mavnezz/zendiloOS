@@ -32,6 +32,7 @@ export function connection(id: number, extra: Partial<SandboxConnection> = {}): 
     outcome: 'ok',
     reason: null,
     count: 0,
+    opening: null,
     ...extra,
   }
 }
@@ -43,6 +44,7 @@ const REFUSED = connection(3, {
   reason: 'host_address',
   up: 0,
   down: 0,
+  opening: '192.168.1.20:445',
 })
 const HOST = connection(4, {
   sandbox: null,
@@ -134,6 +136,29 @@ describe('the network page', () => {
         limit: '200',
       },
     )
+  })
+
+  it('offers to allow a refused destination for its sandbox, widened if wished', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-web/openings', sandbox('sb-web', 'web', { openings: [] }))
+    await mountApp(NetworkSection)
+    const refused = list('sandbox-network-refused')
+    const buttons = refused.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="sandbox-connection-allow"]',
+    )
+    // The NAS's own peer and lost entries offer nothing.
+    expect(buttons).toHaveLength(1)
+    buttons[0]!.click()
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('#sandbox-opening-allow-input')!
+    expect(input.value).toBe('192.168.1.20:445')
+    input.value = '192.168.1.20'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    document.querySelector<HTMLFormElement>('#sandbox-opening-allow')!.requestSubmit()
+    await settle()
+    expect(called('PUT', '/api/v1/sandboxes/sb-web/openings').map((call) => call.body)).toEqual([
+      { openings: ['192.168.1.20'] },
+    ])
   })
 
   it('says when nothing was refused, in German too', async () => {

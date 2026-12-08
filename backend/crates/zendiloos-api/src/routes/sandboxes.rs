@@ -590,6 +590,10 @@ pub struct Sandbox {
     pub missing: Option<SandboxMissing>,
     /// How many of its checkpoints it keeps.
     pub checkpoints_keep: u32,
+    /// What is opened to it although the relay's rules close it: hosts and
+    /// networks in the LAN (`192.168.1.20`, `192.168.1.0/24`), the NAS
+    /// itself on a port named (`10.20.30.79:5432`).
+    pub openings: Vec<String>,
     /// The base image its system disk is a clone of.
     pub base: u32,
     /// Unix seconds.
@@ -618,7 +622,7 @@ fn missing_dto(missing: sandboxes::DomainMissing) -> SandboxMissing {
     SandboxMissing { reason: reason.to_owned(), detail }
 }
 
-fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
+pub(super) fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
     let sandbox = view.sandbox;
     let of = |provider: Provider| view.keys.iter().find(|key| key.kind.provider() == provider).map(key_ref);
     let keys = SandboxKeys { anthropic: of(Provider::Anthropic), openai: of(Provider::Openai) };
@@ -636,6 +640,7 @@ fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
         }),
         missing: view.missing.map(missing_dto),
         checkpoints_keep: sandbox.checkpoints_keep,
+        openings: sandbox.openings.iter().map(ToString::to_string).collect(),
         power: match view.power {
             Power::Creating => SandboxPower::Creating,
             Power::Running => SandboxPower::Running,

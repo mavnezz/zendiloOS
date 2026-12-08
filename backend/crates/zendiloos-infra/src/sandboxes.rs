@@ -1,9 +1,10 @@
 //! Adapters of the Sandboxes context besides the agent's and the
 //! database's: the relay's control connection ([`RelayClient`]; in the
 //! simulation [`SimulatedRelay`]), its connection log kept ([`log`]), the
-//! terminals' channels ([`TerminalHub`]), new ids, and, for the Storage
-//! context, the sandboxes defined again once a volume's mounts came back
-//! ([`SandboxesFollowVolumes`]).
+//! terminals' channels ([`TerminalHub`]), new ids, the ports of the NAS's
+//! own services from the other contexts ([`ServicesForSandboxes`]), and,
+//! for the Storage context, the sandboxes defined again once a volume's
+//! mounts came back ([`SandboxesFollowVolumes`]).
 
 pub mod log;
 mod relay;
@@ -15,10 +16,15 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use async_trait::async_trait;
 pub use relay::{CONTROL_SOCKET, RelayClient};
 pub use terminals::TerminalHub;
+use zendiloos_certificates::application::Certificates;
+use zendiloos_firewall::domain::{DISCOVERY_TCP, NFS_PORTS, SMB_TCP, UPS_TCP};
 use zendiloos_kernel::RequestContext;
-use zendiloos_sandboxes::application::{RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes};
+use zendiloos_sandboxes::application::{
+    HostServices, RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes,
+};
 use zendiloos_storage::application::ports::VolumeObserver;
 use zendiloos_storage::domain::VolumeNumber;
+use zendiloos_system::application::SystemUseCases;
 
 /// [`VolumeObserver`] for the Sandboxes context: once a volume's mounts
 /// came back (a pool of the old installation imported after a
@@ -76,7 +82,7 @@ impl RelayControl for SimulatedRelay {
         true
     }
 
-    async fn set_running(&self, running: &[RunningSandbox]) -> Result<(), RelayError> {
+    async fn set_running(&self, running: &[RunningSandbox], _: &[u16]) -> Result<(), RelayError> {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
             running.iter().map(|sandbox| sandbox.cid).collect();
         Ok(())
@@ -84,6 +90,57 @@ impl RelayControl for SimulatedRelay {
 
     fn held_cids(&self) -> BTreeSet<u32> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// [`HostServices`] from the other contexts: the web interface's ports
+/// (also those of a change waiting for confirmation) and the SSH server's,
+/// as they are set now; Samba's, NFS's, being found's and NUT's server's,
+/// which are fixed (the firewall's list), whether they run or not. What
+/// cannot be read now is as it was read last; before the first reading,
+/// the defaults (80, 443 and 22).
+pub struct ServicesForSandboxes {
+    certificates: Certificates,
+    system: SystemUseCases,
+    /// The web interface's ports and SSH's, as last read.
+    last: Mutex<(Vec<u16>, u16)>,
+}
+
+impl ServicesForSandboxes {
+    pub fn new(certificates: Certificates, system: SystemUseCases) -> Self {
+        Self { certificates, system, last: Mutex::new((vec![80, 443], 22)) }
+    }
+}
+
+#[async_trait]
+impl HostServices for ServicesForSandboxes {
+    async fn ports(&self, context: &RequestContext) -> Vec<u16> {
+        let (mut web, mut ssh) = self.last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        match self.certificates.web_server(context).await {
+            Ok(server) => {
+                web = std::iter::once(server.current)
+                    .chain(server.pending.map(|(pending, _)| pending))
+                    .flat_map(|server| server.http_port.into_iter().chain([server.https_port]))
+                    .collect();
+            }
+            Err(error) => tracing::warn!(%error, "sandboxes: cannot read the web interface's ports"),
+        }
+        match self.system.get_ssh.execute(context).await {
+            Ok(status) => ssh = status.port,
+            Err(error) => tracing::warn!(%error, "sandboxes: cannot read SSH's port"),
+        }
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = (web.clone(), ssh);
+        let mut ports: Vec<u16> = web
+            .into_iter()
+            .chain([ssh])
+            .chain(SMB_TCP)
+            .chain(NFS_PORTS)
+            .chain(DISCOVERY_TCP)
+            .chain(UPS_TCP)
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
     }
 }
 

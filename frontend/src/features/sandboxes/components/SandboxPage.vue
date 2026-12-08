@@ -54,6 +54,8 @@ import AgentIcon from './AgentIcon.vue'
 import CheckpointsSection from './CheckpointsSection.vue'
 import ConnectionList from './ConnectionList.vue'
 import MissingNotice from './MissingNotice.vue'
+import OpeningDialog from './OpeningDialog.vue'
+import OpeningsSection from './OpeningsSection.vue'
 import RemoveSandboxDialog from './RemoveSandboxDialog.vue'
 import SandboxFields from './SandboxFields.vue'
 
@@ -105,11 +107,17 @@ const agentVariant = computed(() => {
   }
 })
 
-// Its connections, while the tab shows them.
+// Its connections, while the tab shows them; a refused one allowed from there.
 const { data: connections, error: connectionsError } = useConnections(
   () => ({ sandbox: props.sandbox.id, limit: 100 }),
   () => tab.value === 'network',
 )
+const allowing = ref('')
+const allowOpen = ref(false)
+function allow(entry: { opening?: string | null }): void {
+  allowing.value = entry.opening ?? ''
+  allowOpen.value = true
+}
 
 /** Runs a change, saying why it was refused. */
 async function act(change: (id: string) => Promise<unknown>): Promise<boolean> {
@@ -447,14 +455,23 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
       <p class="text-sm" data-testid="sandbox-network-summary">
         {{ t('sandboxes.network.summary') }}
       </p>
-      <Alert v-if="connectionsError" variant="destructive">{{
-        problemMessage(connectionsError)
-      }}</Alert>
-      <ConnectionList
-        :entries="connections?.entries ?? []"
-        :empty="t('sandboxes.network.noneOfIts')"
-        data-testid="sandbox-page-connections"
-      />
+      <OpeningsSection :sandbox="sandbox" />
+      <section class="grid gap-2" aria-labelledby="sandbox-page-connections-title">
+        <h3 id="sandbox-page-connections-title" class="text-base font-semibold">
+          {{ t('sandboxes.network.connections') }}
+        </h3>
+        <Alert v-if="connectionsError" variant="destructive">{{
+          problemMessage(connectionsError)
+        }}</Alert>
+        <ConnectionList
+          :entries="connections?.entries ?? []"
+          :empty="t('sandboxes.network.noneOfIts')"
+          allow
+          data-testid="sandbox-page-connections"
+          @allow="allow"
+        />
+      </section>
+      <OpeningDialog v-model:open="allowOpen" :sandbox="sandbox" :suggested="allowing" />
     </template>
 
     <template v-else>

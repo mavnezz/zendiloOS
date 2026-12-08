@@ -29,6 +29,10 @@ pub enum Reason {
     /// route or routing rule to (other than a default route, or one wider
     /// than a /8).
     HostAddress,
+    /// A port of one of the host's own services (its web interface, SSH,
+    /// the file services, being found, NUT's server) at one of its
+    /// addresses, which no opening opens.
+    HostService,
     /// The relay does not know the host's addresses and routes yet, so it
     /// lets nothing through.
     NotReady,
@@ -54,6 +58,7 @@ impl Reason {
         match self {
             Self::ClosedAddress => "closed_address",
             Self::HostAddress => "host_address",
+            Self::HostService => "host_service",
             Self::NotReady => "not_ready",
             Self::BadPort => "bad_port",
             Self::UnknownPeer => "unknown_peer",
@@ -69,6 +74,7 @@ impl Reason {
         [
             Self::ClosedAddress,
             Self::HostAddress,
+            Self::HostService,
             Self::NotReady,
             Self::BadPort,
             Self::UnknownPeer,
@@ -224,6 +230,7 @@ mod tests {
         for reason in [
             Reason::ClosedAddress,
             Reason::HostAddress,
+            Reason::HostService,
             Reason::NotReady,
             Reason::BadPort,
             Reason::UnknownPeer,

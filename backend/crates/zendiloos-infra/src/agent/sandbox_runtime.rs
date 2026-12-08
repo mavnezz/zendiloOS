@@ -359,6 +359,7 @@ mod tests {
             keys: SandboxKeys::default(),
             run_at_start: None,
             checkpoints_keep: 10,
+            openings: Vec::new(),
             cid: 1000,
             uuid: "8b45cec4-586f-4885-973a-9e24c63b82fe".into(),
             base: 1,

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use zendiloos_kernel::Timestamp;
 
-use super::SandboxKeys;
+use super::{Opening, SandboxKeys};
 
 /// The lowest vsock address (CID) a sandbox is given: libvirt counts its
 /// automatic ones up from 3, so the two never meet.
@@ -219,6 +219,8 @@ pub struct Sandbox {
     pub run_at_start: Option<String>,
     /// How many of its checkpoints it keeps.
     pub checkpoints_keep: u32,
+    /// What is opened to it although the relay's rules close it.
+    pub openings: Vec<Opening>,
     /// Its vsock address, fixed in its domain.
     pub cid: u32,
     /// Its domain's UUID, kept for good.

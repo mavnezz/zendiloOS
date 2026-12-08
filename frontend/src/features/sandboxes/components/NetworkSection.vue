@@ -3,6 +3,7 @@ import { Ban, Globe, HardDrive, Network } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import type { SandboxConnection } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { Alert } from '@/shared/ui/alert'
 import { Label } from '@/shared/ui/label'
@@ -10,11 +11,13 @@ import { NativeSelect } from '@/shared/ui/native-select'
 
 import { useConnections, useSandboxes } from '../api'
 import ConnectionList from './ConnectionList.vue'
+import OpeningDialog from './OpeningDialog.vue'
 
 /**
- * What the sandboxes may reach, said plainly (the internet, never the NAS
- * or its LAN), and the relay's connection log across them: the refused
- * first, then all, for one sandbox or every one.
+ * What the sandboxes may reach, said plainly (the internet; the NAS and
+ * its LAN but for what is allowed to one), and the relay's connection log
+ * across them: the refused first (each that can be allowed for its
+ * sandbox offering so), then all, for one sandbox or every one.
  */
 const { t } = useI18n()
 const { data: overview } = useSandboxes()
@@ -31,6 +34,24 @@ const { data: all, error: allError } = useConnections(() => ({
   limit: 200,
 }))
 const error = computed(() => refusedError.value ?? allError.value)
+
+// A refused destination allowed for its sandbox, while it is there.
+const allowing = ref<{ sandbox: string; opening: string } | null>(null)
+const allowOpen = ref(false)
+const allowedFor = computed(
+  () => sandboxes.value.find((sandbox) => sandbox.id === allowing.value?.sandbox) ?? null,
+)
+function allow(entry: SandboxConnection): void {
+  if (!entry.sandbox || !entry.opening) return
+  allowing.value = { sandbox: entry.sandbox, opening: entry.opening }
+  allowOpen.value = true
+}
+const known = computed(() => new Set(sandboxes.value.map((sandbox) => sandbox.id)))
+const refusedEntries = computed(() =>
+  (refused.value?.entries ?? []).map((entry) =>
+    entry.sandbox && known.value.has(entry.sandbox) ? entry : { ...entry, opening: null },
+  ),
+)
 
 const reach = computed(() => [
   { id: 'internet', icon: Globe, open: true },
@@ -93,10 +114,12 @@ const reach = computed(() => [
         {{ t('sandboxes.network.refusedTitle') }}
       </h3>
       <ConnectionList
-        :entries="refused?.entries ?? []"
+        :entries="refusedEntries"
         :across="!chosen"
         :empty="t('sandboxes.network.noneRefused')"
+        allow
         data-testid="sandbox-network-refused"
+        @allow="allow"
       />
     </section>
     <section class="grid gap-2" aria-labelledby="sandbox-network-all">
@@ -110,5 +133,10 @@ const reach = computed(() => [
         data-testid="sandbox-network-all"
       />
     </section>
+    <OpeningDialog
+      v-model:open="allowOpen"
+      :sandbox="allowedFor"
+      :suggested="allowing?.opening ?? ''"
+    />
   </div>
 </template>

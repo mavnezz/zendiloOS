@@ -3637,6 +3637,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sandboxes/{id}/openings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets what is opened to a sandbox although the relay's rules close it
+         *     (`sandboxes.openings`): hosts and networks in the LAN, a VPN's or
+         *     Docker's, with all their ports or one. The NAS itself opens only on a
+         *     port named, and never on one of its own services' (its web interface,
+         *     SSH, Samba, NFS, being found, NUT's server); the loopback, link-local,
+         *     multicast and reserved addresses never. At any time: the relay takes
+         *     them at once while the sandbox runs (one taken away is refused from
+         *     then on); its guest lets a new one through from its next start. Needs
+         *     `sandboxes.manage`.
+         */
+        put: operations["set_sandbox_openings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sandboxes/{id}/reset": {
         parameters: {
             query?: never;
@@ -9396,6 +9423,12 @@ export interface components {
             missing?: components["schemas"]["SandboxMissing"] | null;
             /** @description Also its guest's host name. */
             name: string;
+            /**
+             * @description What is opened to it although the relay's rules close it: hosts and
+             *     networks in the LAN (`192.168.1.20`, `192.168.1.0/24`), the NAS
+             *     itself on a port named (`10.20.30.79:5432`).
+             */
+            openings: string[];
             power: components["schemas"]["SandboxPower"];
             /**
              * @description Why its last start did not come to a ready guest: its serial log
@@ -9561,6 +9594,12 @@ export interface components {
              *     the gateway's method and path.
              */
             name?: string | null;
+            /**
+             * @description For a TCP connection refused as closed (`closed_address`,
+             *     `host_address`): the opening that lets it through, its address and
+             *     port (`192.168.1.20:445`); none where no opening can.
+             */
+            opening?: string | null;
             outcome: components["schemas"]["ConnectionOutcome"];
             /**
              * @description The relay's word for a refusal or failure: `closed_address`,
@@ -9713,6 +9752,15 @@ export interface components {
              *     imported); `failed`: libvirt or the agent refused.
              */
             reason: string;
+        };
+        /** @description What is to be opened to a sandbox. */
+        SandboxOpeningsRequest: {
+            /**
+             * @description Each an IPv4 address or network (`/8` at the widest), with a port
+             *     or without: `192.168.1.20`, `192.168.1.0/24`, `10.20.30.79:5432`.
+             *     The same one once; empty: none.
+             */
+            openings: string[];
         };
         /**
          * @description The plugin: the hardware check, its packages, where its storage is and
@@ -20120,6 +20168,58 @@ export interface operations {
                 };
             };
             /** @description `confirmation_mismatch` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_sandbox_openings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxOpeningsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_busy`; `refused` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `invalid_input`: not an address or network, too wide, never opened, more than 64 */
             422: {
                 headers: {
                     [name: string]: unknown;

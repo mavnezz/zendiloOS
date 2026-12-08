@@ -140,6 +140,7 @@ export function sandbox(id: string, name: string, extra: Partial<Sandbox> = {}):
     agent_status: null,
     missing: null,
     checkpoints_keep: 10,
+    openings: [],
     base: 1,
     created_at: 1_790_000_000,
     started_at: null,

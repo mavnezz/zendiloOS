@@ -50,6 +50,48 @@ export function keyNameValid(name: string): boolean {
   return trimmed.length > 0 && [...trimmed].length <= 64 && !/[\u0000-\u001f\u007f]/.test(trimmed)
 }
 
+/** The most openings one sandbox has. */
+export const MAX_OPENINGS = 64
+
+/** Networks no opening opens: "this network", loopback, link-local, multicast, reserved. */
+const NEVER_OPEN: [number, number][] = [
+  [0x00000000, 8],
+  [0x7f000000, 8],
+  [0xa9fe0000, 16],
+  [0xe0000000, 4],
+  [0xf0000000, 4],
+]
+
+function within(address: number, network: number, prefix: number): boolean {
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
+  return (address & mask) >>> 0 === (network & mask) >>> 0
+}
+
+/**
+ * An opening as the server reads it: an IPv4 address or network (`/8` to
+ * `/32`), with a port or without (`192.168.1.20`, `192.168.1.0/24`,
+ * `10.20.30.79:5432`), never the loopback, link-local, multicast or
+ * reserved addresses. The server checks again.
+ */
+export function openingValid(text: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?(?::(\d{1,5}))?$/.exec(
+    text.trim(),
+  )
+  if (!match) return false
+  const octets = match.slice(1, 5).map(Number)
+  if (octets.some((octet) => octet > 255)) return false
+  const prefix = match[5] === undefined ? 32 : Number(match[5])
+  if (prefix < 8 || prefix > 32) return false
+  if (match[6] !== undefined) {
+    const port = Number(match[6])
+    if (port < 1 || port > 65535) return false
+  }
+  const address = octets.reduce((value, octet) => value * 256 + octet, 0)
+  return !NEVER_OPEN.some(
+    ([network, never]) => within(address, network, never) || within(network, address, prefix),
+  )
+}
+
 /** The longest command run at start, in bytes. */
 export const MAX_RUN_AT_START = 1024
 

@@ -19,6 +19,7 @@ import {
   nameValid,
   newForm,
   nextSession,
+  openingValid,
   pollInterval,
   problems,
   stateKey,
@@ -52,6 +53,7 @@ function sandbox(extra: Partial<Sandbox> = {}): Sandbox {
     agent_status: null,
     missing: null,
     checkpoints_keep: 10,
+    openings: [],
     base: 2,
     created_at: 1_790_000_000,
     started_at: null,
@@ -393,5 +395,48 @@ describe('keys, the agent and its terminal', () => {
     expect(problems({ ...form, runAtStart: 'a\nb' }, { taken: [], shares: SHARES })).toContain(
       'runAtStart',
     )
+  })
+})
+
+describe('openings as the server reads them', () => {
+  it('takes addresses and networks, with a port or without', () => {
+    for (const text of [
+      '192.168.1.20',
+      ' 192.168.1.20:5432 ',
+      '192.168.1.0/24',
+      '192.168.1.77/24',
+      '10.0.0.0/8:22',
+      '100.64.0.0/10',
+      '8.8.8.8:65535',
+      '126.255.255.255',
+      '128.0.0.0/8',
+      '169.253.0.0/16',
+    ]) {
+      expect(openingValid(text), text).toBe(true)
+    }
+  })
+
+  it('refuses what is malformed, too wide or never opened', () => {
+    for (const text of [
+      '',
+      'nas.local',
+      '192.168.1',
+      '192.168.1.256',
+      'fd00::1',
+      '192.168.1.1:',
+      '192.168.1.1:0',
+      '192.168.1.1:65536',
+      '192.168.1.1/33',
+      '10.0.0.0/7',
+      '127.0.0.1',
+      '0.0.0.0',
+      '169.254.169.254',
+      '169.0.0.0/8',
+      '224.0.0.251:5353',
+      '255.255.255.255',
+      '239.0.0.0/8',
+    ]) {
+      expect(openingValid(text), text).toBe(false)
+    }
   })
 })

@@ -4408,17 +4408,17 @@ const de: Messages = {
         },
         nas: {
           title: 'Dieses NAS',
-          text: 'Seine Weboberfläche, Freigaben, SSH und jeder andere Dienst: von einer Sandbox nie erreicht.',
+          text: 'Seine Weboberfläche, Freigaben, SSH und seine anderen Dienste: von einer Sandbox nie erreicht. Einen anderen seiner Ports, etwa den eines Containers, kann man für eine freigeben.',
         },
         lan: {
           title: 'Das lokale Netzwerk',
-          text: 'Geräte in den Netzen des NAS und in denen, zu denen es Routen hat: von einer Sandbox nie erreicht.',
+          text: 'Geräte in den Netzen des NAS und in denen, zu denen es Routen hat: gesperrt bis auf das, was für eine Sandbox freigegeben ist, auf ihrer Seite unter Netzwerk.',
         },
       },
       open: 'Offen',
       closed: 'Gesperrt',
       logged:
-        'Jede Verbindung, die das Relay erreicht, wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge, 25.000 einer Sandbox. Eine Verbindung zu einer privaten Adresse, etwa zu diesem NAS oder einem Gerät im lokalen Netz, wird schon in der Sandbox sofort abgewiesen und erscheint hier nicht.',
+        'Jede Verbindung wird mit Sandbox, Ziel und Name protokolliert; das Protokoll behält 14 Tage und höchstens 100.000 Einträge, 25.000 einer Sandbox. Ein Gerät im lokalen Netz, das einer Sandbox verweigert wurde, lässt sich hier für sie freigeben.',
       filter: 'Sandbox',
       everySandbox: 'Jede Sandbox',
       refusedTitle: 'Abgewiesen',
@@ -4426,7 +4426,11 @@ const de: Messages = {
       noneRefused: 'Nichts wurde abgewiesen.',
       none: 'Noch keine Verbindung.',
       noneOfIts: 'Diese Sandbox hat noch keine Verbindung aufgebaut.',
-      summary: 'Das Internet ist offen; dieses NAS und das lokale Netzwerk sind gesperrt.',
+      summary:
+        'Das Internet ist offen; dieses NAS und das lokale Netzwerk sind gesperrt bis auf das, was unten freigegeben ist.',
+      connections: 'Verbindungen',
+      allow: 'Freigeben',
+      allowLabel: '{destination} für {name} freigeben',
       services: { tcp: 'TCP', dns: 'DNS', gateway: 'Gateway' },
       refused: 'Abgewiesen',
       failed: 'Gescheitert',
@@ -4438,6 +4442,7 @@ const de: Messages = {
       reasons: {
         closed_address: 'Keine öffentliche Adresse: ein privates Netz, Loopback oder reserviert',
         host_address: 'Dieses NAS oder ein Netz, in dem es ist oder zu dem es routet',
+        host_service: 'Ein Dienst dieses NAS (Weboberfläche, SSH, Dateidienste): nie freigegeben',
         not_ready: 'Das Relay kannte die Netze des NAS noch nicht',
         bad_port: 'Port 0',
         unknown_peer: 'Keine laufende Sandbox',
@@ -4447,6 +4452,24 @@ const de: Messages = {
         no_route: 'Keine Anfrage, die das Gateway weitergibt',
         too_many: 'Zu viele Verbindungen auf einmal',
       },
+    },
+    openings: {
+      title: 'Lokales Netzwerk',
+      description:
+        'Eine Sandbox erreicht nur das Internet. Was hier freigegeben ist, erreicht sie auch: ein Gerät (192.168.1.20) oder ein Netz (192.168.1.0/24), jeweils auch nur auf einem Port (192.168.1.20:5432). Dieses NAS selbst nur auf einem genannten Port, nie seine Weboberfläche, SSH oder Dateidienste.',
+      label: 'Adresse oder Netz',
+      add: 'Freigeben',
+      remove: '{opening} entfernen',
+      none: 'Nichts freigegeben: nur das Internet.',
+      live: 'Gilt sofort, auch während die Sandbox läuft.',
+      invalid:
+        'Eine IPv4-Adresse oder ein Netz (/8 bis /32), mit oder ohne Port; nie Loopback-, Link-Local-, Multicast- oder reservierte Adressen.',
+      duplicate: 'Schon freigegeben.',
+      full: 'Höchstens 64 für eine Sandbox.',
+      dialogTitle: 'Im lokalen Netzwerk freigeben',
+      dialogDescription: '{name} darf sich dann damit verbinden, ab sofort.',
+      dialogHint:
+        'Ohne den Port ist jeder seiner Ports freigegeben; ein Netz (192.168.1.0/24) gibt alle seine Geräte frei.',
     },
     terminalWindow: {
       windows: 'Fenster',

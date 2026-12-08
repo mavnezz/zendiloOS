@@ -1,5 +1,5 @@
 //! The host's own addresses, the networks they are in and the networks it
-//! has routes or routing rules to, asked of the kernel over rtnetlink
+//! has routes or routing rules to ([`HostNetworks`]), asked of the kernel over rtnetlink
 //! (`RTM_GETADDR`, `RTM_GETROUTE` and `RTM_GETRULE`, as `ip address`, `ip
 //! route show table all` and `ip rule` do), without running anything; and
 //! the kernel's word when they change ([`Watcher`]), so the relay reads
@@ -43,6 +43,9 @@ const RTA_DST: u16 = 1;
 /// for one destination it talked to, also one on the internet. A dump
 /// without strict checking lists them beside the routes.
 const RTM_F_CLONED: u32 = 0x200;
+/// The `rtm_type` of a local route: its destination is the host itself
+/// (its own addresses, the loopback's 127/8, `ip route add local …`).
+const RTN_LOCAL: u8 = 2;
 const FRA_DST: u16 = 1;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
@@ -83,10 +86,24 @@ pub enum Dump {
     Rules,
 }
 
+/// What the relay knows of the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostNetworks {
+    /// Where a connection reaches the host itself: each of its addresses
+    /// (a `/32`), and the destinations of its local routes (the loopback's
+    /// 127/8, `ip route add local 10.9.0.0/24 dev lo`).
+    pub own: Vec<Network>,
+    /// The networks of its addresses, routes and routing rules, closed to
+    /// every sandbox but where one is opened to it; its own among them.
+    pub networks: Vec<Network>,
+}
+
 /// What one datagram of the dump held.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Batch {
     pub networks: Vec<Network>,
+    /// Of them, or besides, where the host itself is reached.
+    pub own: Vec<Network>,
     /// The dump ended.
     pub done: bool,
     /// The kernel's list changed while it was dumped (`NLM_F_DUMP_INTR`):
@@ -171,8 +188,19 @@ pub fn parse(datagram: &[u8], seq: u32) -> Result<Batch, NetlinkError> {
                     }
                     batch.done = true;
                 }
-                RTM_NEWADDR => batch.networks.extend(addresses(payload)?),
-                RTM_NEWROUTE => batch.networks.extend(route(payload)?),
+                RTM_NEWADDR => {
+                    let (networks, own) = addresses(payload)?;
+                    batch.networks.extend(networks);
+                    batch.own.extend(own);
+                }
+                RTM_NEWROUTE => {
+                    if let Some((network, local)) = route(payload)? {
+                        batch.networks.push(network);
+                        if local {
+                            batch.own.push(network);
+                        }
+                    }
+                }
                 RTM_NEWRULE => batch.networks.extend(rule(payload)?),
                 _ => {}
             }
@@ -182,41 +210,53 @@ pub fn parse(datagram: &[u8], seq: u32) -> Result<Batch, NetlinkError> {
     Ok(batch)
 }
 
-/// An `ifaddrmsg` and its attributes: the local address and, on
-/// point-to-point links, the peer's.
-fn addresses(payload: &[u8]) -> Result<Vec<Network>, NetlinkError> {
+/// An `ifaddrmsg` and its attributes: the networks of the local address
+/// and, on point-to-point links, the peer's; and the host's own address,
+/// the local one (the only one where there is no peer).
+fn addresses(payload: &[u8]) -> Result<(Vec<Network>, Option<Network>), NetlinkError> {
     let header = payload.get(..IFADDRMSG).ok_or(NetlinkError::Malformed)?;
     let (family, prefix) = (header[0], header[1]);
     let mut found = Vec::new();
+    let (mut local, mut address) = (None, None);
     for (kind, data) in attributes(payload, IFADDRMSG)? {
-        if (kind == IFA_ADDRESS || kind == IFA_LOCAL)
-            && let Some(network) = ip(family, data).and_then(|ip| Network::new(ip, prefix))
+        if kind != IFA_ADDRESS && kind != IFA_LOCAL {
+            continue;
+        }
+        let Some(ip) = ip(family, data) else { continue };
+        if kind == IFA_LOCAL {
+            local = Some(ip)
+        } else {
+            address = Some(ip)
+        }
+        if let Some(network) = Network::new(ip, prefix)
             && !found.contains(&network)
         {
             found.push(network);
         }
     }
-    Ok(found)
+    let own = local.or(address).and_then(|ip| Network::new(ip, if ip.is_ipv4() { 32 } else { 128 }));
+    Ok((found, own))
 }
 
 /// An `rtmsg` and its destination: a network the host has a route to,
 /// whatever kind of route (a LAN behind a router, a VPN's, a local or a
-/// blackhole one); `None` for a default route (no destination bits) or one
+/// blackhole one), and whether it is a local route, which reaches the host
+/// itself; `None` for a default route (no destination bits) or one
 /// wider than [`SHORTEST_ROUTE`], which are the way to the internet, and
 /// for a cached exception ([`RTM_F_CLONED`]), which is no route.
-fn route(payload: &[u8]) -> Result<Option<Network>, NetlinkError> {
+fn route(payload: &[u8]) -> Result<Option<(Network, bool)>, NetlinkError> {
     let header = payload.get(..RTMSG).ok_or(NetlinkError::Malformed)?;
-    let (family, prefix) = (header[0], header[1]);
+    let (family, prefix, kind) = (header[0], header[1], header[7]);
     if read_u32(header, 8)? & RTM_F_CLONED != 0 {
         return Ok(None);
     }
     let mut found = None;
-    for (kind, data) in attributes(payload, RTMSG)? {
-        if kind == RTA_DST {
+    for (attribute, data) in attributes(payload, RTMSG)? {
+        if attribute == RTA_DST {
             found = ip(family, data);
         }
     }
-    Ok(destination(found, prefix))
+    Ok(destination(found, prefix).map(|network| (network, kind == RTN_LOCAL)))
 }
 
 /// A `fib_rule_hdr` and its destination: a network the host routes by a
@@ -295,7 +335,7 @@ fn socket() -> io::Result<OwnedFd> {
 /// The host's IPv4 addresses with their networks, and the networks of its
 /// IPv4 routes and routing rules but those to every destination, asked of
 /// the kernel now, each once. Blocking, two seconds at most per answer.
-pub fn host_networks() -> io::Result<Vec<Network>> {
+pub fn host_networks() -> io::Result<HostNetworks> {
     let socket = socket()?;
     rustix::net::sockopt::set_socket_timeout(&socket, Timeout::Recv, Some(Duration::from_secs(2)))?;
     let mut dumps = Vec::new();
@@ -309,27 +349,35 @@ pub fn host_networks() -> io::Result<Vec<Network>> {
 /// What one dump held, and whether the kernel's list changed under way.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Dumped {
-    pub networks: Vec<Network>,
+    pub found: HostNetworks,
     pub interrupted: bool,
 }
 
 /// A dump read by `dump(seq)` from `first_seq` on, read again while the
 /// kernel says its list changed under way, [`DUMP_TRIES`] times at most; an
 /// error if it never came whole, so the last reading stays.
-pub fn whole(mut dump: impl FnMut(u32) -> io::Result<Dumped>, first_seq: u32) -> io::Result<Vec<Network>> {
+pub fn whole(mut dump: impl FnMut(u32) -> io::Result<Dumped>, first_seq: u32) -> io::Result<HostNetworks> {
     for attempt in 0..DUMP_TRIES {
         let dumped = dump(first_seq + attempt)?;
         if !dumped.interrupted {
-            return Ok(dumped.networks);
+            return Ok(dumped.found);
         }
     }
     Err(io::Error::other("the kernel's list kept changing while it was read"))
 }
 
-/// The networks of several dumps, each once, in the order first seen.
-pub fn merged(dumps: impl IntoIterator<Item = Vec<Network>>) -> Vec<Network> {
-    let mut seen = HashSet::new();
-    dumps.into_iter().flatten().filter(|network| seen.insert(*network)).collect()
+/// What several dumps found, each network once, in the order first seen.
+pub fn merged(dumps: impl IntoIterator<Item = HostNetworks>) -> HostNetworks {
+    let (mut networks, mut own) = (Vec::new(), Vec::new());
+    for dump in dumps {
+        networks.push(dump.networks);
+        own.push(dump.own);
+    }
+    let once = |lists: Vec<Vec<Network>>| {
+        let mut seen = HashSet::new();
+        lists.into_iter().flatten().filter(|network| seen.insert(*network)).collect()
+    };
+    HostNetworks { own: once(own), networks: once(networks) }
 }
 
 fn dump_of(socket: &OwnedFd, dump: Dump, seq: u32) -> io::Result<Dumped> {
@@ -344,7 +392,8 @@ fn dump_of(socket: &OwnedFd, dump: Dump, seq: u32) -> io::Result<Dumped> {
             break;
         }
         let batch = parse(&buffer[..length], seq)?;
-        dumped.networks.extend(batch.networks);
+        dumped.found.networks.extend(batch.networks);
+        dumped.found.own.extend(batch.own);
         dumped.interrupted |= batch.interrupted;
         if batch.done {
             return Ok(dumped);
@@ -431,13 +480,13 @@ impl Changes for Watcher {
 /// its own, as both block.
 pub fn follow<C: Changes>(
     changes: &mut C,
-    mut read: impl FnMut() -> io::Result<Vec<Network>>,
-    mut set: impl FnMut(Vec<Network>),
+    mut read: impl FnMut() -> io::Result<HostNetworks>,
+    mut set: impl FnMut(HostNetworks),
 ) {
     loop {
         let wait = match read() {
-            Ok(networks) => {
-                set(networks);
+            Ok(host) => {
+                set(host);
                 BACKSTOP
             }
             Err(error) => {
@@ -548,11 +597,22 @@ mod tests {
         datagram.extend(message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 8, &[(RTA_DST, &[10, 0])])));
         datagram.extend(message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 8, &[gateway])));
         datagram.extend(message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 40, &[(RTA_DST, &[10, 0, 0, 0])])));
+        // A local route (table local): the host itself.
+        let mut local = rtmsg(AF_INET, 24, &[(RTA_DST, &[10, 9, 0, 0])]);
+        local[4] = 255;
+        local[7] = RTN_LOCAL;
+        datagram.extend(message(RTM_NEWROUTE, 2, &local));
         let batch = parse(&datagram, 2).unwrap();
         assert_eq!(
             batch.networks,
-            vec![network("198.51.0.0", 22), network("192.168.1.0", 24), network("203.0.114.7", 32)]
+            vec![
+                network("198.51.0.0", 22),
+                network("192.168.1.0", 24),
+                network("203.0.114.7", 32),
+                network("10.9.0.0", 24)
+            ]
         );
+        assert_eq!(batch.own, vec![network("10.9.0.0", 24)]);
         assert_eq!(parse(&message(RTM_NEWROUTE, 2, &[2, 24, 0]), 2), Err(NetlinkError::Malformed));
         let mut broken = rtmsg(AF_INET, 24, &[(RTA_DST, &[1, 2, 3, 0])]);
         broken[12] = 40;
@@ -575,10 +635,10 @@ mod tests {
         let batch = parse(&datagram, 2).unwrap();
         assert_eq!(batch.networks, vec![network("203.0.114.7", 32)]);
         let policy = crate::policy::Policy::default();
-        policy.set_host_networks(batch.networks);
+        policy.set_host_networks(HostNetworks { own: batch.own, networks: batch.networks });
         let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
-        assert_eq!(policy.check(at("160.79.104.10:443")), Ok(at("160.79.104.10:443")));
-        assert!(policy.check(at("203.0.114.7:443")).is_err());
+        assert_eq!(policy.check(at("160.79.104.10:443"), &[]), Ok(at("160.79.104.10:443")));
+        assert!(policy.check(at("203.0.114.7:443"), &[]).is_err());
     }
 
     /// A VPN that takes everything by two half routes (OpenVPN's
@@ -604,13 +664,13 @@ mod tests {
         let only_halves = [halves, lan].concat();
         for networks in [batch.networks, parse(&only_halves, 2).unwrap().networks] {
             let policy = crate::policy::Policy::default();
-            policy.set_host_networks(networks);
+            policy.set_host_networks(HostNetworks { own: Vec::new(), networks });
             let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
             for open in ["1.1.1.1:443", "140.82.121.4:443", "200.1.1.1:80", "46.1.1.1:80"] {
-                assert_eq!(policy.check(at(open)), Ok(at(open)), "{open}");
+                assert_eq!(policy.check(at(open), &[]), Ok(at(open)), "{open}");
             }
-            assert!(policy.check(at("192.168.1.20:445")).is_err());
-            assert!(policy.check(at("10.8.0.1:22")).is_err());
+            assert!(policy.check(at("192.168.1.20:445"), &[]).is_err());
+            assert!(policy.check(at("10.8.0.1:22"), &[]).is_err());
         }
     }
 
@@ -691,7 +751,9 @@ mod tests {
         assert!(!parse(&cut, 3).unwrap().interrupted);
         assert!(parse(&flagged(NLMSG_DONE, NLM_F_DUMP_INTR, 2, &[0; 4]), 2).unwrap().interrupted);
 
-        let dumped = |networks: Vec<Network>, interrupted| Ok(Dumped { networks, interrupted });
+        let dumped = |networks: Vec<Network>, interrupted| {
+            Ok(Dumped { found: HostNetworks { own: Vec::new(), networks }, interrupted })
+        };
         // Cut into twice, then whole: read three times, each anew.
         let mut seqs = Vec::new();
         let read = whole(
@@ -701,7 +763,7 @@ mod tests {
             },
             5,
         );
-        assert_eq!(read.unwrap(), vec![network("10.0.0.0", 8)]);
+        assert_eq!(read.unwrap().networks, vec![network("10.0.0.0", 8)]);
         assert_eq!(seqs, vec![5, 6, 7]);
         // Never whole: no reading.
         let mut tries = 0;
@@ -732,15 +794,12 @@ mod tests {
         // (the relay stays not ready); a later one that does not come whole
         // leaves the last in place.
         let mut script = Script { timeouts: Vec::new(), left: 3 };
-        let mut readings = [
-            Err(io::Error::other("cut")),
-            Ok(vec![network("192.168.1.0", 24)]),
-            Err(io::Error::other("cut")),
-        ]
-        .into_iter();
+        let mut readings =
+            [Err(io::Error::other("cut")), Ok(lan(network("192.168.1.0", 24))), Err(io::Error::other("cut"))]
+                .into_iter();
         let mut set = Vec::new();
-        follow(&mut script, || readings.next().unwrap(), |networks| set.push(networks));
-        assert_eq!(set, vec![vec![network("192.168.1.0", 24)]]);
+        follow(&mut script, || readings.next().unwrap(), |host| set.push(host));
+        assert_eq!(set, vec![lan(network("192.168.1.0", 24))]);
     }
 
     /// A host with tens of thousands of routes (a full table learnt by BGP)
@@ -750,15 +809,24 @@ mod tests {
         let routes: Vec<Network> = (0..50_000u32)
             .map(|n| Network::new(std::net::Ipv4Addr::from((44 << 24) | (n << 8)).into(), 24).unwrap())
             .collect();
-        let addresses = vec![network("192.168.1.10", 24), network("44.0.0.0", 24)];
+        let addresses = HostNetworks {
+            own: vec![network("192.168.1.10", 32)],
+            networks: vec![network("192.168.1.10", 24), network("44.0.0.0", 24)],
+        };
+        let routes = HostNetworks { own: vec![network("192.168.1.10", 32)], networks: routes };
         let started = Instant::now();
         let merged = merged([addresses, routes.clone(), routes.clone(), routes]);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-        assert_eq!(merged.len(), 50_001);
+        assert_eq!(merged.networks.len(), 50_001);
         assert_eq!(
-            merged[..3],
+            merged.networks[..3],
             [network("192.168.1.10", 24), network("44.0.0.0", 24), network("44.0.1.0", 24)]
         );
+        assert_eq!(merged.own, vec![network("192.168.1.10", 32)]);
+    }
+
+    fn lan(network: Network) -> HostNetworks {
+        HostNetworks { own: Vec::new(), networks: vec![network] }
     }
 
     /// A script of the kernel's words: each `wait` takes the next, until
@@ -781,14 +849,14 @@ mod tests {
         let mut script = Script { timeouts: Vec::new(), left: 4 };
         let mut readings = vec![
             Err(io::Error::other("busy")),
-            Ok(vec![network("192.168.1.10", 24)]),
+            Ok(lan(network("192.168.1.10", 24))),
             Err(io::Error::other("busy")),
-            Ok(vec![network("10.0.0.1", 8)]),
+            Ok(lan(network("10.0.0.1", 8))),
         ]
         .into_iter();
         let mut set = Vec::new();
-        follow(&mut script, || readings.next().unwrap(), |networks| set.push(networks));
-        assert_eq!(set, vec![vec![network("192.168.1.10", 24)], vec![network("10.0.0.1", 8)]]);
+        follow(&mut script, || readings.next().unwrap(), |host| set.push(host));
+        assert_eq!(set, vec![lan(network("192.168.1.10", 24)), lan(network("10.0.0.1", 8))]);
         assert_eq!(script.timeouts, vec![RETRY, BACKSTOP, RETRY, BACKSTOP]);
     }
 
@@ -836,10 +904,15 @@ mod tests {
                 network("10.8.0.2", 32)
             ]
         );
+        // Its own: the local address, never the peer's.
+        assert_eq!(
+            batch.own,
+            vec![network("192.168.1.10", 32), network("2a01:4f8::5", 128), network("10.8.0.1", 32)]
+        );
         assert!(!batch.done);
         assert_eq!(
             parse(&message(NLMSG_DONE, 1, &[0; 4]), 1).unwrap(),
-            Batch { networks: vec![], done: true, interrupted: false }
+            Batch { networks: vec![], own: vec![], done: true, interrupted: false }
         );
     }
 
@@ -886,9 +959,13 @@ mod tests {
     /// rules are read too (the kernel's three are of every destination).
     #[test]
     fn the_kernel_lists_the_loopback() {
-        let networks = host_networks().unwrap();
+        let host = host_networks().unwrap();
+        let networks = &host.networks;
         assert!(networks.contains(&network("127.0.0.1", 8)), "{networks:?}");
         assert!(networks.contains(&network("127.0.0.0", 8)), "{networks:?}");
         assert!(networks.iter().all(|network| network.prefix() > 0 && network.address().is_ipv4()));
+        // Its own: the loopback's address, and its local route's network.
+        assert!(host.own.contains(&network("127.0.0.1", 32)), "{:?}", host.own);
+        assert!(host.own.contains(&network("127.0.0.0", 8)), "{:?}", host.own);
     }
 }

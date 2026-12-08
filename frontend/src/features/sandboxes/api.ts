@@ -172,6 +172,10 @@ export function useSandboxActions() {
     reset: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/reset', id(sandbox)))),
     remove: (sandbox: string, confirm: string) =>
       job(unwrap(api.POST('/api/v1/sandboxes/{id}/delete', { ...id(sandbox), body: { confirm } }))),
+    setOpenings: (sandbox: string, openings: string[]): Promise<Sandbox> =>
+      refreshing(
+        unwrap(api.PUT('/api/v1/sandboxes/{id}/openings', { ...id(sandbox), body: { openings } })),
+      ),
     installAgent: (sandbox: string): Promise<unknown> =>
       refreshing(unwrap(api.POST('/api/v1/sandboxes/{id}/agent/install', id(sandbox)))),
     addKey: (body: AddSandboxKeyRequest): Promise<SandboxKey> =>

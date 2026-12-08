@@ -372,6 +372,59 @@ async fn resources_and_the_folder_change_only_while_stopped() {
     assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.edit").count(), 2);
 }
 
+/// What is opened to a sandbox is kept, and taken by the relay at once
+/// while it runs, with the ports of the NAS's own services.
+#[tokio::test]
+async fn openings_are_kept_defined_and_told_the_relay_at_once() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = made(&fakes, &use_cases, "website").await;
+    let texts = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect::<Vec<_>>();
+    let view = use_cases
+        .set_openings(
+            &id,
+            &texts(&["192.168.1.20", "192.168.1.77/24", "192.168.1.20 "]),
+            &alice(),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let written: Vec<String> = view.sandbox.openings.iter().map(ToString::to_string).collect();
+    assert_eq!(written, ["192.168.1.20", "192.168.1.0/24"]);
+    assert!(fakes.relay.told.lock().unwrap().is_empty(), "stopped: nothing to tell");
+    // Running: the relay takes them at once, the NAS's services with them.
+    assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Succeeded);
+    let told = fakes.relay.last_told();
+    assert_eq!(told[0].open, view.sandbox.openings);
+    let view =
+        use_cases.set_openings(&id, &texts(&["10.20.30.79:5432"]), &alice(), &context()).await.unwrap();
+    let told = fakes.relay.last_told();
+    assert_eq!(told[0].open, view.sandbox.openings);
+    assert_eq!(told[0].open[0].to_string(), "10.20.30.79:5432");
+    assert_eq!(fakes.relay.services.lock().unwrap().last().unwrap(), &[22, 80, 443]);
+    // What no opening can be is refused, and nothing changes.
+    for wrong in [&["127.0.0.1:5432"][..], &["nas.local"], &["10.0.0.0/7"]] {
+        assert!(matches!(
+            use_cases.set_openings(&id, &texts(wrong), &alice(), &context()).await,
+            Err(SandboxesError::Invalid(_))
+        ));
+    }
+    let many: Vec<String> = (0..=64).map(|i| format!("10.0.{i}.1")).collect();
+    assert!(matches!(
+        use_cases.set_openings(&id, &many, &alice(), &context()).await,
+        Err(SandboxesError::Invalid(_))
+    ));
+    assert_eq!(fakes.sandboxes.0.lock().unwrap()[&id].openings, view.sandbox.openings);
+    // None: all closed again.
+    let view = use_cases.set_openings(&id, &[], &alice(), &context()).await.unwrap();
+    assert!(view.sandbox.openings.is_empty() && fakes.relay.last_told()[0].open.is_empty());
+    assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.openings").count(), 3);
+    assert!(matches!(
+        use_cases.set_openings("000000000000", &[], &alice(), &context()).await,
+        Err(SandboxesError::NotFound)
+    ));
+}
+
 #[tokio::test]
 async fn a_reset_takes_the_newest_base_while_stopped() {
     let fakes = ready();

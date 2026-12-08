@@ -22,13 +22,14 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket, UnixStream};
 use tokio::sync::mpsc;
-use zendiloos_sandbox_proto::address::Network;
+use zendiloos_sandbox_proto::address::{Network, Opening};
 use zendiloos_sandbox_proto::control::{
     Connection, Key, KeyKind, Keys, Message, Outcome, Reason, Request as ControlRequest, Sandbox, Secret,
     Service,
 };
 use zendiloos_sandbox_proto::dns;
 use zendiloos_sandbox_relay::listener::{self, Incoming};
+use zendiloos_sandbox_relay::netlink::HostNetworks;
 use zendiloos_sandbox_relay::{Config, DNS_PER_SANDBOX, GATEWAY_PER_SANDBOX, Relay, Upstream, Upstreams};
 
 const SANDBOX: &str = "0123456789ab";
@@ -88,7 +89,7 @@ impl Harness {
     /// a test sets.
     async fn start(resolver: SocketAddr, upstreams: Upstreams) -> Self {
         let harness = Self::unready(resolver, upstreams).await;
-        harness.relay.set_host_networks(Vec::new());
+        harness.relay.set_host_networks(HostNetworks::default());
         harness
     }
 
@@ -140,7 +141,8 @@ impl Harness {
 fn sandbox(cid: u32, id: &str, token: bool) -> Sandbox {
     let key = |kind, secret: &str| Some(Key { kind, secret: Secret::new(secret.to_owned()).unwrap() });
     let anthropic = if token { key(KeyKind::Token, TOKEN) } else { key(KeyKind::ApiKey, ANTHROPIC_KEY) };
-    Sandbox { cid, id: id.to_owned(), keys: Keys { anthropic, openai: key(KeyKind::ApiKey, OPENAI_KEY) } }
+    let keys = Keys { anthropic, openai: key(KeyKind::ApiKey, OPENAI_KEY) };
+    Sandbox { cid, id: id.to_owned(), keys, open: Vec::new() }
 }
 
 struct Control {
@@ -166,7 +168,11 @@ impl Control {
     }
 
     async fn set(&mut self, sandboxes: Vec<Sandbox>) {
-        self.send(&ControlRequest::SetSandboxes { sandboxes }.line()).await;
+        self.set_with(sandboxes, Vec::new()).await;
+    }
+
+    async fn set_with(&mut self, sandboxes: Vec<Sandbox>, host_services: Vec<u16>) {
+        self.send(&ControlRequest::SetSandboxes { sandboxes, host_services }.line()).await;
         loop {
             match self.message().await {
                 Message::Ok => return,
@@ -247,10 +253,13 @@ async fn a_public_destination_is_connected_and_carried_both_ways() {
 async fn closed_destinations_are_refused_with_their_reason() {
     let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(1), false).await;
     // Its own network, and a LAN of public addresses it has a route to.
-    harness.relay.set_host_networks(vec![
-        Network::new("203.0.114.10".parse().unwrap(), 29).unwrap(),
-        Network::new("198.51.0.0".parse().unwrap(), 22).unwrap(),
-    ]);
+    harness.relay.set_host_networks(HostNetworks {
+        own: vec![Network::new("203.0.114.10".parse().unwrap(), 32).unwrap()],
+        networks: vec![
+            Network::new("203.0.114.10".parse().unwrap(), 29).unwrap(),
+            Network::new("198.51.0.0".parse().unwrap(), 22).unwrap(),
+        ],
+    });
     for (line, reason) in [
         ("C 10.0.2.2 22\n", Reason::ClosedAddress),
         ("C 192.168.1.1 445\n", Reason::ClosedAddress),
@@ -279,6 +288,62 @@ async fn closed_destinations_are_refused_with_their_reason() {
     }
 }
 
+/// What zendiloosd opens to a sandbox opens through the control socket:
+/// the host itself on the port named, until that port is one of its own
+/// services'. The host here is the test machine at its first address
+/// beside the loopback.
+#[tokio::test]
+async fn openings_and_the_hosts_services_come_through_the_control_socket() {
+    let own = zendiloos_sandbox_relay::netlink::host_networks().unwrap().own.into_iter().find(|network| {
+        network.prefix() == 32 && network.address().is_ipv4() && !network.address().is_loopback()
+    });
+    let Some(own) = own else {
+        eprintln!("the test machine has no address beside the loopback: nothing to open");
+        return;
+    };
+    let listener = TcpListener::bind((own.address(), 0)).await.unwrap();
+    let server = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let _ = stream.read_to_end(&mut got).await;
+                let _ = stream.write_all(&got).await;
+            });
+        }
+    });
+    let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(1), false).await;
+    harness.relay.set_host_networks(HostNetworks { own: vec![own], networks: vec![own] });
+    let line = format!("C {} {}\n", server.ip(), server.port());
+    let try_it = async |control: &mut Control| {
+        let mut guest = harness.guest(&harness.connect, CID).await;
+        guest.write_all(line.as_bytes()).await.unwrap();
+        guest.write_all(b"ping").await.unwrap();
+        guest.shutdown().await.unwrap();
+        let answer = String::from_utf8(read_all(&mut guest).await).unwrap();
+        (answer, control.entry(Service::Tcp).await)
+    };
+    let (answer, entry) = try_it(&mut control).await;
+    assert_eq!(answer, "ERR host_address\n");
+    assert_eq!(entry.reason, Some(Reason::HostAddress));
+    // Opened by its address alone: the host needs a port named.
+    let opened = |opening: &str| Sandbox {
+        open: vec![Opening::parse(opening).unwrap()],
+        ..sandbox(CID, SANDBOX, false)
+    };
+    control.set(vec![opened(&server.ip().to_string())]).await;
+    assert_eq!(try_it(&mut control).await.0, "ERR host_address\n");
+    control.set(vec![opened(&server.to_string())]).await;
+    let (answer, entry) = try_it(&mut control).await;
+    assert_eq!(answer, "OK\nping");
+    assert_eq!((entry.outcome, entry.destination), (Outcome::Ok, Some(server.to_string())));
+    // The same port as one of the host's own services: never.
+    control.set_with(vec![opened(&server.to_string())], vec![server.port()]).await;
+    let (answer, entry) = try_it(&mut control).await;
+    assert_eq!(answer, "ERR host_service\n");
+    assert_eq!((entry.outcome, entry.reason), (Outcome::Refused, Some(Reason::HostService)));
+}
+
 #[tokio::test]
 async fn a_request_line_that_never_ends_is_refused() {
     let (harness, mut control) = Harness::with_sandbox(closed_resolver(), local_upstreams(1), false).await;
@@ -298,7 +363,7 @@ async fn nothing_passes_before_the_hosts_networks_are_known() {
     guest.write_all(format!("C {} {}\n", server.ip(), server.port()).as_bytes()).await.unwrap();
     assert_eq!(read_all(&mut guest).await, b"ERR not_ready\n");
     assert_eq!(control.entry(Service::Tcp).await.reason, Some(Reason::NotReady));
-    harness.relay.set_host_networks(Vec::new());
+    harness.relay.set_host_networks(HostNetworks::default());
     let mut guest = harness.guest(&harness.connect, CID).await;
     guest.write_all(format!("C {} {}\n", server.ip(), server.port()).as_bytes()).await.unwrap();
     guest.shutdown().await.unwrap();
@@ -762,7 +827,9 @@ async fn without_a_key_the_guests_own_login_passes() {
     let (port, seen) = provider(None, |_| full(StatusCode::OK, "{}")).await;
     let harness = Harness::start(closed_resolver(), local_upstreams(port)).await;
     let mut control = harness.control().await;
-    control.set(vec![Sandbox { cid: CID, id: SANDBOX.to_owned(), keys: Keys::default() }]).await;
+    control
+        .set(vec![Sandbox { cid: CID, id: SANDBOX.to_owned(), keys: Keys::default(), open: Vec::new() }])
+        .await;
     let mut guest = client(&harness, CID).await;
     let headers = [("authorization", "Bearer own-login")];
     guest.send_request(request("POST", "/anthropic/v1/messages", &headers, "{}")).await.unwrap();

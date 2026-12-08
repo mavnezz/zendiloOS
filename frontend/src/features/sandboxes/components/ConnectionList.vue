@@ -5,13 +5,22 @@ import { useI18n } from 'vue-i18n'
 import type { SandboxConnection } from '@/shared/api/types'
 import { formatBytes, formatDateTime } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
+import { Button } from '@/shared/ui/button'
 
 /**
  * Entries of the connection log, newest first: when, which sandbox
  * (`across`: the log of several), where to and by what name, how much went
- * each way, and how it ended; refused ones marked, lost ones said.
+ * each way, and how it ended; refused ones marked, lost ones said. With
+ * `allow`, a refused one that an opening would let through offers to
+ * allow it (`allow`).
  */
-const props = defineProps<{ entries: SandboxConnection[]; across?: boolean; empty: string }>()
+const props = defineProps<{
+  entries: SandboxConnection[]
+  across?: boolean
+  empty: string
+  allow?: boolean
+}>()
+const emit = defineEmits<{ allow: [entry: SandboxConnection] }>()
 
 const i18n = useI18n()
 const { t } = i18n
@@ -69,6 +78,19 @@ const rows = computed(() => props.entries)
             {{ entry.name }}
           </span>
           <span class="flex-1" />
+          <Button
+            v-if="allow && entry.opening"
+            size="sm"
+            variant="outline"
+            class="h-6 px-2 text-xs"
+            :aria-label="
+              t('sandboxes.network.allowLabel', { destination: entry.opening, name: who(entry) })
+            "
+            data-testid="sandbox-connection-allow"
+            @click="emit('allow', entry)"
+          >
+            {{ t('sandboxes.network.allow') }}
+          </Button>
           <Badge v-if="entry.outcome === 'refused'" variant="destructive">
             {{ t('sandboxes.network.refused') }}
           </Badge>
