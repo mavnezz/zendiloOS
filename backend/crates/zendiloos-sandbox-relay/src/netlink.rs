@@ -38,6 +38,11 @@ const FIB_RULE_HDR: usize = 12;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const RTA_DST: u16 = 1;
+/// The `rtm_flags` of an entry that is no route but a cached exception of
+/// one (`ip route show cache`): a path MTU or a redirect the host learnt
+/// for one destination it talked to, also one on the internet. A dump
+/// without strict checking lists them beside the routes.
+const RTM_F_CLONED: u32 = 0x200;
 const FRA_DST: u16 = 1;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
@@ -127,7 +132,8 @@ pub fn request(dump: Dump, seq: u32) -> Vec<u8> {
 /// The networks in one datagram of the answer to [`request`]`(_, seq)`:
 /// each address with its prefix, which is the network it is in, and each
 /// route's and rule's destination but those of default routes, rules for
-/// every destination, and ones wider than [`SHORTEST_ROUTE`]. An error the
+/// every destination, ones wider than [`SHORTEST_ROUTE`], and cached
+/// exceptions ([`RTM_F_CLONED`]). An error the
 /// kernel reports, also at the end of a dump that failed under way, is an
 /// error here.
 pub fn parse(datagram: &[u8], seq: u32) -> Result<Batch, NetlinkError> {
@@ -196,10 +202,14 @@ fn addresses(payload: &[u8]) -> Result<Vec<Network>, NetlinkError> {
 /// An `rtmsg` and its destination: a network the host has a route to,
 /// whatever kind of route (a LAN behind a router, a VPN's, a local or a
 /// blackhole one); `None` for a default route (no destination bits) or one
-/// wider than [`SHORTEST_ROUTE`], which are the way to the internet.
+/// wider than [`SHORTEST_ROUTE`], which are the way to the internet, and
+/// for a cached exception ([`RTM_F_CLONED`]), which is no route.
 fn route(payload: &[u8]) -> Result<Option<Network>, NetlinkError> {
     let header = payload.get(..RTMSG).ok_or(NetlinkError::Malformed)?;
     let (family, prefix) = (header[0], header[1]);
+    if read_u32(header, 8)? & RTM_F_CLONED != 0 {
+        return Ok(None);
+    }
     let mut found = None;
     for (kind, data) in attributes(payload, RTMSG)? {
         if kind == RTA_DST {
@@ -547,6 +557,28 @@ mod tests {
         let mut broken = rtmsg(AF_INET, 24, &[(RTA_DST, &[1, 2, 3, 0])]);
         broken[12] = 40;
         assert_eq!(parse(&message(RTM_NEWROUTE, 2, &broken), 2), Err(NetlinkError::Malformed));
+    }
+
+    /// A dump without strict checking also lists the routes' cached
+    /// exceptions: after the relay connected to an address on the internet
+    /// for a sandbox and a router on the way said the packets were too big,
+    /// `160.79.104.10/32 via 192.168.1.1 cache expires 597sec mtu 1492`.
+    /// That address is no network of the host's, and stays open.
+    #[test]
+    fn cached_exceptions_are_no_routes() {
+        const RTA_GATEWAY: u16 = 5;
+        let gateway: (u16, &[u8]) = (RTA_GATEWAY, &[192, 168, 1, 1]);
+        let mut cached = rtmsg(AF_INET, 32, &[(RTA_DST, &[160, 79, 104, 10]), gateway]);
+        cached[8..12].copy_from_slice(&RTM_F_CLONED.to_ne_bytes());
+        let host = rtmsg(AF_INET, 32, &[(RTA_DST, &[203, 0, 114, 7]), gateway]);
+        let datagram = [message(RTM_NEWROUTE, 2, &cached), message(RTM_NEWROUTE, 2, &host)].concat();
+        let batch = parse(&datagram, 2).unwrap();
+        assert_eq!(batch.networks, vec![network("203.0.114.7", 32)]);
+        let policy = crate::policy::Policy::default();
+        policy.set_host_networks(batch.networks);
+        let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
+        assert_eq!(policy.check(at("160.79.104.10:443")), Ok(at("160.79.104.10:443")));
+        assert!(policy.check(at("203.0.114.7:443")).is_err());
     }
 
     /// A VPN that takes everything by two half routes (OpenVPN's
