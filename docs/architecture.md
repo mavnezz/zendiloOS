@@ -5608,6 +5608,12 @@ destination it talked to) is no route: the kernel lists them beside the
 routes when the dump is not strictly checked, and the relay's own
 connections for a sandbox make them, so a public address a sandbox reached
 over a link with a smaller MTU would be closed a moment later otherwise.
+Nor is a host route DHCP set through a gateway to a public address
+(`proto dhcp`): systemd-networkd routes the DNS and NTP servers DHCP named
+that way (`RoutesToDNS=`, `RoutesToNTP=`, on by default), so a router that
+names 1.1.1.1 would close it to every sandbox otherwise; what DHCP routes
+elsewhere (a resolver in the LAN, a network of its classless routes) stays
+the host's.
 A dump the kernel ends with an error is no reading, and one it
 marks as changed under way (`NLM_F_DUMP_INTR`) is read again, four times
 at most. Until the first reading succeeded the relay lets nothing through

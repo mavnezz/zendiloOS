@@ -38,11 +38,17 @@ const FIB_RULE_HDR: usize = 12;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const RTA_DST: u16 = 1;
+const RTA_GATEWAY: u16 = 5;
 /// The `rtm_flags` of an entry that is no route but a cached exception of
 /// one (`ip route show cache`): a path MTU or a redirect the host learnt
 /// for one destination it talked to, also one on the internet. A dump
 /// without strict checking lists them beside the routes.
 const RTM_F_CLONED: u32 = 0x200;
+/// The `rtm_protocol` of a route DHCP set: those the server sends (its
+/// classless static routes), and systemd-networkd's host routes through the
+/// gateway to the DNS and NTP servers it named (`RoutesToDNS=`,
+/// `RoutesToNTP=`, both on by default).
+const RTPROT_DHCP: u8 = 16;
 /// The `rtm_type` of a local route: its destination is the host itself
 /// (its own addresses, the loopback's 127/8, `ip route add local …`).
 const RTN_LOCAL: u8 = 2;
@@ -242,19 +248,31 @@ fn addresses(payload: &[u8]) -> Result<(Vec<Network>, Option<Network>), NetlinkE
 /// whatever kind of route (a LAN behind a router, a VPN's, a local or a
 /// blackhole one), and whether it is a local route, which reaches the host
 /// itself; `None` for a default route (no destination bits) or one
-/// wider than [`SHORTEST_ROUTE`], which are the way to the internet, and
-/// for a cached exception ([`RTM_F_CLONED`]), which is no route.
+/// wider than [`SHORTEST_ROUTE`], which are the way to the internet, for
+/// a cached exception ([`RTM_F_CLONED`]), which is no route, and for a
+/// host route DHCP set through a gateway to a public address: the way to a
+/// DNS or NTP server on the internet (1.1.1.1 named by the router), which
+/// stays as open as the rest of the internet.
 fn route(payload: &[u8]) -> Result<Option<(Network, bool)>, NetlinkError> {
     let header = payload.get(..RTMSG).ok_or(NetlinkError::Malformed)?;
-    let (family, prefix, kind) = (header[0], header[1], header[7]);
+    let (family, prefix, protocol, kind) = (header[0], header[1], header[5], header[7]);
     if read_u32(header, 8)? & RTM_F_CLONED != 0 {
         return Ok(None);
     }
-    let mut found = None;
+    let (mut found, mut gateway) = (None, false);
     for (attribute, data) in attributes(payload, RTMSG)? {
-        if attribute == RTA_DST {
-            found = ip(family, data);
+        match attribute {
+            RTA_DST => found = ip(family, data),
+            RTA_GATEWAY => gateway = true,
+            _ => {}
         }
+    }
+    let to_a_server = protocol == RTPROT_DHCP
+        && prefix == 32
+        && gateway
+        && found.is_some_and(|ip| ip.is_ipv4() && !zendiloos_sandbox_proto::address::closed(ip));
+    if to_a_server {
+        return Ok(None);
     }
     Ok(destination(found, prefix).map(|network| (network, kind == RTN_LOCAL)))
 }
@@ -578,7 +596,6 @@ mod tests {
 
     #[test]
     fn routes_but_default_ones_are_networks_of_the_host() {
-        const RTA_GATEWAY: u16 = 5;
         const RTA_OIF: u16 = 4;
         let gateway: (u16, &[u8]) = (RTA_GATEWAY, &[192, 168, 1, 1]);
         // A LAN of public addresses behind a router, a connected network,
@@ -626,7 +643,6 @@ mod tests {
     /// That address is no network of the host's, and stays open.
     #[test]
     fn cached_exceptions_are_no_routes() {
-        const RTA_GATEWAY: u16 = 5;
         let gateway: (u16, &[u8]) = (RTA_GATEWAY, &[192, 168, 1, 1]);
         let mut cached = rtmsg(AF_INET, 32, &[(RTA_DST, &[160, 79, 104, 10]), gateway]);
         cached[8..12].copy_from_slice(&RTM_F_CLONED.to_ne_bytes());
@@ -641,12 +657,57 @@ mod tests {
         assert!(policy.check(at("203.0.114.7:443"), &[]).is_err());
     }
 
+    /// systemd-networkd routes the DNS and NTP servers DHCP named through
+    /// the gateway, each by a host route (`1.1.1.1 via 192.168.1.1 proto
+    /// dhcp`): those to public addresses are the internet's, and stay
+    /// open; what DHCP routes elsewhere, a host route by hand and a
+    /// network DHCP sent are the host's.
+    #[test]
+    fn dhcps_routes_to_public_servers_are_no_networks() {
+        let gateway: (u16, &[u8]) = (RTA_GATEWAY, &[192, 168, 1, 1]);
+        let by_dhcp = |prefix, destination: &[u8], via: bool| {
+            let mut route = if via {
+                rtmsg(AF_INET, prefix, &[(RTA_DST, destination), gateway])
+            } else {
+                rtmsg(AF_INET, prefix, &[(RTA_DST, destination)])
+            };
+            route[5] = RTPROT_DHCP;
+            message(RTM_NEWROUTE, 2, &route)
+        };
+        let datagram = [
+            by_dhcp(32, &[1, 1, 1, 1], true),
+            by_dhcp(32, &[1, 0, 0, 1], true),
+            // A resolver in the LAN, a server on the link without a
+            // gateway, a network DHCP's classless routes send elsewhere.
+            by_dhcp(32, &[192, 168, 1, 53], true),
+            by_dhcp(32, &[203, 0, 114, 9], false),
+            by_dhcp(24, &[198, 51, 0, 0], true),
+            // A host route set by hand through the gateway.
+            message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 32, &[(RTA_DST, &[203, 0, 114, 7]), gateway])),
+        ]
+        .concat();
+        let batch = parse(&datagram, 2).unwrap();
+        assert_eq!(
+            batch.networks,
+            vec![
+                network("192.168.1.53", 32),
+                network("203.0.114.9", 32),
+                network("198.51.0.0", 24),
+                network("203.0.114.7", 32)
+            ]
+        );
+        let policy = crate::policy::Policy::default();
+        policy.set_host_networks(HostNetworks { own: batch.own, networks: batch.networks });
+        let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
+        assert_eq!(policy.check(at("1.1.1.1:443"), &[]), Ok(at("1.1.1.1:443")));
+        assert!(policy.check(at("203.0.114.7:443"), &[]).is_err());
+    }
+
     /// A VPN that takes everything by two half routes (OpenVPN's
     /// `redirect-gateway def1`), beside the default route or without one:
     /// the internet stays open, the LAN closed.
     #[test]
     fn routes_wider_than_a_slash_8_are_ways_to_the_internet() {
-        const RTA_GATEWAY: u16 = 5;
         let tunnel: (u16, &[u8]) = (RTA_GATEWAY, &[10, 8, 0, 1]);
         let halves = [
             message(RTM_NEWROUTE, 2, &rtmsg(AF_INET, 1, &[(RTA_DST, &[0, 0, 0, 0]), tunnel])),
