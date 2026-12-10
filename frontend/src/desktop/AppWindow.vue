@@ -157,7 +157,9 @@ const control =
         </template>
         <button
           type="button"
-          :class="cn(control, 'hover:bg-destructive hover:text-white')"
+          :class="
+            cn(control, 'hover:bg-destructive hover:text-white', compact && 'size-9 [&_svg]:size-5')
+          "
           :aria-label="t('desktop.close')"
           :title="t('desktop.close')"
           @click="windows.close(app.id)"

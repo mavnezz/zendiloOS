@@ -21,8 +21,8 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   }
 }
 
-/** What the screen is like for `matchMedia`: a phone when `compact`. */
-export const screen = { compact: false, dark: false }
+/** What the screen is like for `matchMedia`: a phone when `compact`, one touched when `touch`. */
+export const screen = { compact: false, dark: false, touch: false }
 
 // jsdom has no matchMedia either.
 window.matchMedia = (query: string) => ({
@@ -30,7 +30,9 @@ window.matchMedia = (query: string) => ({
     ? screen.compact
     : query.includes('dark')
       ? screen.dark
-      : false,
+      : query.includes('coarse')
+        ? screen.touch
+        : false,
   media: query,
   onchange: null,
   addEventListener: () => undefined,

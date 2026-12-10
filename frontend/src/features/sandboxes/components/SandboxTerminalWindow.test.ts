@@ -5,7 +5,7 @@ import { keepSessionSecrets } from '@/shared/api/session-secrets'
 import { i18n } from '@/shared/i18n'
 import { WINDOW_SECTION } from '@/shared/lib/window-section'
 import { sandbox, sandboxesOverview } from '@/shared/testing/fixtures'
-import { button, click, mountApp, page, press, settle } from '@/shared/test-support/mount'
+import { button, click, mountApp, page, press, screen, settle } from '@/shared/test-support/mount'
 import { on, reset } from '@/shared/test-support/server'
 
 import { sandboxTerminalUrl } from '../api'
@@ -21,6 +21,7 @@ const { terminals } = vi.hoisted(() => ({
     data?: (data: string) => void
     resized?: (size: { cols: number; rows: number }) => void
     disposed: boolean
+    modes: { applicationCursorKeysMode: boolean }
   }[],
 }))
 
@@ -30,6 +31,7 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24
     written: unknown[] = []
     disposed = false
+    modes = { applicationCursorKeysMode: false }
     data?: (data: string) => void
     resized?: (size: { cols: number; rows: number }) => void
     constructor() {
@@ -122,7 +124,18 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  screen.touch = false
 })
+
+/** What the terminal sent since the last asking, as text. */
+function typedTo(socket: FakeSocket): string[] {
+  const decoder = new TextDecoder()
+  const sent = socket.sent.map((data) =>
+    typeof data === 'string' ? data : decoder.decode(data as Uint8Array),
+  )
+  socket.sent.length = 0
+  return sent
+}
 
 describe('the sandbox terminal window', () => {
   it('opens a window on the sandbox it is asked for, in its tmux session main', async () => {
@@ -259,5 +272,53 @@ describe('where a sandbox’s terminal is reached', () => {
     expect(sandboxTerminalUrl('a b', 80, 24, 'main', { protocol: 'http:', host: 'nas' })).toBe(
       'ws://nas/api/v1/sandboxes/a%20b/terminal?columns=80&rows=24&session=main',
     )
+  })
+
+  it('has no row of keys where a keyboard has them', async () => {
+    await mountWindow()
+    expect(document.querySelector('[data-testid="terminal-keys"]')).toBeNull()
+  })
+
+  it('gives a touch screen the keys its keyboard lacks', async () => {
+    screen.touch = true
+    await mountWindow()
+    const socket = FakeSocket.made[0]!
+    const terminal = terminals[0]!
+    typedTo(socket)
+    await click(t('terminalKeys.escape'))
+    await click(t('terminalKeys.tab'))
+    await press(t('terminalKeys.backTab'))
+    await press(t('terminalKeys.up'))
+    expect(typedTo(socket)).toEqual(['\x1b', '\t', '\x1b[Z', '\x1b[A'])
+    // A program that asked for application cursor keys gets them.
+    terminal.modes.applicationCursorKeysMode = true
+    await press(t('terminalKeys.up'))
+    expect(typedTo(socket)).toEqual(['\x1bOA'])
+  })
+
+  it('holds Ctrl of that row for the one key typed after it', async () => {
+    screen.touch = true
+    await mountWindow()
+    const socket = FakeSocket.made[0]!
+    const terminal = terminals[0]!
+    typedTo(socket)
+    const ctrl = () => button(t('terminalKeys.ctrl')).getAttribute('aria-pressed')
+    await click(t('terminalKeys.ctrl'))
+    expect(ctrl()).toBe('true')
+    // What the terminal answers a program, or what is pasted, is no key.
+    terminal.data!('\x1b[?1;2c')
+    await settle()
+    expect(ctrl()).toBe('true')
+    terminal.data!('c')
+    await settle()
+    expect(typedTo(socket)).toEqual(['\x1b[?1;2c', '\x03'])
+    expect(ctrl()).toBe('false')
+    terminal.data!('c')
+    expect(typedTo(socket)).toEqual(['c'])
+    // With a key of the row as well.
+    await click(t('terminalKeys.ctrl'))
+    await press(t('terminalKeys.right'))
+    expect(typedTo(socket)).toEqual(['\x1b[1;5C'])
+    expect(ctrl()).toBe('false')
   })
 })

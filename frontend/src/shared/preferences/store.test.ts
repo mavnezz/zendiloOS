@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type Component, effectScope, h, provide } from 'vue'
 
 import { i18n } from '@/shared/i18n'
-import { useCompactLayout, useMediaQuery } from '@/shared/lib/media'
+import { useCompactLayout, useMediaQuery, useTouchInput, useVisibleArea } from '@/shared/lib/media'
 import {
   applyTheme,
   followSystemTheme,
@@ -272,6 +272,46 @@ describe('the layout', () => {
     expect(wide.value).toBe(false)
     scope.stop()
     expect(query.list.removeEventListener).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('a touch screen', () => {
+  it('is one pointed at coarsely', () => {
+    const query = media(true)
+    const scope = effectScope()
+    const touch = scope.run(() => useTouchInput())!
+    expect(touch.value).toBe(true)
+    query.change(false)
+    expect(touch.value).toBe(false)
+    scope.stop()
+  })
+
+  it('has nothing covered where the browser tells of no visible part', () => {
+    vi.stubGlobal('visualViewport', undefined)
+    const scope = effectScope()
+    expect(scope.run(() => useVisibleArea())!.value).toBeNull()
+    scope.stop()
+  })
+
+  it('shows less of the page while its keyboard covers it, until the scope ends', () => {
+    const listeners = new Map<string, () => void>()
+    const viewport = {
+      height: window.innerHeight - 250,
+      offsetTop: 12.4,
+      scale: 1,
+      addEventListener: (type: string, listener: () => void) => listeners.set(type, listener),
+      removeEventListener: vi.fn(),
+    }
+    vi.stubGlobal('visualViewport', viewport)
+    const scope = effectScope()
+    const area = scope.run(() => useVisibleArea())!
+    // Up already when asked.
+    expect(area.value).toEqual({ top: 12, height: window.innerHeight - 250 })
+    viewport.height = window.innerHeight
+    listeners.get('resize')!()
+    expect(area.value).toBeNull()
+    scope.stop()
+    expect(viewport.removeEventListener).toHaveBeenCalledTimes(2)
   })
 })
 

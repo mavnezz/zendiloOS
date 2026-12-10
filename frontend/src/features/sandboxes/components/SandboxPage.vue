@@ -270,7 +270,7 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
       >
         <AgentIcon :agent="sandbox.agent" class="size-6" />
       </span>
-      <div class="grid min-w-0 flex-1 gap-0.5">
+      <div class="grid min-w-40 flex-1 gap-0.5">
         <span class="flex flex-wrap items-center gap-2">
           <h2 class="display truncate text-xl">{{ sandbox.name }}</h2>
           <Badge :variant="stateVariant(sandbox)" data-testid="sandbox-page-state">
@@ -283,30 +283,32 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
           <template v-if="since"> · {{ since }}</template>
         </span>
       </div>
-      <Button size="sm" :disabled="!can.terminal" @click="emit('terminal')">
-        <SquareTerminal />
-        {{ t('sandboxes.terminal') }}
-      </Button>
-      <SplitButton
-        v-if="running"
-        :label="t('sandboxes.stop')"
-        :icon="Square"
-        :actions="stops"
-        :menu-label="t('sandboxes.stopMenu', { name: sandbox.name })"
-        :disabled="pending || !can.stop"
-        @click="act((id) => actions.stop(id))"
-        @select="stopMenu"
-      />
-      <Button
-        v-else
-        size="sm"
-        variant="outline"
-        :disabled="pending || !can.start"
-        @click="act(actions.start)"
-      >
-        <Play />
-        {{ t('sandboxes.start') }}
-      </Button>
+      <div class="flex items-center gap-3">
+        <Button size="sm" :disabled="!can.terminal" @click="emit('terminal')">
+          <SquareTerminal />
+          {{ t('sandboxes.terminal') }}
+        </Button>
+        <SplitButton
+          v-if="running"
+          :label="t('sandboxes.stop')"
+          :icon="Square"
+          :actions="stops"
+          :menu-label="t('sandboxes.stopMenu', { name: sandbox.name })"
+          :disabled="pending || !can.stop"
+          @click="act((id) => actions.stop(id))"
+          @select="stopMenu"
+        />
+        <Button
+          v-else
+          size="sm"
+          variant="outline"
+          :disabled="pending || !can.start"
+          @click="act(actions.start)"
+        >
+          <Play />
+          {{ t('sandboxes.start') }}
+        </Button>
+      </div>
     </div>
 
     <Alert v-if="failure" variant="destructive" data-testid="sandbox-page-failure">{{

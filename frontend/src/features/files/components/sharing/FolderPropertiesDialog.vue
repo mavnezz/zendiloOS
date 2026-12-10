@@ -330,7 +330,7 @@ const cell = 'px-2 py-1.5'
             }}</span>
           </span>
         </label>
-        <fieldset class="grid gap-3">
+        <fieldset class="grid min-w-0 grid-cols-1 gap-3">
           <legend class="mb-1 text-sm font-medium">{{ t('shares.storage.title') }}</legend>
           <div class="grid gap-1">
             <Label for="share-quota">{{ t('shares.storage.quota') }}</Label>
@@ -342,8 +342,8 @@ const cell = 'px-2 py-1.5'
             />
             <p class="text-xs text-muted-foreground">{{ t('shares.storage.quotaHint') }}</p>
           </div>
-          <div class="grid grid-cols-2 gap-3">
-            <div class="grid gap-1">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-1">
               <Label for="share-compression">{{ t('shares.storage.compression') }}</Label>
               <select id="share-compression" v-model="compression" :class="select">
                 <option v-for="kind in ['lz4', 'zstd', 'off'] as const" :key="kind" :value="kind">
@@ -351,7 +351,7 @@ const cell = 'px-2 py-1.5'
                 </option>
               </select>
             </div>
-            <div class="grid gap-1">
+            <div class="grid grid-cols-1 gap-1">
               <Label for="share-record-size">{{ t('shares.storage.recordSize') }}</Label>
               <select id="share-record-size" v-model.number="recordSize" :class="select">
                 <option v-for="size in RECORD_SIZES" :key="size" :value="size">

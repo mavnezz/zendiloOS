@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, type HTMLAttributes, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { cn } from '@/shared/lib/utils'
@@ -8,7 +8,11 @@ import { usePreferences } from '@/shared/preferences/store'
 import type { AppDefinition } from './apps'
 import AppTile from './AppTile.vue'
 
-const props = defineProps<{ apps: AppDefinition[] }>()
+const props = defineProps<{
+  apps: AppDefinition[]
+  /** Another arrangement than the desktop's columns: a phone's home screen has a grid. */
+  class?: HTMLAttributes['class']
+}>()
 const emit = defineEmits<{ open: [app: AppDefinition] }>()
 
 const { t } = useI18n()
@@ -38,7 +42,10 @@ function drop(target: string): void {
 
 <!-- The app icons on the desktop; dragging one onto another puts it there. -->
 <template>
-  <div :aria-label="t('desktop.apps')" class="flex h-full flex-col flex-wrap content-start gap-1">
+  <div
+    :aria-label="t('desktop.apps')"
+    :class="cn('flex h-full flex-col flex-wrap content-start gap-1', props.class)"
+  >
     <div
       v-for="app in ordered"
       :key="app.id"

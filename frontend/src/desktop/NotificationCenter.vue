@@ -6,6 +6,9 @@ import { useI18n } from 'vue-i18n'
 import { type NotificationKind, useNotifications } from '@/shared/lib/notifications'
 import { useServerNotices } from '@/shared/notices/store'
 
+/** Where the panel opens from the bell: beside the bar, below it on a phone's home screen. */
+withDefaults(defineProps<{ side?: 'right' | 'bottom' }>(), { side: 'right' })
+
 const { t, locale } = useI18n()
 const notifications = useNotifications()
 const notices = useServerNotices()
@@ -55,10 +58,11 @@ function clear(): void {
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent
-        side="right"
+        :side="side"
         align="end"
         :side-offset="12"
-        class="surface z-[900] bg-popover flex max-h-[70vh] w-80 flex-col rounded-panel"
+        :collision-padding="8"
+        class="surface z-[900] bg-popover flex max-h-[70vh] w-80 max-w-[calc(100vw-1rem)] flex-col rounded-panel"
       >
         <div class="flex items-center justify-between border-b px-4 py-2.5">
           <h2 class="text-sm font-semibold">{{ t('desktop.notifications') }}</h2>

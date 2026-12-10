@@ -352,4 +352,28 @@
   fieldset {
     min-width: 0;
   }
+  /* A box to tick keeps its shape beside a label that needs the room. */
+  input[type='checkbox'],
+  input[type='radio'] {
+    flex-shrink: 0;
+  }
+}
+
+/*
+ * A touch screen. Safari on iOS zooms into a field whose text is smaller
+ * than 16 px and stays zoomed, so there everything typed into has that
+ * size; and a box to tick is as large as a finger can hit. Outside the
+ * layers: these hold against the utilities a component gave the element.
+ */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']),
+  select,
+  textarea {
+    font-size: 1rem;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
 }

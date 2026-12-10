@@ -23,6 +23,8 @@ import { ModalDialog } from '@/shared/ui/dialog'
 
 import { usePower } from './power'
 
+/** Where the menu opens from the account: beside the bar, below it on a phone's home screen. */
+withDefaults(defineProps<{ side?: 'right' | 'bottom' }>(), { side: 'right' })
 const emit = defineEmits<{ openSettings: []; signOut: [] }>()
 
 const { t } = useI18n()
@@ -72,9 +74,10 @@ async function confirmed(): Promise<void> {
     </DropdownMenuTrigger>
     <DropdownMenuPortal>
       <DropdownMenuContent
-        side="right"
+        :side="side"
         align="end"
         :side-offset="12"
+        :collision-padding="8"
         class="surface z-[900] bg-popover min-w-52 rounded-xl p-1"
       >
         <DropdownMenuLabel class="px-2 py-1.5">

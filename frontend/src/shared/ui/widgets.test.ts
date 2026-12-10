@@ -189,6 +189,104 @@ describe('small views', () => {
     expect(frame.find('nav input').exists()).toBe(false)
   })
 
+  it('have every page in a list as well once there are many, for a narrow window', async () => {
+    i18n.global.locale.value = 'en'
+    const section = ref('one')
+    const selected: string[] = []
+    const items = (names: string[]) =>
+      names.map((name) => ({ id: name.toLowerCase(), label: name }))
+    const frame = mount(
+      {
+        render: () =>
+          h(
+            AppFrame,
+            {
+              groups: [
+                { id: 'first', items: items(['One', 'Two']) },
+                { id: 'more', label: 'More', items: items(['Three', 'Four', 'Five', 'Six']) },
+              ],
+              section: section.value,
+              'onUpdate:section': (value: string) => (section.value = value),
+              onSelect: (id: string) => selected.push(id),
+            },
+            { default: () => 'content' },
+          ),
+      },
+      { global: { plugins: [i18n] } },
+    )
+    const list = frame.find('select[data-testid="all-pages"]')
+    expect(list.attributes('aria-label')).toBe(i18n.global.t('common.allPages'))
+    // The pages of a group under its heading, those of a group without one as they are.
+    expect(list.findAll('option').map((option) => option.text())).toEqual([
+      'One',
+      'Two',
+      'Three',
+      'Four',
+      'Five',
+      'Six',
+    ])
+    expect(list.findAll('optgroup').map((group) => group.attributes('label'))).toEqual(['More'])
+    expect(list.findAll('optgroup option')).toHaveLength(4)
+    expect((list.element as HTMLSelectElement).value).toBe('one')
+
+    await list.setValue('five')
+    expect(section.value).toBe('five')
+    expect(selected).toEqual(['five'])
+    expect(frame.find('nav').attributes('aria-label')).toBe('Five')
+    expect((list.element as HTMLSelectElement).value).toBe('five')
+  })
+
+  it('bring the current page into what a scrolled navigation shows', async () => {
+    const section = ref('one')
+    const frame = mount(
+      {
+        render: () =>
+          h(
+            AppFrame,
+            {
+              groups: [
+                {
+                  id: 'g',
+                  items: [
+                    { id: 'one', label: 'One' },
+                    { id: 'two', label: 'Two' },
+                  ],
+                },
+              ],
+              section: section.value,
+              'onUpdate:section': (value: string) => (section.value = value),
+            },
+            { default: () => 'content' },
+          ),
+      },
+      { global: { plugins: [i18n] } },
+    )
+    // Few pages: no list.
+    expect(frame.find('select').exists()).toBe(false)
+    const nav = frame.find('nav').element
+    const rect = (left: number, right: number, top = 0, bottom = 40) =>
+      ({ left, right, top, bottom, width: right - left, height: bottom - top }) as DOMRect
+    nav.getBoundingClientRect = () => rect(0, 300)
+    // The second page lies beyond the right edge: it comes to the middle.
+    frame.findAll('nav button')[1]!.element.getBoundingClientRect = () => rect(500, 600)
+    section.value = 'two'
+    await nextTick()
+    await nextTick()
+    expect(nav.scrollLeft).toBe(400)
+    // One that shows already stays where it is.
+    frame.findAll('nav button')[0]!.element.getBoundingClientRect = () => rect(10, 110)
+    section.value = 'one'
+    await nextTick()
+    await nextTick()
+    expect(nav.scrollLeft).toBe(400)
+    // In a column, one below what shows comes up.
+    frame.findAll('nav button')[1]!.element.getBoundingClientRect = () => rect(0, 100, 200, 230)
+    section.value = 'two'
+    await nextTick()
+    await nextTick()
+    expect(nav.scrollTop).toBe(195)
+  })
+
   it('search a navigation by name, group and keywords', async () => {
     i18n.global.locale.value = 'en'
     const section = ref('network')

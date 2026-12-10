@@ -17,6 +17,8 @@ declare module '@novnc/novnc' {
     background: string
     disconnect(): void
     sendCtrlAltDel(): void
+    /** A key by its X11 symbol; without `code` the server finds the key for it. */
+    sendKey(keysym: number, code: string | null, down?: boolean): void
     focus(): void
   }
 }

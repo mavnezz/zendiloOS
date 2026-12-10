@@ -5,7 +5,17 @@ import { ref } from 'vue'
 import type { DockerContainer, DockerContainerDetails } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
 import { WINDOW_SECTION } from '@/shared/lib/window-section'
-import { click, labelled, mountApp, page, settle, submit, type } from '@/shared/test-support/mount'
+import {
+  click,
+  labelled,
+  mountApp,
+  page,
+  press,
+  screen,
+  settle,
+  submit,
+  type,
+} from '@/shared/test-support/mount'
 import { called, on, reset } from '@/shared/test-support/server'
 
 import { terminalUrl } from '../api'
@@ -20,6 +30,7 @@ vi.mock('@/shared/api/client', async (original) =>
 const { terminals } = vi.hoisted(() => ({
   terminals: [] as {
     written: unknown[]
+    modes: { applicationCursorKeysMode: boolean }
     data?: (data: string) => void
     resized?: (size: { cols: number; rows: number }) => void
   }[],
@@ -30,6 +41,7 @@ vi.mock('@xterm/xterm', () => ({
     cols = 80
     rows = 24
     written: unknown[] = []
+    modes = { applicationCursorKeysMode: false }
     data?: (data: string) => void
     resized?: (size: { cols: number; rows: number }) => void
     constructor() {
@@ -375,6 +387,46 @@ describe('a container’s page', () => {
     labelled(t('docker.terminal.end', { command: '/bin/bash' })).click()
     await settle()
     expect(socket.closed).toBe(true)
+  })
+
+  it('gives a terminal on a touch screen the keys its keyboard lacks', async () => {
+    screen.touch = true
+    try {
+      const wrapper = await openWeb()
+      await tab(wrapper, 0, 'terminal')
+      await click(new RegExp(t('docker.terminal.add')))
+      await click('/bin/bash')
+      await submit('#terminal-command')
+      const socket = FakeSocket.made[0]!
+      const terminal = terminals[0]!
+      const sent = () => {
+        const all = socket.sent.map((data) => new TextDecoder().decode(data as Uint8Array))
+        socket.sent.length = 0
+        return all
+      }
+      await click(t('terminalKeys.escape'))
+      await press(t('terminalKeys.down'))
+      terminal.modes.applicationCursorKeysMode = true
+      await press(t('terminalKeys.down'))
+      expect(sent()).toEqual(['\x1b', '\x1b[B', '\x1bOB'])
+      // Ctrl of the row goes with the one key typed after it; pasted text is no key.
+      await click(t('terminalKeys.ctrl'))
+      terminal.data?.('ls -l')
+      terminal.data?.('d')
+      terminal.data?.('d')
+      expect(sent()).toEqual(['ls -l', '\x04', 'd'])
+    } finally {
+      screen.touch = false
+    }
+  })
+
+  it('has no such row where a keyboard has the keys', async () => {
+    const wrapper = await openWeb()
+    await tab(wrapper, 0, 'terminal')
+    await click(new RegExp(t('docker.terminal.add')))
+    await click('/bin/bash')
+    await submit('#terminal-command')
+    expect(document.querySelector('[data-testid="terminal-keys"]')).toBeNull()
   })
 
   it('refuses a command that is an option', async () => {
