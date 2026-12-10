@@ -51,7 +51,7 @@ const open = defineModel<boolean>('open', { default: false })
           <DialogTitle class="flex-1 text-base font-semibold">{{ title }}</DialogTitle>
           <DialogClose
             :aria-label="closeLabel"
-            class="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:-m-1.5 pointer-coarse:p-2.5"
           >
             <X class="size-4" />
           </DialogClose>

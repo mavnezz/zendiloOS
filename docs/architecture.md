@@ -367,7 +367,30 @@ frontend/src/
 - Pages adapt to the window size with **container queries**, not to the
   screen size.
 - On phones there are no windows: the desktop becomes a home screen and apps
-  open full screen.
+  open full screen. A phone is a screen that is narrow or low (below 768 px
+  wide or 500 px high, so one held sideways too: `COMPACT_LAYOUT` in
+  `shared/lib/media.ts`). The home screen scrolls in a box of its own and
+  the windows lie beside that box, not in it: a window neither opens where
+  the home screen was scrolled to nor moves when a finger scrolls on inside
+  an app. Each of the two layouts has its own area that windows are fitted
+  into; the desktop measures the one that shows, again after the screen
+  changed from one layout to the other (a phone turned, a browser window
+  made narrow).
+- **Touch screens** (`pointer: coarse`) get what a finger and an on-screen
+  keyboard need: fields with text of 16 px (Safari on iOS zooms into smaller
+  ones and stays zoomed), larger boxes to tick and buttons to close, and
+  under a terminal (a container's, a sandbox's) and a VM's console a row of
+  the keys such a keyboard lacks: Esc, Tab, Shift+Tab, the arrows, Page
+  Up/Down, and Ctrl, which is held for the one key that follows
+  (`shared/ui/terminal-keys`, `shared/lib/terminal-keys.ts`). A press on
+  the row leaves the focus where it is, so the keyboard stays up. The page
+  asks the browser to make it smaller while the keyboard is up
+  (`interactive-widget=resizes-content`); where a browser covers the page
+  instead (Safari on iOS), a phone's screen is kept to what the browser
+  says is visible (`useVisibleArea`).
+- A window's navigation is a column in a wide window and a row that scrolls
+  in a narrow one; from six pages on the row also has them all in a list,
+  the browser's own `select`, which a phone shows as its picker.
 
 ---
 
@@ -3500,7 +3523,14 @@ no password here: the socket is reachable by root and QEMU's account only,
 and through zendiloosd by administrators only. In the browser, noVNC 1.7.0
 (MPL-2.0) is loaded when a console opens and given that WebSocket as its
 channel, scaled to the window, with Ctrl+Alt+Del and full screen; one
-console window at a time, whose page is the VM's id.
+console window at a time, whose page is the VM's id. On a touch screen the
+console has a keyboard button: an on-screen keyboard comes up for a text
+field only and says what was typed, not which keys were pressed, so a field
+out of sight takes the typing and each character goes to the VM as its key
+symbol, with Shift around those a US keyboard types with it (QEMU finds
+the key for a symbol and presses it as it is; a VM set to another layout
+gets that layout's character for the key), Backspace for what the keyboard
+took away. The row of keys of the terminals is below it (2.2).
 
 **noVNC's licence.** `deny.toml` holds the licences of the Rust crates;
 CI checks none for the frontend's packages. MPL-2.0 is copyleft per file:

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
@@ -10,7 +10,7 @@ import { useSessionStore } from '@/features/auth/store'
 import { api, unwrap } from '@/shared/api/client'
 import { live } from '@/shared/api/live'
 import { useJobsStore } from '@/shared/jobs/store'
-import { useCompactLayout } from '@/shared/lib/media'
+import { useCompactLayout, useVisibleArea } from '@/shared/lib/media'
 import { useServerNotices } from '@/shared/notices/store'
 import { usePreferences } from '@/shared/preferences/store'
 import { BrandMark } from '@/shared/ui/brand'
@@ -42,6 +42,19 @@ const jobs = useJobsStore()
 const notices = useServerNotices()
 const preferences = usePreferences()
 const compact = useCompactLayout()
+/** What an on-screen keyboard leaves of a phone's screen, where it covers the page. */
+const visible = useVisibleArea()
+const compactArea = computed(() =>
+  visible.value
+    ? { top: `${visible.value.top}px`, bottom: 'auto', height: `${visible.value.height}px` }
+    : undefined,
+)
+// What is typed into has to stay in what is left of the screen.
+watch(visible, async (area) => {
+  if (!area || !compact.value) return
+  await nextTick()
+  document.activeElement?.scrollIntoView?.({ block: 'nearest' })
+})
 
 /** Whether Docker is installed: the App Store's question, shared with it. */
 const docker = useQuery({
@@ -127,9 +140,17 @@ const widgetsCovered = computed(() =>
   ),
 )
 
-// Windows live in the desktop's area: everything beside the bar.
+// Windows live in the desktop's area: everything beside the bar, the whole
+// screen on a phone.
 const area = ref<HTMLElement | null>(null)
 let observer: ResizeObserver | null = null
+// The two layouts have an area each: when the screen changes from one to
+// the other (a phone turned, a window made narrow), the one measured is
+// gone, and windows fitted into its nothing would be nowhere to be seen.
+watch(area, (element, before) => {
+  if (before) observer?.unobserve(before)
+  if (element) observer?.observe(element)
+})
 
 /**
  * A change of the web server waiting for confirmation: straight to it. After
@@ -193,24 +214,41 @@ async function signOut(): Promise<void> {
 
 <template>
   <!-- Phones: a home screen of widgets and icons; apps open full screen. -->
-  <div v-if="compact" class="wallpaper fixed inset-0 overflow-y-auto">
-    <header class="flex items-center justify-between p-4">
-      <BrandMark class="size-8" />
-      <div class="glass glass-thin flex items-center rounded-panel">
-        <NotificationCenter />
-        <UserMenu @open-settings="open(findApp(SETTINGS_APP)!)" @sign-out="signOut" />
+  <div
+    v-if="compact"
+    ref="area"
+    class="wallpaper fixed inset-0"
+    :style="compactArea"
+    data-testid="home-screen"
+  >
+    <!--
+      The home screen scrolls in a box of its own: a window lies over it, not
+      in it, and so neither opens where it was scrolled to nor moves when a
+      finger scrolls on inside an app.
+    -->
+    <div class="h-full overflow-y-auto overscroll-contain">
+      <header class="flex items-center justify-between p-4">
+        <BrandMark class="size-8" />
+        <div class="glass glass-thin flex items-center rounded-panel">
+          <NotificationCenter side="bottom" />
+          <UserMenu
+            side="bottom"
+            @open-settings="open(findApp(SETTINGS_APP)!)"
+            @sign-out="signOut"
+          />
+        </div>
+      </header>
+      <div class="px-4">
+        <WidgetPanel wide />
       </div>
-    </header>
-    <div class="px-4">
-      <WidgetPanel wide />
+      <main :aria-label="t('desktop.apps')">
+        <DesktopIcons
+          :apps="apps"
+          class="grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] justify-items-center gap-2 p-4"
+          @open="open"
+        />
+      </main>
     </div>
-    <main
-      ref="area"
-      :aria-label="t('desktop.apps')"
-      class="grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] justify-items-center gap-2 p-4"
-    >
-      <DesktopIcons :apps="apps" class="contents" @open="open" />
-    </main>
     <AppWindow
       v-for="{ window, app } in openWindows"
       :key="app.id"

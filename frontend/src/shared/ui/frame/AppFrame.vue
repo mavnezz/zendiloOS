@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Search } from 'lucide-vue-next'
-import { computed, type HTMLAttributes, ref } from 'vue'
+import { List, Search } from 'lucide-vue-next'
+import { computed, type HTMLAttributes, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { matchesWords } from '@/shared/lib/search'
@@ -56,6 +56,31 @@ function openFirst(): void {
   const first = shown.value[0]?.items[0]
   if (first) choose(first.id)
 }
+
+/**
+ * From this many pages on, the row of a narrow window has them all in a
+ * list as well: a phone shows three or four of a row at a time.
+ */
+const LIST_FROM = 6
+
+const nav = ref<HTMLElement | null>(null)
+/** The list's button: it stays at the row's start, over what scrolls. */
+const list = ref<HTMLElement | null>(null)
+/** The current page's item, brought into what the navigation shows of itself. */
+function reveal(): void {
+  const current = nav.value?.querySelector<HTMLElement>('[aria-current="page"]')
+  if (!nav.value || !current) return
+  const bar = nav.value.getBoundingClientRect()
+  const item = current.getBoundingClientRect()
+  // No width in a wide window, where the list is not shown.
+  const covered = list.value?.getBoundingClientRect().width ?? 0
+  if (item.left < bar.left + covered || item.right > bar.right)
+    nav.value.scrollLeft += item.left - bar.left - (bar.width - item.width) / 2
+  if (item.top < bar.top || item.bottom > bar.bottom)
+    nav.value.scrollTop += item.top - bar.top - (bar.height - item.height) / 2
+}
+onMounted(reveal)
+watch(section, () => nextTick(reveal))
 </script>
 
 <!--
@@ -68,9 +93,44 @@ function openFirst(): void {
     <div class="flex h-full flex-col @2xl/app:flex-row">
       <nav
         v-if="groups?.length"
+        ref="nav"
         :aria-label="items.find((item) => item.id === section)?.label"
         class="flex shrink-0 gap-1 overflow-x-auto border-b bg-muted/40 p-2 @2xl/app:w-60 @2xl/app:flex-col @2xl/app:overflow-x-visible @2xl/app:overflow-y-auto @2xl/app:border-r @2xl/app:border-b-0"
       >
+        <!-- The browser's own list over the button: a phone shows it as its picker. -->
+        <div
+          v-if="items.length >= LIST_FROM"
+          ref="list"
+          class="sticky -left-2 z-10 -my-2 -ml-2 flex shrink-0 bg-background @2xl/app:hidden"
+        >
+          <!-- The row's own colour again, so that what scrolls goes under it unseen. -->
+          <label
+            class="relative m-2 mr-1 grid size-8 place-items-center rounded-md border bg-background text-muted-foreground shadow-xs focus-within:ring-2 focus-within:ring-ring"
+          >
+            <List class="size-4" aria-hidden="true" />
+            <select
+              :value="section"
+              :aria-label="t('common.allPages')"
+              class="absolute inset-0 size-full opacity-0"
+              data-testid="all-pages"
+              @change="choose(($event.target as HTMLSelectElement).value)"
+            >
+              <template v-for="group in groups" :key="group.id">
+                <optgroup v-if="group.label" :label="group.label">
+                  <option v-for="item in group.items" :key="item.id" :value="item.id">
+                    {{ item.label }}
+                  </option>
+                </optgroup>
+                <template v-else>
+                  <option v-for="item in group.items" :key="item.id" :value="item.id">
+                    {{ item.label }}
+                  </option>
+                </template>
+              </template>
+            </select>
+          </label>
+          <span class="pointer-events-none absolute inset-0 -z-10 bg-muted/40" aria-hidden="true" />
+        </div>
         <slot name="sidebar-top" />
         <div v-if="search" class="relative w-40 shrink-0 @2xl/app:mb-1 @2xl/app:w-auto">
           <Search

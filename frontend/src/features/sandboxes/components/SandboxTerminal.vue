@@ -7,6 +7,9 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { socketProtocols } from '@/shared/api/session-secrets'
+import { useTouchInput } from '@/shared/lib/media'
+import { keySequence, type TerminalKey, withCtrl } from '@/shared/lib/terminal-keys'
+import { TerminalKeys } from '@/shared/ui/terminal-keys'
 import type { TerminalMessage } from '@/shared/api/types'
 
 import { sandboxTerminalUrl } from '../api'
@@ -26,6 +29,24 @@ let fit: FitAddon | null = null
 let socket: WebSocket | null = null
 let observer: ResizeObserver | null = null
 const encoder = new TextEncoder()
+/** A touch screen: its keyboard has no Esc, Tab, Ctrl or arrows, so a row of them goes below. */
+const touch = useTouchInput()
+/** Ctrl of that row, held for the one key that follows. */
+const ctrl = ref(false)
+
+function send(data: string): void {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data))
+}
+
+function press(key: TerminalKey): void {
+  send(
+    keySequence(key, {
+      ctrl: ctrl.value,
+      applicationCursor: terminal?.modes.applicationCursorKeysMode,
+    }),
+  )
+  ctrl.value = false
+}
 
 /** A line of zendiloOS's own in the terminal, dimmed. */
 function note(text: string): void {
@@ -70,7 +91,11 @@ onMounted(() => {
   }
   socket.onclose = () => emit('state', 'ended')
   terminal.onData((data) => {
-    if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data))
+    // One character is a key typed; more at once are pasted, or the
+    // terminal's own answer to a program, and leave Ctrl held.
+    const held = ctrl.value && data.length === 1
+    if (held) ctrl.value = false
+    send(held ? withCtrl(data) : data)
   })
   terminal.onResize(({ cols, rows }) => {
     if (socket?.readyState === WebSocket.OPEN)
@@ -101,5 +126,8 @@ onBeforeUnmount(() => {
 
 <!-- One window into a sandbox: what is typed goes in, what its programs write comes out. -->
 <template>
-  <div ref="box" class="h-full overflow-hidden bg-zinc-900 p-2" />
+  <div class="flex h-full flex-col bg-zinc-900">
+    <div ref="box" class="min-h-0 flex-1 overflow-hidden p-2" />
+    <TerminalKeys v-if="touch" v-model:ctrl="ctrl" @key="press" />
+  </div>
 </template>

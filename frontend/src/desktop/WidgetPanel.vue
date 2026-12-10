@@ -112,7 +112,7 @@ const widget = 'glass glass-strong rounded-panel p-3.5'
           type="button"
           :disabled="!shown.includes(id) || shown.indexOf(id) === 0"
           :aria-label="t('desktop.moveUp')"
-          class="rounded p-1 text-muted-foreground outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+          class="rounded p-1 text-muted-foreground outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30 pointer-coarse:p-2"
           @click="move(shown.indexOf(id), -1)"
         >
           <ChevronUp class="size-4" />
@@ -121,7 +121,7 @@ const widget = 'glass glass-strong rounded-panel p-3.5'
           type="button"
           :disabled="!shown.includes(id) || shown.indexOf(id) === shown.length - 1"
           :aria-label="t('desktop.moveDown')"
-          class="rounded p-1 text-muted-foreground outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+          class="rounded p-1 text-muted-foreground outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30 pointer-coarse:p-2"
           @click="move(shown.indexOf(id), 1)"
         >
           <ChevronDown class="size-4" />

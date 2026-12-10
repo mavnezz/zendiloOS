@@ -204,7 +204,7 @@ const linkLocal = (item: NetworkInterface) => item.addresses.filter((a) => a.sco
 
 <!-- How the machine is connected, changed where zendiloOS manages it. -->
 <template>
-  <div class="grid gap-6">
+  <div class="grid grid-cols-1 gap-6">
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
     <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
     <div
@@ -362,11 +362,11 @@ const linkLocal = (item: NetworkInterface) => item.addresses.filter((a) => a.sco
         </dd>
       </dl>
 
-      <div class="grid gap-3 @3xl:grid-cols-2">
+      <div class="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
         <section
           v-for="item in network.interfaces"
           :key="item.name"
-          class="grid gap-2 rounded-xl border bg-card p-4"
+          class="grid grid-cols-1 gap-2 rounded-xl border bg-card p-4"
         >
           <header class="flex items-start gap-3">
             <component :is="icon(item)" class="mt-0.5 size-5 shrink-0 text-primary" />
@@ -426,9 +426,15 @@ const linkLocal = (item: NetworkInterface) => item.addresses.filter((a) => a.sco
           <p v-if="item.member_of" class="text-sm text-muted-foreground">
             {{ t('network.memberOf', { name: item.member_of }) }}
           </p>
-          <ul v-else-if="shown(item).length" class="grid gap-1 text-sm">
-            <li v-for="address in shown(item)" :key="address.address" class="flex gap-2">
-              <span class="font-mono text-dense">{{ address.address }}/{{ address.prefix }}</span>
+          <ul v-else-if="shown(item).length" class="grid grid-cols-1 gap-1 text-sm">
+            <li
+              v-for="address in shown(item)"
+              :key="address.address"
+              class="flex flex-wrap gap-x-2"
+            >
+              <span class="font-mono text-dense break-all"
+                >{{ address.address }}/{{ address.prefix }}</span
+              >
               <span class="text-muted-foreground">
                 {{ address.dynamic ? t('network.dynamic') : t('network.fixed') }}
               </span>

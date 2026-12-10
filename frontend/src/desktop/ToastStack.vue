@@ -39,7 +39,7 @@ const notifications = useNotifications()
         </div>
         <button
           type="button"
-          class="self-start rounded p-0.5 hover:bg-accent"
+          class="self-start rounded p-0.5 hover:bg-accent pointer-coarse:-m-1.5 pointer-coarse:p-2"
           :aria-label="t('desktop.close')"
           @click="notifications.dismissToast(toast.id)"
         >

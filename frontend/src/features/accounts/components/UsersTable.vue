@@ -162,7 +162,7 @@ async function remove(): Promise<void> {
           <TableRow class="hover:bg-transparent">
             <TableHead>{{ t('users.name') }}</TableHead>
             <TableHead class="hidden @2xl:table-cell">{{ t('people.description') }}</TableHead>
-            <TableHead>{{ t('settings.role') }}</TableHead>
+            <TableHead class="hidden @md:table-cell">{{ t('settings.role') }}</TableHead>
             <TableHead>{{ t('people.status') }}</TableHead>
             <TableHead class="w-12"
               ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
@@ -171,7 +171,7 @@ async function remove(): Promise<void> {
         </TableHeader>
         <TableBody>
           <TableRow v-for="account in shown" :key="account.id">
-            <TableCell>
+            <TableCell class="w-full max-w-0">
               <span class="flex min-w-0 items-center gap-2.5">
                 <Avatar :name="account.name" />
                 <span class="min-w-0">
@@ -194,13 +194,18 @@ async function remove(): Promise<void> {
                   >
                     {{ account.full_name }}
                   </span>
+                  <span class="block truncate text-xs text-muted-foreground @md:hidden">
+                    {{ t(`settings.roles.${account.role}`) }}
+                  </span>
                 </span>
               </span>
             </TableCell>
             <TableCell class="hidden max-w-64 truncate text-muted-foreground @2xl:table-cell">
               {{ account.description ?? '–' }}
             </TableCell>
-            <TableCell>{{ t(`settings.roles.${account.role}`) }}</TableCell>
+            <TableCell class="hidden whitespace-nowrap @md:table-cell">
+              {{ t(`settings.roles.${account.role}`) }}
+            </TableCell>
             <TableCell>
               <Badge :variant="status(account).variant">{{ status(account).label }}</Badge>
             </TableCell>

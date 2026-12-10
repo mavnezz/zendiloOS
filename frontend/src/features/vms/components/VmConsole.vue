@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { Expand, Keyboard, LoaderCircle, RefreshCw } from 'lucide-vue-next'
+import { Expand, Keyboard, LoaderCircle, RefreshCw, TextCursorInput } from 'lucide-vue-next'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type RFB from '@novnc/novnc'
 import { socketProtocols } from '@/shared/api/session-secrets'
+import { useTouchInput } from '@/shared/lib/media'
+import type { TerminalKey } from '@/shared/lib/terminal-keys'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
+import { TerminalKeys } from '@/shared/ui/terminal-keys'
 
 import { consoleUrl } from '../api'
+import { characterKeys, FILL, type KeyEvent, rowKeys, typedInto } from '../lib/touch-keyboard'
 
 /** A running VM's screen, keyboard and mouse, through noVNC. */
 const props = defineProps<{ vm: string }>()
@@ -65,7 +69,78 @@ function disconnect(): void {
 
 function ctrlAltDel(): void {
   rfb?.sendCtrlAltDel()
-  rfb?.focus()
+  if (!typing.value) rfb?.focus()
+}
+
+/**
+ * A touch screen's keyboard comes up for a text field only, and the screen
+ * of a VM is a picture: a field out of sight takes what is typed and hands
+ * it on, key by key. A row of the keys such a keyboard lacks goes below.
+ */
+const touch = useTouchInput()
+const field = ref<HTMLTextAreaElement | null>(null)
+/** The keyboard is up: the field has the focus. */
+const typing = ref(false)
+/** Ctrl of the row of keys, held for the one key that follows. */
+const ctrl = ref(false)
+/** A word is still being put together (predictive keyboards): it comes when it is done. */
+let composing = false
+
+function sendKeys(keys: KeyEvent[]): void {
+  for (const [keysym, down] of keys) rfb?.sendKey(keysym, null, down)
+}
+
+function refill(): void {
+  if (!field.value) return
+  field.value.value = FILL
+  field.value.setSelectionRange(FILL.length, FILL.length)
+}
+
+function typed(): void {
+  if (composing || !field.value) return
+  const { erased, text } = typedInto(field.value.value)
+  refill()
+  for (let i = 0; i < erased; i++) sendKeys(rowKeys('backspace'))
+  for (const character of text) {
+    sendKeys(characterKeys(character, ctrl.value))
+    ctrl.value = false
+  }
+}
+
+function composed(): void {
+  composing = false
+  typed()
+}
+
+function press(key: TerminalKey): void {
+  sendKeys(rowKeys(key, ctrl.value))
+  ctrl.value = false
+}
+
+function toggleKeyboard(): void {
+  if (typing.value) field.value?.blur()
+  else field.value?.focus({ preventScroll: true })
+}
+
+function keyboardUp(): void {
+  typing.value = true
+  refill()
+  // A tap on the screen is the VM's mouse; it must not take the keyboard away.
+  if (rfb) rfb.focusOnClick = false
+}
+
+/**
+ * While the keyboard is up, a finger going down anywhere on the console
+ * does nothing of its own, so the focus stays with the field: the keyboard
+ * goes away by its button, or by leaving the console.
+ */
+function keepKeyboard(event: Event): void {
+  if (typing.value && event.target !== field.value) event.preventDefault()
+}
+
+function keyboardDown(): void {
+  typing.value = false
+  if (rfb) rfb.focusOnClick = true
 }
 
 async function fullScreen(): Promise<void> {
@@ -74,7 +149,7 @@ async function fullScreen(): Promise<void> {
   } catch {
     // The browser refused; nothing to do.
   }
-  rfb?.focus()
+  if (!typing.value) rfb?.focus()
 }
 
 onMounted(connect)
@@ -83,12 +158,31 @@ onBeforeUnmount(disconnect)
 </script>
 
 <template>
-  <div ref="frame" class="flex h-full min-h-0 flex-col bg-zinc-950">
+  <div
+    ref="frame"
+    class="flex h-full min-h-0 flex-col bg-zinc-950"
+    @pointerdown="keepKeyboard"
+    @mousedown="keepKeyboard"
+  >
     <div class="flex flex-wrap items-center gap-2 border-b border-white/10 bg-zinc-900 px-3 py-2">
       <span class="mr-auto flex items-center gap-2 text-sm text-zinc-300">
         <LoaderCircle v-if="state === 'connecting'" class="size-4 animate-spin" />
         <template v-if="state === 'connecting'">{{ t('vms.consoleWindow.connecting') }}</template>
       </span>
+      <Button
+        v-if="touch"
+        size="sm"
+        :variant="typing ? 'default' : 'secondary'"
+        :aria-pressed="typing"
+        :disabled="state !== 'connected'"
+        data-testid="vm-keyboard"
+        @pointerdown.prevent
+        @mousedown.prevent
+        @click="toggleKeyboard"
+      >
+        <TextCursorInput />
+        {{ t('vms.consoleWindow.keyboard') }}
+      </Button>
       <Button size="sm" variant="secondary" :disabled="state !== 'connected'" @click="ctrlAltDel">
         <Keyboard />
         {{ t('vms.consoleWindow.ctrlAltDel') }}
@@ -100,6 +194,25 @@ onBeforeUnmount(disconnect)
     </div>
     <div class="relative min-h-0 flex-1">
       <div ref="screen" class="absolute inset-0" data-testid="vm-screen" />
+      <!-- Out of sight, not hidden: a hidden field cannot have the focus. -->
+      <textarea
+        v-if="touch"
+        ref="field"
+        class="pointer-events-none absolute top-0 left-0 size-px resize-none border-0 bg-transparent p-0 text-transparent caret-transparent opacity-0 outline-none"
+        :aria-label="t('vms.consoleWindow.keyboard')"
+        autocapitalize="off"
+        autocomplete="off"
+        autocorrect="off"
+        spellcheck="false"
+        tabindex="-1"
+        data-testid="vm-keyboard-field"
+        @focus="keyboardUp"
+        @blur="keyboardDown"
+        @input="typed"
+        @compositionstart="composing = true"
+        @compositionend="composed"
+        @keydown.enter.prevent="sendKeys(rowKeys('enter', ctrl))"
+      />
       <div
         v-if="state === 'closed'"
         class="absolute inset-0 grid place-content-center justify-items-center gap-3 p-6 text-center"
@@ -111,5 +224,6 @@ onBeforeUnmount(disconnect)
         </Button>
       </div>
     </div>
+    <TerminalKeys v-if="touch && state === 'connected'" v-model:ctrl="ctrl" @key="press" />
   </div>
 </template>

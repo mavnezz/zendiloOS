@@ -458,6 +458,131 @@ describe('the desktop', () => {
     expect(page()).not.toContain(t('apps.docker'))
   })
 
+  it('lays the home screen’s apps out in a grid, not in the desktop’s columns', async () => {
+    screen.compact = true
+    await shell()
+    const icons = document.querySelector(`[data-testid="home-screen"] main > div`)!
+    // One way of laying out, not two of which the style sheet's order picks one.
+    expect(icons.classList.contains('grid')).toBe(true)
+    expect(icons.classList.contains('flex')).toBe(false)
+  })
+
+  it('opens an app over the home screen, outside what scrolls of it', async () => {
+    screen.compact = true
+    await shell()
+    await click(t('apps.settings'))
+    const home = document.querySelector('[data-testid="home-screen"]')!
+    const window = home.querySelector('section[role="dialog"]')!
+    // Straight under the screen, beside the box that scrolls: scrolling the
+    // home screen, or on inside the app, does not move the window.
+    expect(window.parentElement).toBe(home)
+    const scrolls = home.querySelector(':scope > div')!
+    expect(scrolls.classList.contains('overflow-y-auto')).toBe(true)
+    expect(scrolls.contains(window)).toBe(false)
+    expect(home.classList.contains('overflow-y-auto')).toBe(false)
+    // The bell and the account open below their button there, not beside a bar.
+    expect(scrolls.querySelector('header')).not.toBeNull()
+  })
+
+  it('measures the area of the layout that shows, also after the screen changed', async () => {
+    const observed = new Set<Element>()
+    let report: (entries: { contentRect: { width: number; height: number } }[]) => void = () => {}
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: typeof report) {
+          report = callback
+        }
+        observe(element: Element): void {
+          observed.add(element)
+        }
+        unobserve(element: Element): void {
+          observed.delete(element)
+        }
+        disconnect(): void {
+          observed.clear()
+        }
+      },
+    )
+    // A screen that tells of its changes, as a phone turned does.
+    const listeners = new Set<(event: { matches: boolean }) => void>()
+    let compact = false
+    const before = window.matchMedia.bind(window)
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width') ? compact : false,
+      addEventListener: (_: string, listener: (event: { matches: boolean }) => void) =>
+        query.includes('max-width') && listeners.add(listener),
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia
+    try {
+      await shell()
+      const desktop = document.querySelector(`main[aria-label="${t('desktop.desktop')}"]`)!
+      expect([...observed]).toEqual([desktop])
+      report([{ contentRect: { width: 1200, height: 800 } }])
+      expect(useWindows().viewport).toEqual({ width: 1200, height: 800 })
+
+      compact = true
+      listeners.forEach((listener) => listener({ matches: true }))
+      await settle()
+      const home = document.querySelector('[data-testid="home-screen"]')!
+      // The desktop's area is gone: were it still the one measured, windows
+      // would be fitted into nothing once the desktop is back.
+      expect([...observed]).toEqual([home])
+      report([{ contentRect: { width: 390, height: 844 } }])
+      expect(useWindows().viewport).toEqual({ width: 390, height: 844 })
+
+      compact = false
+      listeners.forEach((listener) => listener({ matches: false }))
+      await settle()
+      const again = document.querySelector(`main[aria-label="${t('desktop.desktop')}"]`)!
+      expect(again).not.toBe(desktop)
+      expect([...observed]).toEqual([again])
+    } finally {
+      window.matchMedia = before
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps a phone’s screen to what an on-screen keyboard leaves of it', async () => {
+    screen.compact = true
+    const listeners = new Map<string, () => void>()
+    const viewport = {
+      height: window.innerHeight,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: (type: string, listener: () => void) => listeners.set(type, listener),
+      removeEventListener: () => undefined,
+    }
+    vi.stubGlobal('visualViewport', viewport)
+    try {
+      await shell()
+      const home = document.querySelector<HTMLElement>('[data-testid="home-screen"]')!
+      expect(home.style.height).toBe('')
+      // The keyboard comes up and covers the lower part; the page was moved up a little.
+      viewport.height = window.innerHeight - 300
+      viewport.offsetTop = 40
+      listeners.get('resize')!()
+      await settle()
+      expect(home.style.top).toBe('40px')
+      expect(home.style.height).toBe(`${window.innerHeight - 300}px`)
+      expect(home.style.bottom).toBe('auto')
+      // Zoomed in, what shows is no measure for the layout.
+      viewport.scale = 2
+      listeners.get('scroll')!()
+      await settle()
+      expect(home.style.height).toBe('')
+      // And gone again, the screen is whole.
+      viewport.scale = 1
+      viewport.height = window.innerHeight
+      viewport.offsetTop = 0
+      listeners.get('resize')!()
+      await settle()
+      expect(home.style.height).toBe('')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('asks an administrator for a star where the toasts appear, once all is calm', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
