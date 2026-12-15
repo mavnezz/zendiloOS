@@ -189,7 +189,7 @@ arm64 release first).
   operation on a real NAS with data one can lose is still to come; on
   arm64 no real board at all (see [arm64](#arm64)).
 - **A real UPS, beyond one.** An Eaton Ellipse PRO 1200 on USB has been
-  followed on a small x86-64 board (2026-11-14): found by *Detect*, its
+  followed on x86-64 (2026-11-14): found by *Detect*, its
   reading shown, a power cut and its end told, the timer dropped when the
   power was back in time, the NAS shut down after its minute on battery.
   Not tried on a real UPS yet: the shutdown at a low battery or below a
