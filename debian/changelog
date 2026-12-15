@@ -1,3 +1,41 @@
+zendiloos (0.6.0) unstable; urgency=medium
+
+  * Sandboxes (preview, administrators only): an App Center plugin that
+    runs a coding agent (Claude Code, Codex, OpenCode, or a shell only) in
+    a small virtual machine of its own on the NAS, from a base image of
+    Debian built on the NAS. A sandbox works on one folder of a share and
+    reaches nothing else of the NAS. Its only way out is a relay on the
+    NAS: the internet is open, every connection is logged, and the relay
+    adds the sandbox's Anthropic or OpenAI key on the way, so the key
+    never enters the sandbox. Hosts and networks of the local network can
+    be opened to a sandbox, at once; the NAS itself only on a port named,
+    never on its own services' ports. Checkpoints of the folder at every
+    start and by hand, with what changed since and undo; a terminal in the
+    browser whose windows stay open in tmux; a command run at every start,
+    and a start with the NAS. Needs hardware virtualisation (KVM); tested
+    on x86-64.
+  * Phones and tablets: an app's window stays where it is while the home
+    screen scrolls, when the phone is turned and when the on-screen
+    keyboard opens. Pages with many sections list them all in one menu,
+    wide tables and cards fit the screen, and buttons, check boxes and
+    menus are easier to hit with a finger. The terminals of sandboxes and
+    containers get a row of the keys a phone lacks (Esc, Tab, Ctrl, the
+    arrows, page up and down), and a VM's console gets an on-screen
+    keyboard.
+  * Configuration restore onto a machine installed afresh: the Backup
+    plugin's SSH key, acme.sh's accounts and certificates, the Docker
+    projects' files with their pinned folders and the VMs' passed-through
+    devices come back too, and VMs whose libvirt domain is missing are
+    defined again once their storage is there.
+  * Share snapshots: a second snapshot within the same second is refused
+    with "try again" instead of an internal error.
+  * Libraries: lettre 0.11.26 (RUSTSEC-2026-0665 to -0669), serde_json
+    1.0.157 (RUSTSEC-2026-0649 and -0650), serde past a withdrawn release,
+    pin-project-lite, vue-i18n, minimatch and cross-spawn with their
+    fixes.
+
+ -- zendiloOS <github.com@stuch.me>  Tue, 15 Dec 2026 18:42:00 +0000
+
 zendiloos (0.6.0~rc.1) unstable; urgency=medium
 
   * Test release of 0.6.0. Sandboxes are new and have run on real
