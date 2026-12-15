@@ -27,8 +27,8 @@ Download for [x86-64](https://github.com/mavnezz/zendiloOS/releases/latest/downl
 ## Status
 
 zendiloOS is a preview. Every function is tested end to end in QEMU test
-machines with the real tools (ZFS, Samba, NFS, Docker, libvirt), but on
-real hardware it has run only on one small x86-64 board, for a few days,
+machines with the real tools (ZFS, Samba, NFS, Docker, libvirt). It runs
+on x86-64, so far only in test environments,
 and no Windows or macOS client has used its shares yet. Releases come often and may change how things behave; read
 the notes before you update. What is tested and how:
 [docs/testing.md](docs/testing.md). What is still to be done: the
