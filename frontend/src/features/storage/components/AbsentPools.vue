@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { DatabaseBackup, Import } from 'lucide-vue-next'
+import { DatabaseBackup, Import, Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -10,7 +10,7 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 
-import { claimPool, useAbsentPools, useRefreshStorage } from '../api'
+import { claimPool, forgetPool, useAbsentPools, useRefreshStorage } from '../api'
 import ImportPoolDialog from './ImportPoolDialog.vue'
 
 /**
@@ -18,7 +18,8 @@ import ImportPoolDialog from './ImportPoolDialog.vue'
  * restore on a machine installed afresh, and the other pools on the disks:
  * imported only when asked. A pool imported under a name the configuration
  * names, but another pool than that one, is taken as the configuration's
- * once confirmed. For administrators (`storage.manage`) only.
+ * once confirmed. A pool on no disk here can be forgotten, with its shares,
+ * once it is gone for good. For administrators (`storage.manage`) only.
  */
 const { t } = useI18n()
 const { data: absent } = useAbsentPools(true)
@@ -26,6 +27,8 @@ const refresh = useRefreshStorage()
 const importing = ref<{ found: FoundPool; known: NamedPool | null } | null>(null)
 const claiming = ref<OtherPool | null>(null)
 const claimError = ref<string | null>(null)
+const forgetting = ref<NamedPool | null>(null)
+const forgetError = ref<string | null>(null)
 
 const others = computed(() => absent.value?.not_the_configurations ?? [])
 const shown = computed(
@@ -44,6 +47,16 @@ async function claim(other: OtherPool): Promise<void> {
     await refresh()
   } catch (failure) {
     claimError.value = problemMessage(failure)
+  }
+}
+
+async function forget(pool: NamedPool): Promise<void> {
+  forgetError.value = null
+  try {
+    await forgetPool(pool.name)
+    await refresh()
+  } catch (failure) {
+    forgetError.value = problemMessage(failure)
   }
 }
 </script>
@@ -130,9 +143,24 @@ async function claim(other: OtherPool): Promise<void> {
     </template>
     <template v-if="absent.missing.length">
       <h4 class="text-xs font-semibold">{{ t('storage.imports.missingTitle') }}</h4>
-      <ul class="grid gap-1 text-xs text-muted-foreground">
-        <li v-for="pool in absent.missing" :key="pool.name">
-          {{ t('storage.imports.missing', { name: pool.name, volume: pool.volume }) }}
+      <Alert v-if="forgetError" variant="destructive">{{ forgetError }}</Alert>
+      <ul class="grid gap-2">
+        <li
+          v-for="pool in absent.missing"
+          :key="pool.name"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/50 px-3 py-2"
+          data-testid="missing-pool"
+        >
+          <span class="min-w-0 flex-1 text-xs text-muted-foreground">
+            {{ t('storage.imports.missing', { name: pool.name, volume: pool.volume }) }}
+            <template v-if="pool.shares.length">
+              {{ t('storage.imports.missingShares', { names: pool.shares.join(', ') }) }}
+            </template>
+          </span>
+          <Button size="sm" variant="outline" @click="forgetting = pool">
+            <Trash2 />
+            {{ t('storage.imports.forget') }}
+          </Button>
         </li>
       </ul>
     </template>
@@ -170,6 +198,17 @@ async function claim(other: OtherPool): Promise<void> {
       :cancel-label="t('desktop.cancel')"
       @confirm="claiming && claim(claiming)"
       @update:open="(open) => !open && (claiming = null)"
+    />
+    <ConfirmDialog
+      v-if="forgetting"
+      :open="true"
+      destructive
+      :title="t('storage.imports.forgetTitle', { name: forgetting.name })"
+      :description="t('storage.imports.forgetDescription', { name: forgetting.name })"
+      :confirm-label="t('storage.imports.forget')"
+      :cancel-label="t('desktop.cancel')"
+      @confirm="forgetting && forget(forgetting)"
+      @update:open="(open) => !open && (forgetting = null)"
     />
     <ImportPoolDialog
       v-if="importing"

@@ -6,6 +6,9 @@
 #   2. without the share, but with its mount busy (a process keeps a folder
 #      there open): the delete fails and leaves the pool as it was,
 #      mounted; once nothing holds it, it is deleted
+#   3. a pool gone for good (destroyed and its disk wiped behind zendiloOS's
+#      back, with a share on it) is listed as missing and forgotten: its
+#      share's record, Samba's section and its mount units go
 #
 # Only the pool it makes is ever deleted, so a build without these checks
 # loses nothing else. Needs the VM running with the package installed and
@@ -96,9 +99,9 @@ trap cleanup EXIT
 say "Signing in as $user"
 sign_in || fail "cannot sign in"
 
-say "1. A pool that holds a share is not deleted"
-remove_share
-if ! exists; then
+make_pool() {
+    exists && return
+    local disk plan id state
     disk=$(call GET /storage/disks | jq -r '.[] | select(.usage == "unused" and .id_link != null) | .name' | head -1)
     [[ -n $disk ]] || fail "no free disk"
     plan=$(call POST /storage/pools/plan "{\"name\":\"$pool\",\"layout\":\"single\",\"disks\":[\"$disk\"]}")
@@ -106,10 +109,20 @@ if ! exists; then
         || fail "no pool: $plan"
     state=$(job_end "$id")
     [[ $state == succeeded* ]] || fail "creating $pool: $state"
-fi
-me=$(call GET /auth/session | jq -er .account.id)
-call POST /shares "$(jq -n --arg n "$share" --arg pool "$pool" --argjson me "$me" \
-    '{name:$n,pool:$pool,access:[{kind:"account",id:$me,access:"read_write"}]}')" | jq -e .id >/dev/null || fail "share"
+}
+
+make_share() {
+    local me
+    me=$(call GET /auth/session | jq -er .account.id)
+    call POST /shares "$(jq -n --arg n "$share" --arg pool "$pool" --argjson me "$me" \
+        '{name:$n,pool:$pool,access:[{kind:"account",id:$me,access:"read_write"}]}')" | jq -e .id >/dev/null \
+        || fail "share"
+}
+
+say "1. A pool that holds a share is not deleted"
+remove_share
+make_pool
+make_share
 [[ $(destroy "$pool") == 409 ]] || fail "the pool with a share: $(cat "$work/last")"
 jq -e --arg s "share $share" '.code == "pool_in_use" and (.detail | contains($s))' "$work/last" >/dev/null \
     || fail "the refusal: $(cat "$work/last")"
@@ -134,5 +147,30 @@ state=$(job_end "$(jq -r .id "$work/last")")
 [[ $state == succeeded* ]] || fail "deleting $pool: $state"
 ! exists || fail "the pool is still there"
 vm "! findmnt -n $mount" >/dev/null || fail "$mount is still mounted"
+
+say "3. A pool gone for good is forgotten, with its share"
+make_pool
+make_share
+mount=$(call GET /storage/pools | jq -r --arg p "$pool" '.[] | select(.name == $p) | .mount_point')
+volume=${mount#/volume}
+vm "sudo testparm -s 2>/dev/null | grep -qF '[$share]'" || fail "Samba does not offer $share"
+member=$(vm "sudo zpool list -vHP $pool" | awk '$1 ~ "^/dev/" { print $1; exit }')
+[[ -n $member ]] || fail "no member of $pool"
+# Gone as when its disks die: its mounts stopped, the pool destroyed and
+# its label wiped, so that no `zpool import` finds it.
+vm "sudo sh -c 'systemctl stop volume$volume-$share.mount volume$volume.mount; zpool destroy $pool; \
+    zpool labelclear -f $member; wipefs -a -q $member'"
+call GET /storage/pools/absent | jq -e --arg p "$pool" 'any(.missing[]; .name == $p)' >/dev/null \
+    || fail "$pool is not listed as missing: $(call GET /storage/pools/absent)"
+[[ $(status POST /storage/pools/forget "{\"name\":\"$pool\",\"confirm\":\"$pool\"}") == 204 ]] \
+    || fail "forget: $(cat "$work/last")"
+call GET /storage/pools/absent | jq -e --arg p "$pool" 'all(.missing[]; .name != $p)' >/dev/null \
+    || fail "$pool is still missing"
+call GET /shares | jq -e --arg s "$share" 'all(.[]; .name != $s)' >/dev/null || fail "$share is still there"
+vm "! sudo testparm -s 2>/dev/null | grep -qF '[$share]'" || fail "Samba still offers $share"
+vm "! ls /etc/systemd/system/volume$volume.mount /etc/systemd/system/volume$volume-*.mount" >/dev/null 2>&1 \
+    || fail "the units of volume $volume are still there"
+# Its disk free again for the next run: no partition table left.
+vm "sudo wipefs -a -q ${member%-part*}"
 
 say "All pool delete tests passed"

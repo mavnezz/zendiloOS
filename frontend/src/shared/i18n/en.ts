@@ -2332,6 +2332,11 @@ const en = {
         'The configuration then knows this pool as its {name}, and its volume is mounted with the configuration’s shares. Do this only if it holds what the configuration’s pool held.',
       missingTitle: 'On no disk here',
       missing: '{name} (volume {volume}): its disks are not in this machine.',
+      missingShares: 'Shares: {names}',
+      forget: 'Forget',
+      forgetTitle: 'Forget {name}?',
+      forgetDescription:
+        'Only if {name} is gone for good, with its disks dead or erased elsewhere. zendiloOS forgets the pool, its volume and the shares on it, so that their names are free again. Nothing is deleted on any disk; should the disks come back, the pool can be adopted again, without its shares’ settings.',
       foreignTitle: 'Other pools on the disks',
       foreignIntro:
         'The configuration does not name them. A pool zendiloOS made on another installation is adopted as a volume of this one; no share of this configuration points to its folders.',

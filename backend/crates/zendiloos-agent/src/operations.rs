@@ -338,6 +338,7 @@ impl Operations {
                 self.pools.create(name, *layout, disks, *volume).await
             }
             Request::DestroyPool { name, volume } => self.pools.destroy(name, *volume).await,
+            Request::ForgetVolume { name, volume } => self.pools.forget_volume(name, *volume).await,
             Request::ReplaceDisk { pool, device, disk } => self.pools.replace(pool, *device, disk).await,
             Request::ImportablePools {} => self.pools.importable().await,
             Request::ImportPool { name, id, volume, adopt, force, rename } => {

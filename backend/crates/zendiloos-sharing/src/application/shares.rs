@@ -931,6 +931,71 @@ impl SharingUseCases {
         Ok(left)
     }
 
+    /// The pool `pool` is gone for good and forgotten (Storage made sure it
+    /// is neither imported nor on any disk): the records of its shares go,
+    /// those being deleted too, and Samba and NFS no longer offer them. No
+    /// dataset is touched; there is none to touch. Refused while an app, a
+    /// project or a sandbox uses one of them, or work is held back. Says the
+    /// shares forgotten, by name.
+    pub async fn pool_forgotten(
+        &self,
+        pool: &str,
+        request: &RequestContext,
+    ) -> Result<Vec<String>, SharingError> {
+        let _changes = self.changes.lock().await;
+        let mut shares: Vec<Share> = self.ports.shares.list().await?;
+        shares.extend(self.ports.shares.deleting().await?);
+        shares.retain(|share| share.pool == pool);
+        if shares.is_empty() {
+            return Ok(Vec::new());
+        }
+        let apps = self.ports.shares.app_access().await?;
+        for share in &shares {
+            self.not_migrating(share)?;
+            let users: Vec<String> = apps
+                .iter()
+                .filter(|app| app.share == share.id)
+                .map(|app| app.account.strip_prefix("app-").unwrap_or(&app.account).to_owned())
+                .collect();
+            if !users.is_empty() {
+                return Err(SharingError::UsedByApps(users.join(", ")));
+            }
+            let path = format!("/volume{}/{}", share.volume, share.name.as_str());
+            let projects = self.ports.projects.using(share.id, &path).await?;
+            if !projects.is_empty() {
+                return Err(SharingError::UsedByProjects(projects.join(", ")));
+            }
+            let sandboxes = self.ports.sandboxes.using(share.id).await?;
+            if !sandboxes.is_empty() {
+                return Err(SharingError::UsedBySandboxes(sandboxes.join(", ")));
+            }
+        }
+        if let Some(why) = self.ports.jobs.held().await {
+            return Err(PortError::new("background work", WorkHeld(why)).into());
+        }
+        // Offered no more first: if Samba and NFS cannot follow, every
+        // share is back as it was.
+        let hidden: Vec<&Share> = {
+            let deleting = self.ports.shares.deleting().await?;
+            shares.iter().filter(|share| !deleting.iter().any(|d| d.id == share.id)).collect()
+        };
+        for share in &hidden {
+            self.ports.shares.set_deleting(share.id, true).await?;
+        }
+        let names: Vec<ShareName> = shares.iter().map(|share| share.name.clone()).collect();
+        if let Err(error) = self.apply_locked(&names, request).await {
+            for share in &hidden {
+                self.ports.shares.set_deleting(share.id, false).await?;
+            }
+            return Err(error);
+        }
+        for share in &shares {
+            self.ports.shares.delete(share.id).await?;
+        }
+        self.ports.shares.forget_dataset_guids(pool).await?;
+        Ok(shares.iter().map(|share| share.name.as_str().to_owned()).collect())
+    }
+
     /// Notes the GUID of every share's dataset not noted yet, from the
     /// dataset of its name on the configuration's pool: those made before
     /// GUIDs were noted, and all after a restore of the configuration;

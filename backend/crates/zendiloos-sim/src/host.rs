@@ -735,6 +735,15 @@ impl Host {
         Ok(())
     }
 
+    /// The volume of a pool gone for good: refused while a pool of the name,
+    /// or one as that volume, is imported. The simulation has no units.
+    pub fn forget_volume(&mut self, name: &str, volume: u16) -> Result<(), Refusal> {
+        if self.pools.iter().any(|pool| pool.name == name || pool.volume == Some(volume)) {
+            return Err(Refusal::Refused(format!("{name} or volume {volume} is imported")));
+        }
+        Ok(())
+    }
+
     pub fn replace(&mut self, pool: &str, device: u64, id: &str, now: u64) -> Result<(), Refusal> {
         let index = self.disk_by_id(id)?;
         self.check_free(index)?;

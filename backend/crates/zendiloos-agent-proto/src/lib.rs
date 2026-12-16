@@ -255,6 +255,15 @@ pub enum Request {
         name: PoolName,
         volume: VolumeNumber,
     },
+    /// Removes the mount units of `volume`, whose pool `name` is gone for
+    /// good: the volume's and its datasets'. Runs no ZFS command on it;
+    /// refused while a pool of that name is imported, anything is mounted
+    /// at or below the volume, or the virtual machines' or the sandboxes'
+    /// storage lies on it.
+    ForgetVolume {
+        name: PoolName,
+        volume: VolumeNumber,
+    },
     /// Erases `disk`, gives it a partition of the pool's member size and
     /// replaces the device with GUID `device` with it.
     ReplaceDisk {
@@ -1480,6 +1489,7 @@ impl Request {
             Request::ZfsStatus {} => "zfs_status",
             Request::CreatePool { .. } => "create_pool",
             Request::DestroyPool { .. } => "destroy_pool",
+            Request::ForgetVolume { .. } => "forget_volume",
             Request::ReplaceDisk { .. } => "replace_disk",
             Request::ImportablePools {} => "importable_pools",
             Request::ImportPool { .. } => "import_pool",

@@ -1484,6 +1484,9 @@ impl AgentTransport for SimulatedAgent {
             Request::DestroyPool { name, volume } => {
                 changed(self.host().destroy(name.as_str(), volume.get()))
             }
+            Request::ForgetVolume { name, volume } => {
+                changed(self.host().forget_volume(name.as_str(), volume.get()))
+            }
             Request::ImportablePools {} => {
                 Response::ImportablePools { zpool_import: self.host().zpool_import() }
             }

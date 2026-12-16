@@ -2381,6 +2381,11 @@ const de: Messages = {
         'Die Konfiguration kennt diesen Pool dann als ihren {name}, und sein Volume wird mit den Freigaben der Konfiguration eingehängt. Tun Sie das nur, wenn er enthält, was der Pool der Konfiguration enthielt.',
       missingTitle: 'Auf keiner Platte hier',
       missing: '{name} (Volume {volume}): Seine Platten sind nicht in diesem Gerät.',
+      missingShares: 'Freigaben: {names}',
+      forget: 'Vergessen',
+      forgetTitle: '{name} vergessen?',
+      forgetDescription:
+        'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. zendiloOS vergisst den Pool, sein Volume und die Freigaben darauf, sodass ihre Namen wieder frei sind. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
       foreignTitle: 'Weitere Pools auf den Platten',
       foreignIntro:
         'Die Konfiguration nennt sie nicht. Ein Pool, den zendiloOS auf einer anderen Installation angelegt hat, wird als Volume dieser übernommen; keine Freigabe dieser Konfiguration zeigt auf seine Ordner.',
