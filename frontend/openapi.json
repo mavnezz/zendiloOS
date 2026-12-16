@@ -14627,6 +14627,75 @@
         ]
       }
     },
+    "/api/v1/storage/pools/forget": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "summary": "Forgets a pool gone for good: one the configuration names that is not\nimported and that no disk here holds (`missing` in the absent pools).\nThe records of its shares go, then its mount units and its GUID; no ZFS\ncommand touches it, and nothing is deleted on any disk. Its name, its\nvolume number and its shares' names are free again. Refused while apps,\nthe personal folders, the virtual machines' or the sandboxes' storage or\nDocker's data are on it, or something uses one of its shares. Audited as\n`storage.forget_pool`. Needs `storage.manage`.",
+        "operationId": "forget_pool",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgetPoolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Forgotten."
+          },
+          "403": {
+            "description": "`forbidden`; `refused`: something uses one of its shares",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no pool of the name is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pool_in_use`: the detail names what else is on it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`confirmation_mismatch`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/storage/pools/import": {
       "post": {
         "tags": [
@@ -24129,6 +24198,23 @@
             "description": "The user may create and delete entries here."
           }
         }
+      },
+      "ForgetPoolRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "string",
+            "description": "The pool's name, typed again."
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "FoundDevice": {
         "type": "object",

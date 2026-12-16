@@ -32,6 +32,7 @@ pub(super) fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(absent_pools))
         .routes(routes!(import_pool))
         .routes(routes!(claim_pool))
+        .routes(routes!(forget_pool))
         .routes(routes!(plan_replace))
         .routes(routes!(replace_disk))
         .routes(routes!(scrub_pool))
@@ -1451,6 +1452,47 @@ async fn claim_pool(
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::StorageManage)?;
     state.storage.imports.claim(&request.name, &request.confirm, &auth.0.actor(), &client).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetPoolRequest {
+    pub name: String,
+    /// The pool's name, typed again.
+    pub confirm: String,
+}
+
+/// Forgets a pool gone for good: one the configuration names that is not
+/// imported and that no disk here holds (`missing` in the absent pools).
+/// The records of its shares go, then its mount units and its GUID; no ZFS
+/// command touches it, and nothing is deleted on any disk. Its name, its
+/// volume number and its shares' names are free again. Refused while apps,
+/// the personal folders, the virtual machines' or the sandboxes' storage or
+/// Docker's data are on it, or something uses one of its shares. Audited as
+/// `storage.forget_pool`. Needs `storage.manage`.
+#[utoipa::path(
+    post,
+    path = "/storage/pools/forget",
+    tag = "storage",
+    security(("session" = [])),
+    request_body = ForgetPoolRequest,
+    responses(
+        (status = NO_CONTENT, description = "Forgotten."),
+        (status = NOT_FOUND, body = Problem, description = "`not_found`: no pool of the name is missing"),
+        (status = FORBIDDEN, body = Problem, description = "`forbidden`; `refused`: something uses one of its shares"),
+        (status = CONFLICT, body = Problem, description = "`pool_in_use`: the detail names what else is on it"),
+        (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
+    )
+)]
+async fn forget_pool(
+    auth: Auth,
+    State(state): State<ApiState>,
+    Client(client): Client,
+    ApiJson(request): ApiJson<ForgetPoolRequest>,
+) -> Result<StatusCode, ApiError> {
+    auth.require(Permission::StorageManage)?;
+    state.storage.imports.forget(&request.name, &request.confirm, &auth.0.actor(), &client).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

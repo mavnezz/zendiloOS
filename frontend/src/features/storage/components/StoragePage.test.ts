@@ -550,6 +550,30 @@ describe('pools to import', () => {
     })
   })
 
+  it('forgets a pool on no disk here, with its shares, once confirmed', async () => {
+    on('GET', '/api/v1/storage/pools/absent', {
+      known: [],
+      missing: [{ name: 'cold', volume: 3, mount_point: '/volume3', shares: ['old', 'scans'] }],
+      foreign: [],
+      free_volume: 2,
+      not_the_configurations: [],
+    })
+    on('POST', '/api/v1/storage/pools/forget', null)
+    await open('pools')
+    expect(page()).toContain(t('storage.imports.missingShares', { names: 'old, scans' }))
+    await click(new RegExp(t('storage.imports.forget')))
+    expect(page()).toContain(t('storage.imports.forgetTitle', { name: 'cold' }))
+    const confirm = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === t('storage.imports.forget'))!
+    confirm.click()
+    await settle()
+    expect(called('POST', '/api/v1/storage/pools/forget')[0]?.body).toEqual({
+      name: 'cold',
+      confirm: 'cold',
+    })
+  })
+
   it('is not shown to those who may not manage storage', async () => {
     await open('pools', false)
     expect(page()).not.toContain(t('storage.imports.title'))

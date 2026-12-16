@@ -4486,6 +4486,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/storage/pools/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forgets a pool gone for good: one the configuration names that is not
+         *     imported and that no disk here holds (`missing` in the absent pools).
+         *     The records of its shares go, then its mount units and its GUID; no ZFS
+         *     command touches it, and nothing is deleted on any disk. Its name, its
+         *     volume number and its shares' names are free again. Refused while apps,
+         *     the personal folders, the virtual machines' or the sandboxes' storage or
+         *     Docker's data are on it, or something uses one of its shares. Audited as
+         *     `storage.forget_pool`. Needs `storage.manage`.
+         */
+        post: operations["forget_pool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/storage/pools/import": {
         parameters: {
             query?: never;
@@ -7801,6 +7827,11 @@ export interface components {
             truncated: boolean;
             /** @description The user may create and delete entries here. */
             writable: boolean;
+        };
+        ForgetPoolRequest: {
+            /** @description The pool's name, typed again. */
+            confirm: string;
+            name: string;
         };
         FoundDevice: {
             name: string;
@@ -22112,6 +22143,64 @@ export interface operations {
             };
             /** @description `not_found`: no such pool */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `confirmation_mismatch` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    forget_pool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgetPoolRequest"];
+            };
+        };
+        responses: {
+            /** @description Forgotten. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `forbidden`; `refused`: something uses one of its shares */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `not_found`: no pool of the name is missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `pool_in_use`: the detail names what else is on it */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

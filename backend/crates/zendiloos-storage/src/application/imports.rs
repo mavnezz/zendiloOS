@@ -17,7 +17,7 @@ use zendiloos_notify::{Level, NewNotification, Notifier};
 use crate::application::StorageError;
 use crate::application::commands::Context;
 use crate::application::ports::{KnownPools, PoolImport, VolumeObserver};
-use crate::domain::{self, AbsentPools, PoolName, VolumeNumber};
+use crate::domain::{self, AbsentPools, Occupant, PoolName, VolumeNumber};
 
 /// What the administrator asks to import.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,6 +332,52 @@ impl PoolImports {
     }
 }
 
+impl PoolImports {
+    /// Forgets a pool gone for good ([`AbsentPools::missing`]: not imported
+    /// and on no disk here), with `confirm` naming it again: the records of
+    /// its shares go, then its mount units and its GUID, so that its name,
+    /// its volume number and its shares' names are free again. No ZFS
+    /// command touches it. Refused while apps, the personal folders, the
+    /// virtual machines' or the sandboxes' storage, or Docker's data are on
+    /// it, and while something uses one of its shares. Audited.
+    pub async fn forget(
+        &self,
+        name: &str,
+        confirm: &str,
+        actor: &Actor,
+        request: &RequestContext,
+    ) -> Result<(), StorageError> {
+        if confirm.trim() != name {
+            return Err(StorageError::ConfirmationMismatch);
+        }
+        let absent = self.absent(request).await?;
+        let pool =
+            absent.missing.into_iter().find(|pool| pool.name == name).ok_or(StorageError::PoolNotFound)?;
+        let others: Vec<Occupant> = self
+            .context
+            .occupants
+            .on_volume(pool.volume, request)
+            .await?
+            .into_iter()
+            .filter(|occupant| !matches!(occupant, Occupant::Share(_)))
+            .collect();
+        if !others.is_empty() {
+            return Err(StorageError::PoolInUse(others));
+        }
+        let pool_name = PoolName::parse(name).map_err(domain::PlanError::from)?;
+        let forgotten = async {
+            self.observer.pool_forgotten(name, request).await?;
+            self.context.admin.forget_volume(&pool_name, pool.volume, request).await?;
+            self.known.forget_guid(name).await?;
+            Ok::<(), StorageError>(())
+        }
+        .await;
+        let outcome = if forgotten.is_ok() { Outcome::Success } else { Outcome::Failure };
+        self.context.audit("storage.forget_pool", outcome, name, actor, request).await;
+        forgotten
+    }
+}
+
 /// Keeps a pool's GUID, never in place of another the configuration knows
 /// for that name (its pool is that one, not this); a failure is only
 /// logged: the pool is matched by its name alone until it is kept.
@@ -507,6 +553,53 @@ mod tests {
         let job = s.storage.imports.import(asked, &alice(), &request).await.unwrap();
         assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
         assert_eq!(s.fake.calls()[2], "import stray 88 7 adopt=true force=false");
+    }
+
+    #[tokio::test]
+    async fn only_a_pool_gone_for_good_is_forgotten_and_its_shares_with_it() {
+        let s = setup();
+        let request = RequestContext::default();
+        *s.fake.tank_absent.lock().unwrap() = true;
+        s.fake.known.lock().unwrap().extend([known("tank", 1, &["photos"]), known("cold", 3, &["old"])]);
+        s.fake.importable.lock().unwrap().push(found("tank", 77, false));
+        let forget = |name: &'static str, confirm: &'static str| {
+            let imports = s.storage.imports.clone();
+            let request = request.clone();
+            async move { imports.forget(name, confirm, &alice(), &request).await }
+        };
+
+        let mistyped = forget("cold", "clod").await;
+        assert!(matches!(mistyped, Err(StorageError::ConfirmationMismatch)), "{mistyped:?}");
+        // On the disks, so not gone: imported, it would come back.
+        let found_on_disks = forget("tank", "tank").await;
+        assert!(matches!(found_on_disks, Err(StorageError::PoolNotFound)), "{found_on_disks:?}");
+        s.fake
+            .occupants
+            .lock()
+            .unwrap()
+            .extend([(3, Occupant::Share("old".into())), (3, Occupant::App("kuma".into()))]);
+        let in_use = forget("cold", "cold").await;
+        assert!(
+            matches!(in_use, Err(StorageError::PoolInUse(ref others)) if *others == [Occupant::App("kuma".into())]),
+            "{in_use:?}"
+        );
+        s.fake.occupants.lock().unwrap().retain(|(_, occupant)| matches!(occupant, Occupant::Share(_)));
+        *s.fake.forget_refusal.lock().unwrap() = Some("a sandbox works on old".into());
+        let refused = forget("cold", "cold").await;
+        assert!(
+            matches!(refused, Err(StorageError::Refused(ref why)) if why.contains("sandbox")),
+            "{refused:?}"
+        );
+        assert!(s.fake.calls().is_empty(), "nothing done: {:?}", s.fake.calls());
+        *s.fake.forget_refusal.lock().unwrap() = None;
+
+        forget("cold", " cold ").await.unwrap();
+
+        assert_eq!(*s.fake.pools_forgotten.lock().unwrap(), ["cold"]);
+        assert_eq!(s.fake.calls(), ["forget cold 3"]);
+        assert_eq!(*s.fake.guids.lock().unwrap(), [("cold".to_owned(), None)]);
+        let entry = s.audit.entries().pop().unwrap();
+        assert_eq!((entry.action, entry.target.as_deref()), ("storage.forget_pool", Some("cold")));
     }
 
     #[tokio::test]

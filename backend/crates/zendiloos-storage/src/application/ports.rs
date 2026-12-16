@@ -119,6 +119,14 @@ pub trait VolumeObserver: Send + Sync {
     /// than the one of that name before, so what was noted of that one (the
     /// GUIDs of the shares' datasets) is noted anew.
     async fn pool_imported(&self, pool: &str, context: &RequestContext);
+
+    /// The pool `pool`, gone for good, is being forgotten: what is kept of
+    /// it goes (the shares' records). [`AdminError::Refused`] if something
+    /// still needs it; then the pool is not forgotten.
+    async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        let _ = (pool, context);
+        Ok(())
+    }
 }
 
 /// Several observers, told one after another in their order.
@@ -136,6 +144,13 @@ impl VolumeObserver for VolumeObservers {
         for observer in &self.0 {
             observer.pool_imported(pool, context).await;
         }
+    }
+
+    async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        for observer in &self.0 {
+            observer.pool_forgotten(pool, context).await?;
+        }
+        Ok(())
     }
 }
 
@@ -212,6 +227,15 @@ pub trait PoolAdmin: Send + Sync {
         &self,
         pool: &PoolImport,
         steps: &dyn Steps,
+        context: &RequestContext,
+    ) -> Result<(), AdminError>;
+
+    /// Removes the mount units of `volume`, whose pool `pool` is gone for
+    /// good; runs no ZFS command on it.
+    async fn forget_volume(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
         context: &RequestContext,
     ) -> Result<(), AdminError>;
 

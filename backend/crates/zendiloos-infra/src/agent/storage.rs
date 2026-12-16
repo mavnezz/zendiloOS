@@ -377,6 +377,19 @@ impl PoolAdmin for AgentStorage {
         self.reporting(request, steps, context).await
     }
 
+    async fn forget_volume(
+        &self,
+        pool: &PoolName,
+        number: VolumeNumber,
+        context: &RequestContext,
+    ) -> Result<(), AdminError> {
+        let request = Request::ForgetVolume { name: pool_name(pool)?, volume: volume(number)? };
+        match self.answer(request, context).await? {
+            Response::Done => Ok(()),
+            other => Err(unexpected(other).into()),
+        }
+    }
+
     async fn mount_volume(
         &self,
         pool: &PoolName,

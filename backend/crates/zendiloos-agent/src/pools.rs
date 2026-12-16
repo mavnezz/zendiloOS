@@ -887,6 +887,46 @@ impl Pools {
         run(&self.systemctl, &["start", unit]).await
     }
 
+    /// Removes the mount units of `volume`, whose pool `name` is gone for
+    /// good (zendiloosd found it neither imported nor on any disk). No ZFS
+    /// command touches it; `zpool list` only makes sure it is not imported.
+    pub(crate) async fn forget_volume(
+        &self,
+        name: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<Response, OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        let imported = output(&self.zpool, &["list", "-H", "-o", "name"]).await?;
+        if imported.lines().any(|line| line.trim() == name.as_str()) {
+            return Err(refused(format!("{name} is imported", name = name.as_str())));
+        }
+        let mount_point = self.paths.volumes.join(format!("volume{}", volume.get()));
+        for line in read(&self.paths.mountinfo)?.lines() {
+            let point = std::path::Path::new(line.split_whitespace().nth(4).unwrap_or(""));
+            if point.starts_with(&mount_point) {
+                return Err(refused(format!("{} is mounted", point.display())));
+            }
+        }
+        if self.paths.units.join(crate::vms::vms_unit_name(volume)).exists() {
+            return Err(refused("the virtual machines' storage lies on this pool".to_owned()));
+        }
+        if self.paths.units.join(crate::sandboxes::sandboxes_unit_name(volume)).exists() {
+            return Err(refused("the sandboxes' storage lies on this pool".to_owned()));
+        }
+        let mut units: Vec<String> = fs::read_dir(&self.paths.units)
+            .map_err(|e| OperationError::Read(self.paths.units.clone(), e))?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|unit| unit.starts_with(&format!("volume{}-", volume.get())) && unit.ends_with(".mount"))
+            .collect();
+        units.sort_unstable();
+        units.push(unit_name(volume));
+        for unit in &units {
+            self.remove_unit(unit).await?;
+        }
+        Ok(Response::Done)
+    }
+
     /// Starts `units` again, the volume's before its shares', after a
     /// delete that could not go through.
     async fn mount_again(&self, units: &[&str]) {

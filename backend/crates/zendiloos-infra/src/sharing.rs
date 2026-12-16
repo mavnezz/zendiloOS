@@ -4,9 +4,10 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use zendiloos_kernel::{PortError, RequestContext};
+use zendiloos_sharing::application::SharingError;
 use zendiloos_sharing::application::SharingUseCases;
 use zendiloos_sharing::application::ports::{RemovableRoot, RemovableRoots};
-use zendiloos_storage::application::ports::VolumeObserver;
+use zendiloos_storage::application::ports::{AdminError, VolumeObserver};
 use zendiloos_storage::application::removable::RemovableDrives;
 use zendiloos_storage::domain::VolumeNumber;
 
@@ -49,6 +50,24 @@ impl VolumeObserver for SharingFollowsVolumes {
             Err(error) => {
                 tracing::warn!(pool, %error, "sharing: the shares' datasets are noted anew at the next start");
             }
+        }
+    }
+
+    async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        let Some(sharing) = self.sharing.get() else {
+            return Err(AdminError::Refused("the shares cannot be told yet; try again".into()));
+        };
+        match sharing.pool_forgotten(pool, context).await {
+            Ok(shares) => {
+                tracing::info!(
+                    pool,
+                    shares = shares.join(", "),
+                    "sharing: the shares of a pool gone for good forgotten"
+                );
+                Ok(())
+            }
+            Err(SharingError::Port(error)) => Err(AdminError::Port(error)),
+            Err(error) => Err(AdminError::Refused(error.to_string())),
         }
     }
 }

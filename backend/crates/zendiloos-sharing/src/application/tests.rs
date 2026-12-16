@@ -2109,3 +2109,34 @@ async fn a_readers_listing_is_not_writable_although_the_agent_could_write() {
     let alices = s.files.list(&alice(), id, FilePath::root(), None, &request).await.unwrap();
     assert!(alices.writable);
 }
+
+#[tokio::test]
+async fn the_shares_of_a_pool_forgotten_go_without_touching_a_dataset() {
+    let s = setup();
+    let request = RequestContext::default();
+    let photos = s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    let media = s.sharing.create(input("media", "tank"), &alice(), &request).await.unwrap();
+    // One whose deletion waits for its pool to come back goes too.
+    s.shares.set_deleting(media.id, true).await.unwrap();
+    s.sandboxes.0.lock().unwrap().push("website".into());
+
+    let refused = s.sharing.pool_forgotten("tank", &request).await;
+    assert!(matches!(refused, Err(SharingError::UsedBySandboxes(ref p)) if p == "website"), "{refused:?}");
+    assert_eq!(s.sharing.list().await.unwrap().len(), 1, "nothing changed");
+    s.sandboxes.0.lock().unwrap().clear();
+    s.host.refuse_apply.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.sharing.pool_forgotten("tank", &request).await.is_err());
+    assert_eq!(s.sharing.list().await.unwrap().len(), 1, "offered again");
+    assert_eq!(s.shares.deleting().await.unwrap().len(), 1, "still waiting");
+    s.host.refuse_apply.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    let forgotten = s.sharing.pool_forgotten("tank", &request).await.unwrap();
+
+    assert_eq!(forgotten, ["photos", "media"]);
+    assert!(s.sharing.list().await.unwrap().is_empty());
+    assert!(s.shares.deleting().await.unwrap().is_empty());
+    let config = s.host.configs.lock().unwrap().last().unwrap().clone();
+    assert!(!config.smb.iter().any(|spec| spec.name == photos.name), "Samba offers it no more");
+    assert!(!s.host.calls().iter().any(|c| c.starts_with("destroy")), "{:?}", s.host.calls());
+    assert!(s.sharing.pool_forgotten("tank", &request).await.unwrap().is_empty(), "nothing left");
+}

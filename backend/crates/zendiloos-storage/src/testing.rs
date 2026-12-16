@@ -91,6 +91,10 @@ pub struct FakeStorage {
     pub volumes_back: Mutex<Vec<u16>>,
     /// The pools imported or taken as the configuration's, as told.
     pub pools_imported: Mutex<Vec<String>>,
+    /// The pools forgotten, as told.
+    pub pools_forgotten: Mutex<Vec<String>>,
+    /// Why what follows the volumes refuses to let a pool be forgotten.
+    pub forget_refusal: Mutex<Option<String>>,
     /// The pools' GUIDs kept and forgotten, in order: `(name, Some(guid))`
     /// or `(name, None)`; kept ones go to [`FakeStorage::known`] too.
     pub guids: Mutex<Vec<(String, Option<u64>)>>,
@@ -405,6 +409,16 @@ impl PoolAdmin for FakeStorage {
         Ok(())
     }
 
+    async fn forget_volume(
+        &self,
+        pool: &crate::domain::PoolName,
+        volume: VolumeNumber,
+        _: &RequestContext,
+    ) -> Result<(), AdminError> {
+        self.record(format!("forget {pool} {}", volume.get()));
+        Ok(())
+    }
+
     async fn mount_volume(
         &self,
         pool: &crate::domain::PoolName,
@@ -448,6 +462,14 @@ impl VolumeObserver for FakeStorage {
 
     async fn pool_imported(&self, pool: &str, _: &RequestContext) {
         self.pools_imported.lock().unwrap().push(pool.to_owned());
+    }
+
+    async fn pool_forgotten(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
+        if let Some(why) = self.forget_refusal.lock().unwrap().clone() {
+            return Err(AdminError::Refused(why));
+        }
+        self.pools_forgotten.lock().unwrap().push(pool.to_owned());
+        Ok(())
     }
 }
 

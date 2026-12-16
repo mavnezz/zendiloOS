@@ -430,6 +430,43 @@ async fn destroys_only_its_own_pools_and_erases_their_disks() {
 }
 
 #[tokio::test]
+async fn forgets_the_units_of_a_pool_gone_for_good_without_zfs() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let forget = |name: &str| Request::ForgetVolume {
+        name: PoolName::parse(name).unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+    };
+    assert_refused(host.run(forget("tank")).await, ErrorCode::Forbidden, "tank is imported");
+    let mounted = format!("30 1 0:40 / {} rw - zfs gone rw\n", host.path("volume1").display());
+    let before = fs::read_to_string(host.path("mountinfo")).unwrap();
+    fs::write(host.path("mountinfo"), format!("{before}{mounted}")).unwrap();
+    assert_refused(host.run(forget("gone")).await, ErrorCode::Forbidden, "is mounted");
+    assert!(host.path("units/volume1.mount").exists());
+    fs::write(host.path("mountinfo"), before).unwrap();
+
+    assert_eq!(host.run(forget("gone")).await, Response::Done);
+
+    let calls = host.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("zfs ") || (c.starts_with("zpool ") && c != "zpool list -H -o name"))
+    );
+    let from = calls.iter().position(|c| c.starts_with("systemctl disable")).expect("removed");
+    assert_eq!(
+        &calls[from..],
+        [
+            "systemctl disable --no-reload --now volume1-old\\x2dshare.mount",
+            "systemctl daemon-reload",
+            "systemctl disable --no-reload --now volume1.mount",
+            "systemctl daemon-reload",
+        ]
+    );
+    assert!(!host.path("units/volume1.mount").exists());
+    assert!(!host.path("units/volume1-old\\x2dshare.mount").exists());
+}
+
+#[tokio::test]
 async fn a_busy_mount_leaves_the_pool_and_its_mounts_as_they_were() {
     let host = host(Erasable::Policy(ErasePolicy::Unused));
     fs::write(host.path("busy"), "").unwrap();

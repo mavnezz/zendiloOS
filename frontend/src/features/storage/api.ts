@@ -209,6 +209,14 @@ export async function claimPool(name: string): Promise<void> {
   await unwrap(api.POST('/api/v1/storage/pools/claim', { body: { name, confirm: name } }))
 }
 
+/**
+ * Forgets a pool gone for good, with the shares on it: on no disk here and
+ * not imported. Nothing is deleted on any disk.
+ */
+export async function forgetPool(name: string): Promise<void> {
+  await unwrap(api.POST('/api/v1/storage/pools/forget', { body: { name, confirm: name } }))
+}
+
 /** Reads everything again, SMART included. */
 export function useRefreshStorage() {
   const client = useQueryClient()

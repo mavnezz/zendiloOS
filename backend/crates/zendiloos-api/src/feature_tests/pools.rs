@@ -192,3 +192,27 @@ async fn importing_is_for_administrators_only() {
     assert_problem(&import, StatusCode::FORBIDDEN, "forbidden");
     assert!(h.storage.calls().is_empty());
 }
+
+/// A pool on no disk is forgotten once its name is typed again; one on the
+/// disks is not, and only administrators may.
+#[tokio::test]
+async fn a_pool_gone_for_good_is_forgotten() {
+    let h = Harness::new();
+    restored(&h);
+    let forget = |who, body: Value| h.send(json(with_csrf(post("/api/v1/storage/pools/forget"), who), body));
+    let viewer = h.sign_in("bob", Role::ReadOnly).await;
+    let refused = forget(&viewer, json!({ "name": "cold", "confirm": "cold" })).await;
+    assert_problem(&refused, StatusCode::FORBIDDEN, "forbidden");
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let mistyped = forget(&admin, json!({ "name": "cold", "confirm": "clod" })).await;
+    assert_problem(&mistyped, StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch");
+    let on_the_disks = forget(&admin, json!({ "name": "tank", "confirm": "tank" })).await;
+    assert_problem(&on_the_disks, StatusCode::NOT_FOUND, "not_found");
+    assert!(h.storage.calls().is_empty());
+
+    let forgotten = forget(&admin, json!({ "name": "cold", "confirm": "cold" })).await;
+
+    assert_eq!(forgotten.status, StatusCode::NO_CONTENT, "{:?}", forgotten.body);
+    assert_eq!(h.storage.calls(), ["forget cold 2"]);
+    assert_eq!(*h.storage.pools_forgotten.lock().unwrap(), ["cold"]);
+}
