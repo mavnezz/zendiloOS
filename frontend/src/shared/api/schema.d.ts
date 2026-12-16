@@ -10098,6 +10098,12 @@ export interface components {
              *     NAS's own network without one.
              */
             code_required: boolean;
+            /**
+             * @description The recovery mode (a GRUB entry of its own): the setup offers only
+             *     the restore of a configuration backup, after which the machine
+             *     starts normally.
+             */
+            recovery: boolean;
             /** @description No administrator exists yet; the interface must offer the setup. */
             required: boolean;
         };
@@ -20938,7 +20944,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `setup_completed` */
+            /** @description `setup_completed`; `recovery_mode`: only a restore is offered */
             409: {
                 headers: {
                     [name: string]: unknown;

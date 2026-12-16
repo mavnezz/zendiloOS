@@ -582,6 +582,13 @@ const en = {
     restored: 'The backup of {name} made {time} is restored.',
     restarting: 'zendiloOS starts again with it; the sign-in follows in a moment.',
     restoredSlow: 'zendiloOS takes longer than usual to start again. Reload the page in a moment.',
+    recoveryTitle: 'Recover zendiloOS',
+    recoveryIntro:
+      'The machine runs in its recovery mode: no pool is imported and no service runs. Restore a configuration backup (Control panel → Configuration backup); the machine then restarts normally with it. To leave without restoring, restart the machine.',
+    recoveryCodeHint:
+      "Shown on the system's console and in /var/lib/zendiloos/recovery/setup-code.",
+    recoveryRestarting:
+      'The machine restarts normally with it; the sign-in follows once it is up again, in a few minutes.',
   },
   login: {
     title: 'Sign in',
@@ -5155,6 +5162,7 @@ const en = {
     invalid_setup_code: 'The setup code is wrong.',
     setup_completed: 'The setup has already been completed. Please sign in.',
     setup_not_local: 'Set up the NAS from your own network, not over the internet.',
+    recovery_mode: 'In the recovery mode only a configuration backup can be restored.',
     csrf_rejected: 'The request was refused for security reasons. Reload the page and try again.',
     forbidden: 'Your account may not do this.',
     name_taken: 'This name is already taken, by another user or group or by the system.',

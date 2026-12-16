@@ -61,7 +61,7 @@ declare -A tests=(
     [vms]="network vms vm-backup"
     [sandboxes]="sandboxes"
     [network]="network-takeover network-bridge"
-    [restore]="config-backup"
+    [restore]="config-backup recovery"
     [pool-import]="pool-import"
     [upgrade]="upgrade update remove"
 )

@@ -489,7 +489,20 @@ impl Harness {
         Self::with(FakeProvider, true)
     }
 
+    /// As zendiloosd in the recovery mode.
+    pub(crate) fn in_recovery_mode() -> Self {
+        Self::with_mode(FakeProvider, true, true)
+    }
+
     fn with(provider: impl SystemInfoProvider + 'static, secure_cookies: bool) -> Self {
+        Self::with_mode(provider, secure_cookies, false)
+    }
+
+    fn with_mode(
+        provider: impl SystemInfoProvider + 'static,
+        secure_cookies: bool,
+        recovery_mode: bool,
+    ) -> Self {
         let identity = TestIdentity::new();
         let power = Arc::new(RecordingPower::default());
         let journal = Arc::new(FakeJournal::default());
@@ -753,6 +766,7 @@ impl Harness {
             .with_current_notes(Some("- Initial package".into())),
         };
         let state = ApiState::new(use_cases, secure_cookies);
+        let state = if recovery_mode { state.in_recovery_mode() } else { state };
         Self {
             app: router(state),
             identity,
@@ -1715,13 +1729,34 @@ async fn a_socket_that_missed_job_changes_is_told_to_load_them_again() {
 
 // Initial setup
 
+/// In the recovery mode the setup offers only the restore: no
+/// administrator of its empty database, who would run the whole
+/// interface against the machine's services.
+#[tokio::test]
+async fn the_recovery_modes_setup_makes_no_administrator() {
+    let h = Harness::in_recovery_mode();
+    h.identity.use_cases.prepare_setup.execute().await.unwrap();
+    assert_eq!(
+        h.send(empty(get("/api/v1/setup"))).await.body,
+        json!({ "required": true, "code_required": true, "recovery": true })
+    );
+    let reply = h
+        .send(json(
+            post("/api/v1/setup"),
+            json!({ "setup_code": SETUP_CODE, "name": "alice", "password": PASSWORD }),
+        ))
+        .await;
+    assert_problem(&reply, StatusCode::CONFLICT, "recovery_mode");
+    assert_eq!(h.send(empty(get("/api/v1/setup"))).await.body["required"], true, "still no administrator");
+}
+
 #[tokio::test]
 async fn setup_creates_the_admin_and_sets_a_strict_session_cookie() {
     let h = Harness::new();
     h.identity.use_cases.prepare_setup.execute().await.unwrap();
     assert_eq!(
         h.send(empty(get("/api/v1/setup"))).await.body,
-        json!({ "required": true, "code_required": true })
+        json!({ "required": true, "code_required": true, "recovery": false })
     );
 
     let reply = h
@@ -1742,7 +1777,7 @@ async fn setup_creates_the_admin_and_sets_a_strict_session_cookie() {
     assert!(reply.body["account"]["permissions"].as_array().unwrap().contains(&json!("users.manage")));
     assert_eq!(
         h.send(empty(get("/api/v1/setup"))).await.body,
-        json!({ "required": false, "code_required": false })
+        json!({ "required": false, "code_required": false, "recovery": false })
     );
 
     let session = Session::from(&reply);
@@ -1783,7 +1818,7 @@ async fn an_open_setup_needs_no_code_but_the_own_network() {
     h.identity.use_cases.prepare_setup.execute().await.unwrap();
     assert_eq!(
         h.send(empty(get("/api/v1/setup"))).await.body,
-        json!({ "required": true, "code_required": false })
+        json!({ "required": true, "code_required": false, "recovery": false })
     );
     let body = json!({ "name": "alice", "password": PASSWORD });
 
@@ -1797,7 +1832,7 @@ async fn an_open_setup_needs_no_code_but_the_own_network() {
     assert_eq!(home.body["account"]["role"], "admin");
     assert_eq!(
         h.send(empty(get("/api/v1/setup"))).await.body,
-        json!({ "required": false, "code_required": false })
+        json!({ "required": false, "code_required": false, "recovery": false })
     );
 }
 

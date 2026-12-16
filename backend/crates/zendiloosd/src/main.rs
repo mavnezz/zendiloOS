@@ -128,6 +128,15 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
+    // The recovery mode (docs/architecture.md, 4.15): an empty database of
+    // its own, nothing done to the machine in the background (no mounts,
+    // no Samba or NFS written, no firewall, certificates or network put in
+    // force from that empty database); only the setup's restore, staged
+    // for the machine's own database, after which the machine restarts.
+    let recovery_mode = config.recovery || kernel_asks_for_recovery();
+    let live_state = config.state_dir.clone();
+    let config = if recovery_mode { recovery_config(config)? } else { forget_recovery(config) };
+    let background = !recovery_mode;
     let database = open_database(&config).await?;
     follow_up_restore(&config, &database).await?;
     let audit: Arc<dyn AuditLog> = Arc::new(SqliteAuditLog::new(database.clone()));
@@ -223,7 +232,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         Arc::new(SystemClock),
         zendiloos_agent_proto::ARCHITECTURE,
     );
-    let catalog_refresh = spawn_catalog_refresh(apps.clone());
+    let catalog_refresh = if background { spawn_catalog_refresh(apps.clone()) } else { left_out() };
     let agent_for_sharing = agent.clone();
     let console_agent = agent.clone();
     let network_agent = agent.clone();
@@ -267,11 +276,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         notifier: notifier.clone(),
         self_test_plans: Arc::new(SqliteSelfTestPlans::new(database.clone())),
     });
-    let monitor = spawn_storage_monitor(
-        Arc::clone(&storage.monitor),
-        Arc::clone(&storage.removable),
-        storage.inventory.clone(),
-    );
+    let monitor = if background {
+        spawn_storage_monitor(
+            Arc::clone(&storage.monitor),
+            Arc::clone(&storage.removable),
+            storage.inventory.clone(),
+        )
+    } else {
+        left_out()
+    };
     let sharing_store = Arc::new(SqliteShares::new(database.clone()));
     let sharing_ports = SharingPorts {
         shares: sharing_store.clone(),
@@ -293,7 +306,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // restore), from the configuration's pools only, then shares whose
     // data could not go before (busy, or zendiloosd stopped).
     let unfinished = sharing.clone();
-    tokio::spawn(async move {
+    spawn_if(background, async move {
         match unfinished.note_datasets(&RequestContext::default()).await {
             Ok(0) => {}
             Ok(noted) => tracing::info!(noted, "the datasets of shares noted"),
@@ -317,7 +330,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Uploads that began before now were cut off when zendiloosd stopped:
     // their hidden files go.
     let leftover = (files.clone(), zendiloos_kernel::Clock::now(&SystemClock));
-    tokio::spawn(async move {
+    spawn_if(background, async move {
         match leftover.0.discard_leftover_uploads(leftover.1, &RequestContext::default()).await {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "files: removed what interrupted uploads left"),
@@ -342,13 +355,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         Err(error) => tracing::warn!(error = %error_chain(&error), "cannot look at the installed apps"),
     }
     // The servers offer what the database says, whatever happened since.
-    if let Err(error) = sharing.apply(&RequestContext::default()).await {
+    if background && let Err(error) = sharing.apply(&RequestContext::default()).await {
         tracing::warn!(error = %error_chain(&error), "cannot apply the sharing configuration");
     }
     // The mounts of every pool the configuration names, made where they
     // are missing (a restore on a machine installed afresh); pools not
     // imported are told, to be imported on the Storage page.
-    let volumes_reconciled = spawn_volume_reconcile(storage.imports.clone());
+    let volumes_reconciled =
+        if background { spawn_volume_reconcile(storage.imports.clone()) } else { left_out() };
 
     let ip = IpNetworkReader::new(config.network.ip.as_deref());
     match ip.path() {
@@ -367,7 +381,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
-    spawn_network_look(network.configure.clone());
+    if background {
+        spawn_network_look(network.configure.clone());
+    }
 
     let containers = Containers::new(ContainersPorts {
         engine: Arc::new(AgentDockerEngine::new(patient_agent)),
@@ -389,7 +405,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // restores had stopped runs again once the agent said their work ended
     // (should Docker not be up yet, the minute's look tries again).
     let cut_off = containers.clone();
-    tokio::spawn(async move {
+    spawn_if(background, async move {
         let interrupted = cut_off.recover_backups().await;
         if interrupted > 0 {
             tracing::warn!(interrupted, "backups of volumes were cut off when zendiloosd stopped");
@@ -406,9 +422,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         policy: Arc::new(CatalogPolicy::new(containers.clone())),
         projects: Arc::new(ContainersForApps::new(containers.clone())),
     });
-    let container_sampler = spawn_container_sampler(containers.clone());
-    let image_updates = spawn_image_updates(containers.clone());
-    let update_checks = spawn_update_checks(updates.clone());
+    let container_sampler = if background { spawn_container_sampler(containers.clone()) } else { left_out() };
+    let image_updates = if background { spawn_image_updates(containers.clone()) } else { left_out() };
+    let update_checks = if background { spawn_update_checks(updates.clone()) } else { left_out() };
 
     let certificates = Certificates::new(CertificatesPorts {
         repository: Arc::new(SqliteCertificates::new(database.clone())),
@@ -419,7 +435,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
-    let certificate_renewal = spawn_certificate_renewal(certificates.clone());
+    let certificate_renewal =
+        if background { spawn_certificate_renewal(certificates.clone()) } else { left_out() };
 
     // A UPS: NUT watches it and shuts the machine down; zendiloOS keeps
     // the settings and tells what the UPS's state does.
@@ -447,7 +464,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
-    let firewall_upkeep = spawn_firewall_upkeep(firewall.clone(), jobs.clone());
+    let firewall_upkeep =
+        if background { spawn_firewall_upkeep(firewall.clone(), jobs.clone()) } else { left_out() };
 
     // Virtual machines: the agent's patience for the long requests (an
     // ISO copied, a VM's disks destroyed) is the system transport's own;
@@ -515,27 +533,30 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // The relay told the running set every half minute, sandboxes that
     // stopped by themselves tidied up after.
     let following = sandboxes.clone();
-    tokio::spawn(async move { following.follow().await });
+    spawn_if(background, async move { following.follow().await });
     if let Some(relay_log) = relay_log {
         let keeping = sandboxes.clone();
-        tokio::spawn(zendiloos_infra::sandboxes::log::follow(relay_log, move |batch| {
-            let keeping = keeping.clone();
-            async move {
-                if let Err(error) = keeping.record_connections(&batch).await {
-                    tracing::warn!(%error, entries = batch.len(), "sandboxes: the connection log is not kept");
+        spawn_if(
+            background,
+            zendiloos_infra::sandboxes::log::follow(relay_log, move |batch| {
+                let keeping = keeping.clone();
+                async move {
+                    if let Err(error) = keeping.record_connections(&batch).await {
+                        tracing::warn!(%error, entries = batch.len(), "sandboxes: the connection log is not kept");
+                    }
                 }
-            }
-        }));
+            }),
+        );
     }
     drive_users.follow_vms(vms.clone());
     vms_followed.follow(vms.clone());
     // VMs libvirt has no domain for (a restore onto a system disk installed
     // afresh) are defined again once the volumes' mounts were looked at.
-    let vm_domains = spawn_vm_domains(volumes_reconciled, vms.clone());
+    let vm_domains = if background { spawn_vm_domains(volumes_reconciled, vms.clone()) } else { left_out() };
     // Then the sandboxes' (a configuration restored onto a NAS installed
     // afresh), and a base image the storage lacks built again.
     let restored = sandboxes.clone();
-    tokio::spawn(async move {
+    spawn_if(background, async move {
         let _ = vm_domains.await;
         restored.define_missing_at_start().await;
     });
@@ -543,7 +564,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // and so were VMs being made or restored as new ones: what of them is
     // on the host goes, with their records.
     let unfinished = vms.clone();
-    tokio::spawn(async move {
+    spawn_if(background, async move {
         match unfinished.discard_unfinished_images(&RequestContext::default()).await {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "vms: removed images whose copy or upload was cut off"),
@@ -581,17 +602,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         interrupted => tracing::warn!(interrupted, "backup: runs were cut off when zendiloosd stopped"),
     }
     drive_users.follow_backups(backup.clone());
-    let backup_schedule = spawn_backup_schedule(backup.clone());
+    let backup_schedule = if background { spawn_backup_schedule(backup.clone()) } else { left_out() };
 
     // The machine follows the UPS's settings kept, as after a restored
     // configuration; where they are in force the agent changes nothing.
     let kept = ups.clone();
-    tokio::spawn(async move {
+    spawn_if(background, async move {
         if let Err(error) = kept.apply_kept(&RequestContext::default()).await {
             tracing::warn!(error = %error_chain(&error), "ups: cannot put the settings in force");
         }
     });
-    let ups_watch = spawn_ups_watch(ups.clone());
+    let ups_watch = if background { spawn_ups_watch(ups.clone()) } else { left_out() };
     let restart = ProcessRestart::new();
     let recovery = Recovery::new(RecoveryPorts {
         snapshots: Arc::new(ConfigurationSnapshots::new(
@@ -601,7 +622,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             zendiloos_kernel::VERSION,
             Arc::new(SystemClock),
         )),
-        restorer: Arc::new(ConfigurationRestorer::new(agent.clone(), config.state_dir.clone())),
+        // Staged for the machine's own database, also in the recovery mode.
+        restorer: Arc::new(ConfigurationRestorer::new(agent.clone(), live_state.clone())),
         plans: Arc::new(SqliteConfigurationPlans::new(database.clone())),
         folders: Arc::new(AgentBackupFolders::new(
             Arc::new(AgentFiles::new(files_agent.clone())),
@@ -618,12 +640,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
-    let configuration_backups = spawn_configuration_backups(recovery.clone());
+    let configuration_backups =
+        if background { spawn_configuration_backups(recovery.clone()) } else { left_out() };
 
-    let snapshots = spawn_snapshot_schedules(sharing.clone());
-    let vm_snapshots = spawn_vm_snapshot_schedules(vms.clone());
-    let migrations = spawn_permission_migrations(sharing.clone());
-    let self_tests = spawn_self_test_schedule(storage.self_test_schedule.clone());
+    let snapshots = if background { spawn_snapshot_schedules(sharing.clone()) } else { left_out() };
+    let vm_snapshots = if background { spawn_vm_snapshot_schedules(vms.clone()) } else { left_out() };
+    let migrations = if background { spawn_permission_migrations(sharing.clone()) } else { left_out() };
+    let self_tests =
+        if background { spawn_self_test_schedule(storage.self_test_schedule.clone()) } else { left_out() };
     let use_cases = UseCases {
         system,
         identity,
@@ -649,6 +673,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ups,
     };
     let state = ApiState::new(use_cases, config.secure_cookies);
+    let state = if recovery_mode { state.in_recovery_mode() } else { state };
     let app = zendiloos_api::router(state);
 
     // The console shows where the interface is and, until the setup is done,
@@ -697,6 +722,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     channel_delivery.abort();
     catalog_refresh.abort();
     database.close().await;
+    if restart.was_requested() && recovery_mode {
+        // The machine starts normally, with the restored database staged.
+        tracing::warn!("restored in the recovery mode: the machine restarts");
+        match console_agent.call(Request::Reboot {}, None).await {
+            Ok(Response::Done) => return Ok(()),
+            other => anyhow::bail!("cannot restart the machine after the restore: {other:?}"),
+        }
+    }
     if restart.was_requested() {
         // systemd starts it again (Restart=on-failure), with the restored database.
         tracing::warn!("zendiloosd stopped to start again with the restored configuration");
@@ -704,6 +737,61 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     }
     tracing::info!("zendiloosd stopped");
     Ok(())
+}
+
+/// The kernel was started with `zendiloos.recovery` (GRUB's entry
+/// "zendiloOS (recovery)").
+fn kernel_asks_for_recovery() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|line| asks_for_recovery(&line))
+}
+
+/// Whether a kernel command line has the word `zendiloos.recovery`.
+fn asks_for_recovery(command_line: &str) -> bool {
+    command_line.split_whitespace().any(|word| word == "zendiloos.recovery")
+}
+
+/// The configuration of the recovery mode: its own state directory,
+/// emptied, so that it starts with an empty database and a new setup code.
+fn recovery_config(mut config: Config) -> anyhow::Result<Config> {
+    let dir = config.recovery_dir();
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("cannot empty {}", dir.display())),
+    }
+    tracing::warn!(
+        state = %dir.display(),
+        "recovery mode: an empty database of its own; only a configuration backup can be restored"
+    );
+    config.state_dir = dir;
+    Ok(config)
+}
+
+/// Out of the recovery mode, what it left (its database, its setup code)
+/// goes.
+fn forget_recovery(config: Config) -> Config {
+    let dir = config.recovery_dir();
+    if let Err(error) = std::fs::remove_dir_all(&dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, dir = %dir.display(), "cannot remove what the recovery mode left");
+    }
+    config
+}
+
+/// In place of a task the recovery mode leaves out.
+fn left_out() -> JoinHandle<()> {
+    tokio::spawn(async {})
+}
+
+/// Spawns `task` unless the recovery mode leaves it out.
+fn spawn_if<F>(run: bool, task: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if run {
+        tokio::spawn(task);
+    }
 }
 
 /// The exit status after a restore: not a success, so that systemd starts
@@ -1387,6 +1475,33 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn the_recovery_mode_is_asked_for_by_its_own_word_only() {
+        assert!(asks_for_recovery(
+            "BOOT_IMAGE=/boot/vmlinuz ro quiet systemd.unit=zendiloos-recovery.target zendiloos.recovery\n"
+        ));
+        assert!(!asks_for_recovery("BOOT_IMAGE=/boot/vmlinuz ro quiet"));
+        assert!(!asks_for_recovery("ro zendiloos.recovery=0 xzendiloos.recovery"));
+    }
+
+    #[test]
+    fn the_recovery_mode_starts_with_an_empty_state_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config { state_dir: dir.path().to_owned(), ..Config::default() };
+        std::fs::create_dir_all(config.recovery_dir()).unwrap();
+        std::fs::write(config.recovery_dir().join("zendiloos.db"), "left").unwrap();
+
+        let recovery =
+            recovery_config(Config { state_dir: dir.path().to_owned(), ..Config::default() }).unwrap();
+
+        assert_eq!(recovery.state_dir, dir.path().join("recovery"));
+        assert!(!recovery.state_dir.exists(), "emptied; opening the database makes it anew");
+        std::fs::create_dir_all(config.recovery_dir()).unwrap();
+        let normal = forget_recovery(config);
+        assert_eq!(normal.state_dir, dir.path());
+        assert!(!normal.recovery_dir().exists(), "what it left goes");
+    }
 
     /// Each transport waits for its long work as long as the agent may
     /// take: a share's walk until it ends, a VM's backup as long as its

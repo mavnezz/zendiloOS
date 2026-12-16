@@ -40,6 +40,10 @@ pub struct SetupStatus {
     /// setup (a machine installed from the ISO), which is completed from the
     /// NAS's own network without one.
     pub code_required: bool,
+    /// The recovery mode (a GRUB entry of its own): the setup offers only
+    /// the restore of a configuration backup, after which the machine
+    /// starts normally.
+    pub recovery: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -147,7 +151,11 @@ pub(super) fn signed_in(
 #[utoipa::path(get, path = "/setup", tag = "identity", responses((status = OK, body = SetupStatus)))]
 async fn setup_status(State(state): State<ApiState>) -> Result<axum::Json<SetupStatus>, ApiError> {
     let status = state.identity.setup_status.execute().await?;
-    Ok(axum::Json(SetupStatus { required: status.required, code_required: status.code_required }))
+    Ok(axum::Json(SetupStatus {
+        required: status.required,
+        code_required: status.code_required,
+        recovery: state.recovery_mode,
+    }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -173,7 +181,7 @@ pub struct SetupRequest {
     responses(
         (status = OK, body = StartedSession, description = "Signed in; the session cookie is set."),
         (status = FORBIDDEN, body = Problem, description = "`setup_not_local`: an open setup from outside the NAS's own network"),
-        (status = CONFLICT, body = Problem, description = "`setup_completed`"),
+        (status = CONFLICT, body = Problem, description = "`setup_completed`; `recovery_mode`: only a restore is offered"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_setup_code`, `invalid_input`"),
         (status = TOO_MANY_REQUESTS, body = Problem, description = "`too_many_attempts`"),
     )
@@ -185,6 +193,15 @@ async fn complete_setup(
     jar: CookieJar,
     ApiJson(request): ApiJson<SetupRequest>,
 ) -> Result<(CookieJar, axum::Json<StartedSession>), ApiError> {
+    // An administrator of the recovery mode's empty database would run the
+    // whole interface on it, against the machine's real services.
+    if state.recovery_mode {
+        return Err(ApiError::Rejected {
+            status: StatusCode::CONFLICT,
+            code: "recovery_mode",
+            detail: Some("in the recovery mode only a configuration backup can be restored".into()),
+        });
+    }
     let input = SetupInput {
         setup_code: request.setup_code.map(Secret::new),
         name: request.name,

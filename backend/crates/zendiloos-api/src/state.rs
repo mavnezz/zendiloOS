@@ -46,6 +46,9 @@ pub struct ApiState {
     /// Session cookies get `Secure` and the `__Host-` prefix. Only turn
     /// this off where the interface is reached over plain HTTP.
     pub(crate) secure_cookies: bool,
+    /// zendiloosd runs in the recovery mode (docs/architecture.md, 4.15):
+    /// with an empty database of its own, its setup offers only a restore.
+    pub(crate) recovery_mode: bool,
 }
 
 /// The use cases of all contexts.
@@ -124,6 +127,14 @@ impl ApiState {
             recovery,
             ups,
             secure_cookies,
+            recovery_mode: false,
         }
+    }
+
+    /// In the recovery mode: the setup offers only the restore of a
+    /// configuration backup; no administrator is made.
+    pub fn in_recovery_mode(mut self) -> Self {
+        self.recovery_mode = true;
+        self
     }
 }

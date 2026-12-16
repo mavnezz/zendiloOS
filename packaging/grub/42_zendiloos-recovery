@@ -1,0 +1,57 @@
+#!/bin/sh
+# Written by zendiloOS (docs/architecture.md, 4.15). Adds GRUB's entry
+# "zendiloOS (recovery)": the kernel GRUB starts by default (the newest
+# with its ZFS module, the entry zendiloOS saves) into
+# zendiloos-recovery.target, where no pool is imported and zendiloosd, with
+# an empty database of its own, offers only the restore of a configuration
+# backup. Made from Debian's own entry for that kernel (10_linux), so that
+# it finds the system disk as that does.
+set -e
+
+[ -e /usr/lib/systemd/system/zendiloos-recovery.target ] || exit 0
+linux=/etc/grub.d/10_linux
+[ -x "$linux" ] || exit 0
+
+# The id of the entry GRUB starts by default: the last of its path.
+saved=$(grub-editenv list 2>/dev/null | sed -n 's/^saved_entry=//p' | sed 's/.*>//')
+entries=$("$linux" 2>/dev/null) || exit 0
+
+# The menu entry with id $1, made the recovery entry; nothing if none.
+recovery_entry() {
+    printf '%s\n' "$entries" | awk -v want="$1" '
+        function id(line,   s) {
+            if (!match(line, /\$menuentry_id_option +'\''[^'\'']*'\''/)) return ""
+            s = substr(line, RSTART, RLENGTH)
+            sub(/^[^'\'']*'\''/, "", s)
+            sub(/'\''$/, "", s)
+            return s
+        }
+        !taking && !done && /^[ \t]*menuentry / && id($0) == want {
+            taking = 1
+            depth = 0
+            print "menuentry '\''zendiloOS (recovery)'\'' --class debian --class gnu-linux --class gnu --class os $menuentry_id_option '\''zendiloos-recovery'\'' {"
+            depth = 1
+            next
+        }
+        taking {
+            line = $0
+            sub(/^\t/, "", line)
+            if (line ~ /^[ \t]*linux[ \t]/) line = line " systemd.unit=zendiloos-recovery.target zendiloos.recovery"
+            opened = gsub(/\{/, "{", line)
+            closed = gsub(/\}/, "}", line)
+            depth += opened - closed
+            print line
+            if (depth == 0) { taking = 0; done = 1 }
+        }
+    '
+}
+
+entry=""
+[ -n "$saved" ] && entry=$(recovery_entry "$saved")
+if [ -z "$entry" ]; then
+    simple=$(printf '%s\n' "$entries" | sed -n "s/.*\$menuentry_id_option '\(gnulinux-simple-[^']*\)'.*/\1/p" | head -n 1)
+    [ -n "$simple" ] && entry=$(recovery_entry "$simple")
+fi
+[ -n "$entry" ] || exit 0
+echo "Adding the zendiloOS recovery entry" >&2
+printf '%s\n' "$entry"
