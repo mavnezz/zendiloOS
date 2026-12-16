@@ -5,7 +5,7 @@
 #   1. a configuration backup is downloaded; an account made after it
 #      shows later whether the backup came back
 #   2. GRUB's configuration has the entry "zendiloOS (recovery)", with the
-#      kernel GRUB starts by default
+#      kernel GRUB starts by default (which may be newer than the running one)
 #   3. started into it once (grub-reboot): no pool imported, Samba off,
 #      zendiloosd with an empty database of its own whose setup offers only
 #      the restore; making an administrator is refused
@@ -80,7 +80,10 @@ check "backup $(du -h "$work/backup.tar.zst.age" | cut -f1); pools: $pools_befor
 
 say "2. GRUB's entry \"zendiloOS (recovery)\""
 vm "sudo grep -qF \"'zendiloos-recovery'\" /boot/grub/grub.cfg" || fail "no recovery entry in grub.cfg"
-kernel=$(vm 'uname -r')
+# The kernel GRUB starts by default, as zendiloOS saved it; the running one
+# where none is saved.
+kernel=$(sed -n 's/.*>gnulinux-\(.*\)-advanced-.*/\1/p' <<<"$saved_before")
+[[ -n $kernel ]] || kernel=$(vm 'uname -r')
 vm "sudo sed -n \"/'zendiloos-recovery'/,/^}/p\" /boot/grub/grub.cfg" >"$work/entry"
 linux=$(grep -E '^\s*linux\s' "$work/entry")
 grep -qF "/boot/vmlinuz-$kernel " <<<"$linux" \

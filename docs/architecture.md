@@ -4610,10 +4610,14 @@ zendiloOS saves: the newest with its ZFS module; Debian's newest where
 none is saved), titled anew, with the id `zendiloos-recovery`, which the
 kernel guard passes by, and `systemd.unit=zendiloos-recovery.target
 zendiloos.recovery` added to the kernel's command line. That target pulls
-in only `basic.target`, the network (systemd-networkd, resolved), SSH, the
-console's logins, the web server and its certificate and zendiloosd:
-nothing of `multi-user.target`, so no pool is imported or mounted and
-Samba, NFS, Docker, libvirt and NUT stay off. zendiloosd sees
+in only `basic.target`, the network (systemd-networkd, resolved, or
+ifupdown), SSH, the console's logins and logind (so the power button
+shuts the machine down), the web server and its certificate and
+zendiloosd: nothing of `multi-user.target`. Whatever might still ask for
+them, the units that touch the pools or serve their data are masked for
+that boot by `zendiloos-recovery-generator` (ZFS's imports, mounts and
+scrub timers, the volumes' mount units, Docker and its socket, libvirt,
+Samba, NFS, NUT, the sandboxes' relay), so no pool is imported or mounted. zendiloosd sees
 `zendiloos.recovery` (or `recovery = true` in its configuration) and runs
 in the recovery mode: its state directory is `/var/lib/zendiloos/recovery`,
 emptied at each of its starts (and removed at a normal start), so it has an

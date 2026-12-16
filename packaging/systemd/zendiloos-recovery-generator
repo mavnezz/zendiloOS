@@ -1,0 +1,38 @@
+#!/bin/sh
+# Written by zendiloOS (docs/architecture.md, 4.15). In the recovery mode
+# (the kernel started with zendiloos.recovery, GRUB's entry "zendiloOS
+# (recovery)"), masks for this boot what would touch the pools or serve
+# their data, whatever asks for it: ZFS's imports and mounts, zendiloOS's
+# mount units of the volumes, Docker (whose socket a request would start,
+# and with it its data's mount and so the pools' import), libvirt, Samba,
+# NFS, NUT, and the timers ZFS's scrubs run from. Written into the early
+# directory, which comes before /etc; gone at the next boot.
+set -eu
+
+early=${2:-}
+[ -n "$early" ] || exit 0
+grep -qw zendiloos.recovery /proc/cmdline 2>/dev/null || exit 0
+
+mask() {
+    [ -e "$early/$1" ] || [ -L "$early/$1" ] || ln -s /dev/null "$early/$1"
+}
+
+for unit in \
+    zfs-import-cache.service zfs-import-scan.service zfs-import.service zfs-mount.service \
+    zfs-share.service zfs-zed.service zfs-volume-wait.service \
+    docker.service docker.socket containerd.service \
+    libvirtd.service libvirtd.socket libvirtd-ro.socket libvirtd-admin.socket libvirt-guests.service \
+    virtqemud.service virtqemud.socket virtqemud-ro.socket virtqemud-admin.socket \
+    smbd.service nmbd.service samba-ad-dc.service winbind.service wsdd.service wsdd2.service \
+    nfs-server.service nfs-kernel-server.service zendiloos-nfs-flush.service \
+    nut-server.service nut-monitor.service nut-driver-enumerator.service nut-driver.target \
+    zendiloos-sandbox-relay.service zendiloos-sandbox-relay.socket zendiloos-docker-bridges.service
+do
+    mask "$unit"
+done
+
+# zendiloOS's mounts of the volumes and their datasets, and ZFS's timers.
+for path in /etc/systemd/system/volume*.mount /etc/systemd/system/*.wants/zfs-*.timer; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    mask "$(basename "$path")"
+done
