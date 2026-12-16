@@ -222,6 +222,17 @@ describe('the setup', () => {
     expect(page()).toContain('Set up the NAS from your own network')
   })
 
+  it('offers only a restore in the recovery mode', async () => {
+    on('GET', '/api/v1/setup', () => ({ required: true, code_required: true, recovery: true }))
+    mountApp(SetupPage, { global: { plugins: [memoryRouter()] } })
+    await settle()
+    expect(page()).toContain('Recover zendiloOS')
+    expect(page()).toContain('/var/lib/zendiloos/recovery/setup-code')
+    expect(document.body.querySelector('#setup-backup')).not.toBeNull()
+    expect(document.body.querySelector('#setup-name')).toBeNull()
+    expect(page()).not.toContain('Create an administrator instead')
+  })
+
   it('asks for the code when the setup says so', async () => {
     on('GET', '/api/v1/setup', () => ({ required: true, code_required: true }))
     mountApp(SetupPage, { global: { plugins: [memoryRouter()] } })

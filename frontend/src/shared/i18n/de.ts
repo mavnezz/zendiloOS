@@ -599,6 +599,13 @@ const de: Messages = {
     restarting: 'zendiloOS startet damit neu; die Anmeldung folgt gleich.',
     restoredSlow:
       'zendiloOS braucht länger als sonst für den Neustart. Laden Sie die Seite gleich neu.',
+    recoveryTitle: 'zendiloOS wiederherstellen',
+    recoveryIntro:
+      'Das Gerät läuft im Wiederherstellungsmodus: Kein Pool ist eingebunden, kein Dienst läuft. Stellen Sie eine Konfigurationssicherung wieder her (Systemsteuerung → Konfigurationssicherung); danach startet das Gerät damit normal neu. Um ihn ohne Wiederherstellung zu verlassen, starten Sie das Gerät neu.',
+    recoveryCodeHint:
+      'Steht auf der Konsole des Systems und in /var/lib/zendiloos/recovery/setup-code.',
+    recoveryRestarting:
+      'Das Gerät startet damit normal neu; die Anmeldung folgt, sobald es wieder läuft, in einigen Minuten.',
   },
   login: {
     title: 'Anmelden',
@@ -5260,6 +5267,8 @@ const de: Messages = {
     invalid_setup_code: 'Der Einrichtungscode ist falsch.',
     setup_completed: 'Die Einrichtung ist bereits abgeschlossen. Bitte melde dich an.',
     setup_not_local: 'Richte den NAS aus deinem eigenen Netzwerk ein, nicht über das Internet.',
+    recovery_mode:
+      'Im Wiederherstellungsmodus lässt sich nur eine Konfigurationssicherung wiederherstellen.',
     csrf_rejected:
       'Die Anfrage wurde aus Sicherheitsgründen abgelehnt. Lade die Seite neu und versuche es erneut.',
     forbidden: 'Dein Konto darf das nicht.',

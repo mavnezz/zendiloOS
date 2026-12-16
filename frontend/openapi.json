@@ -12908,7 +12908,7 @@
             }
           },
           "409": {
-            "description": "`setup_completed`",
+            "description": "`setup_completed`; `recovery_mode`: only a restore is offered",
             "content": {
               "application/json": {
                 "schema": {
@@ -30273,12 +30273,17 @@
         "type": "object",
         "required": [
           "required",
-          "code_required"
+          "code_required",
+          "recovery"
         ],
         "properties": {
           "code_required": {
             "type": "boolean",
             "description": "The setup asks for the code shown on the console. Not for an open\nsetup (a machine installed from the ISO), which is completed from the\nNAS's own network without one."
+          },
+          "recovery": {
+            "type": "boolean",
+            "description": "The recovery mode (a GRUB entry of its own): the setup offers only\nthe restore of a configuration backup, after which the machine\nstarts normally."
           },
           "required": {
             "type": "boolean",

@@ -4600,45 +4600,61 @@ plugin's key the old one, a project's file and its pins back, a VM made
 before the backup defined again with its UUID once its pool is imported;
 a throwaway VM 3) and `just iso-test`.
 
-**Recovery mode (design; the rescue entry is built).** For a machine that
-does not start, the ISO's menus have *Rescue a zendiloOS system*: Debian's
-rescue mode (`rescue/enable=true`, none of zendiloOS's answers), a shell in
-the installed system, from which a configuration backup can be copied
-off (`/var/lib/zendiloos`), a database from `backup/` put back, or a
-package repaired. The installer's environment has no ZFS, and a module
-built for the installed kernel loads only into that kernel, so the pools
-are not reached from there. Importing the pools of another installation
-is built (above, and section 5): a fresh installation plus a configuration
-backup is a whole recovery, the shares the database names come back on
-their pools, the VMs on theirs, and with them the Backup plugin's key,
-acme.sh's accounts and the projects' files. What is left waits, in this
-order, until the question below is decided:
+**Recovery mode (the recovery entry is built; the live image waits).** For
+a machine whose system still starts but whose zendiloOS does not work
+(its database lost or damaged, a configuration gone wrong), GRUB has the
+entry **zendiloOS (recovery)** (`/etc/grub.d/42_zendiloos-recovery`, run by
+`update-grub`, which the package's scripts call once it is there). It is
+Debian's own entry for the kernel GRUB starts by default (the one
+zendiloOS saves: the newest with its ZFS module; Debian's newest where
+none is saved), titled anew, with the id `zendiloos-recovery`, which the
+kernel guard passes by, and `systemd.unit=zendiloos-recovery.target
+zendiloos.recovery` added to the kernel's command line. That target pulls
+in only `basic.target`, the network (systemd-networkd, resolved, or
+ifupdown), SSH, the console's logins and logind (so the power button
+shuts the machine down), the web server and its certificate and
+zendiloosd: nothing of `multi-user.target`. Whatever might still ask for
+them, the units that touch the pools or serve their data are masked for
+that boot by `zendiloos-recovery-generator` (ZFS's imports, mounts and
+scrub timers, the volumes' mount units, Docker and its socket, libvirt,
+Samba, NFS, NUT, the sandboxes' relay), so no pool is imported or mounted. zendiloosd sees
+`zendiloos.recovery` (or `recovery = true` in its configuration) and runs
+in the recovery mode: its state directory is `/var/lib/zendiloos/recovery`,
+emptied at each of its starts (and removed at a normal start), so it has an
+empty database and a new setup code, which the console shows; nothing runs
+in the background (no mounts made sure of, no Samba or NFS configuration
+written, no firewall, certificates, network or UPS settings put in force
+from the empty database, no schedules); `GET /setup` says `recovery`, the
+setup page offers only the restore of a configuration backup (uploaded,
+with the setup code), and making an administrator is refused
+(`recovery_mode`): one of the empty database would run the whole interface
+against the machine's services. The restore is the setup's restore
+(above), its database staged for the machine's own state directory
+(`/var/lib/zendiloos/restore/zendiloos.db`), its host files put back; then
+zendiloosd asks the agent to restart the machine, which starts normally
+with the restored database in place. Leaving without a restore is a
+restart. For a machine that does not start at all, the ISO's menus have
+*Rescue a zendiloOS system*: Debian's rescue mode (`rescue/enable=true`,
+none of zendiloOS's answers), a shell in the installed system, from which
+a configuration backup can be copied off (`/var/lib/zendiloos`), a
+database from `backup/` put back, or a package repaired. A fresh
+installation plus a configuration backup is a whole recovery as well: the
+shares the database names come back on their pools, the VMs on theirs,
+and with them the Backup plugin's key, acme.sh's accounts and the
+projects' files.
 
-1. *A recovery boot entry of the installed system*: a GRUB entry
-   `zendiloOS (recovery)` booting the installed kernel into
-   `zendiloos-recovery.target`: no pools imported, no file services, no
-   Docker or VMs; nginx and zendiloosd with an empty database of its own
-   (`/run/zendiloos-recovery`), whose setup offers only a restore: a
-   backup uploaded, or one found in `@recovery` folders, on removable
-   drives and on pools imported read-only for the purpose (`zpool import
-   -o readonly=on -N`, the newest per machine name listed). Restored, the
-   machine starts normally.
-2. *A live image* with ZFS for the ISO's kernel, built with the ISO
-   (DKMS in the build container), for a machine whose system disk is gone:
-   it imports pools read-only, finds backups as above and installs
-   zendiloOS anew with the chosen backup restored at its first start
-   (the installer's late command stages it in `/var/lib/zendiloos`).
-
-Both wait (decided 2026-11-12): a ZFS module inside the ISO is a prebuilt
-ZFS module shipped in an image, the same question the A/B images of issue
-#58 raise (CDDL beside the kernel's GPL in one image), and the owner
-decided against shipping one there for now. Until then a machine that does
-not start is installed afresh from the ISO (ZFS built by DKMS on the
-machine) and its configuration backup restored in the first setup, as
-above. The recovery boot entry needs no prebuilt module (it boots the
-installed kernel with its own), but its setup's search of read-only pools
-for backups only pays with the live image beside it, so it follows with
-that.
+What waits (decided 2026-11-12, confirmed 2026-12-16): *a live image* with
+ZFS for the ISO's kernel, built with the ISO, for a machine whose system
+disk is gone: it would import pools read-only, find backups in `@recovery`
+folders on them and install zendiloOS anew with the chosen backup
+restored. A ZFS module inside the ISO is a prebuilt ZFS module shipped in
+an image, the same question the A/B images of issue #58 raise (CDDL beside
+the kernel's GPL in one image), and the owner decided against shipping
+one. The recovery entry needs none: it boots the installed kernel with
+the module DKMS built for it. Tested by zendiloosd's, the API's and the
+setup page's tests, and in a test VM (`just vm-recovery-test`): the entry
+in GRUB's configuration, a start into it without pools or file services,
+a restore, and the normal start after it.
 
 ### 4.16 UPS
 

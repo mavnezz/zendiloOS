@@ -1,0 +1,21 @@
+[Unit]
+Description=zendiloOS recovery: only the restore of a configuration backup
+Documentation=https://github.com/mavnezz/zendiloOS
+
+# Started by GRUB's entry "zendiloOS (recovery)" (systemd.unit=, with
+# zendiloos.recovery for zendiloosd; /etc/grub.d/42_zendiloos-recovery;
+# docs/architecture.md, 4.15). What multi-user.target pulls in stays off:
+# no pools imported or mounted, no Samba, NFS, Docker, libvirt or UPS;
+# what something might still ask for of them is masked for this boot
+# (zendiloos-recovery-generator).
+# The network (systemd-networkd, or ifupdown where it still has it), SSH,
+# the console's logins (and logind, so the power button shuts the
+# machine down) and the web interface come up, and zendiloosd, with an
+# empty database of its own, offers only the restore of a configuration
+# backup; restored, the machine starts normally.
+Requires=basic.target
+Wants=systemd-networkd.service systemd-resolved.service networking.service network-online.target
+Wants=systemd-user-sessions.service systemd-logind.service ssh.service getty.target zendiloos-certificate.service nginx.service zendiloosd.service
+Conflicts=rescue.service rescue.target
+After=basic.target rescue.service rescue.target
+AllowIsolate=yes

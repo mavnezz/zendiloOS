@@ -69,6 +69,10 @@ override_dh_auto_install:
 	# the entry zendiloOS saves, which these hooks set after a kernel or its
 	# headers came or a kernel went (docs/architecture.md, 4.10).
 	install -D -m 0644 packaging/grub/zendiloos.cfg debian/zendiloos/etc/default/grub.d/zendiloos.cfg
+	# GRUB's entry "zendiloOS (recovery)" (docs/architecture.md, 4.15).
+	install -D -m 0755 packaging/grub/42_zendiloos-recovery debian/zendiloos/etc/grub.d/42_zendiloos-recovery
+	install -D -m 0755 packaging/systemd/zendiloos-recovery-generator \
+		debian/zendiloos/usr/lib/systemd/system-generators/zendiloos-recovery-generator
 	for hooks in postinst.d postrm.d header_postinst.d; do \
 		install -D -m 0755 packaging/kernel/zz-zendiloos debian/zendiloos/etc/kernel/$$hooks/zz-zendiloos; \
 	done

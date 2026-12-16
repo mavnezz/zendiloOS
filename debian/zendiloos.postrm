@@ -31,6 +31,12 @@ case "$1" in
         if [ -f /boot/grub/grubenv ] && command -v grub-editenv >/dev/null 2>&1; then
             grub-editenv /boot/grub/grubenv unset saved_entry || true
         fi
+        # Without its target, the entry "zendiloOS (recovery)" goes too
+        # (/etc/grub.d/42_zendiloos-recovery adds none then).
+        if [ -f /boot/grub/grub.cfg ] && grep -qsF "'zendiloos-recovery'" /boot/grub/grub.cfg \
+            && command -v update-grub >/dev/null 2>&1; then
+            update-grub 2>/dev/null || true
+        fi
         # The firewall's rules, what keeps the NAS off its internal
         # networks for VMs and what VMs reach through passt stay in force:
         # the services they guard (Samba, NFS, NUT's server, SSH) and the

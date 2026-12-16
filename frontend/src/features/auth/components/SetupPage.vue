@@ -39,6 +39,11 @@ const passphrase = ref('')
 const restored = ref<RestoreResult | null>(null)
 /** Back after the restart, or not within the time waited. */
 const back = ref<boolean | null>(null)
+/**
+ * The recovery mode (GRUB's entry "zendiloOS (recovery)"): only a restore,
+ * after which the machine starts normally.
+ */
+const recovery = ref(false)
 
 /**
  * Whether the setup asks for the code on the console. An open setup (a NAS
@@ -48,7 +53,10 @@ const back = ref<boolean | null>(null)
 const codeRequired = ref<boolean | null>(null)
 onMounted(async () => {
   try {
-    codeRequired.value = (await fetchSetupStatus()).code_required
+    const status = await fetchSetupStatus()
+    codeRequired.value = status.code_required
+    recovery.value = status.recovery
+    if (status.recovery) mode.value = 'restore'
   } catch {
     codeRequired.value = true
   }
@@ -70,7 +78,7 @@ async function restore(): Promise<void> {
     const code = codeRequired.value === false ? null : setupCode.value
     restored.value = await restoreSetup(backup.value, passphrase.value, code)
     passphrase.value = ''
-    back.value = await waitForServer()
+    back.value = recovery.value ? await startedNormally() : await waitForServer()
     if (back.value) await router.push({ name: 'login' })
   } catch (failure) {
     error.value = problemMessage(failure)
@@ -78,6 +86,22 @@ async function restore(): Promise<void> {
   } finally {
     pending.value = false
   }
+}
+
+/**
+ * After a restore in the recovery mode the machine restarts: back once it
+ * answers out of the recovery mode, within ten minutes.
+ */
+async function startedNormally(seconds = 600, pause = 5000): Promise<boolean> {
+  for (let tries = 0; tries < Math.ceil((seconds * 1000) / pause); tries++) {
+    await new Promise((resolve) => setTimeout(resolve, pause))
+    try {
+      if (!(await fetchSetupStatus()).recovery) return true
+    } catch {
+      // Not there yet.
+    }
+  }
+  return false
 }
 
 async function submit(): Promise<void> {
@@ -107,8 +131,12 @@ async function submit(): Promise<void> {
   <AuthFrame>
     <Card>
       <CardHeader>
-        <CardTitle class="text-xl">{{ t('setup.title') }}</CardTitle>
-        <CardDescription>{{ t('setup.intro') }}</CardDescription>
+        <CardTitle class="text-xl">
+          {{ recovery ? t('setup.recoveryTitle') : t('setup.title') }}
+        </CardTitle>
+        <CardDescription>
+          {{ recovery ? t('setup.recoveryIntro') : t('setup.intro') }}
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <div v-if="restored" class="grid gap-3 text-sm" data-testid="restored">
@@ -124,7 +152,13 @@ async function submit(): Promise<void> {
             <li v-for="warning in restored.warnings" :key="warning">{{ warning }}</li>
           </ul>
           <p class="text-muted-foreground">
-            {{ back === false ? t('setup.restoredSlow') : t('setup.restarting') }}
+            {{
+              back === false
+                ? t('setup.restoredSlow')
+                : recovery
+                  ? t('setup.recoveryRestarting')
+                  : t('setup.restarting')
+            }}
           </p>
           <RouterLink v-if="back === false" :to="{ name: 'login' }" class="underline">
             {{ t('setup.toLogin') }}
@@ -153,10 +187,14 @@ async function submit(): Promise<void> {
               required
               autofocus
             />
-            <p class="text-xs text-muted-foreground">{{ t('setup.codeHint') }}</p>
+            <p class="text-xs text-muted-foreground">
+              {{ recovery ? t('setup.recoveryCodeHint') : t('setup.codeHint') }}
+            </p>
           </div>
           <template v-if="mode === 'restore'">
-            <p class="text-sm text-muted-foreground">{{ t('setup.restoreIntro') }}</p>
+            <p v-if="!recovery" class="text-sm text-muted-foreground">
+              {{ t('setup.restoreIntro') }}
+            </p>
             <div class="grid gap-2">
               <Label for="setup-backup">{{ t('setup.backupFile') }}</Label>
               <Input
@@ -179,7 +217,7 @@ async function submit(): Promise<void> {
             <Button type="submit" class="w-full" :disabled="pending || !backup || !passphrase">
               {{ pending ? t('setup.restoring') : t('setup.restore') }}
             </Button>
-            <Button type="button" variant="link" @click="mode = 'create'">
+            <Button v-if="!recovery" type="button" variant="link" @click="mode = 'create'">
               {{ t('setup.createInstead') }}
             </Button>
           </template>

@@ -273,6 +273,10 @@ vm-hostname-test:
 vm-config-backup-test:
     scripts/vm-config-backup-test.sh
 
+# The recovery mode: GRUB's entry, a start into it, a restore, the normal start
+vm-recovery-test:
+    scripts/vm-recovery-test.sh
+
 # A pool of the old installation imported after a configuration backup was
 # restored on its machine installed afresh, its share reachable again; the
 # backup's network and firewall settings applied with confirmation (a
