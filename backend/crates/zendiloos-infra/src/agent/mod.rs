@@ -32,7 +32,7 @@ use async_trait::async_trait;
 use zendiloos_agent_proto::{
     AgentTransport, ErrorCode, PROTOCOL_VERSION, Report, Request, RequestId, Response, TransportError,
 };
-use zendiloos_kernel::{PortError, RequestContext};
+use zendiloos_kernel::{PortError, PortFailure, RequestContext};
 use zendiloos_system::application::ports::PowerControl;
 use zendiloos_system::domain::PowerAction;
 
@@ -105,8 +105,14 @@ pub(crate) async fn call(
     }
 }
 
+/// The agent answered with an error: it refused, or what it ran failed.
+/// Its words are the source; a refusal's own "refused: " is not repeated.
 fn agent_error(code: ErrorCode, message: &str) -> PortError {
-    PortError::new(WHAT, format!("{code:?}: {message}"))
+    match code {
+        ErrorCode::Failed => PortError::with(WHAT, PortFailure::Failed, message.to_owned()),
+        ErrorCode::Forbidden => PortError::with(WHAT, PortFailure::Refused, refusal(message)),
+        code => PortError::with(WHAT, PortFailure::Refused, format!("{code:?}: {}", refusal(message))),
+    }
 }
 
 pub(crate) async fn expect_done(
@@ -121,7 +127,7 @@ pub(crate) async fn expect_done(
 }
 
 pub(crate) fn unexpected(response: Response) -> PortError {
-    PortError::new(WHAT, format!("unexpected answer: {response:?}"))
+    PortError::with(WHAT, PortFailure::Unexpected, format!("{response:?}"))
 }
 
 pub(crate) use self::{call as call_agent, unexpected as unexpected_answer};
@@ -307,6 +313,19 @@ mod tests {
         let error = power.request(PowerAction::Reboot, &RequestContext::default()).await.unwrap_err();
         let cause = std::error::Error::source(&error).unwrap().to_string();
         assert!(cause.contains("systemctl failed"), "{cause}");
+    }
+
+    #[test]
+    fn an_answer_is_not_told_as_unavailable() {
+        let failed = agent_error(ErrorCode::Failed, "zfs failed: dataset already exists");
+        assert_eq!(reason(&failed), "privileged agent failed: zfs failed: dataset already exists");
+        let refused = agent_error(ErrorCode::Forbidden, "refused: apt is busy");
+        assert_eq!(reason(&refused), "privileged agent refused: apt is busy");
+        let taken = agent_error(ErrorCode::Conflict, "refused: taken");
+        assert_eq!(reason(&taken), "privileged agent refused: Conflict: taken");
+        assert_eq!(reason(&unexpected(Response::Done)), "privileged agent answered unexpectedly: Done");
+        let unreachable = PortError::new(WHAT, "connection refused");
+        assert_eq!(unreachable.to_string(), "privileged agent is unavailable");
     }
 
     #[test]
