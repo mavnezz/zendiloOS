@@ -139,7 +139,11 @@ describe('the network page', () => {
   })
 
   it('offers to allow a refused destination for its sandbox, widened if wished', async () => {
-    on('PUT', '/api/v1/sandboxes/sb-web/openings', sandbox('sb-web', 'web', { openings: [] }))
+    on(
+      'PUT',
+      '/api/v1/sandboxes/sb-web/openings',
+      sandbox('sb-web', 'web', { openings: [], openings_in_force: false }),
+    )
     await mountApp(NetworkSection)
     const refused = list('sandbox-network-refused')
     const buttons = refused.querySelectorAll<HTMLButtonElement>(
@@ -159,6 +163,19 @@ describe('the network page', () => {
     expect(called('PUT', '/api/v1/sandboxes/sb-web/openings').map((call) => call.body)).toEqual([
       { openings: ['192.168.1.20'] },
     ])
+
+    // The relay does not go by it yet: the dialog stays to say so, and
+    // allowing it once more tells the relay again.
+    expect(page()).toContain(t('sandboxes.openings.notInForce'))
+    on(
+      'PUT',
+      '/api/v1/sandboxes/sb-web/openings',
+      sandbox('sb-web', 'web', { openings: ['192.168.1.20'], openings_in_force: true }),
+    )
+    document.querySelector<HTMLFormElement>('#sandbox-opening-allow')!.requestSubmit()
+    await settle()
+    expect(called('PUT', '/api/v1/sandboxes/sb-web/openings')).toHaveLength(2)
+    expect(document.querySelector('#sandbox-opening-allow')).toBeNull()
   })
 
   it('says when nothing was refused, in German too', async () => {

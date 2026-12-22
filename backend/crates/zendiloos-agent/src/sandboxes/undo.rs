@@ -17,9 +17,11 @@
 //! (and `CAP_SETPCAP`, which it took that with) in every set and in its
 //! bounding set: no thread of the copy ever has them.
 //!
-//! Both trees are looked over first, folders alone: one nested deeper than
-//! [`MAX_DEPTH`], or another file system mounted in the folder, is refused
-//! before anything changes. Then both are walked name by name from
+//! Both trees are looked over first, folders alone: a checkpoint nested
+//! deeper than [`MAX_DEPTH`], or another file system mounted in the folder,
+//! is refused before anything changes. How deep the folder is nested now
+//! never stops an undo: whatever the sandbox made there, what lies deeper
+//! is moved up to be removed ([`Copy::remove`]). Then both are walked name by name from
 //! directory descriptors, without following a link and without leaving
 //! their file system. Per folder a plan ([`plan`]) says what goes: what the
 //! checkpoint lacks is removed, an entry that is still the very one of the
@@ -49,10 +51,12 @@ use zendiloos_agent_proto::{AppFolder, SnapshotLabel};
 
 use crate::volume_archive::decode;
 
-/// Deepest nesting below the sandbox's folder copied back or removed:
-/// looked at in both trees before anything changes.
+/// Deepest nesting below the sandbox's folder copied back, which the
+/// checkpoint is looked over for before anything changes, and removed in
+/// one go.
 const MAX_DEPTH: u32 = 256;
-/// What a copy back writes beside before renaming into place.
+/// What a copy back writes beside before renaming into place, and what it
+/// moves up to remove.
 const TEMPORARY: &str = ".zendiloos-undo-";
 /// An entry whose change time in the checkpoint lies this close to the
 /// snapshot's `creation` (or after it) is written anew whatever its inode
@@ -74,6 +78,35 @@ const CHECKPOINT_MOUNT: &str = "/tmp/zendiloos-checkpoint";
 /// A unit asked to stop is killed after this (with SIGKILL, as the agent's
 /// units are).
 const STOP_TIMEOUT: &str = "--property=TimeoutStopSec=60";
+
+/// `sandbox-undo` ends with this where it changed nothing: the agent then
+/// answers that the undo was refused, and the checkpoint taken before it is
+/// not needed.
+pub const UNDO_UNTOUCHED: i32 = 3;
+
+/// Why a folder was not copied back.
+#[derive(Debug)]
+pub enum NotUndone {
+    /// Nothing was changed.
+    Untouched(String),
+    /// The folder is copied back in part, or may be.
+    InPart(String),
+}
+
+impl NotUndone {
+    /// What `sandbox-undo` says of it, and the status it ends with.
+    pub fn said(self) -> (String, i32) {
+        match self {
+            Self::Untouched(why) => (format!("{why}; nothing was changed"), UNDO_UNTOUCHED),
+            Self::InPart(why) => (
+                format!(
+                    "{why}; the folder is copied back only in part (the checkpoint taken before the undo holds it as it was)"
+                ),
+                1,
+            ),
+        }
+    }
+}
 
 /// What `sandbox-undo` copies back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,16 +189,16 @@ pub struct PreparedUndo {
 /// `sandbox-undo <job>`, its first half: run while the process is one
 /// thread (in `main`, before any runtime starts), so that what it gives up
 /// after mounting the checkpoint no thread of the process keeps.
-pub fn prepare_sandbox_undo(hex: &str) -> Result<PreparedUndo, String> {
-    prepare(decode(hex)?)
+pub fn prepare_sandbox_undo(hex: &str) -> Result<PreparedUndo, NotUndone> {
+    decode(hex).and_then(prepare).map_err(NotUndone::Untouched)
 }
 
 /// `sandbox-undo <job>`, its second half: the folder copied back; what it
 /// did goes to standard output as one line of JSON.
-pub fn sandbox_undo(prepared: PreparedUndo) -> Result<(), String> {
+pub fn sandbox_undo(prepared: PreparedUndo) -> Result<(), NotUndone> {
     let as_root = rustix::process::geteuid().is_root();
     let undone = copy_back(&prepared.job, &prepared.share, &prepared.checkpoint, as_root)?;
-    let line = serde_json::to_string(&undone).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(&undone).map_err(|e| NotUndone::InPart(e.to_string()))?;
     println!("{line}");
     Ok(())
 }
@@ -293,11 +326,12 @@ fn open_folder(directory: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Errno>
 }
 
 /// Looks over the tree below `folder` before anything changes, its folders
-/// alone (by the type their entries say, `lstat` where they say none): one
-/// nested deeper than [`MAX_DEPTH`] is refused, and with `strict` (the
-/// folder now) so is another file system mounted in it; without (the
-/// checkpoint) such a folder is passed by, as the copy passes it by.
-fn look_over(folder: &OwnedFd, device: u64, strict: bool, path: &[u8], depth: u32) -> Result<(), String> {
+/// alone (by the type their entries say, `lstat` where they say none). In
+/// the folder as it is `now`, another file system mounted in it is refused,
+/// and what is nested deeper than [`MAX_DEPTH`] is passed by. In the
+/// checkpoint it is the other way round: nested deeper is refused, and
+/// another file system passed by, as the copy passes it by.
+fn look_over(folder: &OwnedFd, device: u64, now: bool, path: &[u8], depth: u32) -> Result<(), String> {
     let failed = |name: &[u8], error: Errno| format!("{}: {error}", shown(&joined(path, name)));
     for entry in Dir::read_from(folder).map_err(|e| failed(b"", e))? {
         let entry = entry.map_err(|e| failed(b"", e))?;
@@ -319,22 +353,27 @@ fn look_over(folder: &OwnedFd, device: u64, strict: bool, path: &[u8], depth: u3
             continue;
         }
         if depth >= MAX_DEPTH {
+            if now {
+                continue;
+            }
             return Err(format!("{}: folders are nested more than {MAX_DEPTH} deep", shown(&inner())));
         }
         let opened = open_folder(folder.as_fd(), name).map_err(|e| failed(name.to_bytes(), e))?;
         if fstat(&opened).map_err(|e| failed(name.to_bytes(), e))?.st_dev != device {
-            if strict {
+            if now {
                 return Err(format!("{}: another file system is mounted there", shown(&inner())));
             }
             continue;
         }
-        look_over(&opened, device, strict, &inner(), depth + 1)?;
+        look_over(&opened, device, now, &inner(), depth + 1)?;
     }
     Ok(())
 }
 
 /// A copy back under way.
-struct Copy {
+struct Copy<'a> {
+    /// The sandbox's folder itself.
+    top: &'a OwnedFd,
     /// The file systems of the checkpoint and of the folder: nothing on
     /// another is entered.
     then_device: u64,
@@ -346,11 +385,13 @@ struct Copy {
     /// them.
     as_root: bool,
     undone: Undone,
+    /// Something in the folder was changed, or may have been.
+    touched: bool,
     /// Names of what is written beside, counted up.
     written_beside: u64,
 }
 
-impl Copy {
+impl Copy<'_> {
     /// Every entry of `directory` with what [`lstat`] says.
     fn entries(directory: &OwnedFd) -> Result<Vec<(CString, Stat)>, Errno> {
         let mut found = Vec::new();
@@ -391,13 +432,7 @@ impl Copy {
         if depth > MAX_DEPTH {
             return Err(format!("{}: folders are nested more than {MAX_DEPTH} deep", shown(path)));
         }
-        let failed = |name: &[u8], error: Errno| match error {
-            // What the look over found within bounds grew deeper since.
-            Errno::LOOP => {
-                format!("{}: folders are nested more than {MAX_DEPTH} deep", shown(&joined(path, name)))
-            }
-            error => format!("{}: {error}", shown(&joined(path, name))),
-        };
+        let failed = |name: &[u8], error: Errno| format!("{}: {error}", shown(&joined(path, name)));
         let in_checkpoint: Vec<(CString, Stat)> = Self::entries(then)
             .map_err(|e| failed(b"", e))?
             .into_iter()
@@ -418,13 +453,15 @@ impl Copy {
             match step {
                 Step::Remove(name) => {
                     let c = CString::new(name.clone()).map_err(|_| shown(&name))?;
-                    remove_tree(now.as_fd(), &c, self.now_device, depth).map_err(|e| failed(&name, e))?;
+                    self.touched = true;
+                    self.remove(now.as_fd(), &c, depth).map_err(|e| failed(&name, e))?;
                     self.undone.removed += 1;
                 }
                 Step::Keep(_) => self.undone.kept += 1,
                 Step::Write(name) => {
                     let Some(&(entry, stat)) = by_name.get(name.as_slice()) else { continue };
                     self.write(then, now, entry, stat).map_err(|e| failed(&name, e))?;
+                    self.touched = true;
                     self.undone.written += 1;
                 }
                 Step::Enter { name, make } => {
@@ -432,6 +469,7 @@ impl Copy {
                     if make {
                         mkdirat(now, entry.as_c_str(), Mode::from_raw_mode(0o700))
                             .map_err(|e| failed(&name, e))?;
+                        self.touched = true;
                         self.undone.written += 1;
                     }
                     let inner_then = open_folder(then.as_fd(), entry).map_err(|e| failed(&name, e))?;
@@ -443,6 +481,7 @@ impl Copy {
                         ));
                     }
                     self.folder(&inner_then, &inner_now, &joined(path, &name), depth + 1)?;
+                    self.touched = true;
                     self.settle(inner_now.as_fd(), stat, false).map_err(|e| failed(&name, e))?;
                 }
             }
@@ -513,51 +552,84 @@ impl Copy {
             let _ = unlinkat(now, beside.as_c_str(), AtFlags::empty());
         })
     }
-}
 
-/// Removes `name` from `directory` (a folder `depth` deep) with everything
-/// in it, name by name from descriptors, never following a link nor
-/// leaving the file system `device`; `ELOOP` for a folder nested more than
-/// [`MAX_DEPTH`] deep, which the look over refused before.
-fn remove_tree(directory: BorrowedFd<'_>, name: &CStr, device: u64, depth: u32) -> Result<(), Errno> {
-    let stat = match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => return Ok(()),
-        other => other?,
-    };
-    if kind_of(&stat) != Kind::Folder {
-        return unlinkat(directory, name, AtFlags::empty());
+    /// Removes `name` from `directory` (a folder `depth` deep) with
+    /// everything in it, however deep: what is nested deeper than
+    /// [`MAX_DEPTH`] is moved up into the sandbox's folder and removed from
+    /// there, again as far as that goes.
+    fn remove(&mut self, directory: BorrowedFd<'_>, name: &CStr, depth: u32) -> Result<(), Errno> {
+        let mut moved = Vec::new();
+        self.remove_tree(directory, name, depth, &mut moved)?;
+        let top = self.top;
+        while let Some(name) = moved.pop() {
+            self.remove_tree(top.as_fd(), &name, 0, &mut moved)?;
+        }
+        Ok(())
     }
-    if stat.st_dev != device {
-        return Err(Errno::XDEV);
-    }
-    if depth >= MAX_DEPTH {
-        return Err(Errno::LOOP);
-    }
-    let inner = open_folder(directory, name)?;
-    if fstat(&inner)?.st_dev != device {
-        return Err(Errno::XDEV);
-    }
-    // In batches, from the start each time: removing while reading can skip
-    // entries.
-    loop {
-        let mut batch = Vec::new();
-        for entry in Dir::read_from(&inner)? {
-            let entry = entry?;
-            if entry.file_name() != c"." && entry.file_name() != c".." {
-                batch.push(entry.file_name().to_owned());
+
+    /// Removes `name` from `directory` name by name from descriptors, never
+    /// following a link nor leaving the folder's file system; a folder
+    /// [`MAX_DEPTH`] deep is moved up, its new name one of `moved`.
+    fn remove_tree(
+        &mut self,
+        directory: BorrowedFd<'_>,
+        name: &CStr,
+        depth: u32,
+        moved: &mut Vec<CString>,
+    ) -> Result<(), Errno> {
+        let stat = match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => return Ok(()),
+            other => other?,
+        };
+        if kind_of(&stat) != Kind::Folder {
+            return unlinkat(directory, name, AtFlags::empty());
+        }
+        if stat.st_dev != self.now_device {
+            return Err(Errno::XDEV);
+        }
+        if depth >= MAX_DEPTH {
+            return self.move_up(directory, name).map(|name| moved.push(name));
+        }
+        let inner = open_folder(directory, name)?;
+        if fstat(&inner)?.st_dev != self.now_device {
+            return Err(Errno::XDEV);
+        }
+        // In batches, from the start each time: removing while reading can
+        // skip entries.
+        loop {
+            let mut batch = Vec::new();
+            for entry in Dir::read_from(&inner)? {
+                let entry = entry?;
+                if entry.file_name() != c"." && entry.file_name() != c".." {
+                    batch.push(entry.file_name().to_owned());
+                }
+                if batch.len() >= 256 {
+                    break;
+                }
             }
-            if batch.len() >= 256 {
+            if batch.is_empty() {
                 break;
             }
+            for child in batch {
+                self.remove_tree(inner.as_fd(), &child, depth + 1, moved)?;
+            }
         }
-        if batch.is_empty() {
-            break;
-        }
-        for child in batch {
-            remove_tree(inner.as_fd(), &child, device, depth + 1)?;
+        unlinkat(directory, name, AtFlags::REMOVEDIR)
+    }
+
+    /// Moves the folder `name` of `directory` into the sandbox's folder,
+    /// under a free name.
+    fn move_up(&mut self, directory: BorrowedFd<'_>, name: &CStr) -> Result<CString, Errno> {
+        loop {
+            let beside = self.beside();
+            match renameat_with(directory, name, self.top, beside.as_c_str(), RenameFlags::empty()) {
+                Ok(()) => return Ok(beside),
+                // Something of the sandbox's has that name.
+                Err(Errno::EXIST | Errno::NOTEMPTY | Errno::NOTDIR) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
-    unlinkat(directory, name, AtFlags::REMOVEDIR)
 }
 
 /// Opens the folder `folder` below `root` name by name, without following
@@ -682,10 +754,43 @@ fn prepare(job: UndoJob) -> Result<PreparedUndo, String> {
 }
 
 /// Copies the job's folder back from its checkpoint; `as_root` gives
-/// entries their owners back. Refused before anything changes where a
-/// folder of either is nested too deeply or another file system is
-/// mounted in the folder.
-fn copy_back(job: &UndoJob, share: &OwnedFd, checkpoint: &OwnedFd, as_root: bool) -> Result<Undone, String> {
+/// entries their owners back. Refused before anything changes where the
+/// checkpoint is nested too deeply or another file system is mounted in the
+/// folder.
+fn copy_back(
+    job: &UndoJob,
+    share: &OwnedFd,
+    checkpoint: &OwnedFd,
+    as_root: bool,
+) -> Result<Undone, NotUndone> {
+    let (then, now, then_stat, now_device) =
+        both_folders(job, share, checkpoint).map_err(NotUndone::Untouched)?;
+    let mut copy = Copy {
+        top: &now,
+        then_device: then_stat.st_dev,
+        now_device,
+        recent_from: i128::from(job.taken) * 1_000_000_000 - NEAR_SNAPSHOT_NS,
+        as_root,
+        undone: Undone::default(),
+        touched: false,
+        written_beside: 0,
+    };
+    copy.folder(&then, &now, b"", 0)
+        .and_then(|()| {
+            copy.touched = true;
+            copy.settle(now.as_fd(), &then_stat, false).map_err(|e| format!(".: {e}"))
+        })
+        .map_err(|error| if copy.touched { NotUndone::InPart(error) } else { NotUndone::Untouched(error) })?;
+    Ok(copy.undone)
+}
+
+/// The folder in the checkpoint and now, both looked over, with what the
+/// checkpoint's is and the file system the other lies on.
+fn both_folders(
+    job: &UndoJob,
+    share: &OwnedFd,
+    checkpoint: &OwnedFd,
+) -> Result<(OwnedFd, OwnedFd, Stat, u64), String> {
     let share_device = fstat(share).map_err(|e| e.to_string())?.st_dev;
     if job.mounted && fstat(checkpoint).map_err(|e| e.to_string())?.st_dev == share_device {
         return Err(format!("the checkpoint {} is not mounted", job.label.as_str()));
@@ -693,40 +798,17 @@ fn copy_back(job: &UndoJob, share: &OwnedFd, checkpoint: &OwnedFd, as_root: bool
     let then = walk(checkpoint, &job.folder, false)
         .map_err(|e| format!("the checkpoint has no such folder: {e}"))?;
     let then_stat = fstat(&then).map_err(|e| e.to_string())?;
-    let untouched = |error: String| format!("{error}; nothing was changed");
-    look_over(&then, then_stat.st_dev, false, b"", 0)
-        .map_err(|e| untouched(format!("in the checkpoint, {e}")))?;
+    look_over(&then, then_stat.st_dev, false, b"", 0).map_err(|e| format!("in the checkpoint, {e}"))?;
     let now = walk(share, &job.folder, true)?;
-    look_over(&now, share_device, true, b"", 0).map_err(untouched)?;
-    let mut copy = Copy {
-        then_device: then_stat.st_dev,
-        now_device: share_device,
-        recent_from: i128::from(job.taken) * 1_000_000_000 - NEAR_SNAPSHOT_NS,
-        as_root,
-        undone: Undone::default(),
-        written_beside: 0,
-    };
-    let copied = copy
-        .folder(&then, &now, b"", 0)
-        .and_then(|()| copy.settle(now.as_fd(), &then_stat, false).map_err(|e| format!(".: {e}")));
-    if let Err(error) = copied {
-        let changed = copy.undone.written + copy.undone.removed > 0;
-        return Err(if changed {
-            format!(
-                "{error}; the folder is copied back only in part (the checkpoint taken before the undo holds it as it was)"
-            )
-        } else {
-            untouched(error)
-        });
-    }
-    Ok(copy.undone)
+    look_over(&now, share_device, true, b"", 0)?;
+    Ok((then, now, then_stat, share_device))
 }
 
 /// Copies the job's folder back as `sandbox-undo` does, in one go (tests).
 #[cfg(test)]
 pub(crate) fn undo(job: &UndoJob, as_root: bool) -> Result<Undone, String> {
     let prepared = prepare(job.clone())?;
-    copy_back(&prepared.job, &prepared.share, &prepared.checkpoint, as_root)
+    copy_back(&prepared.job, &prepared.share, &prepared.checkpoint, as_root).map_err(|error| error.said().0)
 }
 
 #[cfg(test)]
@@ -931,31 +1013,30 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_nested_too_deeply_is_refused_before_anything_changes() {
+    fn only_a_checkpoint_nested_too_deeply_is_refused_and_before_anything_changes() {
         let (_dir, share, checkpoint) = share();
         fs::create_dir_all(checkpoint.join("work")).unwrap();
         fs::write(checkpoint.join("work/file"), "then").unwrap();
         fs::create_dir_all(share.join("work")).unwrap();
         fs::write(share.join("work/file"), "now").unwrap();
         fs::write(share.join("work/new"), "now").unwrap();
-        // In the folder now: one level deeper than may be removed.
-        let mut deep = share.join("work/deep");
-        for _ in 0..MAX_DEPTH {
-            deep.push("d");
+        // In the folder now, far deeper, with a file at each end and one of
+        // the names something may be moved up to taken: all of it goes.
+        for branch in ["deep", "deeper"] {
+            let mut deep = share.join("work").join(branch);
+            for _ in 0..3 * MAX_DEPTH {
+                deep.push("d");
+            }
+            fs::create_dir_all(&deep).unwrap();
+            fs::write(deep.join("end"), "now").unwrap();
         }
-        fs::create_dir_all(&deep).unwrap();
-        let error = undo(&job(&share, "work"), false).unwrap_err();
-        assert!(
-            error.contains("nested more than 256 deep") && error.ends_with("nothing was changed"),
-            "{error}"
-        );
-        assert_eq!(fs::read_to_string(share.join("work/file")).unwrap(), "now");
-        assert!(share.join("work/new").exists() && deep.exists());
-        // Up to the bound: copied back, the deep tree removed.
-        fs::remove_dir(&deep).unwrap();
-        undo(&job(&share, "work"), false).unwrap();
+        let taken = share.join("work").join(format!("{TEMPORARY}{}-1", std::process::id()));
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("mine"), "now").unwrap();
+        let undone = undo(&job(&share, "work"), false).unwrap();
+        assert_eq!(undone.removed, 4);
         assert_eq!(fs::read_to_string(share.join("work/file")).unwrap(), "then");
-        assert!(!share.join("work/deep").exists() && !share.join("work/new").exists());
+        assert_eq!(fs::read_dir(share.join("work")).unwrap().count(), 1);
         // In the checkpoint likewise: nothing changed.
         fs::write(share.join("work/file"), "later").unwrap();
         let mut deep = checkpoint.join("work/deep");

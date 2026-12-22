@@ -514,6 +514,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         settings: Arc::new(SqliteSandboxSettings::new(database.clone())),
         users: sandbox_records.clone(),
         host: Arc::new(AgentSandboxes::new(agent.clone())),
+        lost: Arc::new(zendiloos_infra::sandboxes::LostStoragePools::new(storage.imports.clone())),
         sandboxes: sandbox_records,
         runtime: Arc::new(AgentSandboxRuntime::new(
             agent.clone(),

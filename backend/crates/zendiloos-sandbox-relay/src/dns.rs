@@ -71,7 +71,7 @@ where
         if !matches!(timeout(IDLE, stream.read_exact(&mut message)).await, Ok(Ok(_))) {
             return;
         }
-        let answered = answer(relay, &message).await;
+        let answered = answer(relay, cid, &message).await;
         let mut entry = began.entry(id, cid, Service::Dns);
         entry.name = answered.name;
         entry.outcome = answered.outcome;
@@ -96,7 +96,7 @@ struct Answered {
     reason: Option<Reason>,
 }
 
-async fn answer(relay: &Relay, message: &[u8]) -> Answered {
+async fn answer(relay: &Relay, cid: u32, message: &[u8]) -> Answered {
     let query = match dns::parse_query(message) {
         Ok(query) => query,
         Err(error) => {
@@ -121,7 +121,20 @@ async fn answer(relay: &Relay, message: &[u8]) -> Answered {
     if query.qtype == dns::TYPE_AAAA {
         return Answered { answer: Some(query.empty_answer()), name, outcome: Outcome::Ok, reason: None };
     }
-    match ask(relay.resolver(), &query.upstream(), &query).await {
+    // In its turn: the resolver sees every query as the host's own.
+    let Some(wait) = relay.dns_pace.take(cid, std::time::Instant::now()) else {
+        return Answered {
+            answer: Some(query.servfail()),
+            name,
+            outcome: Outcome::Refused,
+            reason: Some(Reason::TooMany),
+        };
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+    let again = || relay.dns_pace.charge(cid);
+    match ask(relay.resolver(), &query.upstream(), &query, &again).await {
         Ok(answer) => Answered { answer: Some(answer), name, outcome: Outcome::Ok, reason: None },
         Err(reason) => {
             Answered { answer: Some(query.servfail()), name, outcome: Outcome::Failed, reason: Some(reason) }
@@ -131,16 +144,28 @@ async fn answer(relay: &Relay, message: &[u8]) -> Answered {
 
 /// The resolver's answer: over UDP, and over TCP when that one is
 /// truncated (the guest tools truncate it again for a UDP client that
-/// cannot take it, which then asks over TCP).
-async fn ask(resolver: SocketAddr, message: &[u8], query: &Query<'_>) -> Result<Vec<u8>, Reason> {
-    let answer = ask_udp(resolver, message, query).await?;
+/// cannot take it, which then asks over TCP). `again` hears of every query
+/// after the first, as the resolver counts them all.
+async fn ask(
+    resolver: SocketAddr,
+    message: &[u8],
+    query: &Query<'_>,
+    again: &(dyn Fn() + Sync),
+) -> Result<Vec<u8>, Reason> {
+    let answer = ask_udp(resolver, message, query, again).await?;
     if !dns::is_truncated(&answer) {
         return Ok(answer);
     }
+    again();
     Ok(ask_tcp(resolver, message, query).await.unwrap_or(answer))
 }
 
-async fn ask_udp(resolver: SocketAddr, message: &[u8], query: &Query<'_>) -> Result<Vec<u8>, Reason> {
+async fn ask_udp(
+    resolver: SocketAddr,
+    message: &[u8],
+    query: &Query<'_>,
+    again: &(dyn Fn() + Sync),
+) -> Result<Vec<u8>, Reason> {
     let local = match resolver.ip() {
         IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
@@ -148,7 +173,10 @@ async fn ask_udp(resolver: SocketAddr, message: &[u8], query: &Query<'_>) -> Res
     let socket = UdpSocket::bind(local).await.map_err(|_| Reason::Unreachable)?;
     socket.connect(resolver).await.map_err(|_| Reason::Unreachable)?;
     let mut buffer = vec![0u8; dns::MAX_MESSAGE];
-    for _ in 0..2 {
+    for attempt in 0..2 {
+        if attempt > 0 {
+            again();
+        }
         socket.send(message).await.map_err(|_| Reason::Unreachable)?;
         let deadline = Instant::now() + UDP_TRY;
         loop {

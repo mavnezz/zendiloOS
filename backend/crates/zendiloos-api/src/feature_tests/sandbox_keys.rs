@@ -348,11 +348,13 @@ async fn openings_are_set_shown_and_told_the_relay() {
     )
     .await;
     assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
-    assert_eq!(set.body["openings"], json!(["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]));
+    let openings = &set.body["openings"];
+    assert_eq!(openings, &json!(["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]));
+    assert_eq!(set.body["openings_in_force"], true);
     let told: Vec<String> = h.sandboxes.relay.last_told()[0].open.iter().map(ToString::to_string).collect();
     assert_eq!(told, ["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]);
     let shown = look(&h, &admin, &format!("/api/v1/sandboxes/{id}")).await;
-    assert_eq!(shown.body["openings"], set.body["openings"]);
+    assert_eq!(&shown.body["openings"], openings);
     for wrong in [json!({ "openings": ["127.0.0.1:5432"] }), json!({ "openings": ["nas.local"] })] {
         let refused = send(&h, &admin, Method::PUT, &path, wrong).await;
         assert_problem(&refused, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
@@ -366,8 +368,14 @@ async fn openings_are_set_shown_and_told_the_relay() {
     let user = h.sign_in("bob", Role::User).await;
     let forbidden = send(&h, &user, Method::PUT, &path, json!({ "openings": [] })).await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN, "{:?}", forbidden.body);
+    // The relay does not take it: kept, and said not to be in force yet.
+    *h.sandboxes.relay.refuses.lock().unwrap() = Some("busy".into());
+    let waiting = send(&h, &admin, Method::PUT, &path, json!({ "openings": [] })).await;
+    assert_eq!((waiting.status, &waiting.body["openings_in_force"]), (StatusCode::OK, &json!(false)));
+    *h.sandboxes.relay.refuses.lock().unwrap() = None;
     let cleared = send(&h, &admin, Method::PUT, &path, json!({ "openings": [] })).await;
     assert_eq!(cleared.body["openings"], json!([]));
+    assert_eq!(cleared.body["openings_in_force"], true);
     assert!(h.sandboxes.relay.last_told()[0].open.is_empty());
 }
 

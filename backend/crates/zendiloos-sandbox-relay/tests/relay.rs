@@ -616,6 +616,43 @@ async fn too_many_dns_streams_are_refused() {
     assert_eq!(&ask(&mut again, &query(7, "example.com", dns::TYPE_A)).await[..2], &[0, 7]);
 }
 
+/// Queries in a loop reach the resolver at a bounded pace, as it takes
+/// them for the host's own; one that would wait too long gets SERVFAIL.
+/// What the relay answers itself (AAAA) is not held up.
+#[tokio::test]
+async fn queries_in_a_loop_do_not_reach_the_resolver_as_fast_as_they_come() {
+    let (resolver, asked) = resolver().await;
+    let (harness, mut control) = Harness::with_sandbox(resolver, local_upstreams(1), false).await;
+    let mut asking = Vec::new();
+    for _ in 0..DNS_PER_SANDBOX {
+        let mut guest = harness.guest(&harness.dns, CID).await;
+        asking.push(tokio::spawn(async move {
+            let mut failed = 0;
+            for id in 0..6 {
+                let answer = ask(&mut guest, &query(id, "example.com", dns::TYPE_A)).await;
+                failed += usize::from(dns::rcode(&answer) == Some(dns::SERVFAIL));
+            }
+            failed
+        }));
+    }
+    let mut failed = 0;
+    for guest in asking {
+        failed += guest.await.unwrap();
+    }
+    let reached = asked.lock().unwrap().len();
+    assert!(failed > 0 && (300..DNS_PER_SANDBOX * 5).contains(&reached), "{failed} failed, {reached} asked");
+    let mut guest = harness.guest(&harness.dns, CID).await;
+    let answer = ask(&mut guest, &query(1, "example.com", dns::TYPE_AAAA)).await;
+    assert_eq!(dns::rcode(&answer), Some(dns::NOERROR));
+    loop {
+        let entry = control.entry(Service::Dns).await;
+        if entry.outcome == Outcome::Refused {
+            assert_eq!((entry.reason, entry.name.as_deref()), (Some(Reason::TooMany), Some("example.com A")));
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_truncated_answer_is_asked_again_over_tcp() {
     let (resolver, _) = resolver().await;

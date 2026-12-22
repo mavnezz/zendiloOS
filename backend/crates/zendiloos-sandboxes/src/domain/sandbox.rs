@@ -160,6 +160,16 @@ pub struct Folder {
     pub read_only: bool,
 }
 
+impl Folder {
+    /// Whether the two are the same folder or one is in the other.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        let holds = |outer: &str, inner: &str| {
+            inner.strip_prefix(outer).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        self.share_id == other.share_id && (holds(&self.path, &other.path) || holds(&other.path, &self.path))
+    }
+}
+
 /// A folder in a share as it is kept: its names joined by `/`, none empty,
 /// `.` or `..`, no NUL, at most [`MAX_FOLDER`] bytes; never the share's
 /// root. Slashes at either end are dropped.
@@ -252,6 +262,9 @@ pub enum Power {
     /// Its job makes it.
     Creating,
     Running,
+    /// QEMU holds it: most likely its storage has no space left for what
+    /// its guest writes. It keeps its memory, and goes on once let.
+    Paused,
     Stopped,
     /// libvirt has no domain for it (its storage's pool not imported).
     Missing,
@@ -264,15 +277,23 @@ impl Power {
     pub fn of_virsh(state: Option<&str>) -> Self {
         match state {
             None => Self::Missing,
-            Some("running" | "idle" | "blocked" | "paused" | "in shutdown" | "pmsuspended") => Self::Running,
+            Some("paused") => Self::Paused,
+            Some("running" | "idle" | "blocked" | "in shutdown" | "pmsuspended") => Self::Running,
             Some(_) => Self::Stopped,
         }
+    }
+
+    /// Its QEMU is there, with its memory, disks and folder: running or
+    /// paused.
+    pub fn on(self) -> bool {
+        matches!(self, Self::Running | Self::Paused)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Creating => "creating",
             Self::Running => "running",
+            Self::Paused => "paused",
             Self::Stopped => "stopped",
             Self::Missing => "missing",
             Self::Unknown => "unknown",
@@ -405,7 +426,18 @@ mod tests {
     fn power_and_load_from_libvirt() {
         assert_eq!(Power::of_virsh(Some("running")), Power::Running);
         assert_eq!(Power::of_virsh(Some("in shutdown")), Power::Running);
+        let folder = |share_id, path: &str| Folder { share_id, path: path.into(), read_only: false };
+        assert!(folder(7, "web").overlaps(&folder(7, "web")));
+        assert!(
+            folder(7, "web").overlaps(&folder(7, "web/site")) && folder(7, "a/b").overlaps(&folder(7, "a"))
+        );
+        assert!(
+            !folder(7, "web").overlaps(&folder(7, "website"))
+                && !folder(7, "web").overlaps(&folder(8, "web"))
+        );
+        assert_eq!(Power::of_virsh(Some("paused")), Power::Paused);
         assert_eq!(Power::of_virsh(Some("shut off")), Power::Stopped);
+        assert!(Power::Running.on() && Power::Paused.on() && !Power::Stopped.on() && !Power::Missing.on());
         assert_eq!(Power::of_virsh(None), Power::Missing);
         let before = Counters { cpu_time_ns: Some(1_000_000_000), ..Counters::default() };
         let now = Counters {

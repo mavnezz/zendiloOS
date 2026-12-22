@@ -341,6 +341,8 @@ const en = {
       storageRemoveTitle: 'Remove the storage from {pool}?',
       storageRemoveText:
         'The dataset zendiloos.sandboxes on {pool} and its mount are deleted; nothing is on it. The pool can then be deleted, or the storage set up on another.',
+      storageRemoveGone:
+        '{pool} is not imported, and no disk here has it. It is gone for good: remove the storage without it.',
       about:
         'A sandbox is a small virtual machine in which a coding agent (Claude Code, Codex or just a shell) works on one folder of a share. It has its own kernel and its own Docker, never the NAS’s, and no way to the rest of the NAS’s files.',
       aboutNetwork:
@@ -4200,6 +4202,7 @@ const en = {
     power: {
       creating: 'Being created',
       running: 'Running',
+      paused: 'Paused',
       stopped: 'Stopped',
       missing: 'Missing',
       unknown: 'Unknown',
@@ -4209,6 +4212,7 @@ const en = {
       starting: 'Starting',
       booting: 'Booting',
       stopping: 'Stopping',
+      resuming: 'Going on',
       resetting: 'Being reset',
       removing: 'Being removed',
       changing: 'Being changed',
@@ -4227,6 +4231,9 @@ const en = {
     disks: 'Disks',
     problem: 'Its system did not say it was ready: the serial log tells why.',
     showLog: 'Show the serial log',
+    paused:
+      'It is held, most likely because its storage has no space left. Make room on the pool, then let it go on: nothing in it is lost.',
+    resume: 'Go on',
     noMemory: 'Starting it would leave the NAS too little memory.',
     terminal: 'Terminal',
     start: 'Start',
@@ -4272,6 +4279,8 @@ const en = {
       folderSpeed:
         'Many small files, as npm install writes them, take several times longer in the folder than on the sandbox’s own disk: keep dependencies and builds in its home.',
       folderPlaceholder: 'share/folder',
+      folderMoved:
+        'The checkpoints taken in the folder’s share so far stay there, among that share’s snapshots: this sandbox no longer lists or removes them.',
       browse: 'Browse',
       account: 'Account',
       accountMine: 'Yours',
@@ -4396,8 +4405,13 @@ const en = {
       disks:
         'Its disks are not on the sandboxes’ storage (a configuration restored onto a NAS installed afresh): it can only be removed.',
       storage:
-        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the App Center.',
+        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the App Center. If the pool is gone for good, the sandbox can only be removed.',
       failed: 'Its virtual machine could not be defined again: {detail}',
+    },
+    unrecorded: {
+      title: 'Without a record',
+      description:
+        'The NAS has these sandboxes, but zendiloOS knows nothing of them: they were made after the configuration was backed up that was restored. They take memory and space until they are stopped and removed; the folders they worked on stay.',
     },
     resetDialog: {
       title: 'Reset {name}’s system?',
@@ -4413,6 +4427,8 @@ const en = {
       title: 'Remove {name}?',
       description:
         'The sandbox is powered off and its system and home disks are deleted. The folder in the share stays as it is; its checkpoints stay too, as ordinary snapshots of the share.',
+      poolGone:
+        'The pool is gone for good: remove the sandbox without its disks. Should the pool come back, they are still on it, and nothing here deletes them.',
       confirm: 'Type {name} to confirm',
       submit: 'Remove',
     },
@@ -4437,6 +4453,7 @@ const en = {
         undo: 'Folder undone to a checkpoint',
         define_again: 'Defined again after a restore',
         openings: 'Access to the local network changed',
+        resume: 'Let go on',
         key_add: 'Key added',
         key_rename: 'Key renamed',
         key_replace: 'Key replaced',
@@ -4551,6 +4568,8 @@ const en = {
       remove: 'Remove {opening}',
       none: 'Nothing is allowed: the internet only.',
       live: 'Takes effect at once, also while the sandbox runs.',
+      notInForce:
+        'Saved, but not in force yet: the relay did not answer and still goes by what was allowed before. It is told again every half minute.',
       invalid:
         'An IPv4 address or network (/8 to /32), with a port or without; never the loopback, link-local, multicast or reserved addresses.',
       duplicate: 'Allowed already.',
@@ -5454,7 +5473,8 @@ const en = {
     sandboxes_storage_elsewhere: 'The sandboxes’ storage is on another pool already',
     sandbox_base_building: 'A base image is being built; wait until it is done.',
     sandbox_base_in_use: 'Sandboxes use this base image: it goes once they are reset or removed',
-    sandboxes_storage_in_use: 'Base images are still on the sandboxes’ storage: remove them first',
+    sandboxes_storage_in_use:
+      'Sandboxes or base images are still on the sandboxes’ storage: remove them first',
     sandbox_running: 'Stop the sandbox first: this changes only while it is stopped.',
     sandbox_not_running: 'The sandbox is not running.',
     sandbox_busy: 'Something is being done with the sandbox already; wait until it is done',
@@ -5464,6 +5484,10 @@ const en = {
     sandbox_no_base: 'There is no base image yet: build one in the App Center.',
     sandbox_no_folder: 'The sandbox works on no folder, so it has no checkpoints.',
     sandbox_disks_missing: 'The sandbox’s disks are not there: it can only be removed.',
+    sandbox_storage_missing: 'The sandboxes’ storage is not there: import its pool first',
+    sandbox_folder_busy:
+      'Another sandbox works on this folder, on one around it or on one in it, or that is being undone: stop it, or wait until it is done',
+    sandbox_not_paused: 'The sandbox is not paused.',
     sandbox_account_unknown: 'zendiloOS manages no such account',
     share_not_found: 'The share is not there any more.',
     share_used_by_sandboxes:

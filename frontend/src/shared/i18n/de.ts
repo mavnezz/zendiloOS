@@ -355,6 +355,8 @@ const de: Messages = {
       storageRemoveTitle: 'Speicher von {pool} entfernen?',
       storageRemoveText:
         'Das Dataset zendiloos.sandboxes auf {pool} und seine Einhängung werden gelöscht; es liegt nichts darauf. Danach lässt sich der Pool löschen oder der Speicher auf einem anderen einrichten.',
+      storageRemoveGone:
+        '{pool} ist nicht importiert und auf keiner Platte zu finden. Der Pool ist endgültig fort: den Speicher ohne ihn entfernen.',
       about:
         'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent (Claude Code, Codex oder nur eine Shell) an einem Ordner einer Freigabe arbeitet. Sie hat ihren eigenen Kernel und ihr eigenes Docker, nie die des NAS, und keinen Weg zu den übrigen Dateien des NAS.',
       aboutNetwork:
@@ -4281,6 +4283,7 @@ const de: Messages = {
     power: {
       creating: 'Wird angelegt',
       running: 'Läuft',
+      paused: 'Angehalten',
       stopped: 'Gestoppt',
       missing: 'Fehlt',
       unknown: 'Unbekannt',
@@ -4290,6 +4293,7 @@ const de: Messages = {
       starting: 'Startet',
       booting: 'Fährt hoch',
       stopping: 'Stoppt',
+      resuming: 'Läuft weiter',
       resetting: 'Wird zurückgesetzt',
       removing: 'Wird entfernt',
       changing: 'Wird geändert',
@@ -4308,6 +4312,9 @@ const de: Messages = {
     disks: 'Festplatten',
     problem: 'Ihr System hat sich nicht bereit gemeldet: Das serielle Protokoll sagt, warum.',
     showLog: 'Serielles Protokoll zeigen',
+    paused:
+      'Sie ist angehalten, höchstwahrscheinlich weil auf ihrem Speicher kein Platz mehr ist. Schaffen Sie Platz auf dem Pool und lassen Sie sie dann weiterlaufen: In ihr geht nichts verloren.',
+    resume: 'Weiterlaufen lassen',
     noMemory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher.',
     terminal: 'Terminal',
     start: 'Starten',
@@ -4354,6 +4361,8 @@ const de: Messages = {
       },
       folderSpeed:
         'Viele kleine Dateien, wie npm install sie schreibt, brauchen im Ordner ein Mehrfaches der Zeit wie auf der eigenen Festplatte der Sandbox: Abhängigkeiten und Builds gehören in ihr Home.',
+      folderMoved:
+        'Die bisherigen Prüfpunkte in der Freigabe des Ordners bleiben dort, unter den Snapshots dieser Freigabe: Diese Sandbox zeigt und löscht sie nicht mehr.',
       folderPlaceholder: 'freigabe/ordner',
       browse: 'Durchsuchen',
       account: 'Konto',
@@ -4488,8 +4497,13 @@ const de: Messages = {
       disks:
         'Ihre Festplatten sind nicht auf dem Speicher der Sandboxen (eine Konfiguration, wiederhergestellt auf einem neu installierten NAS): Sie lässt sich nur noch entfernen.',
       storage:
-        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein.',
+        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein. Ist der Pool endgültig weg, lässt sich die Sandbox nur noch entfernen.',
       failed: 'Ihre virtuelle Maschine konnte nicht neu definiert werden: {detail}',
+    },
+    unrecorded: {
+      title: 'Ohne Eintrag',
+      description:
+        'Diese Sandboxen sind auf dem NAS, zendiloOS weiß aber nichts von ihnen: Sie wurden angelegt, nachdem die wiederhergestellte Konfiguration gesichert worden war. Sie belegen Arbeitsspeicher und Platz, bis sie gestoppt und entfernt werden; die Ordner, an denen sie gearbeitet haben, bleiben.',
     },
     resetDialog: {
       title: 'System von {name} zurücksetzen?',
@@ -4505,6 +4519,8 @@ const de: Messages = {
       title: '{name} entfernen?',
       description:
         'Die Sandbox wird ausgeschaltet, ihre System- und Home-Festplatte werden gelöscht. Der Ordner in der Freigabe bleibt, wie er ist; ihre Prüfpunkte bleiben ebenfalls, als gewöhnliche Snapshots der Freigabe.',
+      poolGone:
+        'Der Pool ist endgültig fort: die Sandbox ohne ihre Festplatten entfernen. Kommt der Pool zurück, liegen sie noch darauf, und nichts hier löscht sie.',
       confirm: 'Geben Sie zur Bestätigung {name} ein',
       submit: 'Entfernen',
     },
@@ -4529,6 +4545,7 @@ const de: Messages = {
         undo: 'Ordner auf einen Prüfpunkt zurückgeholt',
         define_again: 'Nach einer Wiederherstellung neu definiert',
         openings: 'Zugang zum lokalen Netzwerk geändert',
+        resume: 'Weiterlaufen lassen',
         key_add: 'Schlüssel hinzugefügt',
         key_rename: 'Schlüssel umbenannt',
         key_replace: 'Schlüssel ersetzt',
@@ -4644,6 +4661,8 @@ const de: Messages = {
       remove: '{opening} entfernen',
       none: 'Nichts freigegeben: nur das Internet.',
       live: 'Gilt sofort, auch während die Sandbox läuft.',
+      notInForce:
+        'Gespeichert, gilt aber noch nicht: Das Relay hat nicht geantwortet und richtet sich noch nach dem, was vorher freigegeben war. Es wird jede halbe Minute erneut benachrichtigt.',
       invalid:
         'Eine IPv4-Adresse oder ein Netz (/8 bis /32), mit oder ohne Port; nie Loopback-, Link-Local-, Multicast- oder reservierte Adressen.',
       duplicate: 'Schon freigegeben.',
@@ -5571,7 +5590,7 @@ const de: Messages = {
     sandbox_base_in_use:
       'Sandboxen benutzen dieses Basis-Image: Es geht erst, wenn sie zurückgesetzt oder entfernt sind',
     sandboxes_storage_in_use:
-      'Auf dem Speicher der Sandboxen liegen noch Basis-Images: Entfernen Sie sie zuerst',
+      'Auf dem Speicher der Sandboxen liegen noch Sandboxen oder Basis-Images: Entfernen Sie sie zuerst',
     sandbox_running:
       'Stoppen Sie die Sandbox zuerst: Das ändert sich nur, während sie gestoppt ist.',
     sandbox_not_running: 'Die Sandbox läuft nicht.',
@@ -5583,6 +5602,11 @@ const de: Messages = {
     sandbox_no_folder: 'Die Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
     sandbox_disks_missing:
       'Die Festplatten der Sandbox sind nicht da: Sie lässt sich nur noch entfernen.',
+    sandbox_storage_missing:
+      'Der Speicher der Sandboxen ist nicht da: Importieren Sie zuerst seinen Pool',
+    sandbox_folder_busy:
+      'Eine andere Sandbox arbeitet an diesem Ordner, an einem, der ihn enthält, oder an einem darin, oder er wird gerade zurückgeholt: Stoppen Sie sie, oder warten Sie, bis es erledigt ist',
+    sandbox_not_paused: 'Die Sandbox ist nicht angehalten.',
     sandbox_account_unknown: 'zendiloOS verwaltet kein solches Konto',
     share_not_found: 'Die Freigabe gibt es nicht mehr.',
     share_used_by_sandboxes:

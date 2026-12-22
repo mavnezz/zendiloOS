@@ -40,6 +40,13 @@ fn the_relay_runs_hardened_as_its_own_account() {
     ] {
         assert_eq!(value(&unit, key), expected, "{key}");
     }
+    // Descriptors for every connection of many sandboxes, and an end to
+    // what guests can make it take of the NAS.
+    let descriptors: usize = value(&unit, "LimitNOFILE").parse().unwrap();
+    assert!(descriptors >= 32 * 3 * zendiloos_sandbox_relay::OPEN_PER_SANDBOX);
+    assert_eq!((value(&unit, "MemoryMax").as_str(), value(&unit, "TasksMax").as_str()), ("2G", "1024"));
+    // At a shutdown it stays until the guests are off.
+    assert_eq!(value(&unit, "Before"), "virt-guest-shutdown.target libvirt-guests.service");
     // No place it may write, and no state of its own.
     for key in ["ReadWritePaths", "StateDirectory", "RuntimeDirectory", "LogsDirectory", "CacheDirectory"] {
         assert!(values(&unit, key).is_empty(), "{key}");

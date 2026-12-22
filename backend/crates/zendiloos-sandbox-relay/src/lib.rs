@@ -26,11 +26,12 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use zendiloos_sandbox_proto::address::Network;
+use zendiloos_sandbox_proto::control::{Outcome, Reason, Service};
 
-use crate::connections::ConnectionLog;
+use crate::connections::{Began, ConnectionLog};
 use crate::listener::{Incoming, Listener};
 use crate::policy::Policy;
-use crate::registry::{Limit, Registry};
+use crate::registry::{Limit, Pace, Registry};
 
 pub mod connections;
 pub mod listener;
@@ -72,9 +73,24 @@ pub struct Config {
 pub const TCP_PER_SANDBOX: usize = 1024;
 pub const DNS_PER_SANDBOX: usize = zendiloos_sandbox_proto::dns::MAX_STREAMS;
 pub const GATEWAY_PER_SANDBOX: usize = 64;
+/// Connections of any service a sandbox may have at once, those being
+/// refused included: what comes beyond is closed as it comes, without an
+/// answer and without a task. The services' own limits fit in it.
+pub const OPEN_PER_SANDBOX: usize = TCP_PER_SANDBOX + DNS_PER_SANDBOX + GATEWAY_PER_SANDBOX + 256;
+
+/// DNS queries of one sandbox that go to the host's resolver at once, and
+/// then per second: the resolver sees them as the host's own, and one that
+/// limits its clients (Pi-hole: 1000 a minute) would refuse the host.
+const DNS_BURST: u32 = 300;
+const DNS_RATE: u32 = 10;
+/// How long a query waits for its turn before it is answered SERVFAIL.
+const DNS_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long the guest tools may take to say where a connection goes.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the guest may take to read what the relay answers: a guest
+/// that never reads holds nothing for longer.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Relay {
     registry: Registry,
@@ -86,6 +102,8 @@ pub struct Relay {
     tcp_limit: Arc<Limit>,
     dns_limit: Arc<Limit>,
     gateway_limit: Arc<Limit>,
+    open_limit: Arc<Limit>,
+    dns_pace: Pace,
 }
 
 impl Relay {
@@ -100,6 +118,8 @@ impl Relay {
             tcp_limit: Limit::new(TCP_PER_SANDBOX),
             dns_limit: Limit::new(DNS_PER_SANDBOX),
             gateway_limit: Limit::new(GATEWAY_PER_SANDBOX),
+            open_limit: Limit::new(OPEN_PER_SANDBOX),
+            dns_pace: Pace::new(DNS_BURST, DNS_RATE, DNS_PATIENCE),
         })
     }
 
@@ -120,17 +140,18 @@ impl Relay {
 
     /// The guests' TCP connections, until the listener ends.
     pub async fn serve_connect<L: Listener>(self: Arc<Self>, listener: L) {
-        serve(listener, move |incoming| connect::handle(Arc::clone(&self), incoming)).await;
+        serve(&self, Service::Tcp, listener, |incoming| connect::handle(Arc::clone(&self), incoming)).await;
     }
 
     /// The guests' DNS queries, until the listener ends.
     pub async fn serve_dns<L: Listener>(self: Arc<Self>, listener: L) {
-        serve(listener, move |incoming| dns::handle(Arc::clone(&self), incoming)).await;
+        serve(&self, Service::Dns, listener, |incoming| dns::handle(Arc::clone(&self), incoming)).await;
     }
 
     /// The gateway, until the listener ends.
     pub async fn serve_gateway<L: Listener>(self: Arc<Self>, listener: L) {
-        serve(listener, move |incoming| gateway::handle(Arc::clone(&self), incoming)).await;
+        let handle = |incoming| gateway::handle(Arc::clone(&self), incoming);
+        serve(&self, Service::Gateway, listener, handle).await;
     }
 
     /// The control socket's clients: zendiloosd, and root. Runs as long as
@@ -167,8 +188,9 @@ pub fn system_tls() -> Arc<rustls::ClientConfig> {
     Arc::new(tls)
 }
 
-/// Takes connections and gives each a task of its own.
-async fn serve<L, F, T>(mut listener: L, handle: F)
+/// Takes connections and gives each a task of its own, at most
+/// [`OPEN_PER_SANDBOX`] of one CID's at a time.
+async fn serve<L, F, T>(relay: &Relay, service: Service, mut listener: L, handle: F)
 where
     L: Listener,
     F: Fn(Incoming<L::Stream>) -> T,
@@ -177,7 +199,20 @@ where
     loop {
         match listener.accept().await {
             Ok(Some(incoming)) => {
-                tokio::spawn(handle(incoming));
+                let cid = incoming.cid;
+                let Some(permit) = relay.open_limit.take(cid) else {
+                    drop(incoming);
+                    let sandbox = relay.registry.get(cid);
+                    let id = sandbox.as_ref().map(|sandbox| sandbox.id.as_str());
+                    let entry = Began::now().refused(id, cid, service, Outcome::Refused, Reason::TooMany);
+                    relay.log.record(entry);
+                    continue;
+                };
+                let handled = handle(incoming);
+                tokio::spawn(async move {
+                    handled.await;
+                    drop(permit);
+                });
             }
             Ok(None) => return,
             Err(error) => {
@@ -187,5 +222,65 @@ where
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, DuplexStream};
+    use tokio::sync::mpsc;
+    use zendiloos_sandbox_proto::control::{Keys, Message, Sandbox};
+
+    use super::*;
+
+    /// The relay with a sandbox running at CID 42, and its TCP service.
+    pub(crate) fn relay() -> Arc<Relay> {
+        let relay = Relay::new(Config {
+            resolver: SocketAddr::from(([127, 0, 0, 1], 1)),
+            upstreams: Upstreams::providers(),
+            tls: system_tls(),
+            open_for_tests: Vec::new(),
+        });
+        relay.set_host_networks(netlink::HostNetworks::default());
+        relay.registry.set(vec![sandbox(Vec::new())]);
+        relay
+    }
+
+    pub(crate) fn sandbox(open: Vec<zendiloos_sandbox_proto::address::Opening>) -> Sandbox {
+        Sandbox { cid: 42, id: "0123456789ab".to_owned(), keys: Keys::default(), open }
+    }
+
+    async fn connect(service: &mpsc::Sender<Incoming<DuplexStream>>, cid: u32) -> DuplexStream {
+        // A buffer the relay's answer does not fit in, never read.
+        let (guest, stream) = tokio::io::duplex(1);
+        service.send(Incoming { stream, cid }).await.unwrap();
+        guest
+    }
+
+    /// A sandbox that opens more than it may and never reads the refusals
+    /// holds no more than its bound, and those not for long; another's
+    /// connections are taken all along.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_nobody_reads_hold_no_descriptors() {
+        let relay = relay();
+        let mut log = relay.log.subscribe();
+        let (service, listener) = listener::channel();
+        tokio::spawn(Arc::clone(&relay).serve_connect(listener));
+        let mut open = Vec::new();
+        for _ in 0..OPEN_PER_SANDBOX {
+            open.push(connect(&service, 42).await);
+        }
+        let mut beyond = connect(&service, 42).await;
+        let mut answer = Vec::new();
+        beyond.read_to_end(&mut answer).await.unwrap();
+        assert!(answer.is_empty(), "closed without an answer");
+        let Message::Connection(entry) = log.recv().await.unwrap() else { panic!("no entry") };
+        assert_eq!((entry.cid, entry.reason), (42, Some(Reason::TooMany)));
+        assert!(relay.open_limit.take(43).is_some());
+        // The refused ones are gone after the time an answer may take; the
+        // first ones wait for their request a little longer.
+        tokio::time::sleep(REPLY_TIMEOUT + Duration::from_secs(1)).await;
+        let held: Vec<_> = std::iter::from_fn(|| relay.open_limit.take(42)).collect();
+        assert_eq!(held.len(), OPEN_PER_SANDBOX - TCP_PER_SANDBOX);
     }
 }

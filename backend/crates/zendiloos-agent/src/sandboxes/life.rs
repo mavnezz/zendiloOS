@@ -11,7 +11,8 @@
 use std::os::fd::OwnedFd;
 
 use zendiloos_agent_proto::{
-    ARCHITECTURE, CheckpointWhy, SANDBOX_NAS_RESERVE, SandboxId, SandboxShare, SandboxSpec, SandboxStorage,
+    ARCHITECTURE, CheckpointWhy, SANDBOX_NAS_RESERVE, SandboxGuestConfig, SandboxId, SandboxKept,
+    SandboxShare, SandboxSpec, SandboxStorage,
 };
 
 use super::domain_xml::{Places, domain_xml, tools_in};
@@ -431,6 +432,7 @@ impl Sandboxes {
             uid: ids.uid,
             gid: ids.group,
             architecture: ARCHITECTURE,
+            virtualization: self.cpu_facts().1,
         };
         let xml = domain_xml(spec, &places);
         fs::create_dir_all(&self.paths.domains)
@@ -488,8 +490,12 @@ impl Sandboxes {
 
     /// The base is there to clone: its `@ready` and its kernel.
     pub(super) async fn require_base(&self, spec: &SandboxSpec, root: &Path) -> Result<(), OperationError> {
-        let ready =
-            self.bases(&spec.storage).await?.into_iter().any(|facts| facts.base == spec.base && facts.ready);
+        let ready = self
+            .bases(&spec.storage)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .any(|facts| facts.base == spec.base && facts.ready);
         if !ready || !root.join(spec.base.name()).join("vmlinuz").is_file() {
             return Err(refused(format!("the base image {} is not ready", spec.base.name())));
         }
@@ -543,7 +549,7 @@ impl Sandboxes {
         .await;
         if let Err(error) = made {
             tracing::warn!(%error, sandbox = spec.id.as_str(), "sandboxes: a sandbox could not be made; what it got goes");
-            if let Err(again) = self.remove_inner(&spec.id, &spec.storage).await {
+            if let Err(again) = self.remove_inner(&spec.id, &spec.storage, false).await {
                 tracing::warn!(%again, sandbox = spec.id.as_str(), "sandboxes: what a failed making left stays");
             }
             return Err(error);
@@ -721,7 +727,11 @@ impl Sandboxes {
                 folder: pin.clone(),
                 config: spec.guest.as_str().to_owned(),
             };
-            let args = run_unit_args(spec.id.as_str(), &self.host.agent, &encode(&job));
+            let mount = spec
+                .folder
+                .as_ref()
+                .map(|folder| crate::pools::share_unit_name(folder.volume, &folder.share));
+            let args = run_unit_args(spec.id.as_str(), &self.host.agent, &encode(&job), mount.as_deref());
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             run(&self.tools.systemd_run, &args, QUICK).await?;
             if let Some(folder) = &spec.folder {
@@ -783,7 +793,7 @@ impl Sandboxes {
     /// what is not there is passed by. A run directory left without its
     /// unit is cleared by `sandbox-down` in a unit with the run unit's
     /// capabilities.
-    async fn stop_units(&self, id: &SandboxId) {
+    pub(super) async fn stop_units(&self, id: &SandboxId) {
         let folder = folder_unit(id.as_str());
         let units = [
             format!("{folder}.socket"),
@@ -807,18 +817,41 @@ impl Sandboxes {
 
     /// Stops a sandbox ([`Request::StopSandbox`]): an ACPI shutdown, the
     /// domain destroyed a minute later (at once with `force`), then its
-    /// units.
+    /// units. With `unmark` it no longer starts with the machine.
     ///
     /// [`Request::StopSandbox`]: zendiloos_agent_proto::Request::StopSandbox
-    pub(crate) async fn stop_sandbox(&self, id: &SandboxId, force: bool) -> Result<Response, OperationError> {
+    pub(crate) async fn stop_sandbox(
+        &self,
+        id: &SandboxId,
+        force: bool,
+        unmark: bool,
+    ) -> Result<Response, OperationError> {
         let lock = self.changes_of(id.as_str());
         let _change = crate::waiting::lock(&lock).await?;
         self.require_installed()?;
+        if unmark {
+            remove_if_there(&self.kept(id, "autostart"))?;
+        }
         self.power_off(id, force).await?;
         self.stop_units(id).await;
         if let Some(spec) = self.kept_spec(id) {
             self.forget_old_tools(&spec.storage).await;
         }
+        Ok(Response::Done)
+    }
+
+    /// Lets a paused sandbox go on ([`Request::ResumeSandbox`]). One whose
+    /// storage is still full is paused again at its next write.
+    ///
+    /// [`Request::ResumeSandbox`]: zendiloos_agent_proto::Request::ResumeSandbox
+    pub(crate) async fn resume_sandbox(&self, id: &SandboxId) -> Result<Response, OperationError> {
+        let lock = self.changes_of(id.as_str());
+        let _change = crate::waiting::lock(&lock).await?;
+        self.require_installed()?;
+        if self.domain_state(id).await?.as_deref() != Some("paused") {
+            return Err(refused("the sandbox is not paused"));
+        }
+        run(&self.tools.run_virsh, &virsh(&["resume", &id.domain()]), QUICK).await?;
         Ok(Response::Done)
     }
 
@@ -885,26 +918,44 @@ impl Sandboxes {
         &self,
         id: &SandboxId,
         storage: &SandboxStorage,
+        pool_gone: bool,
     ) -> Result<Response, OperationError> {
         let lock = self.changes_of(id.as_str());
         let _change = crate::waiting::lock(&lock).await?;
-        self.remove_inner(id, storage).await?;
+        self.remove_inner(id, storage, pool_gone).await?;
         Ok(Response::Done)
     }
 
     /// What [`Sandboxes::remove_sandbox`] does, with the sandbox's lock held.
-    async fn remove_inner(&self, id: &SandboxId, storage: &SandboxStorage) -> Result<(), OperationError> {
+    async fn remove_inner(
+        &self,
+        id: &SandboxId,
+        storage: &SandboxStorage,
+        pool_gone: bool,
+    ) -> Result<(), OperationError> {
+        let dataset = Self::dataset(storage);
+        let disks = [id.system_disk(), id.home_disk()].map(|zvol| format!("{dataset}/{zvol}"));
+        // Before anything goes: disks nobody can look at now would stay
+        // with nothing left that names them.
+        if pool_gone {
+            self.require_gone(&storage.pool).await?;
+        } else {
+            for disk in &disks {
+                self.exists(disk).await?;
+            }
+        }
         if self.tools.virsh.exists() && self.domain_state(id).await?.is_some() {
             self.power_off(id, true).await?;
             run(&self.tools.run_virsh, &virsh(&["undefine", &id.domain()]), QUICK).await?;
         }
         self.stop_units(id).await;
-        let dataset = Self::dataset(storage);
-        for zvol in [id.system_disk(), id.home_disk()] {
-            self.destroy(&format!("{dataset}/{zvol}")).await?;
+        if !pool_gone {
+            for disk in &disks {
+                self.destroy(disk).await?;
+            }
+            let root = sandboxes_root(&self.host, storage.volume);
+            self.remove_paths(&root, &[self.own_folder(storage, id)], "a sandbox's kernel").await?;
         }
-        let root = sandboxes_root(&self.host, storage.volume);
-        self.remove_paths(&root, &[self.own_folder(storage, id)], "a sandbox's kernel").await?;
         self.remove_qemu_account(id).await?;
         for extension in ["xml.new", "autostart", "json", "xml"] {
             remove_if_there(&self.kept(id, extension))?;
@@ -924,6 +975,7 @@ impl Sandboxes {
                 given_bytes: 0,
                 memory_bytes: crate::vms::memory_bytes(&meminfo),
                 arc_min_bytes: 0,
+                kept: self.kept_facts(),
             });
         }
         let output = zendiloos_exec::run(&self.tools.run_virsh, virsh(&["list", "--all"]), QUICK)
@@ -937,7 +989,21 @@ impl Sandboxes {
             given_bytes: given,
             memory_bytes: total,
             arc_min_bytes: arc,
+            kept: self.kept_facts(),
         })
+    }
+
+    /// The sandboxes kept, by their specs.
+    fn kept_facts(&self) -> Vec<SandboxKept> {
+        let named = |spec: &SandboxSpec| {
+            let guest: serde_json::Value = serde_json::from_str(spec.guest.as_str()).ok()?;
+            guest.get("name")?.as_str().map(str::to_owned)
+        };
+        self.kept_sandboxes()
+            .iter()
+            .filter_map(|id| self.kept_spec(id))
+            .map(|spec| SandboxKept { name: named(&spec), cid: spec.cid, id: spec.id })
+            .collect()
     }
 
     /// Connects to a running sandbox's terminal channel. The socket is
@@ -1019,7 +1085,7 @@ impl Sandboxes {
         }
         while let Some(id) = started.pending.first().cloned() {
             match self.kept_spec(&id) {
-                Some(spec) => match self.start_sandbox(&spec).await {
+                Some(spec) => match self.start_sandbox(&self.in_time_zone(spec)).await {
                     Ok(_) => tracing::info!(
                         sandbox = id.as_str(),
                         "sandboxes: the sandbox started with the machine"
@@ -1042,14 +1108,48 @@ impl Sandboxes {
         }
     }
 
+    /// `spec` with the NAS's time zone as it is now in the guest's
+    /// configuration: as kept, it has the one of the last start or change
+    /// zendiloosd asked for. As it is where the zone cannot be said.
+    fn in_time_zone(&self, spec: SandboxSpec) -> SandboxSpec {
+        let guest = || {
+            let target = fs::read_link(&self.paths.localtime).ok()?;
+            let zone = target.to_str()?.split_once("zoneinfo/")?.1.to_owned();
+            let part = |part: &str| {
+                part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
+            };
+            if zone.len() > 64 || !zone.split('/').all(part) {
+                return None;
+            }
+            let mut guest: serde_json::Value = serde_json::from_str(spec.guest.as_str()).ok()?;
+            *guest.get_mut("time_zone")? = zone.into();
+            SandboxGuestConfig::parse(&guest.to_string()).ok()
+        };
+        match guest() {
+            Some(guest) => SandboxSpec { guest, ..spec },
+            None => spec,
+        }
+    }
+
     fn marked_to_start(&self) -> Vec<SandboxId> {
+        self.kept_with("autostart")
+    }
+
+    /// The sandboxes whose settings are kept.
+    pub(super) fn kept_sandboxes(&self) -> Vec<SandboxId> {
+        self.kept_with("json")
+    }
+
+    /// The sandboxes with a kept file of this extension.
+    fn kept_with(&self, extension: &str) -> Vec<SandboxId> {
         let mut ids: Vec<SandboxId> = fs::read_dir(&self.paths.domains)
             .map(|entries| {
                 entries
                     .flatten()
                     .filter_map(|entry| {
                         let name = entry.file_name().to_string_lossy().into_owned();
-                        SandboxId::of_domain(name.strip_suffix(".autostart")?)
+                        SandboxId::of_domain(name.strip_suffix(extension)?.strip_suffix('.')?)
                     })
                     .collect()
             })
