@@ -42,6 +42,9 @@ pub trait TaskRepository: Send + Sync {
     async fn password(&self, id: i64) -> Result<Option<Secret>, PortError>;
     /// Its runs on schedule are due from `since`.
     async fn noted(&self, id: i64, since: Timestamp) -> Result<(), PortError>;
+    /// Its runs on schedule are due from `since` again, if they still are
+    /// from `noted`: `false` if it was changed meanwhile, which then holds.
+    async fn due_again(&self, id: i64, noted: Timestamp, since: Timestamp) -> Result<bool, PortError>;
     /// Its target drive's plugging in, backed up for.
     async fn plugged(&self, id: i64, plug: Option<&str>) -> Result<(), PortError>;
     /// The password (and salt) its target is encrypted with, never shown.
@@ -162,8 +165,8 @@ pub trait RunRepository: Send + Sync {
     async fn list(&self, task: Option<i64>, limit: u32) -> Result<Vec<Run>, PortError>;
     /// A run's transfer list as kept, in order.
     async fn transfers(&self, run: i64, offset: u32, limit: u32) -> Result<Vec<Transfer>, PortError>;
-    /// Runs that were running become interrupted; how many.
-    async fn interrupt_running(&self, at: Timestamp) -> Result<u64, PortError>;
+    /// Runs that were running become interrupted; which, oldest first.
+    async fn interrupt_running(&self, at: Timestamp) -> Result<Vec<Run>, PortError>;
     /// Forgets runs that started before `at`, with their transfer lists.
     async fn forget_before(&self, at: Timestamp) -> Result<u64, PortError>;
 }
@@ -360,6 +363,9 @@ pub struct RestoreReport {
     pub token: Option<Secret>,
 }
 
+/// The most names [`BackupHost::prune`] takes at once.
+pub const PRUNED_AT_ONCE: usize = 1000;
+
 /// What the host offers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostFacts {
@@ -435,7 +441,7 @@ pub trait BackupHost: Send + Sync {
     /// Stops a task's run; none running is no failure.
     async fn stop(&self, task: i64, context: &RequestContext) -> Result<(), HostError>;
     /// Removes versions (and kept changes) of task `task`'s folder `at` by
-    /// their names in it.
+    /// their names in it, [`PRUNED_AT_ONCE`] at most.
     async fn prune(
         &self,
         task: i64,

@@ -6,7 +6,7 @@ use tokio::io::AsyncReadExt;
 
 use zendiloos_agent_proto::{
     DiskName, ErrorCode, LSBLK_COLUMNS, PROTOCOL_VERSION, ProjectAction, Request, Response, Role,
-    SelfTestKind, ZFS_DATASET_COLUMNS,
+    SelfTestKind, VmId, ZFS_DATASET_COLUMNS,
 };
 use zendiloos_exec::{ExecError, Limits, Output, Program};
 use zendiloos_fileops::FileError;
@@ -132,6 +132,7 @@ impl Operations {
             time_servers: paths.time.servers.clone(),
             samba_passwords: paths.configuration.samba_passwords.clone(),
             host_id: paths.configuration.host_id.clone(),
+            pool_cache: paths.configuration.pool_cache.clone(),
             id_high_water: paths.accounts.high_water.clone(),
             volume_backup_keys: paths.host.volume_backup_keys.clone(),
             network: paths.network.directory.clone(),
@@ -210,6 +211,7 @@ impl Operations {
             sandboxes: std::sync::Arc::new(Sandboxes::new(
                 SandboxTools {
                     zfs: Program::new(&tools.zfs)?,
+                    zpool: Program::new(&tools.zpool)?,
                     systemctl: Program::new(&tools.systemctl)?,
                     systemd_run: Program::new(&tools.systemd_run)?,
                     udevadm: Program::new(&tools.udevadm)?,
@@ -281,6 +283,7 @@ impl Operations {
             self.firewall.restore_unconfirmed().await;
             self.volumes.recover().await;
             self.backups.recover().await;
+            self.pools.recover().await;
             self.vms.recover().await;
             // In the background: the VMs that start with the machine, once
             // a boot, each checked as any start (they wait for the lock of
@@ -341,7 +344,10 @@ impl Operations {
                 self.pools.create(name, *layout, disks, *volume).await
             }
             Request::DestroyPool { name, volume } => self.pools.destroy(name, *volume).await,
-            Request::ForgetVolume { name, volume } => self.pools.forget_volume(name, *volume).await,
+            Request::ForgetVolume { name, volume, docker } => {
+                self.pools.forget_volume(name, *volume, *docker).await
+            }
+            Request::VolumeUnits {} => self.pools.volume_units(),
             Request::ReplaceDisk { pool, device, disk } => self.pools.replace(pool, *device, disk).await,
             Request::ImportablePools {} => self.pools.importable().await,
             Request::ImportPool { name, id, volume, adopt, force, rename } => {
@@ -384,8 +390,8 @@ impl Operations {
                 },
                 Err(error) => Err(error),
             },
-            Request::RemoveSandboxStorage { pool, volume } => {
-                self.sandboxes.remove_storage(pool, *volume, &self.pools).await
+            Request::RemoveSandboxStorage { pool, volume, pool_gone } => {
+                self.sandboxes.remove_storage(pool, *volume, *pool_gone, &self.pools).await
             }
             Request::BuildSandboxBase { pool, volume, base } => {
                 self.sandboxes.build_base(pool, *volume, *base).await
@@ -396,9 +402,14 @@ impl Operations {
             Request::CreateSandbox { spec } => self.sandboxes.create_sandbox(spec).await,
             Request::DefineSandbox { spec } => self.sandboxes.define_sandbox(spec).await,
             Request::StartSandbox { spec } => self.sandboxes.start_sandbox(spec).await,
-            Request::StopSandbox { id, force } => self.sandboxes.stop_sandbox(id, *force).await,
+            Request::StopSandbox { id, force, unmark } => {
+                self.sandboxes.stop_sandbox(id, *force, *unmark).await
+            }
+            Request::ResumeSandbox { id } => self.sandboxes.resume_sandbox(id).await,
             Request::ResetSandboxSystem { spec } => self.sandboxes.reset_sandbox(spec).await,
-            Request::RemoveSandbox { id, storage } => self.sandboxes.remove_sandbox(id, storage).await,
+            Request::RemoveSandbox { id, storage, pool_gone } => {
+                self.sandboxes.remove_sandbox(id, storage, *pool_gone).await
+            }
             Request::SandboxStats {} => self.sandboxes.sandbox_stats().await,
             Request::SandboxSerialLog { id } => self.sandboxes.serial_log(id),
             Request::CheckpointSandbox { sandbox, share, why, note } => self
@@ -429,8 +440,9 @@ impl Operations {
             Request::UpdateVm { spec, remove } => self.vms.update(spec, remove).await,
             Request::ChangeVmMedia { spec, drive } => self.vms.change_media(spec, *drive).await,
             Request::SetVmAutostart { id, autostart } => self.vms.set_autostart(id, *autostart).await,
-            Request::ControlVm { id, action } => self.vms.control(id, *action).await,
-            Request::DeleteVm { id } => self.vms.delete(id).await,
+            Request::ControlVm { id, action } => self.vms.power(id, *action).await,
+            Request::DeleteVm { id } => self.delete_vm(id).await,
+            Request::TakeVmStartFailures {} => Ok(self.vms.take_start_failures()),
             Request::VmStates {} => self.vms.states().await,
             Request::VmStats {} => self.vms.stats().await,
             Request::VmHostDevices {} => self.vms.host_devices().await,
@@ -658,6 +670,12 @@ impl Operations {
             }
         };
         (result.unwrap_or_else(|error| failure(&error)), None)
+    }
+
+    /// Deletes a VM; its disks on a pool no disk here has any more are not
+    /// asked for.
+    async fn delete_vm(&self, id: &VmId) -> Result<Response, OperationError> {
+        self.vms.delete(id, async |absent| self.pools.on_no_disk(absent.into_iter()).await).await
     }
 
     async fn systemctl(&self, verb: &'static str) -> Result<Response, OperationError> {

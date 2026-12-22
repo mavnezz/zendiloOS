@@ -56,7 +56,7 @@ impl From<FilesError> for ApiError {
     fn from(error: FilesError) -> Self {
         let rejected = |status, code, detail| ApiError::Rejected { status, code, detail };
         match error {
-            FilesError::ShareNotFound | FilesError::NotFound => ApiError::NotFound,
+            FilesError::ShareNotFound | FilesError::DriveGone | FilesError::NotFound => ApiError::NotFound,
             FilesError::Denied => rejected(StatusCode::FORBIDDEN, "permission_denied", None),
             FilesError::Exists => ApiError::NameTaken,
             FilesError::InvalidName | FilesError::InvalidPath(_) => ApiError::InvalidInput(error.to_string()),

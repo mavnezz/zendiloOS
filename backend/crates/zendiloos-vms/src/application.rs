@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use zendiloos_jobs::{Job, JobError, Jobs, Progress};
-use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext};
+use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext, ToldOnce};
+use zendiloos_notify::Notifier;
 
 use crate::domain::{
     BackupFile, BackupPlace, BootDevice, Consistency, Disk, DomainMissing, Drive, Firmware, Frequency,
@@ -313,6 +314,9 @@ pub trait VmHost: Send + Sync {
     /// What libvirt counts of each running VM zendiloOS made, by id: one
     /// look for all.
     async fn counters(&self, context: &RequestContext) -> Result<BTreeMap<String, VmCounters>, PortError>;
+    /// The VMs, by id, that start with the machine but stayed off after the
+    /// host tried for some minutes; each said once.
+    async fn take_start_failures(&self, context: &RequestContext) -> Result<Vec<String>, PortError>;
     async fn open_console(&self, id: &str, context: &RequestContext) -> Result<ConsoleSession, HostError>;
     /// The host's USB and PCI devices, and the IOMMU.
     async fn host_devices(&self, context: &RequestContext) -> Result<HostDevices, PortError>;
@@ -432,6 +436,7 @@ pub struct VmsPorts {
     pub isos: Arc<dyn IsoFiles>,
     pub ids: Arc<dyn VmIds>,
     pub jobs: Jobs,
+    pub notifier: Notifier,
     pub audit: Arc<dyn AuditLog>,
     pub clock: Arc<dyn Clock>,
 }
@@ -668,6 +673,8 @@ pub struct Vms {
     stats: Arc<stats::Hub>,
     /// The VMs libvirt had no domain for at the last look, and why.
     missing: Arc<Mutex<BTreeMap<String, DomainMissing>>>,
+    /// Scheduled snapshots that fail, by VM, and the list of all.
+    snapshot_failures: Arc<ToldOnce>,
 }
 
 impl Vms {
@@ -680,6 +687,7 @@ impl Vms {
             library: Arc::default(),
             stats: Arc::default(),
             missing: Arc::default(),
+            snapshot_failures: Arc::default(),
         }
     }
 
@@ -1360,6 +1368,18 @@ impl Vms {
         removed?;
         self.ports.repository.delete(&vm.id).await?;
         Ok(())
+    }
+
+    /// The names of the VMs that start with the machine but stayed off, for
+    /// a notification; each is said once. The host is asked only while a VM
+    /// starts with the machine.
+    pub async fn start_failures(&self, context: &RequestContext) -> Result<Vec<String>, VmsError> {
+        let vms = self.ports.repository.list().await?;
+        if !vms.iter().any(|vm| vm.settings.autostart) {
+            return Ok(Vec::new());
+        }
+        let failed = self.ports.host.take_start_failures(context).await?;
+        Ok(vms.into_iter().filter(|vm| failed.contains(&vm.id)).map(|vm| vm.settings.name).collect())
     }
 
     /// Opens a running VM's console: at most [`CONSOLES_PER_ACCOUNT`] per

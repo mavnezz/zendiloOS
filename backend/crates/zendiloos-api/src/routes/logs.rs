@@ -7,7 +7,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
-use zendiloos_system::domain::{self as system, AuditQuery, JournalCursor, JournalQuery};
+use zendiloos_system::domain::{self as system, AuditQuery, JournalCursor, JournalQuery, UNKNOWN_ACCOUNT};
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
@@ -195,7 +195,9 @@ pub struct AuditRecord {
     pub id: i64,
     /// Unix seconds.
     pub at: i64,
-    /// Account name; for failed logins the name that was tried.
+    /// Account name; for failed logins the name that was tried, which may be
+    /// a password typed into the wrong field: of an account there is not
+    /// (`unknown_account`), only administrators get it.
     pub actor: Option<String>,
     pub client_ip: Option<String>,
     /// Dotted name, e.g. `identity.login`.
@@ -236,13 +238,27 @@ async fn audit(
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, AuditQuery::MAX_LIMIT);
     let search = zendiloos_system::domain::audit_search(params.search.as_deref())
         .map_err(|error| ApiError::InvalidInput(error.to_string()))?;
-    let query =
-        AuditQuery { limit, before: params.before, action: params.action, prefix: params.prefix, search };
+    let everything = auth.0.can(Permission::UsersManage);
+    let query = AuditQuery {
+        limit,
+        before: params.before,
+        action: params.action,
+        prefix: params.prefix,
+        search,
+        // Else a search would tell them letter by letter.
+        unknown_names: everything,
+    };
     let records = state.system.read_audit_log.execute(query).await?;
     let older = (records.len() >= usize::from(limit)).then(|| records.last().map(|r| r.id)).flatten();
     Ok(Json(AuditPage {
         entries: records
             .into_iter()
+            .map(|mut r| {
+                if !everything && r.reason.as_deref() == Some(UNKNOWN_ACCOUNT) {
+                    r.actor = None;
+                }
+                r
+            })
             .map(|r| AuditRecord {
                 id: r.id,
                 at: r.at.unix_seconds(),

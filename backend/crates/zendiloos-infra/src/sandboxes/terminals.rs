@@ -34,6 +34,10 @@ const WHAT: &str = "a sandbox's terminal";
 const QUEUE: usize = 64;
 /// How often a channel that is not there yet is tried while waiting.
 const RETRY: Duration = Duration::from_millis(500);
+/// Frames the guest may send in a row that belong to no open window: some
+/// for a window just closed are on their way still, more is a guest that
+/// only keeps zendiloosd busy.
+const STRAY: u32 = 4096;
 /// What a window waits for an already open connection to be ready.
 const OPEN_WITHIN: Duration = Duration::from_secs(20);
 
@@ -166,6 +170,7 @@ impl TerminalHub {
         tokio::spawn(async move {
             let mut decoder = Decoder::new();
             let mut buffer = vec![0_u8; 64 * 1024];
+            let mut stray = 0_u32;
             let why = 'read: loop {
                 let read = tokio::select! {
                     read = reader.read(&mut buffer) => read,
@@ -176,6 +181,10 @@ impl TerminalHub {
                     Ok(count) => count,
                 };
                 decoder.push(&buffer[..count]);
+                if stray > STRAY {
+                    tracing::warn!(sandbox, "sandboxes: the terminal writes to windows nobody opened");
+                    break 'read "the sandbox's terminal said something odd";
+                }
                 loop {
                     match decoder.next_frame() {
                         Ok(Some(Frame::Ready { .. })) => {
@@ -187,6 +196,7 @@ impl TerminalHub {
                         Ok(Some(Frame::Data { session, bytes })) => {
                             let window =
                                 windows.lock().unwrap_or_else(PoisonError::into_inner).get(&session).cloned();
+                            stray = if window.is_some() { 0 } else { stray.saturating_add(1) };
                             if let Some(window) = window
                                 && window.try_send(WindowOutput::Data(bytes)).is_err()
                             {
@@ -201,8 +211,11 @@ impl TerminalHub {
                         Ok(Some(Frame::Close { session, reason })) => {
                             let window =
                                 windows.lock().unwrap_or_else(PoisonError::into_inner).remove(&session);
-                            if let Some(window) = window {
-                                let _ = window.try_send(WindowOutput::Closed(reason));
+                            match window {
+                                Some(window) => {
+                                    let _ = window.try_send(WindowOutput::Closed(reason));
+                                }
+                                None => stray = stray.saturating_add(1),
                             }
                         }
                         Ok(Some(Frame::Agent { state, detail })) => {
@@ -529,6 +542,35 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the connection stayed");
+    }
+
+    /// A few frames for a window just closed are passed by; a guest that
+    /// only sends such ones loses its connection.
+    #[tokio::test]
+    async fn a_guest_that_floods_windows_nobody_opened_is_cut_off() {
+        let channels = Arc::new(Channels::default());
+        let hub = TerminalHub::new(channels.clone());
+        let opening = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.open_window(ID, 80, 24, "main").await })
+        };
+        let mut guest = connected_guest(&channels).await;
+        ready(&mut guest).await;
+        let mut window = opening.await.unwrap().unwrap();
+        let stray = Frame::Data { session: 999, bytes: b"x".to_vec() }.encode().unwrap();
+        guest.write_all(&stray.repeat(100)).await.unwrap();
+        let mine = Frame::Data { session: 1, bytes: b"hello".to_vec() };
+        guest.write_all(&mine.encode().unwrap()).await.unwrap();
+        assert_eq!(window.output.recv().await, Some(WindowOutput::Data(b"hello".to_vec())));
+        // Written until the other end hangs up.
+        let flood = stray.repeat(1000);
+        for _ in 0..20 {
+            if guest.write_all(&flood).await.is_err() {
+                break;
+            }
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(10), window.output.recv()).await.unwrap();
+        assert_eq!(closed, Some(WindowOutput::Closed("the sandbox's terminal said something odd".into())));
     }
 
     /// Where the agent stands is kept from what the guest says, the

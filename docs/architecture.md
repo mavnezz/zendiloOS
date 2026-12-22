@@ -168,7 +168,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-network` | interfaces, addresses, default routes, name servers; an interface's IP settings and name servers through systemd-networkd, and bridges, bonds and VLANs made, changed and removed, each change with confirmation (6); the network taken over from ifupdown in a job, with confirmation (6); its settings as confirmed kept in the database and compared with the files at the start (6) | kernel, jobs, notify |
 | `zendiloos-certificates` | the ACME client plugin (acme.sh): accounts, challenges and certificates from Let's Encrypt, renewed daily; the web interface's ports and certificate, changed with confirmation (4.11) | kernel, jobs, notify |
 | `zendiloos-firewall` | the firewall: one ordered list of rules (interface, service or ports, source, allow or deny) and what happens when none matches, enforced by nftables for the NAS and the ports Docker publishes, changed with confirmation; services nobody reaches, told (4.12) | kernel, notify |
-| `zendiloos-vms` | virtual machines: the plugin (libvirt, QEMU and swtpm installed, their storage in locations on one or more pools, the hardware check), VMs from an OS preset with their disks (each on its location), network cards (through the NAS, on a host bridge, directly on a card, on an internal network), CD drives, a TPM, Secure Boot and the host's USB and PCI devices, made in a job and changed (hardware only while off), snapshots of their disks by hand and on schedules, backups into a share or onto a removable drive and restores, as jobs, the image library (ISOs copied from a share or uploaded), what running VMs use, their state from libvirt and their consoles (4.13) | kernel, jobs |
+| `zendiloos-vms` | virtual machines: the plugin (libvirt, QEMU and swtpm installed, their storage in locations on one or more pools, the hardware check), VMs from an OS preset with their disks (each on its location), network cards (through the NAS, on a host bridge, directly on a card, on an internal network), CD drives, a TPM, Secure Boot and the host's USB and PCI devices, made in a job and changed (hardware only while off), snapshots of their disks by hand and on schedules, backups into a share or onto a removable drive and restores, as jobs, the image library (ISOs copied from a share or uploaded), what running VMs use, their state from libvirt and their consoles (4.13) | kernel, jobs, notify |
 | `zendiloos-sandboxes` | sandboxes: the plugin (libvirt, QEMU, virtiofsd and mmdebstrap installed, the hardware check with KVM, vsock and the memory, their storage on one pool), base images built on the NAS from Debian's archives in a job with their log, numbered on and removed once no sandbox uses them; the sandboxes themselves (made, started, stopped, reset and removed in jobs, edited, on a folder of a share, their vsock address given once, the memory a start leaves the NAS, their use and their terminal's windows, their agent installed and where it stands, a command run at start), the keys the gateway adds (write-only, one per provider and sandbox), the relay told which run with their keys, and its connection log kept (4.17, 4.18) | kernel, jobs |
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
@@ -695,7 +695,11 @@ either.
 Everybody sees their own jobs (file transfers, deletions); those with
 `storage.view` see all jobs, with what tools reported, and the
 notifications (storage, folders, updates, certificates, the firewall).
-The WebSocket topics `jobs` and `notifications` apply the same rules.
+What a file manager's job reports (`files.*`) may name a file in a
+personal folder: its detail is for whoever started the job and for
+administrators, and it is left out of the journal, as is what the files
+agent answers. The WebSocket topics `jobs` and `notifications` apply the
+same rules.
 
 Notifications also go out on channels administrators (`system.manage`)
 set up, so that a failing disk is noticed without the interface open.
@@ -799,7 +803,11 @@ TLS is rustls with ring and the system's certificate authorities
   network or deleted), the share's open SMB connections end (`smbcontrol
   smbd close-share`, after every smbd has read the new rules), so nobody
   keeps what they may no longer do; clients connect again under the new
-  rules. No file changes and no job runs. A share nobody may use is not
+  rules. The file manager's jobs ask again before each entry they copy,
+  move, delete or restore whether the account is enabled, its role lets it write (a drive:
+  administers) and its access holds, and end (`denied`) if not, or
+  `drive_gone` once a drive is pulled out; the entry they are at is finished. No
+  file changes and no job runs. A share nobody may use is not
   offered at all: Samba would read an empty `valid users` as "everybody".
   Administrators need a rule like everyone else.
 - **Which rule wins:** a denial, the account's own or one of its groups';
@@ -1325,8 +1333,8 @@ TLS is rustls with ring and the system's certificate authorities
   have taken while it keeps the name.
   **Known limit:** a share whose pool is not imported cannot be deleted
   (`pool_not_imported`). If the pool is gone for good (its disks dead, or
-  destroyed outside zendiloOS), its shares and the pool's record stay.
-  **[Later]** a way to forget a pool that is gone, with its shares.
+  destroyed outside zendiloOS), the pool is forgotten with its shares
+  (section 5, *Pools of another installation*).
 
 ### 4.5 Login, Sessions, CSRF
 
@@ -1633,7 +1641,9 @@ TLS is rustls with ring and the system's certificate authorities
   their own, backups and restores of Docker's volumes and of VMs (hours in
   units of their own) two more, ending those and removing old backups
   (minutes) four apart from them, so that canceling one never waits for
-  another to end, counting the volumes' data one, and a folder
+  another to end, counting the volumes' data one, searches and the counts
+  of what a folder holds (up to half a minute of walking) two, one per user
+  at a time and apart from that user's long one, and a folder
   download read at less than a mebibyte in five minutes is given up. The
   agent may hold 65536 descriptors.
 - **Nothing happens behind a caller's back:** a request still waiting for
@@ -1644,7 +1654,7 @@ TLS is rustls with ring and the system's certificate authorities
   time to run and be answered, and refuses what has not started once it is
   asked to stop; what has started is seen through (`KillMode=mixed`: the
   programs it runs are not stopped with it, `TimeoutStopSec=2h`). zendiloosd waits two minutes for a quick system request
-  and two hours for a long one, ten minutes and a day for files requests
+  and two hours for a long one (over six for importing a pool), ten minutes and a day for files requests
   (copies, moves), a share's walk until it ends (it says no `wait_ms`, so
   the agent waits for its turn as long as it takes), so once begun, a change is
   seen through and its outcome reported. Docker's work (fetching images,
@@ -1895,7 +1905,10 @@ directory) and virtual disks in the Debian VM (`just vm-storage-test`).
   are done again by themselves (a share's walk to share-level permissions,
   4.4) do not count. The system agent refuses them itself while
   `zendiloos-packages.service` runs. The request ID also appears in the
-  agent's journal.
+  agent's journal. A sign-in with a name no account has records the
+  name as typed, which may be a password typed into the wrong field: the API
+  gives it to administrators only, without it to others with `logs.view`,
+  whose searches do not look at it either.
 - Structured logs through `tracing` (journald in production, readable during
   development). Passwords, tokens and cookies never appear in logs; the types
   ensure this, not discipline. When writing to the journal, each line
@@ -2152,7 +2165,11 @@ off, asleep or busy, its clock changed) is made up once at the next
 look, a clock that was ahead counts from when it is right, and one set
 before that was kept counts from the first look; containers
 outside a project are only pulled for, apps of catalogs left to the App
-Center, images pinned by digest never looked at. A container with a newer
+Center, images pinned by digest never looked at. What fails on the
+schedule is told (`image_updates_failed`, group *Docker*): the projects
+and images that failed, or that nothing could be looked at, neither Docker
+nor any registry answering (images no registry tells of, built here or
+private, do not count); by hand, the job says it. A container with a newer
 image says so in the list, which also says how many can be updated; one
 is updated by itself the same way, in a job (its project pulled and
 brought up again, which makes its containers anew; outside a project only
@@ -2207,8 +2224,14 @@ the time zone's offset of that date (where the clock shows the hour twice,
 as summer time ends, the first time; where it skips it, the hour after), so
 a plan runs once a day across the change. A run is due once the latest time
 of its schedule lies after the plan was made, changed or last ran: a NAS
-that was off at that hour backs up once as soon as it is on again
-(zendiloosd looks every minute). A plan noted later than now (the clock was
+that was off at that hour backs up once some three minutes after it is on
+again, when the network, the pools and Docker are usually there
+(zendiloosd looks every minute). A scheduled run that fails within ten
+minutes of its start, for what may pass, is tried again after ten minutes,
+three times, before that is told: the plan is due again as before, unless
+it was changed meanwhile. One that fails later, or once it stopped
+containers, waits for its next time and is told at once: each try would
+stop them again. One made by hand before the next try stands for it. A plan noted later than now (the clock was
 ahead and is put right) counts from now on. Only local volumes without
 mount options (an NFS or bind volume's data is not in Docker's folder) are
 backed up.
@@ -2469,7 +2492,11 @@ the `overlay2` driver in `/etc/docker/daemon.json`, keeping whatever else is
 there. `overlay2` runs on OpenZFS 2.3 with native overlay diffs, without
 the dataset per image layer of Docker's `zfs` driver. Docker comes from
 Debian (`docker.io`, `docker-compose`, suggested by the package); its
-data from before stays where it was, unused. Verified in the second test
+data from before stays where it was, unused. While its data is on a pool of
+zendiloOS's, another is refused (moving it is below); on a pool neither
+imported nor on any disk here, it may start afresh on another, which is
+what deleting the projects that used the lost pool's shares needs, and the
+pool is forgotten after that. Verified in the second test
 VM, across a restart.
 
 **Installing** an app of a catalog makes it an administrator's project,
@@ -3216,9 +3243,16 @@ are in the list above.
 **The storage, in locations.** Setting up puts the first location, the
 dataset `<pool>/zendiloos.vms` on a pool zendiloOS made (`setuid`,
 `devices` and `exec` off; the dot keeps it from ever being a share),
-mounted by its own unit at `/volume<N>/@vms` before libvirtd, which a
-drop-in (`RequiresMountsFor`, one line per location) keeps from starting
-without every location, as for Docker's data. More locations go on other
+mounted by its own unit at `/volume<N>/@vms` before libvirtd, which is not
+bound to it (a drop-in of an earlier version, `RequiresMountsFor` with a
+line per location, is removed as the agent starts): one pool missing would keep every VM on
+the machine off, those on other pools too. Before each start the agent
+looks instead that the pools of the VM's disks are imported and the images
+in its drives there. What is listed, changed or deleted while a location's
+pool is not imported leaves that location out; a VM with a disk there is
+deleted only once the pool is on no disk any more either (its disks went
+with it), and refused while the pool only waits to be imported, as its
+disks would stay behind. More locations go on other
 pools the same way (`POST /vms/locations`, `vms.location_add`), one per
 pool; zendiloosd keeps them in the order they were added (migration 0051,
 `vm_locations`, which took the pool the VMs of before were on as the
@@ -3238,8 +3272,7 @@ locations' datasets. A location goes (`POST
 pool's name typed again, never while a VM has a disk there or the library
 images, nor the library's while there are others (`location_in_use`,
 naming them); the agent checks again that the dataset holds no zvol and
-the library no image, has libvirt stop waiting for it first (so stopping
-its mount never stops libvirt), unmounts it (a mount in use stays, and
+the library no image, unmounts it (a mount in use stays, and
 so does everything), destroys the dataset and removes its unit, putting
 back what it did should a step fail. A pool with a location on it is not
 deleted: the storage context refuses (`pool_in_use`, "the virtual
@@ -3320,10 +3353,17 @@ starts, a domain of an older version's that libvirt started with the
 machine is taken over so). Once a boot, as the agent first starts in it
 (zendiloosd asks it at its own start, so at every boot), after restores
 cut off are undone, it starts each VM marked then as any start, in the
-background, and says in its journal why one did not start. The boot's id
+background. One that does not start (its pool imported late, a USB device
+or a bridge not there yet, libvirt still starting) is tried again for ten
+minutes, after five seconds first, then ever later up to a minute apart,
+unless it was deleted or unmarked meanwhile, or someone started or stopped
+it, whose VM it is from then on; the journal
+says why each time. One that stayed off is kept until zendiloosd took it
+(`TakeVmStartFailures`, asked every minute) and is told
+(`vms_not_started`, a warning of the group *System*, once). The boot's id
 is recorded in its state directory with the VMs still to start
-(`/var/lib/zendiloos-agent/vms-started-boot`), each taken off once tried,
-so a restart of the agent within the boot goes on with the rest, starts
+(`/var/lib/zendiloos-agent/vms-started-boot`), each taken off once started
+or given up, so a restart of the agent within the boot goes on with the rest, starts
 none twice and none marked only since. It is recorded also while the
 plugin is not installed, so a VM made after the plugin came starts at the
 next boot. Only right after libvirt's own autostart was taken over (the
@@ -3821,7 +3861,10 @@ hourly, daily, weekly or monthly and keep the newest 1 to 100 of each, as
 the shares' schedules do (`vm_snapshot_schedules`, migration 0058), looked
 at every five minutes (not while an update installs or a configuration is
 restored), with the shares' rule for snapshots taken while the clock was
-ahead; one taken by hand is never let go by a schedule. A
+ahead; one taken by hand is never let go by a schedule. A VM whose
+snapshot fails at three looks in a row is told once until one works
+(`vm_snapshot_failed`, group *System*), and so are all with schedules if
+the list of the snapshots fails as often. A
 VM's snapshots go with it and with its disks (`zfs destroy -r`). Audited:
 `vms.snapshot`, `vms.rollback`, `vms.snapshot_delete`,
 `vms.snapshot_schedules`.
@@ -4115,7 +4158,14 @@ are offered and refused otherwise, by zendiloosd and by the unit.
 time zone (the kernel's calendar, daylight saving time included, as the
 volumes' backups plan); due once the latest time lies after the task was
 made, changed or last started, so a time missed while the NAS was off is
-made up once. "When this drive is plugged in" for a drive target: every
+made up once, some three minutes after zendiloosd starts, when the network
+and the pools are usually there. A scheduled run that fails for what may
+pass (no network yet, a share's pool still being imported) is tried again
+after ten minutes, three times, each try logged, before it is told; the
+task is due again as before in the database, so also after a restart; a
+run by hand or for its drive that works before the next try stands for it. What
+someone has to put right (a share deleted, a host key changed, a drive
+that is absent or read-only) is told at once. "When this drive is plugged in" for a drive target: every
 minute zendiloosd looks at the drives (which mounts a drive plugged in);
 a drive mounted with another plugging in (`plugged_in`, as Storage tells
 it: udev's `USEC_INITIALIZED` of its disk and the boot) than the one the
@@ -4123,7 +4173,8 @@ task last backed up for starts it once; a task made or changed while its
 drive is there starts from that plugging in, and a restart of the NAS
 counts as plugging in anew. A scheduled run to a drive that is not there
 waits for the drive if the task backs up when it is plugged in, and is
-logged and told as failed otherwise. One run per task at a time (in
+logged and told as failed otherwise; so is one to a drive that is plugged
+in but not mounted (`drive_not_mounted`), after its tries. One run per task at a time (in
 zendiloosd, and systemd refuses a second unit of the name); a time that
 comes while the task runs waits until it ended; while an update installs
 nothing starts and what is due stays due (4.10). "Back up now" and "Stop"
@@ -4134,7 +4185,9 @@ nothing starts and what is due stays due (4.10). "Back up now" and "Stop"
 (succeeded; partial when rsync could not copy some files or found them
 gone, exit 23 or 24, the version complete but for them and, for 23,
 marked so; failed; stopped;
-interrupted by a restart of zendiloosd), files and bytes transferred
+interrupted by a restart of zendiloosd: told, and one that started on its
+own made up after the restart, unless the last three were all cut off),
+files and bytes transferred
 (`--info=stats2`), the version, the error; and its transfer list from
 rsync's itemized changes, the first 5000 entries kept, the count of all.
 Runs older than the log's days (90 unless set) are forgotten daily. A
@@ -4292,7 +4345,10 @@ the newest version is first copied on the provider's side
 (`rclone copy`, server-side) into `<stamp>.incomplete`, so a run uploads
 only what changed; on the NAS and over SFTP the run copies anew. rclone
 then syncs the source into it (`rclone sync`, `--delete-excluded`) and
-names it with one move (`rclone moveto`); a run cut off is taken over by
+names it with one move (`rclone moveto`); where rclone could not copy
+files (they changed while read, or could not be read) the mark
+`<stamp>.partial` is written before that move, as with rsync, so the
+version never counts as complete; a run cut off is taken over by
 moving its folder. A mirror syncs into `current` with `--backup-dir
 removed/<stamp>`. Retention removes with `rclone purge`, past the cloud's
 bin (`use_trash = false`, `hard_delete = true`), where old versions would
@@ -4441,7 +4497,8 @@ factor up to 2^22, so a backup a fast machine made opens on a slow one.
 for the passphrase given (`configuration.download` in the audit log). The
 plan (`GET` and `PUT /configuration/backup`, migration `0055`, one row)
 backs up daily or weekly at a time of the NAS's time zone, as the
-backup plugin's schedules reckon (made up once when the NAS was off), into
+backup plugin's schedules reckon (made up once when the NAS was off, and a scheduled backup that fails tried
+again three times, ten minutes apart, before it is told, as theirs), into
 a folder of a share or of a removable drive (made if missing), and keeps
 the last N it wrote there (1 to 60, 7 by default). What it wrote is
 recorded, each file with its folder and size in the order written
@@ -4471,7 +4528,11 @@ never sent back, a change without one keeps it. `POST
 /configuration/backup/run` backs up now. A run is a job
 (`configuration.backup`); its outcome is kept with the plan, and a failed
 one is told (`configuration_backup_failed`, an error of the group
-*System*). Audited: `configuration.backup_settings`, `configuration.backup`.
+*System*). That one runs is kept too (`configuration_backup.running`,
+migration `0078`), so one that zendiloosd's end cut off is recorded and
+told as failed at the next start, and a scheduled one made up, unless the
+one before was cut off as well. One is written at a time
+(`backup_running`), and one by hand that fails leaves the scheduled one due. Audited: `configuration.backup_settings`, `configuration.backup`.
 
 **Restore** (`POST /configuration/restore`, `system.manage`; and `POST
 /setup/restore` instead of creating the first administrator, allowed as
@@ -4580,7 +4641,8 @@ name that is another not until it is imported or taken as the
 configuration's, and the configuration backups written are taken on
 anew from the folder at the plan's next run. What else the backup held
 under way is harmless to keep: running jobs, backup runs and volume
-backups are marked cut off, apps being installed or removed failed, and
+backups are marked cut off (the configuration backup restored was itself
+under way: that is forgotten, and no run of a backup task made up), apps being installed or removed failed, and
 uploads under way leave hidden files of random names, which go. Then the
 restored database's network and firewall settings are set aside (they are
 the backed-up machine's) and the mark is removed. Done twice, none of it
@@ -4639,7 +4701,9 @@ host id this one has now (or the pool was exported). The host id comes
 back only while no pool is imported here, or if it is this machine's
 already: a pool imported (made or imported before the restore) carries
 this machine's in its labels, and with the backup's ZFS's units would
-take it for another machine's at the next boot and leave it out. The
+take it for another machine's at the next boot and leave it out. In the
+recovery mode (below) none is imported, but the next boot imports those in
+`/etc/zfs/zpool.cache`: with one in it, the host id stays as well. The
 agent looks and writes under the lock changes to pools take, so no pool
 is imported in between. It then keeps it (its own request, so the other files come back), the
 restore says so among its warnings, and the backup's pools are imported
@@ -4671,8 +4735,7 @@ again: the restored files say what is pinned, and once a volume's mounts
 are made anew (its pool imported) the agent starts the units that pin
 what apps and projects mount of it, before Docker starts their containers;
 at every boot they run before Docker anyway. The virtual machines' storage
-follows too: its mount unit is what `vms_locations` reads, and libvirt's
-drop-in waits for it again; their domains are defined again from the
+follows too: its mount unit is what `vms_locations` reads; their domains are defined again from the
 database, each with its UUID, once the plugin is installed and their
 disks' pools are imported (4.13, *Defined again from the records*). Their
 UEFI variables and TPMs are new on this machine, which each VM's card says
@@ -4733,7 +4796,7 @@ them, the units that touch the pools or serve their data are masked for
 that boot by `zendiloos-recovery-generator` (ZFS's imports, mounts and
 scrub timers, the volumes' mount units, Docker and its socket, libvirt,
 Samba, NFS, NUT, the sandboxes' relay), so no pool is imported or mounted. zendiloosd sees
-`zendiloos.recovery` (or `recovery = true` in its configuration) and runs
+`zendiloos.recovery` (the word alone, as the generator reads it) and runs
 in the recovery mode: its state directory is `/var/lib/zendiloos/recovery`,
 emptied at each of its starts (and removed at a normal start), so it has an
 empty database and a new setup code, which the console shows; nothing runs
@@ -4748,7 +4811,15 @@ against the machine's services. The restore is the setup's restore
 (`/var/lib/zendiloos/restore/zendiloos.db`), its host files put back; then
 zendiloosd asks the agent to restart the machine, which starts normally
 with the restored database in place. Leaving without a restore is a
-restart. For a machine that does not start at all, the ISO's menus have
+restart. A user or group of zendiloOS's with another ID here than in the
+backup (deleted and made again since) refuses the restore, which then
+names the command that removes it (`userdel`, `groupdel`), as this mode
+has no page for it. Those made here after the backup stay and are said:
+the restored database does not know them, and making one of the name
+again takes the one there over, with the ID its files have, without its
+old Samba password or members; should that fail, it stays for the next
+try. A backup's database that a restore cut off
+left in `restore/` in the clear is removed at zendiloosd's next start. For a machine that does not start at all, the ISO's menus have
 *Rescue a zendiloOS system*: Debian's rescue mode (`rescue/enable=true`,
 none of zendiloOS's answers), a shell in the installed system, from which
 a configuration backup can be copied off (`/var/lib/zendiloos`), a
@@ -5044,8 +5115,8 @@ a share), mounted by its own unit at
 `/volume<N>/@sandboxes` (`nosuid,nodev,noexec`); libvirt's daemon is then
 enabled and started as the VMs' set-up does it (`virtlogd.socket`,
 `libvirtd.socket`, `libvirtd.service`), whichever plugin comes first.
-libvirt is not bound to the storage (no `RequiresMountsFor=` drop-in, as
-the VMs' locations have): with its pool missing, libvirt and every VM would
+libvirt is not bound to the storage (no `RequiresMountsFor=` drop-in), nor
+to the VMs' locations: with its pool missing, libvirt and every VM would
 not start. A sandbox's start looks at the mount itself instead (below),
 and a drop-in an earlier build wrote is
 removed when the storage is set up or its pool mounted. One pool holds it:
@@ -5064,15 +5135,32 @@ and that pool can be deleted.
 
 Taken off its pool (`POST /sandboxes/plugin/storage/delete`, audited as
 `sandboxes.storage_remove`), the storage goes once nothing is on it:
-refused while a base image is recorded or ready on the host
+refused while a sandbox is recorded or a base image is on the host
 (`sandboxes_storage_in_use`, naming them) or one is built
 (`sandbox_base_building`), and by the agent (`RemoveSandboxStorage`) while
-any zvol is below the dataset. The agent clears what a cut-off build left,
+any zvol is below the dataset. A base image only recorded, which the
+storage does not have, holds nothing and is forgotten with it; while the
+storage cannot be read (its pool not imported) those recorded count. The agent clears what a cut-off build left,
 stops the mount (one in use leaves everything as it was), destroys
 `<pool>/zendiloos.sandboxes` with what is below it (`zfs destroy -r`, never
 `-R`), and removes the unit; zendiloosd forgets the setting, so the pool
 can be deleted or the storage set up on another. The numbers given stay
 taken.
+
+Off a pool that is gone for good (not imported, and on no disk
+`zpool import` finds, as the storage context says: the pools it offers to
+forget) the same requests work without it: a sandbox is removed without a
+look for its disks, and the storage is taken off once no sandbox is left,
+its mount unit alone removed, or, where the host never had it (a
+configuration restored onto a NAS installed afresh), only the setting. The
+request has to say that the pool is gone for good (`pool_gone`), as one on a
+disk unplugged for the moment looks the same from here; without it both are
+refused (`sandbox_storage_missing`) and the page asks. The agent checks for
+itself that the pool is not imported. Then
+the pool can be forgotten (4.15) and the storage set up on another. While
+the pool is only not imported, neither happens: ZFS then says of every
+dataset that it does not exist, so the agent takes that word only where the
+pool itself is there, and removes or gives up nothing otherwise.
 
 **The base image.** `POST /sandboxes/bases` builds the next one in a job
 (`sandboxes.image`, audited, a few minutes on a NAS), its number one more
@@ -5246,7 +5334,9 @@ two), and when it was made, last started and stopped. Each has on the host:
   by the agent from the checked spec alone, every value escaped, and kept
   in `/etc/zendiloos/sandboxes/` with the spec: `kvm`; `q35` with qboot
   (`<loader type='rom'>`) on amd64, `virt` with no firmware on arm64;
-  `host-passthrough`; the kernel started directly (`root=/dev/vda`, the
+  `host-passthrough` without the CPU's own virtualisation (`vmx` or `svm`
+  taken out: no guest hypervisor in a sandbox, so none of KVM's nested
+  code is reachable from it); the kernel started directly (`root=/dev/vda`, the
   serial console); memory backed by `memfd`, shared (virtiofs needs it);
   the system, home and tools disks; the folder (`<filesystem>` of the
   virtiofs driver with `<source socket=…/folder.sock>`, tag `workspace`)
@@ -5270,8 +5360,8 @@ two), and when it was made, last started and stopped. Each has on the host:
   `io.weight` (100 by default), where 50 belongs.
 - *its vsock address*, given by zendiloosd from 1000 up (libvirt counts its
   automatic ones from 3) and kept for the sandbox's life: never one another
-  sandbox has, nor one the relay may still hold, which is any CID of the
-  last set the relay took or was asked to take (4.18), so a CID leaves the
+  sandbox has (one on the host that no record names counts too), nor one
+  the relay may still hold, which is any CID of the last set the relay took or was asked to take (4.18), so a CID leaves the
   relay's set before another sandbox can get it.
 
 **The folder** is a folder of a share, never the share's root (the
@@ -5309,7 +5399,17 @@ the host's, and what the agent writes belongs to the account and
 `zendiloos-files`, 0660/2770 with the guest's umask of 0007. Small files
 are slower there than on the sandbox's own disks (`npm install` about four
 times as long, nested); the page says so. The socket unit is bound to the
-sandbox's run unit and stops with it.
+sandbox's run unit and stops with it. What a guest can make virtiofsd take
+of the NAS has an end: 524288 descriptors (it holds one for every file the
+guest knows of), 4 GiB of memory (slowed from 2 on) and 256 tasks; beyond,
+the folder fails in that guest. How much it writes into the share is not
+limited: that is the share's quota's to say.
+
+At a shutdown of the NAS the guests go first: the run unit, the folder's
+socket and service, and the relay are ordered before
+`virt-guest-shutdown.target` and `libvirt-guests.service`, so each stops
+only once the guests are off, and the run unit after the mount unit of the
+folder's share, which so stays until the pin is gone.
 
 **Its run directory**, `/run/zendiloos-sandboxes/<id>/`
 (`/run/zendiloos-sandboxes` root's, 0711), is made at every start by a
@@ -5352,6 +5452,8 @@ and reads the log as root; it has no supplementary group.
   as being made until the agent (`CreateSandbox`) made its account,
   disks, kernel and domain; what a step that failed left goes again, and
   the record with it.
+  Every job takes the sandbox first and reads its record then, so what its
+  checks saw still holds when it acts on it; edits and openings do the same.
 - *Started* (`sandboxes.start`), refused while it runs, without the relay
   (`sandbox_relay_absent`: zendiloosd is not connected to its control
   socket, and a sandbox without its only way out is of no use), and when
@@ -5376,6 +5478,14 @@ and reads the log as root; it has no supplementary group.
   (`booting`), the sandbox may be stopped: the stop ends the wait, the
   start job fails as `sandbox_stopped`, and the stop job takes the
   sandbox down as any stop does.
+- *Paused*, by QEMU alone: where a disk's write finds no space left (the
+  zvols are thin), QEMU holds the guest until it is let go on, rather than
+  hand it an error its file system would not survive. It shows as `paused`,
+  counts as running (its memory, its folder and its CID are held), and goes
+  on by *Resume* (`sandboxes.resume`, `POST /sandboxes/{id}/resume`,
+  refused as `sandbox_not_paused` otherwise) once there is space; without
+  any, its next write pauses it again. It can be stopped too, a minute
+  later, as it does not hear of the shutdown.
 - *Stopped* (`sandboxes.stop`): an ACPI shutdown, the domain destroyed a
   minute later (at once with `force`), then virtiofsd, the pin and the run
   directory go; its terminal's connection closes and the relay is told the
@@ -5392,7 +5502,10 @@ and reads the log as root; it has no supplementary group.
   so.
 - *Opened* (`sandboxes.openings`, `PUT /sandboxes/{id}/openings`, the
   whole list): what is opened to it in the LAN (4.18, *Openings*), at any
-  time; the relay takes it at once while it runs.
+  time; the relay takes it at once while it runs. The sandbox says whether
+  it did (`openings_in_force`): where the relay could not be told, one taken away
+  still counts there until it is told again, within half a minute of its
+  being back, and the page says so.
 - *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
   account and start with the NAS at any time, for its next start; its
   resources and folder only while it is stopped (`sandbox_running`);
@@ -5403,13 +5516,26 @@ and reads the log as root; it has no supplementary group.
 - *Started with the NAS*: by the agent once a boot, as VMs are, never by
   libvirt's autostart: those marked (`.autostart` beside their kept spec)
   start as any start does, the memory reckoned and a read-write folder's
-  checkpoint taken; the boot is recorded with those still to start, so a
+  checkpoint taken, with the guest's time zone as the NAS's is then; the boot is recorded with those still to start, so a
   restart of the agent starts none twice.
   zendiloosd follows the sandboxes every half minute (`virsh list` through
   the agent): one that runs and is no job's joins the relay's set, and
   one that stopped by itself (its guest powered off) leaves it, its
   terminal's connection closes, and its virtiofsd, pin and run directory
-  are taken away.
+  are taken away: under its seat, and only where libvirt still says so
+  then, so one started again meanwhile is never taken down.
+
+**Without a record.** A configuration restored from before a sandbox was
+made leaves that sandbox on the host with nothing in the app that names it,
+and it may run, or start with the NAS. The agent says what it keeps of each
+(`SandboxStats`: id, CID and name of its kept spec), and `GET /sandboxes`
+lists those no record names, and domains without either, as `unrecorded`.
+They can be stopped (`POST /sandboxes/unrecorded/{id}/stop`, which also
+takes away their start with the NAS) and removed (`…/delete`, the name
+typed again, the id where there is none), audited as any stop and removal;
+the relay never knows them, so they reach nothing. Which folder one writes
+in is not known either, so nothing is copied back while one runs. Disks left without a
+spec or a domain are not looked for.
 
 **Checkpoints.** A ZFS snapshot can only be of a whole dataset, so a
 checkpoint is a snapshot of the folder's share: a share's snapshot like
@@ -5447,7 +5573,13 @@ again does not audit it twice.
 Each sandbox keeps its newest checkpoints (`checkpoints_keep`, 10 unless
 its settings say otherwise, 1 to 100) and lets go of older ones of its own
 alone: after each checkpoint, when its settings keep fewer, and once
-zendiloosd sees it run that no job started (with the NAS). The agent
+zendiloosd sees it run that no job started (with the NAS). Those that say
+a time still to come (taken while the clock was ahead) count as older than
+all others, else they would take the places of every one taken since; the
+one just taken never goes at once, nor does the one of the last start
+(by the order they were taken in), as the clock may be behind when the NAS
+starts. Those on the share a folder was in
+before it changed stay there as that share's snapshots. The agent
 destroys a snapshot for a sandbox (`ReleaseSandboxCheckpoint`) only where
 `zendiloos:sandbox`, set on the snapshot itself (not inherited), names
 that sandbox: never another sandbox's, never the share's own. The share's
@@ -5480,9 +5612,11 @@ long requests share with starts, stops, deployments and pools.
 *Undo to a checkpoint* (`POST /sandboxes/{id}/checkpoints/{label}/undo`,
 a job `sandboxes.undo`, audited): only while the sandbox is stopped and no
 job works on it, its name typed again, only to one of its own
-checkpoints. A checkpoint of the folder as it is now is taken first, so
-the undo can be undone too; should the agent refuse the undo (it refuses
-before it changes anything), that checkpoint is destroyed again and not
+checkpoints, and only while no other sandbox works read and write on the
+same folder, one around it or one in it (`sandbox_folder_busy`, naming it;
+such a sandbox does not start while the undo runs). A checkpoint of the folder as it is now is taken first, so
+the undo can be undone too; should the agent refuse the undo, or its unit
+end before it changed anything (its exit code says which), that checkpoint is destroyed again and not
 audited. Then the agent (`UndoSandboxFolder`, refused while its domain
 runs, anything of its run is left or a copy back of its folder still
 runs) copies the folder back in a unit of its own,
@@ -5509,13 +5643,17 @@ and waits until it is gone before it answers, so no copy back goes on
 once the sandbox's lock is let go. A stop or removal of the sandbox stops
 one still running, a start is refused while one runs,
 and as the agent starts it stops those nobody waits for any more (under
-each sandbox's lock, so one a request just started is left alone).
+each sandbox's lock, so one a request just started is left alone). A run
+directory a power loss or a crash left is cleared by the next undo, as by
+the next start.
 
 It walks to the folder in the checkpoint and in the share name by name
 from descriptors, never through a link nor onto another file system, and
 first looks over both trees, their folders alone (by the type their
-entries say): one nested more than 256 deep, or another file system
-mounted in the folder, is refused before anything changes. Then per
+entries say): a checkpoint nested more than 256 deep, or another file system
+mounted in the folder, is refused before anything changes. What the folder
+holds now may be nested as deep as the agent in it liked: such a tree goes
+piece by piece, its deep parts renamed up beside it first. Then per
 folder it plans what goes, both sides looked up by name: what the
 checkpoint lacks is removed (a tree name by name, never following a
 link), an entry that is still the very one of the checkpoint stays (the
@@ -5550,16 +5688,19 @@ the storage again as at a start (its QEMU account `zdl-sbx-<id>` made
 again, its own kernel copied from its base where missing, the tools disk
 of this release made, its domain written and kept with its spec, audited
 as `sandboxes.define_again`); and defines nothing where a disk is
-missing. Such a sandbox says on its card and page that its disks are gone
+missing. Whether they are missing it says only with the pool imported.
+Such a sandbox says on its card and page that its disks are gone
 (`missing`), and can only be removed (`sandbox_disks_missing` for
 anything else); one whose storage is not there (its pool not imported)
-says so too. A base image the records had that the storage lacks (the
-storage set up anew on another pool) is built again by its job, with the
+says that, waits for it (`sandbox_storage_missing`), and is offered for
+removal only as any other. A base image the records had that the storage
+lacks (the storage set up anew on another pool; never while the storage
+cannot be read) is built again by its job, with the
 next number, so sandboxes can be made again. The checkpoints are on the
 pool and come back with it.
 
 **What they use.** `GET /sandboxes` lists them with what libvirt says
-each does (`running`, `stopped`, `missing` where libvirt has no domain,
+each does (`running`, `paused`, `stopped`, `missing` where libvirt has no domain,
 `creating`) and, for those that run, their CPU's busy share (from two looks
 at `virsh domstats`' CPU time) and the memory they use (through the
 balloon, as for VMs: in all less what the guest can use without swapping;
@@ -5635,10 +5776,14 @@ the relay passes each sandbox's at a bounded rate (4.18), and zendiloosd,
 as a second line, keeps each sandbox's 2000 at once and then 40 a second;
 what goes beyond either is counted and kept as one entry a minute (ten
 seconds for the relay's) saying how many of that sandbox's were left out
-(`too_fast`). The log keeps 14 days, 100 000 entries at most and 25 000
-of one sandbox's, so one that makes many cannot push every other's out:
-the oldest go once 2000 entries were kept since they last did, and every
-ten minutes, in short transactions of 2000 rows each, so whatever else
+(`too_fast`). What a sandbox carried (TCP connections and gateway requests
+that went through) and all else (queries, refusals, failures) are bounded
+apart, here and in the relay, so no flood of queries hides where its data
+went. The log keeps 14 days, 100 000 entries at most, and of one sandbox's
+15 000 carried and 10 000 others, so one that makes many cannot push every
+other's out. What was carried goes last, and of that what sent 1 MiB or
+more, so an upload is not pushed out by many small connections. The oldest
+go once 2000 entries were kept since they last did, and every ten minutes, in short transactions of 2000 rows each, so whatever else
 writes to the database waits a moment at most. `GET
 /sandboxes/connections` reads it newest first, across the sandboxes or one
 sandbox's (with its `too_fast` entries and those lost while the log was
@@ -5668,7 +5813,7 @@ each a tmux client (4.18).
 
 **Not there yet.** GitHub tokens through the gateway; usage per key. The
 base is built again by hand, not on a schedule (or by its job after a
-restore lacks it). The storage is taken off its pool only once empty (no
+restore lacks it). A notification when a sandbox is paused. The storage is taken off its pool only once empty (no
 base and no sandbox on it); it is not moved to another pool.
 ### 4.18 The sandboxes' network and terminal
 
@@ -5717,15 +5862,28 @@ as CID 1 (also when it dials 2) and gets no answer at all, only an entry in
 the log (`unknown_peer`): once a minute per CID and service, the next one
 saying how many were left out (`suppressed`), so a peer that keeps trying
 floods neither the journal nor the clients. Each sandbox may have 1024 TCP
-connections, 128 DNS streams and 64 gateway connections open at once
-(`too_many` beyond), so one sandbox never takes every descriptor. A
+connections (those beyond the first 64 with socket buffers of 128 KiB
+towards the network), 128 DNS streams and 64 gateway connections open at once
+(`too_many` beyond), so one sandbox never takes every descriptor, and 1472
+of all three with those just being refused: what comes beyond is closed
+without an answer, and a guest that does not read an answer holds it for
+five seconds at most. The unit's own limits (262144 descriptors, 2 GiB of
+memory, 1024 tasks) end the relay before the NAS suffers. A
 sandbox's `too_many` and the gateway's refused methods and paths
 (`no_route`) are logged the same way, once a minute per CID, service and
 reason. Every CID's entries besides pass a token bucket: 1000 at once,
 then 20 a second; what goes beyond (DNS queries in a loop, connections to
 a closed address or requests that are none, again and again) is counted
 and said as one `dropped` message per CID every ten seconds at most, so a
-sandbox floods neither the journal nor the clients nor what they keep.
+sandbox floods neither the clients nor what they keep. What was carried
+has a bucket of its own, and beyond it no entry is dropped: they are
+gathered by destination (the 64 most was sent to, the others as one
+without), and each is said
+every ten seconds with the bytes of all and how many more it stands for
+(`suppressed`). A connection that stays open is in the log before it ends:
+after 30 seconds, then every five minutes in which it carried something,
+each entry with what went since the last. The journal hears of what was
+not carried once a minute per CID, service and reason, with how many.
 
 The CID is the sandbox's identity here, so the mapping is only as safe as
 the order in which zendiloosd changes it. **A requirement for the part
@@ -5811,7 +5969,8 @@ never its web interface; a container published on the loopback only
 never. The relay alone decides (the guest passes the LAN to it), so an
 opening counts at once, for a running sandbox too: zendiloosd tells the
 relay the set again as the list is saved; one taken away is refused from
-the next connection on.
+the next connection on, and the connections it held open end with the set
+(`host_address`, or what closes the destination now, in their last entry).
 
 What the relay cannot see: a connection to the router's own public IPv4
 address can come back into the LAN, even to the NAS, through the router's
@@ -5845,7 +6004,12 @@ the resolver, while a client that validates DNSSEC itself still gets its
 records. Over UDP, twice for two seconds, an answer counted only with the
 query's id and question (the name's case aside, type and class exactly); a
 truncated answer is asked again over TCP. No answer is
-SERVFAIL; a message that is no standard query (or has more than one
+SERVFAIL. The resolver sees every sandbox's queries as the NAS's own, and
+one that limits its clients would refuse the NAS with them: each sandbox
+has 300 queries at once, then 10 a second (those asked again and over TCP
+count too), and one that would wait longer
+than two seconds for its turn is answered SERVFAIL. A message that is no
+standard query (or has more than one
 question) FORMERR or NOTIMP. Names that resolve only to closed addresses
 still resolve (the prototype's `10.0.2.2.nip.io`): the connection is what
 is refused, so a tool says "connection refused" rather than "unknown host".
@@ -5916,10 +6080,11 @@ JSON object per line, each with the protocol's version `"v"` and a
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
 | `dropped` | relay → | entries of one CID left out since it last said so, as the CID made them faster than its bucket passes them: sandbox (none for a peer that is no running sandbox), CID, how many |
 
-Every client gets every entry (refused ones go to the journal too).
-`set_sandboxes` replaces the set: a sandbox not named is no running one
-any more; its new connections and its next gateway request are refused,
-while open connections end with its VM. A restarted relay knows no
+Every client gets every entry (refused ones go to the journal too, once a
+minute as above). `set_sandboxes` replaces the set: a sandbox not named is
+no running one any more; its new connections and its next gateway request
+are refused, while open connections end with its VM. One still named loses
+the open connections to what the set closed to it. A restarted relay knows no
 sandbox until zendiloosd names them again as it reconnects.
 
 **zendiloosd's side of the control socket** (`RelayClient` in
@@ -6146,6 +6311,8 @@ multiplexed in the frames above: `Open` with the window's size and its tmux
 session, `Data` both ways (in pieces of 64 KiB at most), `Resize`, and
 `Close` either way. Reading and writing the channel go apart; a window
 whose browser takes nothing while more comes is closed, never the others.
+A guest that sends more than 4096 frames in a row for windows nobody opened
+loses the connection, which is made again as the sandboxes are followed.
 Each window is a WebSocket of its own, `GET
 /api/v1/sandboxes/{id}/terminal?columns=&rows=&session=` (the Docker
 terminal's messages: binary frames for what is typed and written, a JSON
@@ -6202,13 +6369,13 @@ the interface and the agent deal with a single tool chain (`zpool`, `zfs`).
 | Pool | one zpool with one vdev: single disk, mirror (2 or more disks), RAIDZ1 (3+), RAIDZ2 (4+), RAIDZ3 (5+); `ashift=12`; members referenced by `/dev/disk/by-id/<disk>-part1` |
 | Volume | the pool's root dataset, mounted at **`/volume<N>`** (the lowest free number). One pool is one volume. A pool's number is held from its confirmation until its job ended (storage jobs run one after another, so it may wait): a pool planned or adopted meanwhile takes another, and one planned alongside before the first was confirmed is planned anew (`plan_changed`). The agent refuses a number another pool's mounts or unit have as a code of its own (`VolumeTaken`), which a pool's job reports as `volume_taken` rather than as a name taken |
 | Mounting | `mountpoint=legacy` and a systemd mount unit per volume (`volume1.mount`, after `zfs-import.target`): mounts happen in the host's namespace rather than the hardened agent's, and the boot order is explicit |
-| Pools of another installation | the pools the configuration names (shares, installed apps, the personal folders, the virtual machines' storage and disks are on them, each with its volume number and, where kept, its GUID: `KnownPools` in `zendiloos-infra`, `pool_guids`; of several pools of a name found, only the one with that GUID is the configuration's) against those imported and those `zpool import -d /dev/disk/by-id` finds on the disks (the agent's `ImportablePools`, its text parsed in zendiloosd: name, numeric identifier, state, ZFS's status and action, the devices; *last used by another machine* where ZFS asks for `-f`, *cannot be imported* where it says so). **At every start** (`PoolImports::reconcile`, once the agent answers) the mounts of each pool it names that is imported are made sure of (`MountVolume`: the volume's, its shares' whose datasets are there, the personal folders', Docker's and the VMs' datasets' where the pool has them, each unit written only when its content differs from what creating it writes, all enabled with `--no-reload`, systemd reloaded once if any changed or `NeedDaemonReload` says so, then started, the volume's first; Docker's and libvirt's drop-ins as enabling them writes them; Docker started once its data is mounted anew; one that fails to start named, the others started), and Samba and NFS follow once a volume's mounts were made anew (`VolumeObserver`, the sharing configuration written again, so NFS exports the datasets rather than the folders beneath). A pool that says another volume number than the configuration, or has another GUID than the one kept, is left alone; the GUID of one imported is kept where none was; those not imported are told once a start (`pools_not_imported`), and so are those imported under a name the configuration names but with another GUID (`pools_not_the_configurations`: made or imported here before the configuration was restored, say). Storage → Pools lists the latter, and takes one as the configuration's pool once confirmed (`POST /storage/pools/claim`, the name given again, `storage.manage`, audited as `storage.claim_pool`): only if it is the volume the configuration names; its GUID is kept anew and its mounts are made, with the configuration's shares, as for a pool imported. **Importing is asked for, never done by itself** (Storage → Pools, `GET /storage/pools/absent`, which the page asks for once and after storage jobs, as `zpool import` reads every disk's labels and so wakes a disk asleep; `POST /storage/pools/import`, `storage.manage`, a job `storage.import_pool`, audited): a pool the configuration names as its volume, with its shares; another one *adopted* as the volume asked for or the lowest free (none an imported pool or the configuration has: `volume_taken`), only if zendiloOS made it (`zendiloos:volume` on its root dataset, which then says the new number; otherwise it is exported again); its folders are there, no share of this configuration points to them. The agent imports by the identifier listed, which must be the name's, unmounted and out of ZFS's cache file (`zpool import -N -o cachefile=none -d /dev/disk/by-id <id>`, so its members are named as creating names them), refuses a name imported or a volume number taken (also by a unit for another pool), and exports again what is not the volume it was asked for. Whoever made a pool chose its datasets' properties (`zendiloos:volume` too), and ZFS's units act on them from the next boot (mounting a dataset where its mount point says, `/root/.ssh` say, exporting `sharenfs`, honouring set-ID programs and device files): so the agent then gives every file system of the pool what zendiloOS gives its own (`zfs get -r` of `mountpoint`, `sharenfs`, `sharesmb`, `setuid`, `devices`; where one is set rather than inherited, a mount point other than `legacy` becomes `legacy`, `none` too, which the mount units could not mount, the others `off`; read whole, whatever the number of datasets), and only then puts the pool into the cache file for the next boot (`zpool set cachefile=`); a pool where that fails is exported again. ZFS refuses a pool another machine used last and did not export, and so does zendiloOS: only `force` with the pool's name typed imports it with `-f` (`other_host`); the page says why (a pool two machines use at once is damaged beyond repair) and that a configuration backup restored brings back the host id, so a pool of the machine backed up is this machine's own. A pool found under a name a pool here or one the configuration names has (`name_taken`) is adopted only under a name of its own (`rename`, `zpool import <id> <name>`): under the configuration's, it would be taken for that pool, its GUID kept for the name, and the configuration's own pool foreign for good. A new pool never takes the volume number or the name of a pool the configuration names that is not imported, and keeping a GUID never replaces another the configuration knows for that name. **A pool gone for good** (its disks dead, or the pool destroyed outside zendiloOS: named, not imported, and on no disk `zpool import` reads) can be forgotten once confirmed (`POST /storage/pools/forget`, the name given again, `storage.manage`, audited as `storage.forget_pool`): refused while apps, the personal folders, the VMs' or the sandboxes' storage or Docker's data are on it (`pool_in_use`), or an app, a project or a sandbox uses one of its shares; otherwise the records of its shares go, those whose deletion waited for the pool too, and Samba and NFS follow (`VolumeObserver::pool_forgotten`), then the agent removes the volume's mount units (`ForgetVolume`: refused while a pool of the name is imported, anything is mounted at or below the volume, or the VMs' or the sandboxes' unit is there; no ZFS command), and its GUID goes. Nothing on any disk is touched; should the disks come back, the pool is found as foreign and can be adopted, without its shares' records. Tested in the agent against fake programs, by the use cases', the API's and the frontend's tests, and in a throwaway VM reinstalled on its spare disks (`just vm-pool-import-test`) |
+| Pools of another installation | the pools the configuration names (shares, installed apps, the personal folders, the virtual machines' storage and disks are on them, each with its volume number and, where kept, its GUID: `KnownPools` in `zendiloos-infra`, `pool_guids`; of several pools of a name found, only the one with that GUID is the configuration's) against those imported and those `zpool import -d /dev/disk/by-id` finds on the disks (the agent's `ImportablePools`, its text parsed in zendiloosd: name, numeric identifier, state, ZFS's status and action, the devices; *last used by another machine* where ZFS asks for `-f`, *cannot be imported* where it says so). **At every start** (`PoolImports::reconcile`, once the agent answers) the mounts of each pool it names that is imported are made sure of (`MountVolume`: the volume's, its shares' whose datasets are there, the personal folders', Docker's and the VMs' datasets' where the pool has them, each unit written only when its content differs from what creating it writes, all enabled with `--no-reload`, systemd reloaded once if any changed or `NeedDaemonReload` says so, then started, the volume's first; Docker's drop-in as enabling it writes it, libvirt's of an earlier version removed; Docker started once it changed or once its data is mounted anew; one that fails to start named, the others started), and Samba and NFS follow once a volume's mounts were made anew (`VolumeObserver`, the sharing configuration written again, so NFS exports the datasets rather than the folders beneath). A pool that says another volume number than the configuration, or has another GUID than the one kept, is left alone; the GUID of one imported is kept where none was; those not imported are told once a start (`pools_not_imported`), and so are those imported under a name the configuration names but with another GUID (`pools_not_the_configurations`: made or imported here before the configuration was restored, say). Storage → Pools lists the latter, and takes one as the configuration's pool once confirmed (`POST /storage/pools/claim`, the name given again, `storage.manage`, audited as `storage.claim_pool`): only if it is the volume the configuration names; its GUID is kept anew and its mounts are made, with the configuration's shares, as for a pool imported. **Importing is asked for, never done by itself** (Storage → Pools, `GET /storage/pools/absent`, which the page asks for once and after storage jobs, as `zpool import` reads every disk's labels and so wakes a disk asleep; `POST /storage/pools/import`, `storage.manage`, a job `storage.import_pool`, audited): a pool the configuration names as its volume, with its shares; another one *adopted* as the volume asked for or the lowest free (none an imported pool or the configuration has: `volume_taken`), only if zendiloOS made it (`zendiloos:volume` on its root dataset, which then says the new number; otherwise it is exported again); its folders are there, no share of this configuration points to them. The agent imports by the identifier listed, which must be the name's, unmounted and out of ZFS's cache file (`zpool import -N -o cachefile=none -d /dev/disk/by-id <id>`, so its members are named as creating names them; given six hours, as a large pool's log may have to be replayed; given up on, or failed otherwise, the agent looks whether the pool is imported all the same, and then checks it like any other), refuses a name imported or a volume number taken (also by a unit for another pool), and exports again what is not the volume it was asked for. Whoever made a pool chose its datasets' properties (`zendiloos:volume` too), and ZFS's units act on them from the next boot (mounting a dataset where its mount point says, `/root/.ssh` say, exporting `sharenfs`, honouring set-ID programs and device files): so the agent then gives every file system of the pool what zendiloOS gives its own (`zfs get -r` of `mountpoint`, `sharenfs`, `sharesmb`, `setuid`, `devices`; where one is set rather than inherited, a mount point other than `legacy` becomes `legacy`, `none` too, which the mount units could not mount, the others `off`; read whole, whatever the number of datasets), and only then puts the pool into the cache file for the next boot (`zpool set cachefile=`); a pool where that fails is exported again. ZFS refuses a pool another machine used last and did not export, and so does zendiloOS: only `force` with the pool's name typed imports it with `-f` (`other_host`); the page says why (a pool two machines use at once is damaged beyond repair) and that a configuration backup restored brings back the host id, so a pool of the machine backed up is this machine's own. A pool found under a name a pool here or one the configuration names has (`name_taken`) is adopted only under a name of its own (`rename`, `zpool import <id> <name>`): under the configuration's, it would be taken for that pool, its GUID kept for the name, and the configuration's own pool foreign for good. A new pool never takes the volume number or the name of a pool the configuration names that is not imported, and keeping a GUID never replaces another the configuration knows for that name. **A pool gone for good** (its disks dead, or the pool destroyed outside zendiloOS: named, not imported, and on no disk `zpool import` reads) can be forgotten once confirmed (`POST /storage/pools/forget`, the name given again, `storage.manage`, audited as `storage.forget_pool`): refused while the personal folders, apps installed the earlier way, VMs or images of the library, or the sandboxes' storage are recorded on it (`pool_in_use`; VMs are deleted first, which a pool gone allows), or an app, a project or a sandbox uses one of its shares. Docker's data on it goes only when asked for (`docker`; `GET /storage/pools/absent` says which pool has it, and the page's confirmation what goes): Docker is stopped and kept from starting, rather than on the system disk, until its data is put on another pool; where projects still use the pool's shares, that comes first, as deleting them needs Docker. Whoever has something there is asked first; then the agent removes the units that mount anything of the pool (`ForgetVolume`, found by what they mount rather than by the volume's number, the volume's own last, so that a try cut off is taken up again: a pool counts as known as long as a unit names it; refused while a pool of the name is imported, anything of it or below its units is mounted, or the sandboxes' unit is there; no ZFS command); only then do the records go, those of its shares and of the shares whose deletion waited for the pool, and the VMs' location, Samba and NFS following (`VolumeObserver::pool_forgotten`), and last its GUID. Nothing on any disk is touched; should the disks come back, the pool is found as foreign and can be adopted, without its shares' records. Tested in the agent against fake programs, by the use cases', the API's and the frontend's tests, and in a throwaway VM reinstalled on its spare disks (`just vm-pool-import-test`) |
 | Dataset defaults | `compression=lz4`, `atime=off`, `xattr=sa`, `acltype=posixacl` (for the shares' one ACL), `dnodesize=auto`, `setuid=off`, `devices=off`; `normalization=formD`, `utf8only=on` (fixed at creation) |
 | Share | a child dataset of the volume, mounted at `/volume<N>/<share>` by its own unit (`volume1-photos.mount`, with `Options=nosuid,nodev` as every mount unit of a pool has); created with `setuid=off` and `devices=off` also on pools made before those were defaults. Per share, stored in the database and set at every change and at startup: a quota on its own data (`refquota`, snapshots not counted, at least 1 GiB, never below what it holds), compression (`lz4`, `zstd` or off) and record size (16 KiB, 128 KiB, 1 MiB); what it holds comes live from ZFS |
-| Snapshots | per share (child dataset), by hand or on schedules (hourly, daily, weekly, monthly, each keeping 1 to 100). Named after their UTC time, `zdl-YYYY-MM-DD_HH.MM.SS`, the form Samba's `vfs_shadow_copy2` reads, so Windows offers every snapshot as "Previous Versions" (`shadow:snapdir = .zfs/snapshot`); the schedules a snapshot was taken for and a note are ZFS user properties (`zendiloos:schedule`, `zendiloos:note`), the schedules themselves live in the database. `zendiloosd` looks every five minutes: a schedule that never took one, or missed its time while the machine was off, takes one at once; when several are due, one snapshot counts for all of them. While an update installs or a configuration is restored, what is due waits for the next look. A snapshot taken later than now (while the clock was ahead, then put right) counts for nothing in when a schedule is due, so the schedule takes one at once rather than wait until the clock catches up, and for what is kept it counts as older than every other, so it never crowds out those taken since. Each schedule keeps its newest; a snapshot goes only when every schedule it was taken for lets it go, never one taken by hand or of a removed schedule. Where a snapshot of the second a schedule's falls in is there (one by hand, a sandbox's checkpoint), the schedule takes the next second's label. A sandbox's checkpoints (4.17) are such snapshots taken by hand, each naming its sandbox (`zendiloos:sandbox`), which removes only its own older ones. A failing schedule becomes one notification until it works again. The agent takes and destroys snapshots only of a share dataset on a pool zendiloos created, and the label's shape rules out ZFS's ranges and lists. The file manager looks into a snapshot as it was: the files agent opens `.zfs/snapshot/<label>` of the mounted share as a root of its own (the label's shape checked; opening it for reading makes ZFS mount it, which `RESOLVE_NO_XDEV` from the share would refuse), read only, and refuses every change in it; folders list, files download and preview, folders download as archives from it, and entries are copied back into the share, into the folder they were in and beside a name that is taken, so nothing is replaced (a job). A share can be rolled back to one of its snapshots (`zfs rollback -r`, the agent only on its own share datasets): what changed since is lost and so are the later snapshots, which the interface lists, so the share's name must be typed to confirm; the files get the permissions recorded now again, not those of the snapshot (4.4) |
-| Monitoring | `zpool status` (health, resilver and scrub progress, errors per device) every minute, SMART of disks holding data every six hours; changes become notifications (degraded or recovered pool, finished resilver or scrub, volume 80 or 90 % full, a disk's SMART getting worse); scrub monthly (second Sunday) by the cron job of `zfsutils-linux`, and on demand; a running scrub can be stopped (`zpool scrub -s`), a resilver cannot; while a scan runs, its speed and the time left are estimated as `zpool status` does (bytes issued in the current pass over its time minus pauses); the package depends on a cron daemon, which Debian's cloud image lacks. The concerns, when there are any, are listed above the Pools and Disks pages under one verdict, the worst first: pool unavailable or degraded, unrepairable files, device errors, volume 80 or 90 % full, a disk's SMART verdict, no redundancy, no check for 40 days; a disk is named there as the pages name it, by its kernel name with its slot (where the enclosure places it) and its model or serial number, also a device of a pool, whose `/dev/disk/by-id` or `by-path` link (`wwn-…`, `ata-…_<serial>`, with or without `-part<N>`) or kernel name ZFS reports is matched to the disk it is on, by the link lsblk reports, the WWN, a serial number only one disk reports or the port; one no disk matches keeps the name ZFS gives it, which the concern keeps besides (`device`), and a disk's SMART notification names its slot too; SMART verdicts are the monitor's last, so asking reads no disk; an eMMC device (a system disk on many small boards), which has no SMART, reports in its place what eMMC 5.0 and later keep in EXT_CSD: two estimates of the life used, in steps of ten percent, for its two kinds of memory, and how far its reserved blocks are used (normal, 80 %, 90 %); 80 % of its life or more, or its reserve at 80 %, is a warning (earlier than NVMe's 90 %, since eMMC is soldered to the board and the system has to move first), past its life or its reserve at 90 % failing, and it is told as a disk's SMART is; an older eMMC and an SD card report nothing; a disk can test itself (short or long SMART self-test, `smartctl --test`), its report shows the progress and the drive's own estimate of how long each test takes, and a running test can be stopped; a disk that sleeps, reports no SMART or cannot test itself is refused rather than woken. Self-tests also run on a schedule: one plan per kind (the long test weekly or monthly), the disks by serial number or all that can, starting from a local hour (the host's time zone, read with `jiff`) within four hours, so a NAS switched on late still tests the same night; the long test goes first, a disk already testing is left alone, a sleeping one is woken because the plan asked for it, and a failed test reaches the owner through the monitor's SMART notifications |
+| Snapshots | per share (child dataset), by hand or on schedules (hourly, daily, weekly, monthly, each keeping 1 to 100). Named after their UTC time, `zdl-YYYY-MM-DD_HH.MM.SS`, the form Samba's `vfs_shadow_copy2` reads, so Windows offers every snapshot as "Previous Versions" (`shadow:snapdir = .zfs/snapshot`); the schedules a snapshot was taken for and a note are ZFS user properties (`zendiloos:schedule`, `zendiloos:note`), the schedules themselves live in the database. `zendiloosd` looks every five minutes: a schedule that never took one, or missed its time while the machine was off, takes one at once; when several are due, one snapshot counts for all of them. While an update installs or a configuration is restored, what is due waits for the next look. A snapshot taken later than now (while the clock was ahead, then put right) counts for nothing in when a schedule is due, so the schedule takes one at once rather than wait until the clock catches up, and for what is kept it counts as older than every other, so it never crowds out those taken since. Each schedule keeps its newest; a snapshot goes only when every schedule it was taken for lets it go, never one taken by hand or of a removed schedule. Where a snapshot of the second a schedule's falls in is there (one by hand, a sandbox's checkpoint), the schedule takes the next second's label. A sandbox's checkpoints (4.17) are such snapshots taken by hand, each naming its sandbox (`zendiloos:sandbox`), which removes only its own older ones. A failing schedule becomes one notification until it works again, and so does a list of the snapshots that fails at three looks in a row, naming the shares with schedules, as nothing is taken without it (the agent lists up to 12 MiB, some hundred thousand snapshots). The agent takes and destroys snapshots only of a share dataset on a pool zendiloos created, and the label's shape rules out ZFS's ranges and lists. The file manager looks into a snapshot as it was: the files agent opens `.zfs/snapshot/<label>` of the mounted share as a root of its own (the label's shape checked; opening it for reading makes ZFS mount it, which `RESOLVE_NO_XDEV` from the share would refuse), read only, and refuses every change in it; folders list, files download and preview, folders download as archives from it, and entries are copied back into the share, into the folder they were in and beside a name that is taken, so nothing is replaced (a job). A share can be rolled back to one of its snapshots (`zfs rollback -r`, the agent only on its own share datasets): what changed since is lost and so are the later snapshots, which the interface lists, so the share's name must be typed to confirm; the files get the permissions recorded now again, not those of the snapshot (4.4) |
+| Monitoring | `zpool status` (health, resilver and scrub progress, errors per device) every minute, SMART of disks holding data every six hours; changes become notifications (degraded or recovered pool, finished resilver or scrub, files with errors ZFS cannot repair (`pool_data_errors`: when there are any, and each time they doubled; while a scan runs, which counts known damage again, only the first), volume 80 or 90 % full, a disk's SMART getting worse); what was told of a pool's damage is kept (`pool_errors_told`, migration 0077), so that errors found, or a check that ended with some, while zendiloosd was not running are told at its start, and none twice; scrub monthly (second Sunday) by the cron job of `zfsutils-linux`, and on demand; a running scrub can be stopped (`zpool scrub -s`), a resilver cannot; while a scan runs, its speed and the time left are estimated as `zpool status` does (bytes issued in the current pass over its time minus pauses); the package depends on a cron daemon, which Debian's cloud image lacks. The concerns, when there are any, are listed above the Pools and Disks pages under one verdict, the worst first: pool unavailable or degraded, unrepairable files, device errors, volume 80 or 90 % full, a disk's SMART verdict, no redundancy, no check for 40 days; a disk is named there as the pages name it, by its kernel name with its slot (where the enclosure places it) and its model or serial number, also a device of a pool, whose `/dev/disk/by-id` or `by-path` link (`wwn-…`, `ata-…_<serial>`, with or without `-part<N>`) or kernel name ZFS reports is matched to the disk it is on, by the link lsblk reports, the WWN, a serial number only one disk reports or the port; one no disk matches keeps the name ZFS gives it, which the concern keeps besides (`device`), and a disk's SMART notification names its slot too; SMART verdicts are the monitor's last, so asking reads no disk; an eMMC device (a system disk on many small boards), which has no SMART, reports in its place what eMMC 5.0 and later keep in EXT_CSD: two estimates of the life used, in steps of ten percent, for its two kinds of memory, and how far its reserved blocks are used (normal, 80 %, 90 %); 80 % of its life or more, or its reserve at 80 %, is a warning (earlier than NVMe's 90 %, since eMMC is soldered to the board and the system has to move first), past its life or its reserve at 90 % failing, and it is told as a disk's SMART is; an older eMMC and an SD card report nothing; a disk can test itself (short or long SMART self-test, `smartctl --test`), its report shows the progress and the drive's own estimate of how long each test takes, and a running test can be stopped; a disk that sleeps, reports no SMART or cannot test itself is refused rather than woken. Self-tests also run on a schedule: one plan per kind (the long test weekly or monthly), the disks by serial number or all that can, starting from a local hour (the host's time zone, read with `jiff`) within four hours, so a NAS switched on late still tests the same night; the long test goes first, a disk already testing is left alone, a sleeping one is woken because the plan asked for it, a plan stays due through its window and the next night for the disks that were testing already (the others are not tested twice), and as a whole if none could start, a last run noted later than now (the clock was ahead) counts as none, and a failed test reaches the owner through the monitor's SMART notifications |
 | Existing storage | mdadm arrays found on the system are shown read-only on the Pools page; other filesystems (Btrfs, ext4, XFS) only through `GET /storage/volumes`. zendiloos does not create or change them |
-| Removable drives | USB sticks and disks, memory cards, for administrators only (`storage.manage`), never shared: a file system that passes the checks of 4.7 is named by its UUID and mounted at **`/run/zendiloos-removable/<id>`**, root's, outside the volumes (so no share, Samba or NFS export reaches it) and on a tmpfs (so nothing of it outlives a restart). `nosuid,nodev,noexec,noatime`; FAT (`utf8,shortname=mixed,flush`), exFAT and NTFS (the kernel's `ntfs3`, `windows_names`) have no owners of their own, so everything on them belongs to root and the group `zendiloos-users` (`uid=0,gid=…,fmask=0117,dmask=0007`): readable and writable by the accounts the files agent acts as, by nobody else, executable by nobody; ext4 keeps its owners and permissions, which the files agent overrides there with root's access to files, on threads of their own (4.4), so a drive formatted elsewhere is fully usable; what it writes there belongs to root. A drive that cannot be written (write-protected, NTFS that Windows left hibernated) is mounted read-only. Mounting happens in the host's namespace: the agent asks systemd for a transient mount unit (`systemd-mount --collect --fsck=no`), gone at the next boot and bound to its device, so systemd unmounts it when the drive is pulled out; `umount`, removing the place (`rmdir`) and powering off run in transient services (`systemd-run`), outside the agent's sandbox, which keeps `/run` read-only and only sees the mounts. `zendiloosd` mounts a drive when it sees it, as Windows does: whenever the drives are listed (the file explorer asks while it is open) and once a minute besides; the agent and `zendiloosd` speak `AF_UNIX` only, so no udev or netlink hook is needed. Ejecting is refused (`drive_in_use`, 409) while a backup task's run or restore (4.14), or a VM's backup or restore (4.13), works on the drive, which the detail names: zendiloosd asks the Backup and VMs contexts through a port of Storage's (`DriveUsers`). The agent refuses as well, whoever asks, naming what holds the drive in the detail: before it unmounts, it looks through every process's mounts (`/proc/<pid>/mountinfo`) for the drive's file system (its device number from `/sys/class/block`). The host's `umount` reaches only a copy of its mount, of the whole drive (root field `/`), that follows it (`shared:` or `master:`) and has nothing mounted below it, at the drive's place or at that place below another folder whose mount follows the host's too (the host's root bound into a container with `rslave`, as netdata or node-exporter have it: `/host/root/run/zendiloos-removable/<id>`), and fails as busy while files there are open; any other mount keeps the drive as it is: one without those marks (a unit with mounts of its own, as the backup plugin's are, `MountFlags=private`), a folder of the drive bound in for a unit (`BindPaths=`, `ReadWritePaths=`, as a VM's backup and restore units write to it) and the copy below it, although both follow the host's, or a mount of it at another place. The kernel leaves those alive when the host's `umount` succeeds, and the drive would be unmounted here while the unit still writes, or be powered off under its writes. After unmounting, a mount of it that came anywhere meanwhile keeps the disk on, and the drive is mounted at its place again, as it was (read-only or not as its file system's options say, the same in every namespace: the agent's sandbox shows a drive mounted before it started as a read-only copy), before the refusal. Ejecting then unmounts (refused while files on it are open, `drive_in_use`), removes the place and, by default, takes the disk off the bus (this binary as `power-off-drive <disk>`: the SCSI device is deleted, which writes its cache out and stops it, then its USB device is removed, which powers the port off where the hub can), so it can be pulled out; without powering off, the drive stays plugged in and unmounted until it is pulled out or mounted by hand, e.g. to make a pool of it. That it was ejected is kept in the database (`removable_ejected`, migration `0047`) with the plugging in of its disk, the boot's id and when udev set the disk up (`USEC_INITIALIZED`, which it sets anew whenever the disk is added and keeps through its change events; the kernel's `DISKSEQ` is no such mark, since a removable disk gets another at every media change the kernel assumes, as when another disk is plugged into the same bus), so a restart of `zendiloosd` or the agent does not mount it again; a drive on a USB device or below a PCI controller a VM is given is never mounted (the agent refuses, 4.13); it holds until the drive is pulled out or seen plugged in anew, also while nobody looked, and a restart of the NAS counts as plugging in anew. Until it is known which drives were ejected, none is mounted by itself. A drive pulled out while mounted becomes a notification (`removable_pulled`), and what is left of it is let go of lazily (`umount --lazy` once its device is gone) and its place removed; so are empty places from before a restart. The API: `GET /storage/removable` (id, label, file system, device and disk, model, size, state `mounted`, `ejected`, `failed` with the agent's reason, or `unmounted`, `read_only`, `path`, space while mounted), `POST /storage/removable/{id}/mount` and `…/eject` (`power_off`, true by default). The simulation offers a USB stick (`1A2B-3C4D`, FAT) |
+| Removable drives | USB sticks and disks, memory cards, for administrators only (`storage.manage`), never shared: a file system that passes the checks of 4.7 is named by its UUID and mounted at **`/run/zendiloos-removable/<id>`**, root's, outside the volumes (so no share, Samba or NFS export reaches it) and on a tmpfs (so nothing of it outlives a restart). `nosuid,nodev,noexec,noatime`; FAT (`utf8,shortname=mixed,flush`), exFAT and NTFS (the kernel's `ntfs3`, `windows_names`) have no owners of their own, so everything on them belongs to root and the group `zendiloos-users` (`uid=0,gid=…,fmask=0117,dmask=0007`): readable and writable by the accounts the files agent acts as, by nobody else, executable by nobody; ext4 keeps its owners and permissions, which the files agent overrides there with root's access to files, on threads of their own (4.4), so a drive formatted elsewhere is fully usable; what it writes there belongs to root. A drive that cannot be written (write-protected, NTFS that Windows left hibernated) is mounted read-only. One that cannot be mounted when it is plugged in is tried again three times, ten minutes apart. Mounting happens in the host's namespace: the agent asks systemd for a transient mount unit (`systemd-mount --collect --fsck=no`), gone at the next boot and bound to its device, so systemd unmounts it when the drive is pulled out; `umount`, removing the place (`rmdir`) and powering off run in transient services (`systemd-run`), outside the agent's sandbox, which keeps `/run` read-only and only sees the mounts. `zendiloosd` mounts a drive when it sees it, as Windows does: whenever the drives are listed (the file explorer asks while it is open) and once a minute besides; the agent and `zendiloosd` speak `AF_UNIX` only, so no udev or netlink hook is needed. Ejecting is refused (`drive_in_use`, 409) while a backup task's run or restore (4.14), or a VM's backup or restore (4.13), works on the drive, which the detail names: zendiloosd asks the Backup and VMs contexts through a port of Storage's (`DriveUsers`). The agent refuses as well, whoever asks, naming what holds the drive in the detail: before it unmounts, it looks through every process's mounts (`/proc/<pid>/mountinfo`) for the drive's file system (its device number from `/sys/class/block`). The host's `umount` reaches only a copy of its mount, of the whole drive (root field `/`), that follows it (`shared:` or `master:`) and has nothing mounted below it, at the drive's place or at that place below another folder whose mount follows the host's too (the host's root bound into a container with `rslave`, as netdata or node-exporter have it: `/host/root/run/zendiloos-removable/<id>`), and fails as busy while files there are open; any other mount keeps the drive as it is: one without those marks (a unit with mounts of its own, as the backup plugin's are, `MountFlags=private`), a folder of the drive bound in for a unit (`BindPaths=`, `ReadWritePaths=`, as a VM's backup and restore units write to it) and the copy below it, although both follow the host's, or a mount of it at another place. The kernel leaves those alive when the host's `umount` succeeds, and the drive would be unmounted here while the unit still writes, or be powered off under its writes. After unmounting, a mount of it that came anywhere meanwhile keeps the disk on, and the drive is mounted at its place again, as it was (read-only or not as its file system's options say, the same in every namespace: the agent's sandbox shows a drive mounted before it started as a read-only copy), before the refusal. Ejecting then unmounts (refused while files on it are open, `drive_in_use`), removes the place and, by default, takes the disk off the bus (this binary as `power-off-drive <disk>`: the SCSI device is deleted, which writes its cache out and stops it, then its USB device is removed, which powers the port off where the hub can), so it can be pulled out; without powering off, the drive stays plugged in and unmounted until it is pulled out or mounted by hand, e.g. to make a pool of it. That it was ejected is kept in the database (`removable_ejected`, migration `0047`) with the plugging in of its disk, the boot's id and when udev set the disk up (`USEC_INITIALIZED`, which it sets anew whenever the disk is added and keeps through its change events; the kernel's `DISKSEQ` is no such mark, since a removable disk gets another at every media change the kernel assumes, as when another disk is plugged into the same bus), so a restart of `zendiloosd` or the agent does not mount it again; a drive on a USB device or below a PCI controller a VM is given is never mounted (the agent refuses, 4.13); it holds until the drive is pulled out or seen plugged in anew, also while nobody looked, and a restart of the NAS counts as plugging in anew. Until it is known which drives were ejected, none is mounted by itself. A drive pulled out while mounted becomes a notification (`removable_pulled`), and what is left of it is let go of lazily (`umount --lazy` once its device is gone) and its place removed; so are empty places from before a restart. The API: `GET /storage/removable` (id, label, file system, device and disk, model, size, state `mounted`, `ejected`, `failed` with the agent's reason, or `unmounted`, `read_only`, `path`, space while mounted), `POST /storage/removable/{id}/mount` and `…/eject` (`power_off`, true by default). The simulation offers a USB stick (`1A2B-3C4D`, FAT) |
 | Enclosure | where each disk sits: drawn above the list of disks, as a schematic in the interface's own colours (no vendor pictures), each slot in the colour of its disk's health. An enclosure is up to 16 groups of slots, each with rows and columns (60 slots at most), bays upright side by side (a tower's front) or lying stacked (a rack, a cage of 2.5" bays), a form (3.5", 2.5", M.2) and a numbering direction; a slot has a label (up to 32 characters, names up to 64) and is bound to a port or a serial number. A port is udev's `ID_PATH` of the whole disk, its `/dev/disk/by-path` name without `-partN` (`pci-0000:05:00.0-ata-1`; `…-ata-1` and `…-ata-1.0`, as systemd 253 and newer write it, are the same port), so a disk replaced in that slot shows up there by itself; a serial number serves ports that are not stable (USB, some HBAs). Disks are placed by port first, then by serial number; a slot without a disk is empty, one whose disk bound by serial number is not there is missing, and the disks in no slot are listed as not placed. A serial number two disks present report (the disks of some USB docks report their bridge's) names neither, so one never takes the other's slot: those are bound by port, and the inventory and the monitor keep them apart as `SERIAL@ID_PATH`. Such a serial number is noted as shared the first time two disks report it at once (migration `0046_disk_shared_serials`, which also learnt the ones the inventory had kept apart before and dropped their records by the serial number alone where nothing was noted on them), and from then on its disks keep that key also while one of them is there alone, so a disk's record and verdict never change with which others are present. Placement comes at once: the slots show the SMART verdicts the monitor has read so far and never wait for a pass of it reading the disks, the rest follows when read. A catalog of NAS models is built in: a TOML file each (`zendiloos-infra/src/enclosure/`), embedded in the binary and checked when it is read, each recognised by DMI's `sys_vendor` and `product_name` (trimmed, whatever the case), with its case for the drawing (tower, rack or plain; a front panel on the left or right with its power button and lights), its slots bound to ports, whether someone checked it on the real machine, and notes. The first is the UGREEN DXP4800 Plus, from the owner's machine running UGOS: four 3.5" bays at the front (`pci-0000:05:00.0-ata-1` to `-4`, agreeing with miskcoo/ugreen_leds_controller's ataN to diskN), two M.2 slots underneath (`0000:01:00.0`, `0000:02:00.0`) and the system SSD inside (`0000:04:00.0`); the order of bays 1–4 and which slot is printed "M.2 1" are still to be confirmed. While a model is not checked on a real machine, every place that names one of its slots says that its bay order is not confirmed yet: the one-click offer, the schematic, a disk's slot and the bay of a disk being replaced; a slot bound by hand is named as it is. Kept in the database (migration `0036_enclosure`): a model with other bindings for some of its slots, or a layout of one's own, which may start from a model; while nothing is chosen, the model the machine was recognised as is offered in one click; a machine recognised as none starts the setup with a layout of its own, not with a model of the catalog. A slot of a model is bound otherwise once at most (else `invalid_input`). A choice saved is answered as saved also while the disks cannot be read back, with none placed. **Locating** a disk makes its activity light blink so it can be found: zendiloosd has the agent read from it in bursts of 0.7 seconds with pauses of 0.7 seconds (4.6), for 60 seconds or up to 300, one session per disk, which can be stopped, a burst under way too; a burst that takes longer than 5 seconds (a disk or the agent hanging) ends the session; until when it blinks is in the API. NVMe M.2 slots mostly have no light of their own. **[Later]** the enclosure's own lights: `ledctl` (ledmon) for backplanes that have them, UGREEN's front lights over I²C. The **inventory** keeps every disk seen, by serial number: model and size as last seen, first and last seen (the last up to an hour behind, so a look every minute does not write every minute, and never going back, not for a clock set back either), and what the owner notes: the purchase date, until when the warranty holds, the vendor or shop, a note. A disk no longer present stays listed as stored until it is removed. Reading needs `storage.view`, changing `storage.manage`; changes are audited (`storage.enclosure_update`, `storage.locate`, `storage.locate_stop`, `storage.inventory_update`, `storage.inventory_remove`), those refused (no such disk kept, the disk still present) or failed as failures. Noting details is answered as kept also while the disks cannot be read, without whether the disk is present. The API: `GET`, `PUT` and `DELETE /storage/enclosure`, `GET /storage/enclosure/models`, `GET /storage/locate`, `POST` and `DELETE /storage/disks/{name}/locate`, `GET /storage/inventory`, `PUT` and `DELETE /storage/inventory/{serial}`; disks carry `id_path`. The simulation is a DXP4800 Plus with its disks in the bays; tested in the VM with `just vm-enclosure-test` |
 | Kernel module | `zfs-dkms` and `zfsutils-linux` from Debian contrib, built for the installed kernel with its headers |
 

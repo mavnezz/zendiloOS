@@ -10,7 +10,7 @@ mod web;
 pub use host_name::{HOST_NAME_MAX, HostName, InvalidHostName, Renamed};
 pub use logs::{
     AuditQuery, AuditRecord, InvalidCursor, InvalidSearch, JournalCursor, JournalEntry, JournalPage,
-    JournalQuery, LogPriority, LogSource, audit_search,
+    JournalQuery, LogPriority, LogSource, UNKNOWN_ACCOUNT, audit_search,
 };
 pub use metrics::{
     DiskRate, HISTORY_SAMPLES, InterfaceRate, MemoryUsage, MetricsHistory, MetricsSample, Temperature,

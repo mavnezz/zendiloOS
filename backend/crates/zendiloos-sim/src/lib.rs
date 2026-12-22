@@ -698,10 +698,11 @@ impl SimulatedAgent {
 
     fn create(&self, kind: Kind, name: &str) -> Response {
         let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
-        if system(kind, name) || !created.insert((kind, name.to_owned())) {
+        if system(kind, name) {
             return error(ErrorCode::Conflict, "the name is already taken");
         }
-        Response::Done
+        // One made before is taken over.
+        if created.insert((kind, name.to_owned())) { Response::Done } else { Response::TakenOver }
     }
 
     fn change(&self, kind: Kind, name: &str, delete: bool) -> Response {
@@ -985,6 +986,7 @@ impl AgentTransport for SimulatedAgent {
             | Request::ControlVm { .. }
             | Request::DeleteVm { .. }
             | Request::VmStates {}
+            | Request::TakeVmStartFailures {}
             | Request::VmStats {}
             | Request::VmHostDevices {}
             | Request::ChangeVmUsb { .. }
@@ -1010,6 +1012,7 @@ impl AgentTransport for SimulatedAgent {
             | Request::DefineSandbox { .. }
             | Request::DefineSandboxAgain { .. }
             | Request::StopSandbox { .. }
+            | Request::ResumeSandbox { .. }
             | Request::ResetSandboxSystem { .. }
             | Request::RemoveSandbox { .. }
             | Request::SandboxStats {}
@@ -1508,8 +1511,13 @@ impl AgentTransport for SimulatedAgent {
             Request::DestroyPool { name, volume } => {
                 changed(self.host().destroy(name.as_str(), volume.get()))
             }
-            Request::ForgetVolume { name, volume } => {
+            Request::ForgetVolume { name, volume, .. } => {
                 changed(self.host().forget_volume(name.as_str(), volume.get()))
+            }
+            // The mounts the simulated pools have, without unit files.
+            Request::VolumeUnits {} => {
+                let docker = self.docker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                self.host().volume_units(docker.as_deref())
             }
             Request::ImportablePools {} => {
                 Response::ImportablePools { zpool_import: self.host().zpool_import() }
@@ -2275,7 +2283,8 @@ mod tests {
         let agent = SimulatedAgent::new();
         let (anna, family) = (|| UserName::parse("anna").unwrap(), || GroupName::parse("family").unwrap());
         done(agent.call(Request::CreateUser { name: anna() }, None).await.unwrap());
-        refused(&agent.call(Request::CreateUser { name: anna() }, None).await.unwrap(), ErrorCode::Conflict);
+        let again = agent.call(Request::CreateUser { name: anna() }, None).await.unwrap();
+        assert_eq!(again, Response::TakenOver);
         let password = Password::new("correct horse battery").unwrap();
         done(agent.call(Request::SetSmbPassword { name: anna(), password }, None).await.unwrap());
         done(agent.call(Request::SetUserEnabled { name: anna(), enabled: false }, None).await.unwrap());

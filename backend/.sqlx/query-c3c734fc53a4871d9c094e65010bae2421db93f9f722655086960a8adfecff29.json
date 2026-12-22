@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT count(*) AS \"count!: i64\" FROM sandbox_connections\n                   WHERE sandbox = ?1 AND (outcome = 'ok' AND service <> 'dns') = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c3c734fc53a4871d9c094e65010bae2421db93f9f722655086960a8adfecff29"
+}

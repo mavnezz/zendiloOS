@@ -1,7 +1,8 @@
 //! The control socket ([`zendiloos_sandbox_proto::control`]): zendiloosd
 //! names the running sandboxes with their keys and reads the connection
-//! log. The socket's permissions keep everyone else out (zendiloosd's group
-//! and root); the peer's credentials are checked again on every connection.
+//! log. A set also ends the open connections to what it closed. The
+//! socket's permissions keep everyone else out (zendiloosd's group and
+//! root); the peer's credentials are checked again on every connection.
 
 use std::path::Path;
 use std::sync::Arc;

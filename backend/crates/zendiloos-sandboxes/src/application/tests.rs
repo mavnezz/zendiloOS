@@ -272,14 +272,17 @@ async fn the_storage_comes_off_its_pool_once_nothing_is_on_it() {
     let fakes = Fakes::default();
     let use_cases = sandboxes(&fakes);
     fakes.host.facts.lock().unwrap().missing.clear();
-    assert!(matches!(use_cases.remove_storage(&alice(), &context()).await, Err(SandboxesError::NotSetUp)));
+    assert!(matches!(
+        use_cases.remove_storage(false, &alice(), &context()).await,
+        Err(SandboxesError::NotSetUp)
+    ));
     let job = use_cases.set_up("tank", &alice(), &context()).await.unwrap();
     finished(&fakes, &job).await;
     let job = use_cases.build_base(&alice(), &context()).await.unwrap();
     finished(&fakes, &job).await;
 
     // Not while a base is there, nor while one is built.
-    match use_cases.remove_storage(&alice(), &context()).await {
+    match use_cases.remove_storage(false, &alice(), &context()).await {
         Err(SandboxesError::StorageInUse(held)) => assert_eq!(held, ["base-1"]),
         other => panic!("{other:?}"),
     }
@@ -291,12 +294,15 @@ async fn the_storage_comes_off_its_pool_once_nothing_is_on_it() {
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
-    assert!(matches!(use_cases.remove_storage(&alice(), &context()).await, Err(SandboxesError::Building)));
+    assert!(matches!(
+        use_cases.remove_storage(false, &alice(), &context()).await,
+        Err(SandboxesError::Building)
+    ));
     hold.notify_one();
     finished(&fakes, &job).await;
     assert_eq!(*fakes.host.storage_removed.lock().unwrap(), 0);
 
-    use_cases.remove_storage(&alice(), &context()).await.unwrap();
+    use_cases.remove_storage(false, &alice(), &context()).await.unwrap();
     assert_eq!(*fakes.host.storage_removed.lock().unwrap(), 1);
     assert_eq!(*fakes.settings.0.lock().unwrap(), None, "no pool is held for it any more");
     assert_eq!(use_cases.plugin(&context()).await.unwrap().storage, None);

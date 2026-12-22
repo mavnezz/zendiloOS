@@ -50,7 +50,7 @@ mod units;
 
 pub(crate) use checkpoints::Changes;
 pub use run::{report as report_sandbox_unit, sandbox_down, sandbox_files, sandbox_up};
-pub use undo::{PreparedUndo, prepare_sandbox_undo, sandbox_undo};
+pub use undo::{NotUndone, PreparedUndo, prepare_sandbox_undo, sandbox_undo};
 
 const QUICK: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 1024 * 1024 };
 /// Destroying a base's zvol with its snapshots.
@@ -147,6 +147,8 @@ pub struct SandboxPaths {
     /// machine in (in the agent's state directory).
     pub boot_id: PathBuf,
     pub started: PathBuf,
+    /// The NAS's time zone, by where the link leads.
+    pub localtime: PathBuf,
 }
 
 impl Default for SandboxPaths {
@@ -172,6 +174,7 @@ impl Default for SandboxPaths {
             arcstats: PathBuf::from("/proc/spl/kstat/zfs/arcstats"),
             boot_id: PathBuf::from("/proc/sys/kernel/random/boot_id"),
             started: PathBuf::from("/var/lib/zendiloos-agent/sandboxes-started-boot"),
+            localtime: PathBuf::from("/etc/localtime"),
         }
     }
 }
@@ -180,6 +183,7 @@ impl Default for SandboxPaths {
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxTools {
     pub zfs: Program,
+    pub zpool: Program,
     pub systemctl: Program,
     pub systemd_run: Program,
     pub udevadm: Program,
@@ -528,16 +532,12 @@ impl Sandboxes {
 
     /// What the machine offers sandboxes.
     pub(crate) async fn host_facts(&self) -> Result<Response, OperationError> {
-        let mut cpuinfo = String::new();
-        if let Ok(file) = fs::File::open(&self.paths.cpuinfo) {
-            let _ = file.take(MAX_CPUINFO).read_to_string(&mut cpuinfo);
-        }
-        let (cores, cpu_virtualization) = crate::vms::cpu_facts(&cpuinfo);
+        let (cores, cpu_virtualization) = self.cpu_facts();
         let meminfo = fs::read_to_string(&self.paths.meminfo).unwrap_or_default();
         let storage = sandboxes_storage(&self.host);
         let bases = match &storage {
             Some(storage) => self.bases(storage).await?,
-            None => Vec::new(),
+            None => None,
         };
         let relay = self.paths.system_units.join(SANDBOX_RELAY_UNIT).exists();
         let relay_enabled = relay
@@ -567,8 +567,18 @@ impl Sandboxes {
             ssh_generator_masked: fs::symlink_metadata(&self.paths.ssh_generator).is_ok(),
             unused_storage: self.unused_storage(storage.as_ref()).await,
             storage,
-            bases,
+            bases_known: bases.is_some(),
+            bases: bases.unwrap_or_default(),
         })
+    }
+
+    /// The machine's threads, and its CPU's virtualisation on amd64.
+    fn cpu_facts(&self) -> (u32, Option<String>) {
+        let mut cpuinfo = String::new();
+        if let Ok(file) = fs::File::open(&self.paths.cpuinfo) {
+            let _ = file.take(MAX_CPUINFO).read_to_string(&mut cpuinfo);
+        }
+        crate::vms::cpu_facts(&cpuinfo)
     }
 
     /// The pools other than the storage's that carry a dataset
@@ -607,16 +617,16 @@ impl Sandboxes {
     }
 
     /// The base images on the storage: their zvols, whether each is ready
-    /// (`@ready`, and its kernel and initramfs beside) and its clones.
-    async fn bases(&self, storage: &SandboxStorage) -> Result<Vec<SandboxBaseFacts>, OperationError> {
-        // Its dataset gone (the pool not imported): no bases there.
-        let Some(mut bases) = self.listed(storage).await? else { return Ok(Vec::new()) };
+    /// (`@ready`, and its kernel and initramfs beside) and its clones; none
+    /// where they cannot be looked at (the pool not imported).
+    async fn bases(&self, storage: &SandboxStorage) -> Result<Option<Vec<SandboxBaseFacts>>, OperationError> {
+        let Some(mut bases) = self.listed(storage).await? else { return Ok(None) };
         let root = sandboxes_root(&self.host, storage.volume);
         for facts in &mut bases {
             let folder = root.join(facts.base.name());
             facts.ready &= folder.join("vmlinuz").is_file() && folder.join("initrd.img").is_file();
         }
-        Ok(bases)
+        Ok(Some(bases))
     }
 
     /// What builds cut off left (the agent stopped, the machine lost power):
@@ -686,13 +696,15 @@ impl Sandboxes {
 
     /// Takes the storage off its pool ([`Request::RemoveSandboxStorage`]):
     /// refused while a build runs or a zvol is below its dataset; what a
-    /// build cut off left goes first.
+    /// build cut off left goes first. Of a pool that is gone for good only
+    /// the mount unit is there to go.
     ///
     /// [`Request::RemoveSandboxStorage`]: zendiloos_agent_proto::Request::RemoveSandboxStorage
     pub(crate) async fn remove_storage(
         &self,
         pool: &PoolName,
         volume: VolumeNumber,
+        pool_gone: bool,
         pools: &Pools,
     ) -> Result<Response, OperationError> {
         let Ok(_building) = self.building.try_lock() else {
@@ -700,6 +712,14 @@ impl Sandboxes {
         };
         let _serial = crate::waiting::lock(&self.serial).await?;
         let storage = self.storage_is(pool, volume)?;
+        if pool_gone {
+            self.require_gone(pool).await?;
+            if let Some(id) = self.kept_sandboxes().first() {
+                return Err(refused(format!("the sandbox {} is kept there: remove it first", id.as_str())));
+            }
+            pools.forget_sandboxes(pool, volume).await?;
+            return Ok(Response::Done);
+        }
         self.clear_unfinished(&storage).await?;
         let dataset = format!("{}/{SANDBOXES_DATASET}", storage.pool.as_str());
         if self.exists(&dataset).await? {
@@ -742,10 +762,40 @@ impl Sandboxes {
         self.require_installed()
     }
 
-    /// Whether `zvol` is there.
+    /// Refused where `pool` is imported: it is not gone.
+    async fn require_gone(&self, pool: &PoolName) -> Result<(), OperationError> {
+        let output = zendiloos_exec::run(&self.tools.zpool, ["list", "-H", "-o", "name"], QUICK)
+            .await?
+            .success(&self.tools.zpool)?;
+        if String::from_utf8_lossy(&output.stdout).lines().any(|line| line.trim() == pool.as_str()) {
+            return Err(refused(format!("{} is imported", pool.as_str())));
+        }
+        Ok(())
+    }
+
+    /// Whether the dataset or zvol is there. Only ZFS's "dataset does not
+    /// exist", with the pool there, says it is not: ZFS says the same of
+    /// every dataset of a pool that is not imported, and anything else is
+    /// no answer. A disk taken for gone that is not would stay behind with
+    /// nothing that names it.
     async fn exists(&self, name: &str) -> Result<bool, OperationError> {
         let output = zendiloos_exec::run(&self.tools.zfs, ["list", "-H", "-o", "name", name], QUICK).await?;
-        Ok(output.status.success())
+        if output.status.success() {
+            return Ok(true);
+        }
+        let complaint = output.stderr.trim().replace('\n', " ");
+        let pool = name.split('/').next().unwrap_or(name);
+        if complaint.contains("dataset does not exist") {
+            let imported =
+                zendiloos_exec::run(&self.tools.zfs, ["list", "-H", "-o", "name", pool], QUICK).await?;
+            if imported.status.success() {
+                return Ok(false);
+            }
+            return Err(OperationError::Failed(format!(
+                "the pool {pool} is not imported: whether {name} is on it cannot be said"
+            )));
+        }
+        Err(OperationError::Failed(format!("ZFS does not say whether {name} is there: {complaint}")))
     }
 
     /// Builds base image `base`: see [`crate::sandbox_base`] for what its
@@ -1081,7 +1131,7 @@ impl Sandboxes {
         let storage = self.storage_is(pool, volume)?;
         let dataset = format!("{}/{SANDBOXES_DATASET}", storage.pool.as_str());
         let zvol = format!("{dataset}/{}", base.name());
-        let bases = self.bases(&storage).await?;
+        let bases = self.bases(&storage).await?.unwrap_or_default();
         if let Some(there) = bases.iter().find(|facts| facts.base == base) {
             if there.clones > 0 {
                 return Err(refused(format!(

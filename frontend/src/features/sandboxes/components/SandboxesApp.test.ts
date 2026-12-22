@@ -289,8 +289,60 @@ describe('the Sandboxes app', () => {
     await type('#sandbox-remove-confirm', 'api')
     expect(submitButton.disabled).toBe(false)
     await submit('#sandbox-remove')
-    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({ confirm: 'api' })
+    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({
+      confirm: 'api',
+      pool_gone: false,
+    })
     expect(document.querySelector('#sandbox-remove')).toBeNull()
+  })
+
+  it('says that one is held for want of space, and lets it go on', async () => {
+    on(
+      'GET',
+      '/api/v1/sandboxes',
+      sandboxesOverview([sandbox('sb-web', 'web', { power: 'paused' }), API]),
+    )
+    on('POST', '/api/v1/sandboxes/sb-web/resume', null)
+    await mountSandboxes()
+    expect(card('sb-web')).toContain(t('sandboxes.power.paused'))
+    expect(card('sb-web')).toContain(t('sandboxes.paused'))
+    expect(within('sb-web', t('sandboxes.terminal')).disabled).toBe(true)
+    expect(within('sb-web', t('sandboxes.stop')).disabled).toBe(false)
+    within('sb-web', t('sandboxes.resume')).click()
+    await settle()
+    expect(called('POST', '/api/v1/sandboxes/sb-web/resume')).toHaveLength(1)
+  })
+
+  it('lists those without a record, to be stopped and removed', async () => {
+    on(
+      'GET',
+      '/api/v1/sandboxes',
+      sandboxesOverview([], {
+        unrecorded: [
+          { id: 'sb-later', name: 'later', power: 'running', busy: null },
+          { id: 'sb-old', name: null, power: 'stopped', busy: null },
+        ],
+      }),
+    )
+    on('POST', '/api/v1/sandboxes/unrecorded/sb-later/stop', job(37, 'sandboxes.stop'))
+    on('POST', '/api/v1/sandboxes/unrecorded/sb-old/delete', job(38, 'sandboxes.remove'))
+    await mountSandboxes()
+    expect(page()).toContain(t('sandboxes.unrecorded.description'))
+    const line = (id: string) => [
+      ...document.querySelectorAll<HTMLButtonElement>(`[data-unrecorded="${id}"] button`),
+    ]
+    expect(line('sb-old')).toHaveLength(1)
+    line('sb-later')[0]!.click()
+    await settle()
+    expect(called('POST', '/api/v1/sandboxes/unrecorded/sb-later/stop')).toHaveLength(1)
+    line('sb-old')[0]!.click()
+    await settle()
+    await type('#sandbox-remove-confirm', 'sb-old')
+    await submit('#sandbox-remove')
+    expect(called('POST', '/api/v1/sandboxes/unrecorded/sb-old/delete')[0]?.body).toEqual({
+      confirm: 'sb-old',
+      pool_gone: false,
+    })
   })
 
   it('says why a removal was refused, in its dialog', async () => {

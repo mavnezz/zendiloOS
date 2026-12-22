@@ -45,7 +45,7 @@ impl Directory for FromIdentity {
                 names.disabled.insert(account.id.get());
             }
             if account.role == Role::ReadOnly {
-                names.read_only.insert(account.id.get());
+                names.readers.insert(account.id.get());
             }
         }
         for group in self.groups.all() {

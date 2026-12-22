@@ -16,12 +16,15 @@ use zendiloos_storage::domain::{
 };
 
 use super::{WHAT, call, refusal, unexpected};
+use crate::sqlite::{DockerData, HostVolumes, VolumePlaces};
 use crate::storage::{emmc, lsblk, mdstat, smartctl, udev, zfs, zpool_import};
 
 /// The Storage context's sources, through the agent: it runs the tools,
 /// this side parses their output.
 pub struct AgentStorage {
     transport: Arc<dyn AgentTransport>,
+    /// One that waits as long as an import may take.
+    imports: Arc<dyn AgentTransport>,
 }
 
 impl AgentStorage {
@@ -30,7 +33,12 @@ impl AgentStorage {
     }
 
     pub fn new(transport: Arc<dyn AgentTransport>) -> Self {
-        Self { transport }
+        Self { imports: transport.clone(), transport }
+    }
+
+    /// Imports pools through `imports`, which waits longer.
+    pub fn importing(self, imports: Arc<dyn AgentTransport>) -> Self {
+        Self { imports, ..self }
     }
 }
 
@@ -298,6 +306,30 @@ fn disk_id(link: &str) -> Result<DiskId, AdminError> {
 }
 
 #[async_trait]
+impl VolumePlaces for AgentStorage {
+    async fn volumes(&self, context: &RequestContext) -> Result<HostVolumes, PortError> {
+        let number = |volume: zendiloos_agent_proto::VolumeNumber| {
+            VolumeNumber::new(volume.get()).ok_or_else(|| PortError::new(WHAT, "an odd volume number"))
+        };
+        match call(self.transport.as_ref(), Request::VolumeUnits {}, context).await? {
+            Response::VolumeUnits { volumes, docker } => Ok(HostVolumes {
+                pools: volumes
+                    .into_iter()
+                    .map(|unit| Ok((unit.pool.as_str().to_owned(), number(unit.volume)?)))
+                    .collect::<Result<_, PortError>>()?,
+                docker: docker
+                    .map(|place| {
+                        let pool = place.pool.map(|pool| pool.as_str().to_owned());
+                        Ok::<_, PortError>(DockerData { volume: number(place.volume)?, pool })
+                    })
+                    .transpose()?,
+            }),
+            other => Err(unexpected(other)),
+        }
+    }
+}
+
+#[async_trait]
 impl PoolAdmin for AgentStorage {
     async fn create_pool(
         &self,
@@ -374,16 +406,18 @@ impl PoolAdmin for AgentStorage {
             force: pool.force,
             rename: pool.rename.as_ref().map(pool_name).transpose()?,
         };
-        self.reporting(request, steps, context).await
+        let importing = Self::new(self.imports.clone());
+        importing.reporting(request, steps, context).await
     }
 
     async fn forget_volume(
         &self,
         pool: &PoolName,
         number: VolumeNumber,
+        docker: bool,
         context: &RequestContext,
     ) -> Result<(), AdminError> {
-        let request = Request::ForgetVolume { name: pool_name(pool)?, volume: volume(number)? };
+        let request = Request::ForgetVolume { name: pool_name(pool)?, volume: volume(number)?, docker };
         match self.answer(request, context).await? {
             Response::Done => Ok(()),
             other => Err(unexpected(other).into()),

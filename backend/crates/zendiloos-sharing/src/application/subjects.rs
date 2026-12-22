@@ -157,7 +157,7 @@ impl SharingUseCases {
             .filter(|share| loses(reach(share, &names).get(&account)))
             .map(|share| share.name.clone())
             .collect();
-        let at_home = if names.read_only.contains(&account) { Access::Read } else { Access::ReadWrite };
+        let at_home = if names.readers.contains(&account) { Access::Read } else { Access::ReadWrite };
         if loses(Some(&at_home))
             && !names.disabled.contains(&account)
             && self.ports.shares.homes_location().await?.is_some()

@@ -511,6 +511,16 @@ impl TaskRepository for SqliteBackupTasks {
         Ok(())
     }
 
+    async fn due_again(&self, id: i64, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let (noted, since) = (noted.unix_seconds(), since.unix_seconds());
+        let done =
+            sqlx::query!("UPDATE backup_tasks SET since = ? WHERE id = ? AND since = ?", since, id, noted)
+                .execute(self.db.pool())
+                .await
+                .map_err(db_error)?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn plugged(&self, id: i64, plug: Option<&str>) -> Result<(), PortError> {
         sqlx::query!("UPDATE backup_tasks SET last_plug = ? WHERE id = ?", plug, id)
             .execute(self.db.pool())
@@ -828,16 +838,28 @@ impl RunRepository for SqliteBackupRuns {
         Ok(rows.into_iter().map(|row| Transfer { change: row.change, path: row.path }).collect())
     }
 
-    async fn interrupt_running(&self, at: Timestamp) -> Result<u64, PortError> {
+    async fn interrupt_running(&self, at: Timestamp) -> Result<Vec<Run>, PortError> {
         let at = at.unix_seconds();
-        let done = sqlx::query!(
+        let mut transaction = self.db.pool().begin().await.map_err(db_error)?;
+        let ids: Vec<i64> = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM backup_runs WHERE outcome = 'running' ORDER BY id"#
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(db_error)?;
+        sqlx::query!(
             "UPDATE backup_runs SET outcome = 'interrupted', finished_at = ? WHERE outcome = 'running'",
             at
         )
-        .execute(self.db.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(db_error)?;
-        Ok(done.rows_affected())
+        transaction.commit().await.map_err(db_error)?;
+        let mut cut_off = Vec::new();
+        for id in ids {
+            cut_off.extend(self.find(id).await?);
+        }
+        Ok(cut_off)
     }
 
     async fn forget_before(&self, at: Timestamp) -> Result<u64, PortError> {

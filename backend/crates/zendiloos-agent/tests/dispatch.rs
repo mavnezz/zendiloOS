@@ -146,7 +146,11 @@ impl Host {
             },
             time: TimePaths { servers: at("timesyncd.conf") },
             host_name: HostNamePaths { hostname: at("hostname"), hosts: at("hosts") },
-            configuration: ConfigurationPlaces { samba_passwords: at("passdb.tdb"), host_id: at("hostid") },
+            configuration: ConfigurationPlaces {
+                samba_passwords: at("passdb.tdb"),
+                host_id: at("hostid"),
+                pool_cache: at("zpool.cache"),
+            },
             ssh: SshPaths { config: at("sshd_config.d/00-zendiloos.conf") },
             web: WebPaths { tls: at("nginx/tls.conf") },
             acme: AcmePaths {

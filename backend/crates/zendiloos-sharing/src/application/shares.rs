@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use zendiloos_jobs::{Job, JobError};
-use zendiloos_kernel::{Actor, AuditEntry, Outcome, PortError, RequestContext, WorkHeld};
+use zendiloos_kernel::{Actor, AuditEntry, Outcome, PortError, RequestContext, ToldOnce, WorkHeld};
 
 use super::SharingPorts;
 use super::migrations::Migrations;
@@ -215,7 +215,7 @@ pub(super) fn groups_of(names: &Names, account: i64) -> Vec<i64> {
 /// whose role only reads.
 pub(super) fn allowed(rules: &[AccessRule], names: &Names, account: i64) -> Option<Access> {
     let access = effective(rules, account, &groups_of(names, account))?;
-    Some(if names.read_only.contains(&account) { Access::Read } else { access })
+    Some(if names.readers.contains(&account) { Access::Read } else { access })
 }
 
 /// The rules as Samba enforces them, by name, groups as groups: Samba
@@ -243,7 +243,7 @@ pub(super) fn smb_access(rules: &[AccessRule], names: &Names) -> Vec<(Principal,
             Subject::Account(id) => {
                 let permission = match rule.permission {
                     _ if names.disabled.contains(&id) => Permission::Deny,
-                    Permission::ReadWrite if names.read_only.contains(&id) => Permission::Read,
+                    Permission::ReadWrite if names.readers.contains(&id) => Permission::Read,
                     permission => permission,
                 };
                 Some((Principal::User(names.accounts.get(&id)?.clone()), permission))
@@ -358,6 +358,8 @@ pub struct SharingUseCases {
     unapplied: Arc<std::sync::Mutex<Option<BTreeSet<ShareName>>>>,
     /// Shares whose scheduled snapshot failed; reported once until one works.
     pub(super) snapshot_failures: Arc<std::sync::Mutex<std::collections::HashSet<ShareId>>>,
+    /// The snapshots could not be listed; told once until they can.
+    pub(super) unlisted: Arc<ToldOnce>,
     pub(super) migrations: Arc<Migrations>,
 }
 
@@ -377,6 +379,7 @@ impl SharingUseCases {
             changes: Arc::new(tokio::sync::Mutex::new(())),
             unapplied: Arc::default(),
             snapshot_failures: Arc::default(),
+            unlisted: Arc::default(),
             migrations: Arc::default(),
         }
     }
@@ -470,8 +473,20 @@ impl SharingUseCases {
         close: &[ShareName],
         request: &RequestContext,
     ) -> Result<(), SharingError> {
+        self.apply_without(None, close, request).await
+    }
+
+    /// [`Self::apply_locked`], as if the shares on the pool `gone` were not
+    /// recorded any more.
+    async fn apply_without(
+        &self,
+        gone: Option<&str>,
+        close: &[ShareName],
+        request: &RequestContext,
+    ) -> Result<(), SharingError> {
         self.unapplied().get_or_insert_default().extend(close.iter().cloned());
-        let shares = self.ports.shares.list().await?;
+        let mut shares = self.ports.shares.list().await?;
+        shares.retain(|share| gone != Some(share.pool.as_str()));
         let names = self.ports.directory.names().await?;
         let services = self.ports.shares.file_services().await?;
         let homes = match self.ports.shares.homes_location().await? {
@@ -480,7 +495,7 @@ impl SharingUseCases {
                 let named = |only_reading: bool| {
                     let mut users: Vec<String> = homes
                         .iter()
-                        .filter(|home| !only_reading || names.read_only.contains(&home.account))
+                        .filter(|home| !only_reading || names.readers.contains(&home.account))
                         .filter_map(|home| names.accounts.get(&home.account).cloned())
                         .collect();
                     users.sort();
@@ -1007,23 +1022,21 @@ impl SharingUseCases {
         Ok(left)
     }
 
-    /// The pool `pool` is gone for good and forgotten (Storage made sure it
-    /// is neither imported nor on any disk): the records of its shares go,
-    /// those being deleted too, and Samba and NFS no longer offer them. No
-    /// dataset is touched; there is none to touch. Refused while an app, a
-    /// project or a sandbox uses one of them, or work is held back. Says the
-    /// shares forgotten, by name.
-    pub async fn pool_forgotten(
-        &self,
-        pool: &str,
-        request: &RequestContext,
-    ) -> Result<Vec<String>, SharingError> {
+    /// Whether the shares on `pool`, gone for good, may be forgotten: refused
+    /// while an app, a project or a sandbox uses one of them, or work is
+    /// held back. Changes nothing.
+    pub async fn pool_forgettable(&self, pool: &str) -> Result<(), SharingError> {
         let _changes = self.changes.lock().await;
+        self.forgettable_on(pool).await.map(|_| ())
+    }
+
+    /// The shares on `pool`, those being deleted too, none of them in use.
+    async fn forgettable_on(&self, pool: &str) -> Result<Vec<Share>, SharingError> {
         let mut shares: Vec<Share> = self.ports.shares.list().await?;
         shares.extend(self.ports.shares.deleting().await?);
         shares.retain(|share| share.pool == pool);
         if shares.is_empty() {
-            return Ok(Vec::new());
+            return Ok(shares);
         }
         let apps = self.ports.shares.app_access().await?;
         for share in &shares {
@@ -1049,26 +1062,36 @@ impl SharingUseCases {
         if let Some(why) = self.ports.jobs.held().await {
             return Err(PortError::new("background work", WorkHeld(why)).into());
         }
-        // Offered no more first: if Samba and NFS cannot follow, every
-        // share is back as it was.
-        let hidden: Vec<&Share> = {
-            let deleting = self.ports.shares.deleting().await?;
-            shares.iter().filter(|share| !deleting.iter().any(|d| d.id == share.id)).collect()
-        };
-        for share in &hidden {
-            self.ports.shares.set_deleting(share.id, true).await?;
+        Ok(shares)
+    }
+
+    /// The pool `pool` is gone for good and forgotten (Storage made sure it
+    /// is neither imported nor on any disk): the records of its shares go,
+    /// those being deleted too, and Samba and NFS no longer offer them. No
+    /// dataset is touched, now or later: the shares are never marked as
+    /// being deleted, which a start would finish by destroying their data,
+    /// should the disks be back then ([`Self::finish_deletions`]). Refused as
+    /// [`Self::pool_forgettable`] says. Says the shares forgotten, by name.
+    pub async fn pool_forgotten(
+        &self,
+        pool: &str,
+        request: &RequestContext,
+    ) -> Result<Vec<String>, SharingError> {
+        let _changes = self.changes.lock().await;
+        let shares = self.forgettable_on(pool).await?;
+        if shares.is_empty() {
+            return Ok(Vec::new());
         }
+        // Offered no more first, then all records at once: cut off or failing
+        // in between, every share is still recorded, and offered again.
         let names: Vec<ShareName> = shares.iter().map(|share| share.name.clone()).collect();
-        if let Err(error) = self.apply_locked(&names, request).await {
-            for share in &hidden {
-                self.ports.shares.set_deleting(share.id, false).await?;
+        self.apply_without(Some(pool), &names, request).await?;
+        if let Err(error) = self.ports.shares.delete_on_pool(pool).await {
+            if let Err(again) = self.apply_locked(&[], request).await {
+                tracing::error!(pool, error = %again, "sharing: the shares of a pool not forgotten are not offered again");
             }
-            return Err(error);
+            return Err(error.into());
         }
-        for share in &shares {
-            self.ports.shares.delete(share.id).await?;
-        }
-        self.ports.shares.forget_dataset_guids(pool).await?;
         Ok(shares.iter().map(|share| share.name.as_str().to_owned()).collect())
     }
 

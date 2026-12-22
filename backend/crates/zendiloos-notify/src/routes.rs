@@ -67,12 +67,14 @@ const fn kind(key: &'static str, group: Group, level: Level) -> Kind {
 }
 
 /// Every kind zendiloOS raises, in the order the table shows them.
-pub const KINDS: [Kind; 30] = [
+pub const KINDS: [Kind; 34] = [
     // Degraded a warning; faulted, removed or unavailable an error.
     kind("pool_trouble", Group::Storage, Level::Error),
     kind("pool_recovered", Group::Storage, Level::Success),
     // SMART getting worse a warning, failing an error.
     kind("disk_health", Group::Storage, Level::Error),
+    // Files ZFS cannot repair.
+    kind("pool_data_errors", Group::Storage, Level::Error),
     // 80 % a warning, 90 % an error.
     kind("volume_filling", Group::Storage, Level::Error),
     kind("scrub_errors", Group::Storage, Level::Warning),
@@ -86,6 +88,10 @@ pub const KINDS: [Kind; 30] = [
     // another pool than that one.
     kind("pools_not_the_configurations", Group::Storage, Level::Warning),
     kind("snapshot_failed", Group::Folders, Level::Warning),
+    // Look after look: once until one works.
+    kind("vm_snapshot_failed", Group::System, Level::Warning),
+    // Virtual machines that start with the NAS stayed off.
+    kind("vms_not_started", Group::System, Level::Warning),
     kind("updates_available", Group::System, Level::Info),
     // Done a success; the ZFS module missing for the new kernel an error.
     kind("updates_installed", Group::System, Level::Error),
@@ -106,6 +112,8 @@ pub const KINDS: [Kind; 30] = [
     // After too many wrong passwords, at the web interface or over SMB.
     kind("address_blocked", Group::Security, Level::Warning),
     kind("docker_backup_failed", Group::Docker, Level::Error),
+    // On schedule only: by hand, the job says it.
+    kind("image_updates_failed", Group::Docker, Level::Error),
     kind("backup_failed", Group::Backup, Level::Error),
     // Complete but for files that could not be read.
     kind("backup_partial", Group::Backup, Level::Warning),

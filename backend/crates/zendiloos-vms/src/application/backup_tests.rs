@@ -161,6 +161,48 @@ async fn schedules_take_what_is_due_and_let_go_of_what_they_no_longer_keep() {
 }
 
 #[tokio::test]
+async fn scheduled_snapshots_that_keep_failing_are_told_once_until_one_works() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let test = TestVms::new(FakeVmHost::ready());
+    let id = made(&test, settings("office")).await;
+    let hourly = SnapshotSchedule { frequency: Frequency::Hourly, keep: 1 };
+    test.vms.set_snapshot_schedules(&id, vec![hourly], &alice(), &context()).await.unwrap();
+    let told = || {
+        let all = test.notices.all().into_iter();
+        all.map(|n| (n.code, n.params["vm"].clone(), n.params["reason"].clone())).collect::<Vec<_>>()
+    };
+    // libvirt does not know the VM: no snapshot at any look.
+    let domain = test.host.domains.lock().unwrap().remove(&id).unwrap();
+    test.vms.take_due_snapshots().await;
+    test.vms.take_due_snapshots().await;
+    assert!(told().is_empty(), "it may pass");
+    for _ in 0..3 {
+        test.vms.take_due_snapshots().await;
+    }
+    let vm = |reason: &str| ("vm_snapshot_failed".to_owned(), "office".to_owned(), reason.to_owned());
+    assert_eq!(told(), [vm("no such domain")]);
+
+    // The snapshots cannot even be listed: told for itself.
+    test.host.fail_list.store(true, SeqCst);
+    for _ in 0..5 {
+        test.vms.take_due_snapshots().await;
+    }
+    assert_eq!(told().len(), 2);
+    assert!(told()[1].2.ends_with("cannot open 'ssd/@vms'"), "why: {:?}", told());
+
+    // One that works, then failures anew.
+    test.host.fail_list.store(false, SeqCst);
+    test.host.domains.lock().unwrap().insert(id.clone(), domain);
+    test.vms.take_due_snapshots().await;
+    test.host.snapshots.lock().unwrap().clear();
+    test.host.domains.lock().unwrap().remove(&id);
+    for _ in 0..3 {
+        test.vms.take_due_snapshots().await;
+    }
+    assert_eq!(told().len(), 3);
+}
+
+#[tokio::test]
 async fn snapshots_due_wait_while_work_is_held_back() {
     struct Restoring;
     #[async_trait::async_trait]

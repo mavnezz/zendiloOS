@@ -466,21 +466,23 @@ impl Context {
     }
 
     /// Creates the Linux user and its Samba password for a new account.
-    /// Undoes the user if the password cannot be set.
+    /// Undoes the user if the password cannot be set; says whether it was
+    /// made or taken over, for [`Self::unprovision_user`].
     pub(crate) async fn provision_user(
         &self,
         name: &AccountName,
         password: &Secret,
         request: &RequestContext,
-    ) -> Result<(), IdentityError> {
-        if self.ports.system.create_user(name, request).await? == Creation::NameTaken {
+    ) -> Result<Creation, IdentityError> {
+        let creation = self.ports.system.create_user(name, request).await?;
+        if creation == Creation::NameTaken {
             return Err(IdentityError::NameTaken);
         }
         if let Err(error) = self.ports.system.set_password(name, password, request).await {
-            self.unprovision_user(name, request).await;
+            self.unprovision_user(name, creation, request).await;
             return Err(error.into());
         }
-        Ok(())
+        Ok(creation)
     }
 
     /// Whether an enabled administrator other than `except` exists.
@@ -490,9 +492,19 @@ impl Context {
     }
 
     /// Best effort, after a later step failed: the error that made it
-    /// necessary is the one to report.
-    pub(crate) async fn unprovision_user(&self, name: &AccountName, request: &RequestContext) {
-        if let Err(error) = self.ports.system.delete_user(name, request).await {
+    /// necessary is the one to report. A user taken over stays, with the ID
+    /// its files have, for the next try; only its way in over SMB closes.
+    pub(crate) async fn unprovision_user(
+        &self,
+        name: &AccountName,
+        creation: Creation,
+        request: &RequestContext,
+    ) {
+        let undone = match creation {
+            Creation::TakenOver => self.ports.system.set_enabled(name, false, request).await,
+            Creation::Created | Creation::NameTaken => self.ports.system.delete_user(name, request).await,
+        };
+        if let Err(error) = undone {
             tracing::error!(user = name.as_str(), %error, "cannot remove the Linux user of a failed account creation");
         }
     }

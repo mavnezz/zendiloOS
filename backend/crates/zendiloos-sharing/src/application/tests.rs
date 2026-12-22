@@ -29,6 +29,7 @@ impl Directory for Static {
         names.accounts.insert(2, "bob".into());
         names.groups.insert(10, "family".into());
         names.members.insert(10, vec![1]);
+        names.administrators.insert(1);
         Ok(names)
     }
 
@@ -78,6 +79,7 @@ impl People {
         names.accounts.insert(2, "bob".into());
         names.groups.insert(10, "family".into());
         names.members.insert(10, vec![1]);
+        names.administrators.insert(1);
         Self(std::sync::Mutex::new(names))
     }
 
@@ -915,6 +917,54 @@ async fn readers_cannot_change_anything() {
 }
 
 #[tokio::test]
+async fn a_job_ends_once_its_account_may_no_longer_do_it() {
+    let people = Arc::new(People::new());
+    let s = setup_with(people.clone());
+    let id = with_photos(&s).await;
+    let (request, alice) = (RequestContext::default(), alice());
+    let paths = || vec![file("a.jpg"), file("b.jpg")];
+    // During the first entry's work `change` happens to alice.
+    let meanwhile = |change: fn(&mut Names)| {
+        let people = people.clone();
+        *s.file_host.meanwhile.lock().unwrap() = Some(Box::new(move || people.change(change)));
+    };
+    let left_the_group: fn(&mut Names) = |names| {
+        names.members.clear();
+    };
+    let disabled: fn(&mut Names) = |names| {
+        names.disabled.insert(1);
+    };
+    let label = s.sharing.take_snapshot(id, "", &alice, &request).await.unwrap().label;
+
+    let reads_only: fn(&mut Names) = |names| {
+        names.readers.insert(1);
+    };
+    for change in [left_the_group, disabled, reads_only] {
+        for kind in ["delete", "copy", "move", "restore"] {
+            meanwhile(change);
+            let before = s.file_host.calls().len();
+            let job = match kind {
+                "delete" => s.files.delete(&alice, id, paths(), &request).await,
+                "copy" => {
+                    s.files.transfer(&alice, Transfer::Copy, id, paths(), id, file("x"), &request).await
+                }
+                "move" => {
+                    s.files.transfer(&alice, Transfer::Move, id, paths(), id, file("x"), &request).await
+                }
+                _ => s.files.restore_from_snapshot(&alice, id, &label, paths(), &request).await,
+            };
+            let ended = finished(&s.jobs, job.unwrap()).await;
+            assert_eq!(ended.state, JobState::Failed, "{kind}");
+            assert_eq!(ended.error.unwrap().code, "denied", "{kind}");
+            assert_eq!(s.file_host.calls().len(), before + 1, "{kind}: the second is not touched");
+            people.change(|names| *names = People::new().0.into_inner().unwrap());
+        }
+    }
+    let job = s.files.delete(&alice, id, paths(), &request).await.unwrap();
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+}
+
+#[tokio::test]
 async fn uploads_get_their_name_at_the_end() {
     let s = setup();
     let id = with_photos(&s).await;
@@ -1186,7 +1236,7 @@ async fn a_search_looks_where_the_user_may_look_and_only_for_text() {
     assert!(matches!(refused, Err(FilesError::Invalid(_))));
     assert!(matches!(search(carol(), id.into(), "beach", None).await, Err(FilesError::ShareNotFound)));
     let stick = crate::domain::PlaceId::Removable("1A2B-3C4D".into());
-    assert!(matches!(search(alice(), stick.clone(), "beach", None).await, Err(FilesError::ShareNotFound)));
+    assert!(matches!(search(alice(), stick.clone(), "beach", None).await, Err(FilesError::DriveGone)));
     s.removable.plug("1A2B-3C4D", Some("STICK"), false);
     s.files.search(&alice(), stick.clone(), FilePath::root(), "song", true, None, &request).await.unwrap();
     let frozen = search(alice(), stick, "beach", label).await;
@@ -1209,7 +1259,7 @@ async fn a_removable_drive_is_worked_on_while_mounted_and_has_no_bin() {
     let request = RequestContext::default();
     let stick = || crate::domain::PlaceId::Removable("1A2B-3C4D".into());
     let gone = s.files.list(&alice(), stick(), FilePath::root(), None, &request).await;
-    assert!(matches!(gone, Err(FilesError::ShareNotFound)), "not mounted: {gone:?}");
+    assert!(matches!(gone, Err(FilesError::DriveGone)), "not mounted: {gone:?}");
     let (alice, bob) = (alice(), bob());
     let odd = crate::domain::PlaceId::Removable("../x".into());
     let odd = s.files.list(&alice, odd, FilePath::root(), None, &request).await;
@@ -1263,6 +1313,32 @@ async fn a_removable_drive_is_worked_on_while_mounted_and_has_no_bin() {
     assert!(matches!(refused, Err(FilesError::Denied)), "{refused:?}");
     let (_, _, name) = s.files.archive(&alice, stick(), FilePath::root(), None, &request).await.unwrap();
     assert_eq!(name, "1A2B-3C4D", "without a label, by its ID");
+}
+
+/// A drive pulled out is no lack of permission, and one who is no
+/// administrator any more works on none.
+#[tokio::test]
+async fn a_job_on_a_drive_ends_once_it_is_pulled_out_or_its_administrator_is_none() {
+    for (what, code) in [("pulled", "drive_gone"), ("demoted", "denied")] {
+        let people = Arc::new(People::new());
+        let s = setup_with(people.clone());
+        s.removable.plug("1A2B-3C4D", Some("STICK"), false);
+        let (removable, people) = (s.removable.clone(), people.clone());
+        *s.file_host.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            if what == "pulled" {
+                removable.0.lock().unwrap().clear();
+            } else {
+                people.change(|names| {
+                    names.administrators.clear();
+                });
+            }
+        }));
+        let stick = crate::domain::PlaceId::Removable("1A2B-3C4D".into());
+        let paths = vec![file("a.jpg"), file("b.jpg")];
+        let job = s.files.delete(&alice(), stick, paths, &RequestContext::default()).await.unwrap();
+        assert_eq!(finished(&s.jobs, job).await.error.unwrap().code, code, "{what}");
+        assert_eq!(s.file_host.calls().len(), 1, "{what}: the second is not touched");
+    }
 }
 
 // Snapshots
@@ -1511,6 +1587,32 @@ async fn a_failing_schedule_is_reported_once_until_it_works_again() {
     s.clock.advance(3600);
     s.sharing.take_due_snapshots().await;
     assert_eq!(s.notices.all().len(), 2, "reported again after it had worked");
+}
+
+#[tokio::test]
+async fn snapshots_that_cannot_be_listed_are_reported_once() {
+    use crate::domain::{Frequency, SnapshotSchedule};
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = setup();
+    let request = RequestContext::default();
+    let id = photos(&s).await;
+    s.host.refuse_list.store(true, Relaxed);
+    for _ in 0..5 {
+        s.sharing.take_due_snapshots().await;
+    }
+    assert!(s.notices.all().is_empty(), "no schedule waits for them");
+
+    let hourly = vec![SnapshotSchedule { frequency: Frequency::Hourly, keep: 3 }];
+    s.sharing.set_snapshot_schedules(id, hourly, &alice(), &request).await.unwrap();
+    s.sharing.take_due_snapshots().await;
+    s.sharing.take_due_snapshots().await;
+    assert!(s.notices.all().is_empty(), "it may pass");
+    for _ in 0..3 {
+        s.sharing.take_due_snapshots().await;
+    }
+    let told = s.notices.all();
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].code.as_str(), told[0].params["share"].as_str()), ("snapshot_failed", "photos"));
 }
 
 // Settings
@@ -1792,7 +1894,7 @@ async fn an_account_that_only_reads_writes_neither_by_its_own_rule_nor_through_a
     people.change(|names| {
         names.accounts.insert(3, "carol".into());
         names.members.insert(10, vec![1, 2, 3]);
-        names.read_only.insert(3);
+        names.readers.insert(3);
     });
     let s = setup_with(people.clone());
     let request = RequestContext::default();
@@ -1825,7 +1927,7 @@ async fn an_account_that_only_reads_writes_neither_by_its_own_rule_nor_through_a
 
     // Once her role writes again, her rule and the group's count again.
     people.change(|names| {
-        names.read_only.clear();
+        names.readers.clear();
     });
     s.sharing.account_changed(3, AccountChange::MayWrite, &[], &request).await.unwrap();
     assert_eq!(last_access(&s), [(family(), Permission::ReadWrite), (user("carol"), Permission::ReadWrite)]);
@@ -1836,7 +1938,7 @@ async fn a_disabled_account_that_only_reads_leaves_a_group_writing() {
     let people = Arc::new(People::new());
     people.change(|names| {
         names.members.insert(10, vec![1, 2]);
-        names.read_only.insert(2);
+        names.readers.insert(2);
         names.disabled.insert(2);
     });
     let s = setup_with(people);
@@ -1870,7 +1972,7 @@ async fn an_account_whose_role_comes_to_only_read_loses_the_connections_it_could
     let reached = s.sharing.account_changing(1, AccountChange::OnlyReads).await.unwrap();
     assert_eq!(reached, [name("photos"), ShareName::personal_folders()], "media she only read before");
     people.change(|names| {
-        names.read_only.insert(1);
+        names.readers.insert(1);
     });
     s.sharing.account_changed(1, AccountChange::OnlyReads, &reached, &request).await.unwrap();
 
@@ -1901,7 +2003,7 @@ async fn an_access_taken_away_reaches_samba_later_if_not_at_once() {
     let reached = s.sharing.account_changing(1, AccountChange::OnlyReads).await.unwrap();
     assert_eq!(reached, [name("photos")]);
     people.change(|names| {
-        names.read_only.insert(1);
+        names.readers.insert(1);
     });
     s.host.refuse_apply.store(true, Ordering::Relaxed);
     s.sharing.account_changed(1, AccountChange::OnlyReads, &reached, &request).await.unwrap_err();
@@ -2248,6 +2350,24 @@ async fn a_readers_listing_is_not_writable_although_the_agent_could_write() {
     assert!(alices.writable);
 }
 
+/// zendiloosd stops while Samba and NFS are applied, and the disks, only
+/// unplugged, are back at the next start: no share's data is destroyed.
+#[tokio::test]
+async fn forgetting_a_pool_cut_off_leaves_nothing_to_destroy() {
+    let s = setup();
+    let request = RequestContext::default();
+    s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    s.host.hang_apply.store(true, std::sync::atomic::Ordering::Relaxed);
+    let forgetting = s.sharing.pool_forgotten("tank", &request);
+    let cut_off = tokio::time::timeout(std::time::Duration::from_millis(50), forgetting).await;
+    assert!(cut_off.is_err(), "still applying");
+    s.host.hang_apply.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.shares.deleting().await.unwrap().is_empty(), "never marked as being deleted");
+    assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 0);
+    assert_eq!(s.sharing.list().await.unwrap().len(), 1, "recorded as before");
+    assert!(!s.host.calls().iter().any(|c| c.starts_with("destroy")), "{:?}", s.host.calls());
+}
+
 #[tokio::test]
 async fn the_shares_of_a_pool_forgotten_go_without_touching_a_dataset() {
     let s = setup();
@@ -2267,6 +2387,13 @@ async fn the_shares_of_a_pool_forgotten_go_without_touching_a_dataset() {
     assert_eq!(s.sharing.list().await.unwrap().len(), 1, "offered again");
     assert_eq!(s.shares.deleting().await.unwrap().len(), 1, "still waiting");
     s.host.refuse_apply.store(false, std::sync::atomic::Ordering::Relaxed);
+    // The records cannot go: none did, and none waits to be destroyed.
+    s.shares.11.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.sharing.pool_forgotten("tank", &request).await.is_err());
+    assert_eq!(s.shares.deleting().await.unwrap().len(), 1, "photos is not marked as being deleted");
+    let config = s.host.configs.lock().unwrap().last().unwrap().clone();
+    assert!(config.smb.iter().any(|spec| spec.name == photos.name), "offered again");
+    s.shares.11.store(false, std::sync::atomic::Ordering::Relaxed);
 
     let forgotten = s.sharing.pool_forgotten("tank", &request).await.unwrap();
 

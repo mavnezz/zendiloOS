@@ -8,7 +8,9 @@ use zendiloos_notify::{Level, NewNotification, Notifier};
 
 use crate::application::enclosure::EnclosureSlots;
 use crate::application::inventory::known_shared;
-use crate::application::ports::{BlockDeviceSource, DiskInventoryStore, SmartSource, ZfsSource};
+use crate::application::ports::{
+    BlockDeviceSource, DiskInventoryStore, PoolErrorsTold, SmartSource, ZfsSource,
+};
 use crate::domain::{
     self, DiskUsage, DiskVerdicts, Health, Pool, ScanKind, SmartProtocol, SmartReport, StorageEvent,
     VdevState,
@@ -31,6 +33,8 @@ pub struct StorageMonitor {
     /// Which serial numbers are shared, so that a disk of a USB dock keeps
     /// its key whichever disks are present.
     inventory: Arc<dyn DiskInventoryStore>,
+    /// What was told of the pools' damage, also before a restart.
+    errors_told: Arc<dyn PoolErrorsTold>,
     /// To name a disk told of by its slot too.
     slots: EnclosureSlots,
     notifier: Notifier,
@@ -44,17 +48,20 @@ pub struct StorageMonitor {
 }
 
 impl StorageMonitor {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         devices: Arc<dyn BlockDeviceSource>,
         zfs: Arc<dyn ZfsSource>,
         smart: Arc<dyn SmartSource>,
         inventory: Arc<dyn DiskInventoryStore>,
+        errors_told: Arc<dyn PoolErrorsTold>,
         slots: EnclosureSlots,
         notifier: Notifier,
         clock: Arc<dyn Clock>,
     ) -> Self {
         let seen = tokio::sync::Mutex::new(Seen::default());
-        Self { devices, zfs, smart, inventory, slots, notifier, clock, seen, health: Mutex::default() }
+        let health = Mutex::default();
+        Self { devices, zfs, smart, inventory, errors_told, slots, notifier, clock, seen, health }
     }
 
     /// The SMART verdicts of the disks holding data, as last read. Empty
@@ -77,10 +84,27 @@ impl StorageMonitor {
             Err(error) => return tracing::warn!(%error, "storage monitor: cannot read the pools"),
         };
         domain::resolve_pool_disks(&mut pools, &devices);
+        let told = match self.errors_told.told().await {
+            Ok(told) => told,
+            Err(error) => {
+                return tracing::warn!(%error, "storage monitor: cannot read what was told of the pools");
+            }
+        };
         let mut events = domain::pool_events(seen.pools.as_deref(), &pools);
+        let mut tell = Vec::new();
+        for pool in &pools {
+            // One not seen yet, imported since too: as on the first look.
+            let first = seen.pools.iter().flatten().all(|before| before.name != pool.name);
+            let before = told.get(&pool.guid).copied().unwrap_or_default();
+            let (new, now) = domain::error_events(pool, before, first);
+            events.extend(new);
+            if now != before {
+                tell.push((pool.guid.clone(), now));
+            }
+        }
 
         let now = self.clock.now();
-        let due = seen.smart_at.is_none_or(|at| now.duration_since(at) >= SMART_INTERVAL);
+        let due = seen.smart_at.is_none_or(|at| at > now || now.duration_since(at) >= SMART_INTERVAL);
         // Disks that report an eMMC's wear rather than SMART, which is told
         // as such.
         let mut emmc = Vec::new();
@@ -133,6 +157,12 @@ impl StorageMonitor {
             let told = notification(event);
             self.notifier.notify(if worn_emmc { told.with("source", "emmc") } else { told }).await;
         }
+        // After it was told: cut off in between, it is told again.
+        for (guid, now) in tell {
+            if let Err(error) = self.errors_told.tell(&guid, now).await {
+                tracing::warn!(%error, "storage monitor: cannot keep what was told of a pool");
+            }
+        }
     }
 }
 
@@ -162,6 +192,9 @@ fn notification(event: StorageEvent) -> NewNotification {
             };
             NewNotification::new(level, code).with("pool", pool).with("errors", errors.to_string())
         }
+        StorageEvent::DataErrors { pool, files } => NewNotification::new(Level::Error, "pool_data_errors")
+            .with("pool", pool)
+            .with("files", files.to_string()),
         StorageEvent::VolumeFilling { pool, percent } => {
             let level = if percent >= 90 { Level::Error } else { Level::Warning };
             NewNotification::new(level, "volume_filling")
@@ -207,6 +240,7 @@ mod tests {
             ports.zfs,
             ports.smart,
             ports.inventory,
+            ports.errors_told,
             slots,
             notifier,
             Arc::new(FixedClock),
@@ -217,6 +251,30 @@ mod tests {
 
         // The fake host is healthy: nothing to report, twice.
         assert_eq!(repository.all(), []);
+    }
+
+    #[tokio::test]
+    async fn smart_is_read_again_once_a_clock_that_was_ahead_is_set_right() {
+        let jobs = Jobs::new(Arc::new(MemoryJobs::default()), Arc::new(FixedClock));
+        let (ports, _) = FakeStorage::ports(jobs, Arc::new(NoAudit), Arc::new(FixedClock));
+        let notifier = Notifier::new(Arc::new(MemoryNotifications::default()), Arc::new(FixedClock));
+        let monitor = StorageMonitor::new(
+            ports.devices,
+            ports.zfs,
+            ports.smart,
+            ports.inventory,
+            ports.errors_told,
+            EnclosureSlots::new(ports.enclosure, ports.catalog),
+            notifier,
+            Arc::new(FixedClock),
+        );
+        let now = FixedClock.now();
+        let ahead = Timestamp::from_unix_seconds(now.unix_seconds() + 365 * 24 * 3600);
+        monitor.seen.lock().await.smart_at = Some(ahead);
+
+        monitor.check().await;
+
+        assert_eq!(monitor.seen.lock().await.smart_at, Some(now));
     }
 
     /// Two disks of a USB dock whose bridge reports its own serial number
@@ -341,6 +399,7 @@ mod tests {
             dock.clone(),
             dock.clone(),
             ports.inventory,
+            ports.errors_told,
             EnclosureSlots::new(ports.enclosure, ports.catalog),
             notifier,
             dock.clone(),
@@ -458,6 +517,7 @@ mod tests {
             board.clone(),
             board.clone(),
             ports.inventory,
+            ports.errors_told,
             EnclosureSlots::new(ports.enclosure, ports.catalog),
             notifier,
             board.clone(),
@@ -477,6 +537,52 @@ mod tests {
         let disk_health = |health: &str| ("disk_health".to_owned(), "mmcblk0".to_owned(), health.to_owned());
         assert_eq!(told, [disk_health("warning"), disk_health("failing")]);
         assert!(repository.all().iter().all(|n| n.params["source"] == "emmc"), "told as an eMMC's wear");
+    }
+
+    /// Damage found while files are read, or by a scrub that ended while
+    /// zendiloosd was not running, is told once, across restarts too.
+    #[tokio::test]
+    async fn a_pools_damage_is_told_once_whenever_it_was_found() {
+        let jobs = Jobs::new(Arc::new(MemoryJobs::default()), Arc::new(FixedClock));
+        let (ports, fake) = FakeStorage::ports(jobs, Arc::new(NoAudit), Arc::new(FixedClock));
+        let repository = Arc::new(MemoryNotifications::default());
+        let notifier = Notifier::new(repository.clone(), Arc::new(FixedClock));
+        // As after a start: what is kept is in the port alone.
+        let started = || {
+            StorageMonitor::new(
+                ports.devices.clone(),
+                ports.zfs.clone(),
+                ports.smart.clone(),
+                ports.inventory.clone(),
+                ports.errors_told.clone(),
+                EnclosureSlots::new(ports.enclosure.clone(), ports.catalog.clone()),
+                notifier.clone(),
+                Arc::new(FixedClock),
+            )
+        };
+        let codes = || repository.all().into_iter().map(|n| n.code).collect::<Vec<_>>();
+        *fake.scan.lock().unwrap() = Some(domain::Scan {
+            kind: ScanKind::Scrub,
+            state: domain::ScanState::Finished,
+            done_bytes: 1,
+            total_bytes: 1,
+            started_at: Timestamp::from_unix_seconds(500),
+            finished_at: Some(Timestamp::from_unix_seconds(900)),
+            errors: 2,
+            pass: None,
+        });
+        let monitor = started();
+        monitor.check().await;
+        assert_eq!(codes(), ["scrub_finished"], "though it ended before the first look");
+
+        *fake.data_errors.lock().unwrap() = 3;
+        monitor.check().await;
+        monitor.check().await;
+        started().check().await;
+
+        assert_eq!(codes(), ["scrub_finished", "pool_data_errors"]);
+        let damage = repository.all().pop().unwrap();
+        assert_eq!((damage.level, damage.params["files"].as_str()), (Level::Error, "3"));
     }
 
     struct NoAudit;
@@ -541,6 +647,7 @@ mod tests {
                 events.push(StorageEvent::ScanFinished { pool: pool(), kind, errors });
             }
         }
+        events.push(StorageEvent::DataErrors { pool: pool(), files: 3 });
         for percent in [80, 90] {
             events.push(StorageEvent::VolumeFilling { pool: pool(), percent });
         }

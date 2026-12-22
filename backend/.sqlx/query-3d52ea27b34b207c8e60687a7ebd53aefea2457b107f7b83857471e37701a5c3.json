@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM sandbox_connections WHERE id IN\n                     (SELECT id FROM sandbox_connections\n                      ORDER BY (outcome = 'ok' AND service <> 'dns'), up >= ?2, id LIMIT ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3d52ea27b34b207c8e60687a7ebd53aefea2457b107f7b83857471e37701a5c3"
+}

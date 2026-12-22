@@ -687,6 +687,7 @@ mod tests {
             [
                 "pool_trouble",
                 "disk_health",
+                "pool_data_errors",
                 "volume_filling",
                 "updates_installed",
                 "updates_failed",
@@ -695,6 +696,7 @@ mod tests {
                 "certificate_renewal_failed",
                 "certificate_not_taken",
                 "docker_backup_failed",
+                "image_updates_failed",
                 "backup_failed"
             ]
         );

@@ -338,6 +338,67 @@ async fn plans_run_at_their_local_hour_and_catch_up_once() {
     assert!(t.containers.backup_plan("stack_db").await.unwrap().unwrap().plan.paused);
 }
 
+/// The NAS was just switched on, its pools still being imported: the
+/// backup made up then is not lost until the next time.
+#[tokio::test]
+async fn a_scheduled_backup_that_fails_is_tried_again_before_that_is_told() {
+    let (t, _, clock) = setup();
+    t.containers.set_backup_plan("orphan", nightly(7, false), &alice(), &context()).await.unwrap();
+    let run = async |minutes: i64| {
+        clock.set(2 * HOUR + minutes * 60);
+        let jobs = t.containers.run_due_backups().await;
+        for job in &jobs {
+            finished(&t, job.id).await;
+        }
+        jobs.len()
+    };
+    *t.archiver.fail.lock().unwrap() = Some("the volume is not mounted".into());
+    assert_eq!(run(0).await, 1);
+    assert_eq!(run(9).await, 0, "not at once");
+    assert!(t.notifications.all().is_empty(), "nor told yet");
+    *t.archiver.fail.lock().unwrap() = None;
+    assert_eq!(run(10).await, 1);
+    assert_eq!(run(30).await, 0, "it worked");
+    assert!(t.notifications.all().is_empty());
+
+    // The next night it fails for good: told once, after the last try.
+    let mut runs = 0;
+    for minute in 0..120 {
+        *t.archiver.fail.lock().unwrap() = Some("the volume is not mounted".into());
+        runs += run(24 * 60 + minute).await;
+    }
+    assert_eq!(runs, 4);
+    assert_eq!(t.notifications.all().len(), 1);
+
+    // A plan set anew while its run is about to be tried again holds.
+    *t.archiver.fail.lock().unwrap() = Some("the volume is not mounted".into());
+    assert_eq!(run(48 * 60).await, 1);
+    t.containers.set_backup_plan("orphan", nightly(7, false), &alice(), &context()).await.unwrap();
+    assert_eq!(run(48 * 60 + 30).await, 0);
+
+    // Backed up by hand meanwhile: that was it for this time.
+    assert_eq!(run(72 * 60).await, 1);
+    *t.archiver.fail.lock().unwrap() = None;
+    let by_hand = t.containers.back_up_now("orphan", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&t, by_hand.id).await.state, JobState::Succeeded);
+    assert_eq!(run(72 * 60 + 10).await, 0);
+}
+
+/// Each try would stop them again.
+#[tokio::test]
+async fn a_scheduled_backup_that_stopped_containers_is_not_tried_again() {
+    let (t, _, clock) = setup();
+    t.containers.set_backup_plan("kuma_data", nightly(7, true), &alice(), &context()).await.unwrap();
+    *t.archiver.fail.lock().unwrap() = Some("No space left on device".into());
+    clock.set(2 * HOUR);
+    let job = t.containers.run_due_backups().await.pop().unwrap();
+    assert_eq!(finished(&t, job.id).await.state, JobState::Failed);
+    assert_eq!(container_calls(&t), ["stop kuma-1-id", "start kuma-1-id"]);
+    assert_eq!(t.notifications.all().len(), 1, "told at once");
+    clock.set(2 * HOUR + 30 * 60);
+    assert!(t.containers.run_due_backups().await.is_empty());
+}
+
 const DAY: i64 = 24 * HOUR;
 
 async fn backed_up(t: &TestContainers, volume: &str) -> i64 {

@@ -10,7 +10,8 @@ use crate::volume_archive::encode;
 
 /// The fake: `obscure` turns its input round (no space); other calls are
 /// logged with the `RCLONE_` variables and the config file. What it
-/// answers depends on files in `dir`: `missing`, `host-key`, `foreign`.
+/// answers depends on files in `dir`: `missing`, `host-key`, `foreign`,
+/// `errors` (what a copy says before it fails).
 fn fake_rclone(dir: &Path) -> PathBuf {
     let path = dir.join("rclone");
     let script = format!(
@@ -23,6 +24,8 @@ conf=
 for a in "$@"; do case "$a" in --config=*) conf="${{a#--config=}}" ;; --filter-from=*) cat "${{a#--filter-from=}}" >> $d/rclone.filters ;; esac; done
 [ -n "$conf" ] && cat "$conf" >> $d/rclone.conf
 case "$1" in
+  purge) case "$2" in *.partial) echo "Failed to create file system for \"$2\": is a file not a directory" >&2; exit 1 ;; esac ;;
+  deletefile) if [ -f $d/no-mark ]; then echo "Failed to deletefile: $2 is a directory or doesn't exist" >&2; exit 1; fi ;;
   lsjson)
     if [ -f $d/host-key ]; then echo '{{"level":"critical","msg":"Failed to create file system for \"dest:\": NewFs: couldn'"'"'t connect SSH: ssh: handshake failed: knownhosts: key mismatch","time":"t"}}'; exit 1; fi
     if [ -f $d/missing ]; then echo '{{"level":"error","msg":"error listing: directory not found","source":"x","time":"t"}}'; exit 3; fi
@@ -39,6 +42,7 @@ case "$1" in
     echo '{{"level":"info","msg":"done","stats":{{"bytes":100,"totalBytes":100,"transfers":2}},"time":"t"}}'
     [ -d "$3" ] && echo restored > "$3/a.jpg"
     [ -n "$conf" ] && [ -s "$conf" ] && sed -i 's/^token = .*/token = {{"access_token":"fresh"}}/' "$conf"
+    if [ "$1" = sync ] && [ -f $d/errors ]; then cat $d/errors; exit 1; fi
     ;;
 esac
 exit 0
@@ -339,6 +343,51 @@ async fn retention_removes_for_good_and_a_missing_folder_is_no_failure() {
             .unwrap()
             .starts_with("lsjson --no-mimetype dest:current ")
     );
+}
+
+/// As rsync's runs: the mark before the name, and none for files that only
+/// vanished meanwhile.
+#[tokio::test]
+async fn a_version_that_misses_files_is_marked_partial_before_it_takes_its_name() {
+    let (dir, source, _) = places();
+    let rclone = fake_rclone(dir.path());
+    let versioned =
+        job(run(local(&source, ""), cloud(BackupCloud::GoogleDrive, "nas"), BackupMode::Versioned), rclone);
+    let error = |said: &str| format!(r#"{{"level":"error","msg":"{said}","object":"live.db","time":"t"}}"#);
+    let updated = error("Failed to copy: can't copy - source file is being updated");
+    fs::write(dir.path().join("errors"), format!("{updated}\n")).unwrap();
+    let (said, report) = unit(&versioned, SECRETS).await;
+    assert!(report.unwrap_or_else(|| panic!("{said:?}")).partial.is_some());
+    let calls = read(dir.path(), "rclone.log");
+    let marked = calls.find(" dest:2026-11-11_030000Z.partial ").unwrap_or_else(|| panic!("{calls}"));
+    assert!(marked < calls.find("moveto ").unwrap(), "{calls}");
+
+    fs::remove_file(dir.path().join("rclone.log")).unwrap();
+    let vanished = error("Failed to copy: open live.db: no such file or directory");
+    fs::write(dir.path().join("errors"), format!("{vanished}\n")).unwrap();
+    let (said, report) = unit(&versioned, SECRETS).await;
+    assert!(report.unwrap_or_else(|| panic!("{said:?}")).partial.is_some());
+    let calls = read(dir.path(), "rclone.log");
+    assert!(calls.contains("moveto ") && !calls.contains(".partial"), "{calls}");
+}
+
+/// `purge` takes folders only.
+#[tokio::test]
+async fn retention_removes_a_versions_mark_as_a_file() {
+    let (dir, _, _) = places();
+    let rclone = fake_rclone(dir.path());
+    let names = ["2026-11-01_030000Z", "2026-11-01_030000Z.partial"].map(|n| BackupPruned::parse(n).unwrap());
+    let at = cloud(BackupCloud::GoogleDrive, "nas/photos");
+    let prune = job(Work::Prune { at, names: names.to_vec() }, rclone);
+    let (said, report) = unit(&prune, SECRETS).await;
+    assert!(report.is_some(), "{said:?}");
+    let calls = read(dir.path(), "rclone.log");
+    assert!(calls.contains("purge dest:2026-11-01_030000Z "), "{calls}");
+    assert!(calls.contains("deletefile dest:2026-11-01_030000Z.partial "), "{calls}");
+
+    fs::write(dir.path().join("no-mark"), "").unwrap();
+    let (said, report) = unit(&prune, SECRETS).await;
+    assert!(report.is_some(), "gone already is no failure: {said:?}");
 }
 
 #[tokio::test]

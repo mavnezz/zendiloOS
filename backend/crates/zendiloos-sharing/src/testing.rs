@@ -93,6 +93,8 @@ pub struct Shares(
     /// The pools' GUIDs the configuration records, by name: none at first,
     /// as for a configuration from before they were kept.
     pub Mutex<std::collections::HashMap<String, u64>>,
+    /// The shares of a pool cannot be deleted.
+    pub std::sync::atomic::AtomicBool,
 );
 
 impl Shares {
@@ -218,6 +220,18 @@ impl ShareRepository for Shares {
         Ok(())
     }
 
+    async fn delete_on_pool(&self, pool: &str) -> Result<(), PortError> {
+        if self.11.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(PortError::new("shares", "the disk is full"));
+        }
+        let on_pool: Vec<ShareId> =
+            self.0.lock().unwrap().iter().filter(|share| share.pool == pool).map(|share| share.id).collect();
+        for id in on_pool {
+            self.delete(id).await?;
+        }
+        Ok(())
+    }
+
     async fn migrations_owed(&self) -> Result<Vec<ShareId>, PortError> {
         let shares = self.list().await?;
         let migrated = self.8.lock().unwrap();
@@ -329,6 +343,8 @@ pub struct Host {
     pub snapshots: Mutex<Vec<Snapshot>>,
     /// Taking snapshots fails, e.g. because the pool is gone.
     pub refuse_snapshots: std::sync::atomic::AtomicBool,
+    /// Listing the snapshots fails.
+    pub refuse_list: std::sync::atomic::AtomicBool,
     /// What every share dataset holds, in bytes.
     pub used_bytes: std::sync::atomic::AtomicU64,
     /// The servers refuse a configuration where SMB and NFS are both off,
@@ -336,6 +352,8 @@ pub struct Host {
     pub refuse_all_off: std::sync::atomic::AtomicBool,
     /// Every apply is refused, as when smbd does not restart.
     pub refuse_apply: std::sync::atomic::AtomicBool,
+    /// Applying never ends, as when zendiloosd stops meanwhile.
+    pub hang_apply: std::sync::atomic::AtomicBool,
     /// Destroying a dataset fails, as when it is busy; the agent mounts it
     /// again.
     pub refuse_destroy: std::sync::atomic::AtomicBool,
@@ -478,6 +496,9 @@ impl ShareHost for Host {
         if self.refuse_apply.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(HostError::Refused("smbd did not restart".into()));
         }
+        if self.hang_apply.load(std::sync::atomic::Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
         if self.refuse_all_off.load(std::sync::atomic::Ordering::Relaxed)
             && !config.services.smb
             && !config.services.nfs
@@ -549,6 +570,9 @@ impl ShareHost for Host {
     }
 
     async fn snapshots(&self, _: &RequestContext) -> Result<Vec<Snapshot>, HostError> {
+        if self.refuse_list.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(HostError::Refused("the list is too long".into()));
+        }
         Ok(self.snapshots.lock().unwrap().clone())
     }
 
@@ -654,6 +678,8 @@ impl ShareHost for Host {
 #[derive(Default)]
 pub struct Files {
     pub calls: Mutex<Vec<String>>,
+    /// Happens during the next operation.
+    pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Files {
@@ -663,6 +689,9 @@ impl Files {
 
     fn record(&self, call: String, at: &FileLocation) -> Result<(), FileHostError> {
         self.calls.lock().unwrap().push(call);
+        if let Some(happens) = self.meanwhile.lock().unwrap().take() {
+            happens();
+        }
         if at.path.as_str().contains("missing") {
             return Err(FileHostError::NotFound);
         }

@@ -195,6 +195,16 @@ pub struct SandboxBaseFacts {
     pub clones: u32,
 }
 
+/// A sandbox as the agent keeps it, in `/etc/zendiloos/sandboxes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxKept {
+    pub id: SandboxId,
+    pub cid: SandboxCid,
+    /// As its guest's configuration names it.
+    pub name: Option<String>,
+}
+
 /// What a base image's build found in the tree it made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -580,7 +590,7 @@ mod tests {
             (set_up.name(), set_up.is_long(), set_up.only_reads()),
             ("set_up_sandbox_storage", false, false)
         );
-        let off = Request::RemoveSandboxStorage { pool, volume };
+        let off = Request::RemoveSandboxStorage { pool, volume, pool_gone: false };
         assert_eq!(
             (off.name(), off.role(), off.is_long(), off.only_reads()),
             ("remove_sandbox_storage", Role::System, false, false)

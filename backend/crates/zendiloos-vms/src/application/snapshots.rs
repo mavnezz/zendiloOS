@@ -7,12 +7,27 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use zendiloos_kernel::{Actor, RequestContext};
+use zendiloos_notify::{Level, NewNotification};
 
 use super::{Vms, VmsError, outcome};
 use crate::domain::{self, PowerState, SnapshotSchedule, Vm, VmSnapshot};
 
 /// How often the schedules are looked at.
 pub const SNAPSHOTS_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// What the list of all snapshots is called among what fails; no VM's id.
+const LIST: &str = "list";
+
+/// An error with what caused it, as a port's names only what failed.
+fn reason(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text = format!("{text}: {cause}");
+        source = cause.source();
+    }
+    text
+}
 
 /// A VM's snapshots, newest first, and its schedules.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +186,8 @@ impl Vms {
     /// no longer keep; called every few minutes. A VM being changed,
     /// backed up or restored waits for the next look, and so does all
     /// while an update of the system installs or a configuration is
-    /// restored.
+    /// restored. A VM that cannot be snapshotted look after look is told
+    /// once until it can; so are all, if their snapshots cannot be listed.
     pub async fn take_due_snapshots(&self) {
         let context = RequestContext::default();
         let all = match self.ports.schedules.all().await {
@@ -183,8 +199,20 @@ impl Vms {
             return tracing::info!(why, "vms: the snapshots due wait until it is done");
         }
         let snapshots = match self.ports.host.snapshots(&context).await {
-            Ok(snapshots) => snapshots,
-            Err(error) => return tracing::warn!(%error, "vms: cannot read the snapshots"),
+            Ok(snapshots) => {
+                self.snapshot_failures.worked(LIST);
+                snapshots
+            }
+            Err(error) => {
+                tracing::warn!(%error, "vms: cannot read the snapshots");
+                if self.snapshot_failures.failed(LIST) {
+                    let vms = self.ports.repository.list().await.unwrap_or_default();
+                    let names = vms.iter().filter(|vm| all.iter().any(|(id, _)| *id == vm.id));
+                    let names: Vec<&str> = names.map(|vm| vm.settings.name.as_str()).collect();
+                    self.tell_no_snapshot(&names.join(", "), &reason(&error)).await;
+                }
+                return;
+            }
         };
         for (id, schedules) in all {
             let Ok(Some(vm)) = self.ports.repository.find(&id).await else { continue };
@@ -194,6 +222,12 @@ impl Vms {
             let Ok(_busy) = self.take_busy(&vm.id, "snapshotted") else { continue };
             self.keep_up(&vm, &schedules, of_vm(&vm.id, snapshots.clone()), &context).await;
         }
+    }
+
+    async fn tell_no_snapshot(&self, vms: &str, reason: &str) {
+        let told =
+            NewNotification::new(Level::Warning, "vm_snapshot_failed").with("vm", vms).with("reason", reason);
+        self.ports.notifier.notify(told).await;
     }
 
     async fn keep_up(
@@ -210,6 +244,7 @@ impl Vms {
             match self.ports.host.snapshot(&vm.id, &label, &due, None, context).await {
                 Ok(consistency) => {
                     tracing::info!(vm = vm.settings.name, label, "vms: a snapshot taken on schedule");
+                    self.snapshot_failures.worked(&vm.id);
                     taken.push(VmSnapshot {
                         vm: vm.id.clone(),
                         taken_at: now,
@@ -224,6 +259,9 @@ impl Vms {
                 }
                 Err(error) => {
                     tracing::warn!(%error, vm = vm.settings.name, "vms: cannot take a snapshot on schedule");
+                    if self.snapshot_failures.failed(&vm.id) {
+                        self.tell_no_snapshot(&vm.settings.name, &reason(&error)).await;
+                    }
                     return;
                 }
             }

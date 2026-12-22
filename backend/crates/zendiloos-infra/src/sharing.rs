@@ -53,22 +53,31 @@ impl VolumeObserver for SharingFollowsVolumes {
         }
     }
 
+    async fn pool_forgettable(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
+        let Some(sharing) = self.sharing.get() else { return Err(not_yet()) };
+        sharing.pool_forgettable(pool).await.map_err(refusal)
+    }
+
     async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
-        let Some(sharing) = self.sharing.get() else {
-            return Err(AdminError::Refused("the shares cannot be told yet; try again".into()));
-        };
-        match sharing.pool_forgotten(pool, context).await {
-            Ok(shares) => {
-                tracing::info!(
-                    pool,
-                    shares = shares.join(", "),
-                    "sharing: the shares of a pool gone for good forgotten"
-                );
-                Ok(())
-            }
-            Err(SharingError::Port(error)) => Err(AdminError::Port(error)),
-            Err(error) => Err(AdminError::Refused(error.to_string())),
-        }
+        let Some(sharing) = self.sharing.get() else { return Err(not_yet()) };
+        let shares = sharing.pool_forgotten(pool, context).await.map_err(refusal)?;
+        tracing::info!(
+            pool,
+            shares = shares.join(", "),
+            "sharing: the shares of a pool gone for good forgotten"
+        );
+        Ok(())
+    }
+}
+
+fn not_yet() -> AdminError {
+    AdminError::Refused("the shares cannot be told yet; try again".into())
+}
+
+fn refusal(error: SharingError) -> AdminError {
+    match error {
+        SharingError::Port(error) => AdminError::Port(error),
+        error => AdminError::Refused(error.to_string()),
     }
 }
 

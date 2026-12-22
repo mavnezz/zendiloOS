@@ -255,6 +255,28 @@ describe('the Sandboxes page', () => {
     expect(page().split(t('errors.sandboxes_storage_in_use')).length - 1).toBe(1)
   })
 
+  it('asks whether the pool is gone for good before the storage goes without it', async () => {
+    const path = '/api/v1/sandboxes/plugin/storage/delete'
+    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, storage: tank }))
+    on('POST', path, problem(409, 'sandbox_storage_missing', 'tank'))
+    await mountApp(SandboxesSection)
+    document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-storage-remove"]')?.click()
+    await settle()
+    const confirm = () =>
+      document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-storage-remove-confirm"]')
+    confirm()!.click()
+    await settle()
+    expect(page()).toContain(t('appStore.sandboxes.storageRemoveGone', { pool: 'tank' }))
+    expect(confirm()!.disabled).toBe(true)
+    on('POST', path, job('sandboxes.storage', 'tank'))
+    document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!.click()
+    await settle()
+    confirm()!.click()
+    await settle()
+    expect(called('POST', path).at(-1)?.query).toEqual({ pool_gone: 'true' })
+    expect(confirm()).toBeNull()
+  })
+
   it('offers no removal of the storage while a base is on it', async () => {
     const base = {
       number: 1,

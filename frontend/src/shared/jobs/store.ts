@@ -51,6 +51,8 @@ export function jobFailure(job: Job, detailed = false): string {
   const code = job.error_code
   if (!code) return ''
   if (LEFT_BEHIND.includes(code)) {
+    // Only whoever started it and administrators are told what stayed.
+    if (!job.error_detail) return t(`jobs.errors.${code}_unnamed`)
     const { count, example } = leftBehind(job.error_detail)
     return t(`jobs.errors.${code}`, { count, example }, count)
   }

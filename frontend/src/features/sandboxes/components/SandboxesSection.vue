@@ -18,6 +18,7 @@ import NewSandboxDialog from './NewSandboxDialog.vue'
 import RemoveSandboxDialog from './RemoveSandboxDialog.vue'
 import SandboxCard from './SandboxCard.vue'
 import SandboxPage from './SandboxPage.vue'
+import UnrecordedSandboxes from './UnrecordedSandboxes.vue'
 
 /** The sandboxes: what they take of the machine, a card each, one opened, and making one. */
 const props = defineProps<{ plugin: SandboxPlugin }>()
@@ -68,6 +69,7 @@ function menu(sandbox: Sandbox, id: CardAction): void {
   if (id === 'open' || id === 'settings')
     opened.value = { id: sandbox.id, tab: id === 'open' ? 'overview' : 'settings' }
   else if (id === 'restart') void act(sandbox, actions.restart)
+  else if (id === 'resume') void act(sandbox, actions.resume)
   else if (id === 'stop_now') forcing.value = sandbox
   else if (id === 'reset') resetting.value = sandbox
   else removing.value = sandbox
@@ -175,6 +177,7 @@ function reset(): void {
     <p v-if="totals && sandboxes.length" class="text-xs text-muted-foreground">
       {{ t('sandboxes.reserve', { reserve: formatBytes(totals.reserve) }) }}
     </p>
+    <UnrecordedSandboxes v-if="overview?.unrecorded.length" :sandboxes="overview.unrecorded" />
 
     <NewSandboxDialog v-model:open="creating" :plugin="plugin" :taken="taken" />
     <RemoveSandboxDialog

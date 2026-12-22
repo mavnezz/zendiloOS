@@ -138,7 +138,8 @@ fn allowed(name: &str, members: &BTreeSet<String>) -> Option<BTreeSet<String>> {
         "zendiloos-updates" => set(&["zendiloos-kernel", "zendiloos-notify"]),
         "zendiloos-certificates" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
         "zendiloos-firewall" => set(&["zendiloos-kernel", "zendiloos-notify"]),
-        "zendiloos-vms" | "zendiloos-sandboxes" => set(&["zendiloos-kernel", "zendiloos-jobs"]),
+        "zendiloos-vms" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
+        "zendiloos-sandboxes" => set(&["zendiloos-kernel", "zendiloos-jobs"]),
         "zendiloos-ups" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
         "zendiloos-backup" | "zendiloos-recovery" => {
             set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"])

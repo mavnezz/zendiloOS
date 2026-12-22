@@ -900,6 +900,21 @@ async fn a_failed_creation_leaves_no_linux_user_behind() {
     assert_eq!(t.accounts.all().len(), 1);
 }
 
+/// A user or group made before keeps its ID, which its files have.
+#[tokio::test]
+async fn a_failed_creation_leaves_a_linux_user_taken_over_as_it_was() {
+    let t = TestIdentity::new();
+    let admin = signed_in(&t, "alice", Role::Admin).await;
+    t.system.left.lock().unwrap().push("bob".to_owned());
+    t.system.fail_passwords.store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let result = t.use_cases.create_account.execute(&admin, new_account("bob", Role::User), &from(1)).await;
+
+    assert!(matches!(result, Err(IdentityError::Port(_))), "{result:?}");
+    assert_eq!(t.system.calls(), ["create_user bob", "set_password bob", "set_enabled bob false"]);
+    assert_eq!(t.accounts.all().len(), 1);
+}
+
 #[tokio::test]
 async fn only_admins_manage_accounts() {
     let t = TestIdentity::new();

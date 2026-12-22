@@ -105,6 +105,7 @@ fn host() -> Host {
         &format!(
             "state={state}\nroot={root}\neval last=\\${{$#}}\nname=$(echo \"$last\" | tr / +)\n\
              missing() {{ echo \"cannot open '$last': dataset does not exist\" >&2; exit 1; }}\n\
+             if [ -e $root/pool-gone ]; then case \"$last\" in tank*) missing ;; esac; fi\n\
              case \"$*\" in\n\
              *'-s local -d 0'*) echo 1 ;;\n\
              'get -H -o value zendiloos:volume tank') echo 1 ;;\n\
@@ -197,7 +198,14 @@ fn host() -> Host {
         ),
     );
     script(&root, "udevadm", "");
-    script(&root, "zpool", "");
+    script(
+        &root,
+        "zpool",
+        &format!(
+            "[ \"$*\" = 'list -H -o name' ] && {{ [ -e {}/pool-gone ] || echo tank; echo cold; }}; true",
+            root.display()
+        ),
+    );
     // The accounts, and the shadow tools on them.
     fs::write(
         root.join("passwd"),
@@ -281,6 +289,7 @@ fn operations_at(root: &Path) -> Operations {
             arcstats: root.join("arcstats"),
             boot_id: root.join("boot_id"),
             started: root.join("started"),
+            localtime: root.join("localtime"),
         },
         accounts: AccountFiles {
             passwd: root.join("passwd"),
@@ -329,6 +338,7 @@ async fn the_hardware_check_and_what_is_missing() {
         ssh_generator_masked,
         storage,
         bases,
+        bases_known,
         unused_storage,
     } = host.run(Request::SandboxHost {}).await
     else {
@@ -336,7 +346,7 @@ async fn the_hardware_check_and_what_is_missing() {
     };
     assert!(!relay_enabled && !qemu_folder_overridden && !ssh_generator_masked && unused_storage.is_empty());
     assert_eq!(architecture, zendiloos_agent_proto::ARCHITECTURE);
-    assert!(kvm && vsock && !relay);
+    assert!(kvm && vsock && !relay && !bases_known);
     if architecture == "amd64" {
         assert_eq!(cpu_virtualization.as_deref(), Some("svm"));
         assert!(
@@ -382,11 +392,15 @@ async fn the_storage_goes_on_one_pool_and_libvirt_never_waits_for_it() {
         "install the plugin first",
     );
     host.install();
-    // The VMs' drop-in is there already: it stays as it is. One an earlier
-    // build wrote for the sandboxes goes: without the pool, libvirt and
-    // every VM would not start.
+    // The drop-ins earlier builds wrote for the VMs' locations and for the
+    // sandboxes go: without one of the pools, libvirt and every VM would
+    // not start.
     fs::create_dir_all(host.path("units/libvirtd.service.d")).unwrap();
-    fs::write(host.path("units/libvirtd.service.d/zendiloos.conf"), "vms\n").unwrap();
+    fs::write(
+        host.path("units/libvirtd.service.d/zendiloos.conf"),
+        "[Unit]\nRequiresMountsFor=/volume1/@vms\n",
+    )
+    .unwrap();
     fs::write(
         host.path("units/libvirtd.service.d/zendiloos-sandboxes.conf"),
         "[Unit]\nRequiresMountsFor=/volume1/@sandboxes\n",
@@ -406,7 +420,7 @@ async fn the_storage_goes_on_one_pool_and_libvirt_never_waits_for_it() {
     assert!(unit.contains("What=tank/zendiloos.sandboxes\n") && unit.contains("Where=/volume1/@sandboxes\n"));
     assert!(unit.contains("Options=nosuid,nodev,noexec\n") && unit.contains("Before=libvirtd.service\n"));
     assert!(!host.path("units/libvirtd.service.d/zendiloos-sandboxes.conf").exists());
-    assert_eq!(fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap(), "vms\n");
+    assert!(!host.path("units/libvirtd.service.d/zendiloos.conf").exists());
     // libvirt enabled and started as the VMs' set-up does.
     for wanted in [
         "systemctl enable --now virtlogd.socket",
@@ -619,13 +633,14 @@ async fn the_storage_comes_off_its_pool_once_empty() {
     let (pool, volume) = tank();
     let built = host.run(Request::BuildSandboxBase { pool: pool.clone(), volume, base: base(1) }).await;
     assert!(matches!(built, Response::SandboxBaseBuilt { .. }), "{built:?}");
-    let remove = || Request::RemoveSandboxStorage { pool: pool.clone(), volume };
+    let remove = || Request::RemoveSandboxStorage { pool: pool.clone(), volume, pool_gone: false };
     refused(host.run(remove()).await, "tank/zendiloos.sandboxes/base-1 is on the sandboxes' storage");
     assert!(host.path("units/volume1-\\x40sandboxes.mount").exists());
     // Nor on another pool than the storage's.
     let cold = Request::RemoveSandboxStorage {
         pool: PoolName::parse("cold").unwrap(),
         volume: VolumeNumber::new(2).unwrap(),
+        pool_gone: false,
     };
     refused(host.run(cold).await, "the sandboxes' storage is on tank");
 
@@ -779,6 +794,7 @@ fn fake_virsh(root: &Path) {
              start) [ -e $root/start-fails ] && {{ echo 'error: unsupported configuration' >&2; exit 1; }}; echo running > \"$states/$last\" ;;\n\
              shutdown) [ -e $root/guest-ignores-shutdown ] || echo 'shut off' > \"$states/$last\" ;;\n\
              destroy) [ -f \"$states/$last\" ] && echo 'shut off' > \"$states/$last\" ;;\n\
+             resume) echo running > \"$states/$last\" ;;\n\
              undefine) rm -f \"$states/$last\" ;;\n\
              dumpxml) if [ -f \"$root/running.$last.xml\" ]; then cat \"$root/running.$last.xml\"; else cat \"$root/defined.$last.xml\"; fi ;;\n\
              domstats) for f in \"$states\"/*; do [ -e \"$f\" ] || continue; [ \"$(cat \"$f\")\" = running ] || continue; \
@@ -937,7 +953,10 @@ async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_the
     );
     // Its use, and what every domain was given.
     match host.run(Request::SandboxStats {}).await {
-        Response::SandboxStats { virsh_list, domstats, given_bytes, memory_bytes, arc_min_bytes } => {
+        Response::SandboxStats { virsh_list, domstats, given_bytes, memory_bytes, arc_min_bytes, kept } => {
+            let kept: Vec<_> =
+                kept.iter().map(|kept| (kept.id.as_str(), kept.cid.get(), kept.name.as_deref())).collect();
+            assert_eq!(kept, [(ID, 1000, Some("website"))]);
             assert!(virsh_list.contains("zendiloos-sandbox-0a1b2c3d4e5f"), "{virsh_list}");
             assert!(domstats.contains("cpu.time=1000"));
             assert_eq!((given_bytes, memory_bytes, arc_min_bytes), (4 << 30, 8_000_000 * 1024, 512 << 20));
@@ -945,14 +964,20 @@ async fn a_start_makes_the_tools_disk_and_the_run_directory_and_a_stop_takes_the
         other => panic!("{other:?}"),
     }
     // The guest shuts down at once.
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: false }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: false, unmark: false }).await,
+        Response::Done
+    );
     assert_eq!(state(&host), "shut off\n");
     assert!(!run.exists(), "the run directory goes with its unit");
     let calls = host.calls();
     assert!(calls.iter().any(|call| call.ends_with("shutdown --mode acpi zendiloos-sandbox-0a1b2c3d4e5f")));
     assert!(!calls.iter().any(|call| call.ends_with("destroy zendiloos-sandbox-0a1b2c3d4e5f")));
     // Stopped already: only what is left goes.
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     assert_eq!(
         host.run(Request::SandboxSerialLog { id: sandbox_id() }).await,
         Response::SandboxSerialLog { text: String::new() }
@@ -982,6 +1007,10 @@ async fn a_folder_is_served_by_virtiofsd_and_a_failed_start_leaves_no_units() {
         .find(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f-folder"))
         .unwrap_or_else(|| panic!("{started:?} {calls:#?}"));
     assert!(folder.contains("--property=User=alice") && folder.contains("--readonly"), "{folder}");
+    // Its run unit lets go of the folder before the share is unmounted.
+    let run =
+        calls.iter().find(|call| call.contains("--unit=zendiloos-sandbox-0a1b2c3d4e5f.service")).unwrap();
+    assert!(run.contains("--property=After=volume1-projects.mount "), "{run}");
     assert!(
         folder.contains("--translate-uid=map:1000:2001:1")
             && folder.contains("--translate-gid=map:1000:990:1")
@@ -1019,9 +1048,12 @@ async fn a_guest_that_does_not_shut_down_is_destroyed() {
     let host = life_host().await;
     assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
     assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, STARTED);
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     assert!(host.calls().iter().any(|call| call.ends_with("destroy zendiloos-sandbox-0a1b2c3d4e5f")));
-    assert!(!host.calls().iter().any(|call| call.contains("shutdown")), "forced: no shutdown asked");
+    assert!(!host.calls().iter().any(|call| call.contains("shutdown --mode")), "forced: no shutdown asked");
 }
 
 #[tokio::test]
@@ -1059,7 +1091,10 @@ async fn a_reset_clones_the_system_disk_anew_and_keeps_the_home_disk() {
     assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
     assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, STARTED);
     refused(host.run(Request::ResetSandboxSystem { spec: spec(ID, |_| {}) }).await, "stop it first");
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     let before = host.calls().len();
     assert_eq!(host.run(Request::ResetSandboxSystem { spec: spec(ID, |_| {}) }).await, Response::Done);
     let calls = host.calls()[before..].to_vec();
@@ -1078,7 +1113,7 @@ async fn a_removed_sandbox_leaves_nothing() {
     assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, STARTED);
     let (pool, volume) = tank();
     let storage = SandboxStorage { pool, volume };
-    let remove = || Request::RemoveSandbox { id: sandbox_id(), storage: storage.clone() };
+    let remove = || Request::RemoveSandbox { id: sandbox_id(), storage: storage.clone(), pool_gone: false };
     assert_eq!(host.run(remove()).await, Response::Done);
     assert_eq!(state(&host), "", "undefined");
     for gone in [
@@ -1095,6 +1130,114 @@ async fn a_removed_sandbox_leaves_nothing() {
     assert!(!fs::read_to_string(host.path("group")).unwrap().contains("zdl-sbx"));
     // Again: nothing is left to go.
     assert_eq!(host.run(remove()).await, Response::Done);
+}
+
+/// Its pool not imported, nothing of a sandbox goes: its disks would stay
+/// on the pool with nothing left that names them.
+#[tokio::test]
+async fn a_sandbox_is_not_removed_while_its_pool_is_not_imported() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    let (pool, volume) = tank();
+    let storage = SandboxStorage { pool, volume };
+    let remove = || Request::RemoveSandbox { id: sandbox_id(), storage: storage.clone(), pool_gone: false };
+    fs::write(host.path("pool-gone"), "").unwrap();
+    let removed = host.run(remove()).await;
+    assert!(
+        matches!(&removed, Response::Error { code: ErrorCode::Failed, message } if message.contains("tank is not imported")),
+        "{removed:?}"
+    );
+    assert_eq!(state(&host), "shut off\n", "still defined");
+    assert!(host.path(&format!("domains/zendiloos-sandbox-{ID}.json")).exists());
+    // Nor are the bases said to be gone: they could not be looked for.
+    let Response::SandboxHost { bases, bases_known, .. } = host.run(Request::SandboxHost {}).await else {
+        panic!("no facts")
+    };
+    assert!(bases.is_empty() && !bases_known);
+    // The pool is back.
+    fs::remove_file(host.path("pool-gone")).unwrap();
+    assert_eq!(host.run(remove()).await, Response::Done);
+    assert!(!host.path(&format!("state/zvols/tank+zendiloos.sandboxes+{ID}-home")).exists());
+}
+
+/// The pool's disks died: its sandboxes and the storage are let go without
+/// it, and the storage can be set up on another pool.
+#[tokio::test]
+async fn the_storage_is_let_go_of_with_a_pool_that_is_gone_for_good() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    let (pool, volume) = tank();
+    let storage = SandboxStorage { pool: pool.clone(), volume };
+    let remove = || Request::RemoveSandbox { id: sandbox_id(), storage: storage.clone(), pool_gone: true };
+    let off = || Request::RemoveSandboxStorage { pool: pool.clone(), volume, pool_gone: true };
+    // Imported after all: nothing is passed by.
+    refused(host.run(remove()).await, "tank is imported");
+    refused(host.run(off()).await, "tank is imported");
+    assert_eq!(state(&host), "shut off\n");
+
+    fs::write(host.path("pool-gone"), "").unwrap();
+    refused(host.run(off()).await, "is kept there: remove it first");
+    let before = host.calls().len();
+    assert_eq!(host.run(remove()).await, Response::Done);
+    assert_eq!(state(&host), "", "undefined");
+    assert!(!host.path(&format!("domains/zendiloos-sandbox-{ID}.json")).exists());
+    assert!(!fs::read_to_string(host.path("passwd")).unwrap().contains("zdl-sbx"));
+    assert_eq!(host.run(off()).await, Response::Done);
+    assert!(!host.path("units/volume1-\\x40sandboxes.mount").exists());
+    let calls = host.calls().split_off(before);
+    assert!(!calls.iter().any(|call| call.starts_with("zfs ")), "{calls:#?}");
+    let cold = Request::SetUpSandboxStorage {
+        pool: PoolName::parse("cold").unwrap(),
+        volume: VolumeNumber::new(2).unwrap(),
+    };
+    assert_eq!(host.run(cold).await, Response::Done);
+}
+
+#[tokio::test]
+async fn a_paused_sandbox_goes_on_and_another_is_not_resumed() {
+    let host = life_host().await;
+    assert_eq!(host.run(Request::CreateSandbox { spec: spec(ID, |_| {}) }).await, Response::Done);
+    assert_eq!(host.run(Request::StartSandbox { spec: spec(ID, |_| {}) }).await, STARTED);
+    let resume = || Request::ResumeSandbox { id: sandbox_id() };
+    refused(host.run(resume()).await, "not paused");
+    fs::write(host.path(&format!("domain-states/zendiloos-sandbox-{ID}")), "paused\n").unwrap();
+    assert_eq!(host.run(resume()).await, Response::Done);
+    assert_eq!(state(&host), "running\n");
+}
+
+#[tokio::test]
+async fn a_stop_can_take_the_mark_to_start_with_the_machine_along() {
+    let host = life_host().await;
+    let marked = spec(ID, |json| json["autostart"] = true.into());
+    assert_eq!(host.run(Request::CreateSandbox { spec: marked }).await, Response::Done);
+    let mark = host.path(&format!("domains/zendiloos-sandbox-{ID}.autostart"));
+    let stop = |unmark| Request::StopSandbox { id: sandbox_id(), force: true, unmark };
+    assert_eq!(host.run(stop(false)).await, Response::Done);
+    assert!(mark.exists());
+    assert_eq!(host.run(stop(true)).await, Response::Done);
+    assert!(!mark.exists());
+}
+
+#[tokio::test]
+async fn a_start_with_the_machine_gives_the_guest_the_time_zone_of_now() {
+    let host = life_host().await;
+    let marked = spec(ID, |json| {
+        json["autostart"] = true.into();
+        json["guest"] = "{\"version\":1,\"name\":\"website\",\"time_zone\":\"Europe/Berlin\"}".into();
+    });
+    assert_eq!(host.run(Request::CreateSandbox { spec: marked }).await, Response::Done);
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/America/New_York", host.path("localtime")).unwrap();
+    host.operations.recover().await;
+    for _ in 0..200 {
+        if state(&host) == "running\n" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let config = fs::read_to_string(host.path(&format!("run/{ID}/config.json"))).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(config["time_zone"], "America/New_York");
+    assert_eq!(config["name"], "website");
 }
 
 #[tokio::test]
@@ -1115,7 +1258,10 @@ async fn sandboxes_marked_start_with_the_machine_once_a_boot() {
     let other = fs::read_to_string(host.path("domain-states/zendiloos-sandbox-0a1b2c3d4e6f")).unwrap();
     assert_eq!(other, "shut off\n", "not marked");
     // Once a boot: stopped again, a restart of the agent starts none.
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     for _ in 0..20 {
         let started = fs::read_to_string(host.path("started")).unwrap_or_default();
         if started.contains("\"pending\":[]") {
@@ -1154,11 +1300,17 @@ async fn an_older_tools_disk_stays_while_a_running_sandbox_started_with_it() {
     // Another sandbox's start and stop look for old ones: this one stays.
     assert_eq!(host.run(Request::StartSandbox { spec: second() }).await, STARTED);
     let other_id = SandboxId::parse(other).unwrap();
-    assert_eq!(host.run(Request::StopSandbox { id: other_id, force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: other_id, force: true, unmark: false }).await,
+        Response::Done
+    );
     assert!(old.exists(), "the running sandbox's tools disk went");
     // Once it stopped, none uses it.
     fs::remove_file(host.path(&format!("running.zendiloos-sandbox-{ID}.xml"))).unwrap();
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     assert!(!old.exists(), "the old tools disk stays");
     assert!(host.path(&format!("volume1/@sandboxes/{current}")).exists());
 }
@@ -1232,7 +1384,10 @@ async fn a_start_takes_a_checkpoint_and_one_by_hand_never_takes_a_label_twice() 
     assert!(matches!(taken, Response::Error { code: ErrorCode::Conflict, .. }), "{taken:?}");
     // A start without a checkpoint (a read-only folder, a spec kept before
     // checkpoints were) takes none.
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     assert_eq!(host.run(Request::StartSandbox { spec: with_folder(false) }).await, STARTED);
     // A share zendiloOS did not make, or a pool that is not its own: refused.
     let mut elsewhere = projects();
@@ -1407,7 +1562,10 @@ async fn undo_copies_the_folder_back_in_its_unit_while_the_sandbox_is_stopped_an
         folder: AppFolder::parse("website").unwrap(),
     };
     refused(host.run(undo(label.clone())).await, "runs");
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     // Only a checkpoint of this sandbox's.
     let own = SnapshotLabel::parse("zdl-2026-01-01_00.00.00").unwrap();
     fs::write(host.path(&format!("state/tank+projects@{}", own.as_str())), "").unwrap();
@@ -1420,6 +1578,16 @@ async fn undo_copies_the_folder_back_in_its_unit_while_the_sandbox_is_stopped_an
     assert_eq!(fs::read_to_string(now.join("index.html")).unwrap(), "then");
     assert!(!now.join("extra").exists());
     assert_eq!(fs::read_to_string(host.path("volume1/projects/other/notes")).unwrap(), "mine");
+    // What a run that was cut off left goes first.
+    fs::create_dir_all(host.path(&format!("run/{ID}/folder"))).unwrap();
+    let again = host.run(undo(label.clone())).await;
+    assert!(matches!(again, Response::SandboxFolderUndone { removed: 0, .. }), "{again:?}");
+    assert!(!host.path(&format!("run/{ID}")).exists());
+    // Refused, not failed, where nothing was changed: the checkpoint is
+    // older than the folder.
+    fs::remove_dir_all(&then).unwrap();
+    refused(host.run(undo(label.clone())).await, "nothing was changed");
+    assert_eq!(fs::read_to_string(now.join("index.html")).unwrap(), "then");
     let calls = host.calls();
     let unit = calls
         .iter()
@@ -1460,7 +1628,10 @@ async fn a_copy_back_still_running_holds_off_another_and_a_start_and_goes_with_a
     );
     assert_eq!(state(&host), "shut off\n");
     // A stop takes it with the sandbox's other units.
-    assert_eq!(host.run(Request::StopSandbox { id: sandbox_id(), force: true }).await, Response::Done);
+    assert_eq!(
+        host.run(Request::StopSandbox { id: sandbox_id(), force: true, unmark: false }).await,
+        Response::Done
+    );
     assert!(!running.exists());
     assert!(host.calls().contains(&format!("systemctl stop zendiloos-sandbox-{ID}-undo.service")));
     let started = host.run(Request::StartSandbox { spec: with_folder(true) }).await;

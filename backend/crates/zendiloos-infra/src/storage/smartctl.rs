@@ -91,6 +91,15 @@ struct NvmeSelfTestEntry {
     power_on_hours: Option<u64>,
 }
 
+impl NvmeSelfTestEntry {
+    /// NVMe's results 1 to 4, 8 and 9: aborted by a command, a reset, the
+    /// namespace removed, a format, for an unknown reason, a sanitize; 15
+    /// marks an unused entry.
+    fn aborted(&self) -> bool {
+        matches!(self.self_test_result.value, 1..=4 | 8 | 9 | 15)
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Program {
@@ -307,10 +316,12 @@ pub fn parse(exit_status: i32, json: &str) -> Result<SmartReport, ParseError> {
                 remaining_percent: log.current_self_test_completion_percent.map(|done| 100 - done.min(100)),
             });
         }
-        if let Some(entry) = log.table.into_iter().next() {
+        // The last that ran to its end: a test stopped, or cut off by a
+        // reset, says nothing about the drive.
+        if let Some(entry) = log.table.into_iter().find(|entry| !entry.aborted()) {
             let kind = entry.self_test_code.map(|code| code.string).filter(|kind| !kind.is_empty());
             last_self_test = Some(SelfTest {
-                // Result 0: completed without error; 15 marks an unused entry.
+                // Result 0: completed without error; 5 to 7: failed.
                 passed: entry.self_test_result.value == 0,
                 description: match kind {
                     Some(kind) => format!("{kind}: {}", entry.self_test_result.string),
@@ -394,6 +405,29 @@ mod tests {
         let last = data.last_self_test.unwrap();
         assert!(!last.passed, "a failed NVMe test is not read as passed");
         assert_eq!(last.description, "Extended: Completed: failed segments");
+    }
+
+    /// Stopping a test on the page is a "self-test command" that aborts it.
+    #[test]
+    fn an_aborted_nvme_test_is_no_failed_one() {
+        let log = |results: &[u8]| {
+            let entries: Vec<String> = results
+                .iter()
+                .map(|r| format!(r#"{{"self_test_result":{{"value":{r},"string":"result {r}"}}}}"#))
+                .collect();
+            let json = format!(
+                r#"{{"device":{{"protocol":"NVMe"}},"smart_support":{{"available":true,"enabled":true}},
+                "smart_status":{{"passed":true}},"nvme_self_test_log":{{"table":[{}]}}}}"#,
+                entries.join(",")
+            );
+            available(parse(0, &json).unwrap()).last_self_test
+        };
+        assert_eq!(log(&[1]), None);
+        assert_eq!(log(&[1, 2, 3, 4, 8, 9, 15]), None);
+        assert!(log(&[1, 0, 7]).unwrap().passed, "the one before it");
+        for failed in [5, 6, 7] {
+            assert!(!log(&[1, failed]).unwrap().passed);
+        }
     }
 
     fn available(report: SmartReport) -> SmartData {

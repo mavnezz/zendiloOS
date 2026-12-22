@@ -11,10 +11,12 @@
 //! is listed (`pdbedit -L`) beside the place first, and anybody else taken
 //! out of the copy (`pdbedit -x`), each said.
 //!
-//! The host id is written back only while no pool is imported, or if it is
+//! The host id is written back only on a machine without pools, or if it is
 //! this machine's already: a pool imported carries this machine's host id
 //! in its labels, and with another one ZFS's units would take it for
-//! another machine's at the next boot and leave it out.
+//! another machine's at the next boot and leave it out. In the recovery
+//! mode no pool is imported; those the next boot imports are in ZFS's cache
+//! file, which is there only while it names one.
 //!
 //! What lies where the agent's sandbox may not write is put back by a unit
 //! of its own ([`crate::put_files`]): acme.sh's files as its account, the
@@ -73,6 +75,8 @@ pub struct ConfigurationPaths {
     pub samba_passwords: PathBuf,
     /// `/etc/hostid`.
     pub host_id: PathBuf,
+    /// `/etc/zfs/zpool.cache`.
+    pub pool_cache: PathBuf,
     pub id_high_water: PathBuf,
     pub volume_backup_keys: PathBuf,
     /// `/etc/systemd/network`.
@@ -93,6 +97,8 @@ pub struct ConfigurationPaths {
 pub struct ConfigurationPlaces {
     pub samba_passwords: PathBuf,
     pub host_id: PathBuf,
+    /// The pools ZFS's units import at the next boot; only looked at.
+    pub pool_cache: PathBuf,
 }
 
 impl Default for ConfigurationPlaces {
@@ -100,6 +106,7 @@ impl Default for ConfigurationPlaces {
         Self {
             samba_passwords: PathBuf::from("/var/lib/samba/private/passdb.tdb"),
             host_id: PathBuf::from("/etc/hostid"),
+            pool_cache: PathBuf::from("/etc/zfs/zpool.cache"),
         }
     }
 }
@@ -436,7 +443,8 @@ impl Configuration {
     }
 
     /// Refuses a host id other than this machine's while pools are
-    /// imported: they carry this one in their labels.
+    /// imported, or are to be at the next boot (none is in the recovery
+    /// mode): they carry this one in their labels.
     async fn check_host_id(&self, restored: &[u8]) -> Result<(), OperationError> {
         let place = &self.paths.host_id;
         if read_plain(place, ConfigurationPath::HostId.max_bytes())?.as_deref() == Some(restored) {
@@ -449,15 +457,22 @@ impl Configuration {
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect();
-        if pools.is_empty() {
-            return Ok(());
-        }
+        let pools = if pools.is_empty() {
+            let cache = &self.paths.pool_cache;
+            match fs::metadata(cache) {
+                Ok(there) if there.len() == 0 => return Ok(()),
+                Ok(_) => "this machine has pools it imports at the next boot,".to_owned(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(OperationError::Read(cache.clone(), e)),
+            }
+        } else {
+            format!("pools are imported here ({})", pools.join(", "))
+        };
         Err(OperationError::Refused(format!(
-            "{}: kept as it is, as pools are imported here ({}) whose labels carry this machine's: \
+            "{}: kept as it is, as {pools} whose labels carry this machine's: \
              with the backup's, ZFS would take them for another machine's at the next boot and not import \
              them; the backup's pools are imported by force instead",
             ConfigurationPath::HostId.as_path(),
-            pools.join(", ")
         )))
     }
 

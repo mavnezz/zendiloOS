@@ -99,6 +99,7 @@ impl Host {
             useradd: script("useradd", &add("passwd", "990::/nonexistent:/usr/sbin/nologin")),
             groupadd: script("groupadd", &add("group", "")),
             gpasswd: script("gpasswd", ""),
+            smbpasswd: script("smbpasswd", ""),
             // What Samba's password database it is shown lists: the names
             // in `passdb-lists`, as `pdbedit -L` prints them.
             // Samba's password database it is shown lists the names in
@@ -222,6 +223,7 @@ impl Host {
             configuration: ConfigurationPlaces {
                 samba_passwords: at("samba/private/passdb.tdb"),
                 host_id: at("hostid"),
+                pool_cache: at("zpool.cache"),
             },
             backup: BackupPaths { state: at("backup"), ..BackupPaths::default() },
             vms: VmPaths { domains: at("vms"), ..VmPaths::default() },
@@ -617,6 +619,31 @@ async fn the_host_id_stays_while_pools_are_imported_that_carry_this_machines() {
     assert_eq!(fs::read(host.at("hostid")).unwrap(), [1, 2, 3, 4]);
 }
 
+/// In the recovery mode no pool is imported; those of this machine, which
+/// the next boot imports, are in ZFS's cache file. The host id stays for
+/// them as well.
+#[tokio::test]
+async fn the_host_id_stays_while_pools_wait_for_the_next_boot() {
+    let host = Host::new();
+    fs::write(host.at("zpool.cache"), b"a pool's configuration").unwrap();
+    let restore =
+        Request::RestoreConfiguration { files: vec![file(ConfigurationPath::HostId, &[1, 2, 3, 4])] };
+
+    let response = host.agent.execute(&restore).await;
+
+    let Response::Error { code, message } = response else { panic!("restored anyway: {response:?}") };
+    assert_eq!(code, ErrorCode::Forbidden);
+    assert!(message.contains("/etc/hostid") && message.contains("at the next boot"), "{message}");
+    assert_eq!(fs::read(host.at("hostid")).unwrap(), [0xa1, 0xb2, 0xc3, 0xd4]);
+    // This machine's own changes nothing for them.
+    let same = vec![file(ConfigurationPath::HostId, &[0xa1, 0xb2, 0xc3, 0xd4])];
+    assert_eq!(host.agent.execute(&Request::RestoreConfiguration { files: same }).await, Response::Done);
+    // An empty cache file names no pool.
+    fs::write(host.at("zpool.cache"), b"").unwrap();
+    assert_eq!(host.agent.execute(&restore).await, Response::Done);
+    assert_eq!(fs::read(host.at("hostid")).unwrap(), [1, 2, 3, 4]);
+}
+
 /// Samba authenticates whoever its password database names: of a restored
 /// one, only the people's accounts zendiloOS made stay. The others (root, a
 /// system account, an app's, someone with no account here, such as a
@@ -831,6 +858,77 @@ async fn accounts_of_names_packages_take_are_left_out_and_the_others_restored() 
     assert!(!calls.iter().any(|call| call.ends_with("-- nut") || call.ends_with("-- docker")), "{calls:?}");
     assert!(calls.contains(&"groupadd --gid 2003 -- family".to_owned()), "{calls:?}");
     assert_eq!(calls.last().unwrap(), "gpasswd --members anna -- family");
+}
+
+/// An account or group made anew after the backup has another ID than in
+/// it: refused as before, but saying the command that lets the restore go
+/// on, as the recovery mode has no page to delete it on. One that is not
+/// zendiloOS's is never named so.
+#[tokio::test]
+async fn an_account_made_anew_since_the_backup_is_named_with_the_command_that_removes_it() {
+    let host = Host::new();
+    fs::write(
+        host.at("passwd"),
+        format!("{PASSWD}bob:x:2005:990::/nonexistent:/usr/sbin/nologin\nweb:x:2010:33::/:/bin/sh\n"),
+    )
+    .unwrap();
+    let groups = fs::read_to_string(host.at("group")).unwrap();
+    fs::write(host.at("group"), format!("{groups}family:x:2004:\n")).unwrap();
+    for (request, command) in [
+        (Request::RestoreAccounts { users: vec![user("bob", 2002)], groups: vec![] }, Some("`userdel bob`")),
+        (Request::RestoreAccounts { users: vec![user("carl", 2005)], groups: vec![] }, Some("`userdel bob`")),
+        (Request::RestoreAccounts { users: vec![user("web", 2011)], groups: vec![] }, None),
+        (
+            Request::RestoreAccounts { users: vec![], groups: vec![group("family", 2003, &[])] },
+            Some("`groupdel family`"),
+        ),
+        (
+            Request::RestoreAccounts { users: vec![], groups: vec![group("kids", 2004, &[])] },
+            Some("`groupdel family`"),
+        ),
+    ] {
+        let response = host.agent.execute(&request).await;
+        let Response::Error { code: ErrorCode::Forbidden, message } = response else {
+            panic!("restored anyway: {response:?}")
+        };
+        match command {
+            Some(command) => assert!(message.contains(command), "{message}"),
+            None => assert!(!message.contains("del "), "{message}"),
+        }
+    }
+    assert!(host.calls().is_empty(), "nothing made");
+}
+
+/// Users and groups zendiloOS made after the backup stay, and are said:
+/// the restored database does not know them. Making one again takes over
+/// the one there, with the ID its files have, without its old Samba
+/// password or members.
+#[tokio::test]
+async fn accounts_made_after_the_backup_are_said_and_can_be_made_again() {
+    let host = Host::new();
+    fs::write(
+        host.at("passwd"),
+        format!("{PASSWD}anna:x:2001:990::/nonexistent:/usr/sbin/nologin\ncarol:x:2003:990::/nonexistent:/usr/sbin/nologin\n"),
+    )
+    .unwrap();
+    let groups = fs::read_to_string(host.at("group")).unwrap();
+    fs::write(host.at("group"), format!("{groups}kids:x:2004:carol\n")).unwrap();
+    let request = Request::RestoreAccounts { users: vec![user("anna", 2001)], groups: vec![] };
+
+    let response = host.agent.execute(&request).await;
+
+    let Response::RestoredWithout { left_out } = response else { panic!("not said: {response:?}") };
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    assert!(left_out[0].contains("user carol") && left_out[1].contains("group kids"), "{left_out:?}");
+    assert!(host.calls().is_empty(), "nothing made or removed");
+
+    let carol = Request::CreateUser { name: UserName::parse("carol").unwrap() };
+    assert_eq!(host.agent.execute(&carol).await, Response::TakenOver);
+    let kids = Request::CreateGroup { name: GroupName::parse("kids").unwrap() };
+    assert_eq!(host.agent.execute(&kids).await, Response::TakenOver);
+    let calls: Vec<String> =
+        host.calls().into_iter().filter(|call| !call.starts_with("systemd-run")).collect();
+    assert_eq!(calls, ["smbpasswd -x carol", "gpasswd --members  -- kids"]);
 }
 
 #[tokio::test]

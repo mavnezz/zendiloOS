@@ -66,6 +66,7 @@ impl From<BackupError> for ApiError {
             BackupError::Restoring => rejected(StatusCode::CONFLICT, "restore_running", None),
             BackupError::ShareMissing => rejected(StatusCode::CONFLICT, "share_missing", None),
             BackupError::DriveMissing => rejected(StatusCode::CONFLICT, "drive_missing", None),
+            BackupError::DriveNotMounted => rejected(StatusCode::CONFLICT, "drive_not_mounted", None),
             BackupError::DriveReadOnly => rejected(StatusCode::CONFLICT, "drive_read_only", None),
             BackupError::HostKeyChanged(detail) => {
                 rejected(StatusCode::CONFLICT, "host_key_changed", Some(detail))
@@ -904,7 +905,7 @@ async fn delete_backup_task(
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem),
-        (status = CONFLICT, body = Problem, description = "`task_running`, `restore_running`, `drive_missing`, `share_missing`, `update_running`"),
+        (status = CONFLICT, body = Problem, description = "`task_running`, `restore_running`, `drive_missing`, `drive_not_mounted`, `share_missing`, `update_running`"),
     )
 )]
 async fn run_backup_task(
@@ -1012,7 +1013,7 @@ pub struct BackupVersions {
 
 /// What a task's backup holds: looked at on its target. Needs
 /// `backup.manage`.
-#[utoipa::path(get, path = "/backup/tasks/{id}/versions", tag = "backup", security(("session" = [])), params(("id" = i64, Path)), responses((status = OK, body = BackupVersions), (status = NOT_FOUND, body = Problem), (status = CONFLICT, body = Problem, description = "`drive_missing`, `host_key_changed`")))]
+#[utoipa::path(get, path = "/backup/tasks/{id}/versions", tag = "backup", security(("session" = [])), params(("id" = i64, Path)), responses((status = OK, body = BackupVersions), (status = NOT_FOUND, body = Problem), (status = CONFLICT, body = Problem, description = "`drive_missing`, `drive_not_mounted`, `host_key_changed`")))]
 async fn backup_task_versions(
     auth: Auth,
     State(state): State<ApiState>,
@@ -1086,7 +1087,7 @@ pub struct BackupRestoreRequest {
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem),
-        (status = CONFLICT, body = Problem, description = "`task_running`, `restore_running`, `drive_missing`"),
+        (status = CONFLICT, body = Problem, description = "`task_running`, `restore_running`, `drive_missing`, `drive_not_mounted`"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`"),
     )
 )]

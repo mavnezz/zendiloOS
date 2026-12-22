@@ -29,6 +29,10 @@ pub trait ShareRepository: Send + Sync {
 
     async fn delete(&self, id: ShareId) -> Result<(), PortError>;
 
+    /// Deletes the records of every share on `pool`, those being deleted
+    /// too: all of them or none.
+    async fn delete_on_pool(&self, pool: &str) -> Result<(), PortError>;
+
     /// Hides a share while its data goes (`true`), or shows it again. A
     /// hidden share is left out of `list` and `find`; its name stays taken.
     async fn set_deleting(&self, id: ShareId, deleting: bool) -> Result<(), PortError>;
@@ -130,7 +134,9 @@ pub struct Names {
     pub disabled: std::collections::HashSet<i64>,
     /// Accounts whose role only reads: whatever the rules grant them or
     /// their groups, they read at most.
-    pub read_only: std::collections::HashSet<i64>,
+    pub readers: std::collections::HashSet<i64>,
+    /// Administrators, who alone use the removable drives.
+    pub administrators: std::collections::HashSet<i64>,
 }
 
 /// An upload remembered by [`ShareRepository::add_upload`].

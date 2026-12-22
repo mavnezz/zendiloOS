@@ -178,6 +178,7 @@ impl Installs {
         if app.state.is_busy() {
             return Err(AppsError::Busy);
         }
+        let before = app.clone();
         app.state = InstallState::Removing;
         app.updated_at = self.ports.clock.now();
         self.ports.installed.update(&app).await?;
@@ -204,7 +205,17 @@ impl Installs {
                 }
                 outcome.map_err(|error| job_error(&error))
             })
-            .await?;
+            .await;
+        let job = match job {
+            Ok(job) => job,
+            Err(error) => {
+                // Nothing was removed: the app stays as it was.
+                if let Err(error) = self.ports.installed.update(&before).await {
+                    tracing::error!(%error, app = before.id, "apps: cannot record that it was not removed");
+                }
+                return Err(error.into());
+            }
+        };
         self.audit("apps.uninstall", Outcome::Success, id, actor, context).await;
         Ok(job)
     }
@@ -369,6 +380,27 @@ mod tests {
         assert_eq!(s.host.calls(), ["remove immich", "delete_account immich"]);
         assert!(s.shares.granted("app-immich").is_empty());
         assert!(matches!(s.installs.get("immich", &context).await, Err(AppsError::NotInstalled)));
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_cannot_start_leaves_the_app_as_it_was() {
+        struct Updating;
+        #[async_trait]
+        impl zendiloos_kernel::WorkHold for Updating {
+            async fn holding(&self) -> Option<String> {
+                Some("updates.install".into())
+            }
+        }
+        let s = setup();
+        let context = RequestContext::default();
+        immich(&s, InstallState::Installed).await;
+        s.jobs.hold_while(Arc::new(Updating));
+
+        assert!(s.installs.uninstall("immich", "immich", &alice(), &context).await.is_err());
+
+        assert_eq!(s.installs.get("immich", &context).await.unwrap().app.state, InstallState::Installed);
+        assert!(s.host.calls().is_empty());
+        s.installs.stop("immich", &alice(), &context).await.unwrap();
     }
 
     #[tokio::test]

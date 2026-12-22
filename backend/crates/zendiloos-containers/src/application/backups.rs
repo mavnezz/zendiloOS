@@ -10,6 +10,7 @@
 //! replaces the volume's contents, the containers that use it stopped
 //! meanwhile only when asked to.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use zendiloos_jobs::{Job, Progress};
@@ -27,6 +28,23 @@ use crate::domain::{
 /// lost connection does not.
 fn answered<T>(outcome: &Result<T, EngineError>) -> bool {
     !matches!(outcome, Err(EngineError::Port(_)))
+}
+
+/// A run on schedule that failed this soon after its start is tried again:
+/// one that failed late got far, and would each time.
+const FAILED_SOON_SECONDS: i64 = 10 * 60;
+
+/// Whether `error` may be gone in some minutes (Docker still starting, a
+/// pool still being imported): not one that someone has to put right.
+fn may_pass(error: &ContainersError) -> bool {
+    !matches!(
+        error,
+        ContainersError::NotFound
+            | ContainersError::Denied
+            | ContainersError::Invalid(_)
+            | ContainersError::Refused(_)
+            | ContainersError::PlanPaused(_)
+    )
 }
 
 /// A plan and when it runs next.
@@ -168,6 +186,7 @@ impl Containers {
         .checked()?;
         let done = self.ports.backups.save_plan(&plan).await.map_err(Into::into);
         self.audited("containers.backup_plan", volume, actor, context, done).await?;
+        self.again.forget(&plan.volume);
         Ok(self.plan_view(plan))
     }
 
@@ -178,7 +197,10 @@ impl Containers {
         context: &RequestContext,
     ) -> Result<(), ContainersError> {
         let done = match self.ports.backups.delete_plan(volume).await {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.again.forget(volume);
+                Ok(())
+            }
             Ok(false) => return Err(ContainersError::NotFound),
             Err(error) => Err(error.into()),
         };
@@ -201,12 +223,13 @@ impl Containers {
         if plan.paused {
             return Err(ContainersError::PlanPaused(plan.volume));
         }
-        self.start_backup(plan, Some(actor), context).await
+        self.start_backup(plan, None, Some(actor), context).await
     }
 
     /// Starts the backups whose time has come; run every minute. A plan
-    /// counts as run once it was started, whatever comes of it: the next
-    /// comes at its time. A plan noted while the clock was ahead counts from
+    /// counts as run once it was started: the next comes at its time. One
+    /// that failed soon for what may pass is tried again a few times
+    /// ([`TryAgain`]) before that is told. A plan noted while the clock was ahead counts from
     /// now on, once the clock was put right. A plan whose volume is gone is
     /// paused instead of failing every time: until an administrator resumes
     /// it, as a volume of that name made again may be another one, whose
@@ -238,7 +261,7 @@ impl Containers {
                 if let Err(error) = self.ports.backups.ran(&plan.volume, now).await {
                     tracing::warn!(%error, volume = plan.volume, "backups: cannot note the plan anew");
                 }
-            } else if plan.is_due(now, &offsets) {
+            } else if plan.is_due(now, &offsets) && !self.again.waits(&plan.volume, now) {
                 due.push(plan);
             }
         }
@@ -267,16 +290,46 @@ impl Containers {
                 tracing::warn!(%error, volume = plan.volume, "backups: cannot note the run; not started");
                 continue;
             }
-            let volume = plan.volume.clone();
-            match self.start_backup(plan, None, &RequestContext::default()).await {
+            match self.start_backup(plan.clone(), Some(now), None, &RequestContext::default()).await {
                 Ok(job) => jobs.push(job),
                 Err(error) => {
-                    tracing::warn!(%error, volume, "backups: not started on schedule");
-                    self.told_failure(&volume, &error.to_string()).await;
+                    tracing::warn!(%error, volume = plan.volume, "backups: not started on schedule");
+                    if !self.tried_again(&plan, Some(now), now, &error).await {
+                        self.told_failure(&plan.volume, &error.to_string()).await;
+                    }
                 }
             }
         }
         jobs
+    }
+
+    /// Whether the run of `plan`, on schedule, `noted` then and failed after
+    /// it began at `started_at`, is tried again shortly: the plan is due as
+    /// it was before (kept in the database, so also after a restart).
+    async fn tried_again(
+        &self,
+        plan: &BackupPlan,
+        noted: Option<Timestamp>,
+        started_at: Timestamp,
+        error: &ContainersError,
+    ) -> bool {
+        let (Some(noted), now) = (noted, self.now()) else { return false };
+        let soon = now.unix_seconds() - started_at.unix_seconds() < FAILED_SOON_SECONDS;
+        if soon && may_pass(error) && self.again.failed(&plan.volume, now) {
+            match self.ports.backups.due_again(&plan.volume, noted, plan.since).await {
+                Ok(true) => {
+                    tracing::info!(%error, volume = plan.volume, "backups: failed; tried again in some minutes");
+                    return true;
+                }
+                // Changed meanwhile: its new schedule holds.
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, volume = plan.volume, "backups: cannot note that it is due again");
+                }
+            }
+        }
+        self.again.forget(&plan.volume);
+        false
     }
 
     pub(super) async fn told_failure(&self, volume: &str, reason: &str) {
@@ -286,9 +339,11 @@ impl Containers {
         self.ports.notifier.notify(told).await;
     }
 
+    /// `noted` when a run on schedule was counted as run.
     async fn start_backup(
         &self,
         plan: BackupPlan,
+        noted: Option<Timestamp>,
         actor: Option<&Actor>,
         context: &RequestContext,
     ) -> Result<Job, ContainersError> {
@@ -302,7 +357,7 @@ impl Containers {
             .start("containers.volume_backup", Some(volume.clone()), actor, move |progress| async move {
                 let steps = JobSteps::new(progress);
                 this.turn(&plan.volume, &steps).await;
-                let done = this.run_backup(&plan, who.as_ref(), &context, &steps).await;
+                let done = this.run_backup(&plan, noted, who.as_ref(), &context, &steps).await;
                 done.map_err(|error| job_error(&error))
             })
             .await;
@@ -317,6 +372,7 @@ impl Containers {
     async fn run_backup(
         &self,
         plan: &BackupPlan,
+        noted: Option<Timestamp>,
         actor: Option<&Actor>,
         context: &RequestContext,
         steps: &dyn Steps,
@@ -337,12 +393,37 @@ impl Containers {
                 return Err(error);
             }
         };
-        let (written, restarted) = self.backup_steps(plan, started_at, context, steps).await;
+        let stood = AtomicBool::new(false);
+        let (written, restarted) = self.backup_steps(plan, started_at, &stood, context, steps).await;
         let outcome: Result<&WrittenBackup, String> = written.as_ref().map_err(ToString::to_string);
         let finished = outcome.as_ref().map(|written| *written).map_err(String::as_str);
         if let Err(error) = self.ports.backups.finish(id, self.now(), finished).await {
             tracing::error!(%error, volume = plan.volume, "backups: cannot record how the run ended");
         }
+        let again = match &written {
+            // Not once its containers stood still: they would again with
+            // every try.
+            Err(error) if !stood.load(Ordering::Relaxed) => {
+                self.tried_again(plan, noted, started_at, error).await
+            }
+            Err(_) => {
+                self.again.forget(&plan.volume);
+                false
+            }
+            Ok(_) => {
+                // Backed up by hand while the run on schedule was to be
+                // tried again: that one is done with too.
+                if self.again.forget(&plan.volume)
+                    && noted.is_none()
+                    && let Err(error) = self.ports.backups.ran(&plan.volume, self.now()).await
+                {
+                    tracing::warn!(%error, volume = plan.volume, "backups: cannot note the run");
+                }
+                false
+            }
+        };
+        // Told although it is tried again: containers that stay stopped.
+        let again = again && restarted.is_ok();
         let done = written.map(|_| ()).and(restarted);
         let outcome = if done.is_ok() { Outcome::Success } else { Outcome::Failure };
         let mut entry = AuditEntry::new(self.now(), "containers.volume_backup", outcome, context)
@@ -353,10 +434,10 @@ impl Containers {
         if let Err(error) = self.ports.audit.record(entry).await {
             tracing::error!(%error, "containers: cannot write the audit log");
         }
-        if let Err(error) = &done {
-            self.told_failure(&plan.volume, &error.to_string()).await;
-        } else {
-            self.retain(plan, context).await;
+        match &done {
+            Ok(()) => self.retain(plan, context).await,
+            Err(_) if again => {}
+            Err(error) => self.told_failure(&plan.volume, &error.to_string()).await,
         }
         self.forget_stale_failures(&plan.volume).await;
         done
@@ -378,11 +459,12 @@ impl Containers {
 
     /// Stops what the plan says, backs up, starts again once nothing else
     /// holds them: what was written, and whether everything stopped runs
-    /// again.
+    /// again. `stood` says once containers were asked to stop.
     async fn backup_steps(
         &self,
         plan: &BackupPlan,
         started_at: Timestamp,
+        stood: &AtomicBool,
         context: &RequestContext,
         steps: &dyn Steps,
     ) -> (Result<WrittenBackup, ContainersError>, Result<(), ContainersError>) {
@@ -407,6 +489,7 @@ impl Containers {
             Ok(place) => place,
             Err(error) => return (Err(error), self.finish(&plan.volume, true, steps, context).await),
         };
+        stood.store(plan.stop_containers, Ordering::Relaxed);
         if plan.stop_containers
             && let Err(error) = self.stop_users(&plan.volume, steps, context).await
         {

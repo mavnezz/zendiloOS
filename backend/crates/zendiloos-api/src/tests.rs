@@ -264,7 +264,13 @@ impl AuditReader for FakeAuditReader {
                 query.search.as_deref().is_none_or(|search| {
                     let text = format!(
                         "{} {} {}",
-                        record.actor.as_deref().unwrap_or_default(),
+                        record
+                            .actor
+                            .as_deref()
+                            .filter(|_| {
+                                query.unknown_names || record.reason.as_deref() != Some("unknown_account")
+                            })
+                            .unwrap_or_default(),
                         record.action,
                         record.target.as_deref().unwrap_or_default()
                     );
@@ -444,11 +450,18 @@ impl zendiloos_sharing::application::ports::Directory for IdentityDirectory {
                 .map(|g| (g.id.get(), g.members.iter().map(|m| m.get()).collect()))
                 .collect(),
             disabled: self.0.all().into_iter().filter(|a| a.disabled).map(|a| a.id.get()).collect(),
-            read_only: self
+            readers: self
                 .0
                 .all()
                 .into_iter()
                 .filter(|a| a.role == Role::ReadOnly)
+                .map(|a| a.id.get())
+                .collect(),
+            administrators: self
+                .0
+                .all()
+                .into_iter()
+                .filter(|a| a.role == Role::Admin)
                 .map(|a| a.id.get())
                 .collect(),
         })
@@ -646,6 +659,7 @@ impl Harness {
             isos: Arc::new(zendiloos_vms::testing::FakeIsos),
             ids: Arc::new(zendiloos_vms::testing::CountingIds::default()),
             jobs: jobs.clone(),
+            notifier: notifier.clone(),
             audit: identity.audit.clone(),
             clock: identity.clock.clone(),
         });
@@ -688,6 +702,7 @@ impl Harness {
                 settings: sandbox_fakes.settings.clone(),
                 users: sandbox_fakes.users.clone(),
                 host: sandbox_fakes.host.clone(),
+                lost: sandbox_fakes.lost.clone(),
                 sandboxes: sandbox_fakes.sandboxes.clone(),
                 runtime: sandbox_fakes.runtime.clone(),
                 relay: sandbox_fakes.relay.clone(),
@@ -1725,6 +1740,38 @@ async fn the_live_socket_streams_job_changes() {
     assert_eq!(states, ["running", "succeeded"]);
 }
 
+/// What a failed move left behind names a file, maybe in a personal
+/// folder: not for everybody who may look at the jobs.
+#[tokio::test]
+async fn what_the_file_managers_jobs_report_is_for_their_owner_and_administrators() {
+    let h = Harness::new();
+    let bob = h.sign_in("bob", Role::User).await;
+    let me = h.send(empty(with_csrf(get("/api/v1/auth/session"), &bob))).await;
+    let actor = zendiloos_kernel::Actor {
+        account_id: me.body["account"]["id"].as_i64().unwrap_or_else(|| panic!("{:?}", me.body)),
+        name: "bob".into(),
+    };
+    let left = zendiloos_jobs::JobError::new("partly_moved", Some("1 home/diary.txt".into()));
+    let started = h.jobs.start("files.move", Some("photos".into()), Some(&actor), |_| async { Err(left) });
+    let uri = format!("/api/v1/jobs/{}", started.await.unwrap().id.get());
+    let viewer = h.sign_in("carol", Role::ReadOnly).await;
+    let admin = h.sign_in("alice", Role::Admin).await;
+    while h.jobs.running().iter().any(|(kind, _)| kind == "files.move") {
+        tokio::task::yield_now().await;
+    }
+
+    let detail = async |session: &Session| {
+        let one = h.send(empty(with_csrf(get(&uri), session))).await.body;
+        assert_eq!(one["error_code"], "partly_moved", "{one:?}");
+        let list = h.send(empty(with_csrf(get("/api/v1/jobs"), session))).await.body;
+        assert_eq!(list[0], one);
+        one["error_detail"].clone()
+    };
+    assert_eq!(detail(&bob).await, "1 home/diary.txt");
+    assert_eq!(detail(&admin).await, "1 home/diary.txt");
+    assert_eq!(detail(&viewer).await, Value::Null);
+}
+
 /// More changes than the socket keeps while it cannot send (a slow or
 /// stalled connection): the browser is told to load the jobs again rather
 /// than miss a job's end.
@@ -2300,6 +2347,8 @@ fn openapi_documents_every_route() {
             "/api/v1/sandboxes/plugin/install",
             "/api/v1/sandboxes/plugin/storage",
             "/api/v1/sandboxes/plugin/storage/delete",
+            "/api/v1/sandboxes/unrecorded/{id}/delete",
+            "/api/v1/sandboxes/unrecorded/{id}/stop",
             "/api/v1/sandboxes/{id}",
             "/api/v1/sandboxes/{id}/agent/install",
             "/api/v1/sandboxes/{id}/checkpoints",
@@ -2309,6 +2358,7 @@ fn openapi_documents_every_route() {
             "/api/v1/sandboxes/{id}/openings",
             "/api/v1/sandboxes/{id}/reset",
             "/api/v1/sandboxes/{id}/restart",
+            "/api/v1/sandboxes/{id}/resume",
             "/api/v1/sandboxes/{id}/serial-log",
             "/api/v1/sandboxes/{id}/start",
             "/api/v1/sandboxes/{id}/stop",
@@ -2751,6 +2801,32 @@ async fn the_audit_log_is_paged_newest_first() {
     let rest = h.send(empty(with_csrf(get(&uri), &session))).await;
     assert_eq!(rest.body["entries"][0]["actor"], "alice");
     assert_eq!(rest.body["older"], Value::Null);
+}
+
+/// A password typed into the name's field, by mistake: administrators alone
+/// see it, and a search does not give it away either.
+#[tokio::test]
+async fn names_no_account_has_are_shown_to_administrators_only() {
+    let h = Harness::new();
+    let typed = json!({ "name": "hunter2-secret", "password": PASSWORD });
+    let refused = h.send(json(post("/api/v1/auth/login"), typed)).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    let admin = h.sign_in("alice", Role::Admin).await;
+    let viewer = h.sign_in("carol", Role::ReadOnly).await;
+    let log = async |query: &str, session: &Session| {
+        let page = h.send(empty(with_csrf(get(&format!("/api/v1/logs/audit{query}")), session))).await;
+        let entries = page.body["entries"].as_array().unwrap().clone();
+        entries.into_iter().filter(|e| e["reason"] == "unknown_account").collect::<Vec<_>>()
+    };
+
+    assert_eq!(log("", &admin).await[0]["actor"], "hunter2-secret");
+    assert_eq!(log("?search=hunter", &admin).await.len(), 1);
+    let seen = log("", &viewer).await;
+    assert_eq!((seen.len(), &seen[0]["actor"]), (1, &Value::Null), "that somebody tried is seen");
+    assert!(log("?search=hunter", &viewer).await.is_empty());
+    let page = h.send(empty(with_csrf(get("/api/v1/logs/audit?search=hunter&limit=1"), &viewer))).await;
+    assert_eq!(page.body["older"], Value::Null, "nor does another page say that there is one");
+    assert_eq!(log("?search=identity.LOGIN", &viewer).await.len(), 1, "found by what is shown");
 }
 
 #[tokio::test]

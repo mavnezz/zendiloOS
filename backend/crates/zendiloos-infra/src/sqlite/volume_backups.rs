@@ -252,6 +252,20 @@ impl BackupRepository for SqliteVolumeBackups {
         Ok(())
     }
 
+    async fn due_again(&self, volume: &str, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let (noted, since) = (noted.unix_seconds(), since.unix_seconds());
+        let done = sqlx::query!(
+            "UPDATE docker_backup_plans SET since = ? WHERE volume = ? AND since = ? AND paused = 0",
+            since,
+            volume,
+            noted
+        )
+        .execute(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn pause_plan(&self, volume: &str, paused: bool, at: Timestamp) -> Result<(), PortError> {
         let at = at.unix_seconds();
         sqlx::query!(

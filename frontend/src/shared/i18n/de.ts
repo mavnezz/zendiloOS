@@ -355,6 +355,8 @@ const de: Messages = {
       storageRemoveTitle: 'Speicher von {pool} entfernen?',
       storageRemoveText:
         'Das Dataset zendiloos.sandboxes auf {pool} und seine Einhängung werden gelöscht; es liegt nichts darauf. Danach lässt sich der Pool löschen oder der Speicher auf einem anderen einrichten.',
+      storageRemoveGone:
+        '{pool} ist nicht importiert und auf keiner Platte zu finden. Der Pool ist endgültig fort: den Speicher ohne ihn entfernen.',
       about:
         'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent (Claude Code, Codex oder nur eine Shell) an einem Ordner einer Freigabe arbeitet. Sie hat ihren eigenen Kernel und ihr eigenes Docker, nie die des NAS, und keinen Weg zu den übrigen Dateien des NAS.',
       aboutNetwork:
@@ -1853,13 +1855,16 @@ const de: Messages = {
         disk_health: 'Platte meldet Probleme',
         volume_filling: 'Pool wird voll',
         scrub_errors: 'Datenprüfung hat Fehler gefunden',
+        pool_data_errors: 'Pool hat beschädigte Dateien',
         scrub_finished: 'Datenprüfung ohne Fehler abgeschlossen',
         resilver_finished: 'Pool wiederhergestellt',
         removable_pulled: 'Laufwerk ohne Auswerfen abgezogen',
         snapshot_failed: 'Geplanter Snapshot fehlgeschlagen',
+        vm_snapshot_failed: 'Geplanter Snapshot einer virtuellen Maschine fehlgeschlagen',
         updates_available: 'Updates verfügbar',
         updates_installed: 'Updates installiert',
         updates_failed: 'Update fehlgeschlagen',
+        vms_not_started: 'Virtuelle Maschinen nicht gestartet',
         network_drift: 'Netzwerkdateien außerhalb von zendiloOS geändert',
         pools_not_imported: 'Pools nicht importiert',
         pools_not_the_configurations: 'Pools, die nicht die der Konfiguration sind',
@@ -1875,6 +1880,7 @@ const de: Messages = {
         firewall_blocked: 'Firewall sperrt einen Dienst',
         address_blocked: 'Adresse gesperrt',
         docker_backup_failed: 'Sicherung eines Docker-Volumes fehlgeschlagen',
+        image_updates_failed: 'Geplante Aktualisierung von Docker-Images fehlgeschlagen',
         backup_failed: 'Sicherungsaufgabe fehlgeschlagen',
         backup_partial: 'Sicherungsaufgabe unvollständig',
         backup_succeeded: 'Sicherungsaufgabe abgeschlossen',
@@ -2418,6 +2424,8 @@ const de: Messages = {
       forgetTitle: '{name} vergessen?',
       forgetDescription:
         'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. zendiloOS vergisst den Pool, sein Volume und die Freigaben darauf, sodass ihre Namen wieder frei sind. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
+      forgetDescriptionDocker:
+        'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. Die Daten von Docker lagen darauf: Seine Container, Images und Volumes werden aufgegeben, und Docker bleibt aus, bis Sie seine Daten auf einen anderen Pool legen. Nutzen noch Docker-Projekte eine Freigabe darauf, legen Sie Dockers Daten zuerst auf einen anderen Pool und löschen Sie die Projekte. Außerdem vergisst zendiloOS den Pool, sein Volume und die Freigaben darauf. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
       foreignTitle: 'Weitere Pools auf den Platten',
       foreignIntro:
         'Die Konfiguration nennt sie nicht. Ein Pool, den zendiloOS auf einer anderen Installation angelegt hat, wird als Volume dieser übernommen; keine Freigabe dieser Konfiguration zeigt auf seine Ordner.',
@@ -3225,6 +3233,11 @@ const de: Messages = {
         'Die Daten der Freigabe ließen sich nicht löschen, und ihr Ordner ließ sich nicht wieder einhängen. Die Freigabe bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
       change_pending: 'Eine andere Änderung wartet auf Bestätigung.',
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
+      drive_gone: 'Das Laufwerk wurde abgezogen oder ausgeworfen, bevor alles erledigt war.',
+      partly_moved_unnamed:
+        'Zum Teil verschoben: Einiges ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann.',
+      copied_not_moved_unnamed:
+        'Kopiert, nicht verschoben: Es sind zu viele Einträge, um jeden vor dem Entfernen zu prüfen, daher sind die Originale geblieben.',
       partly_moved:
         'Zum Teil verschoben: {example} ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann. Was davon kopiert wurde, liegt auch im Ziel. |Zum Teil verschoben: {count} Einträge sind geblieben, wo sie waren, etwa {example}, da sie sich während des Verschiebens geändert haben oder nicht verschoben werden können. Was davon kopiert wurde, liegt auch im Ziel.',
       sandbox_not_ready:
@@ -4291,6 +4304,7 @@ const de: Messages = {
     power: {
       creating: 'Wird angelegt',
       running: 'Läuft',
+      paused: 'Angehalten',
       stopped: 'Gestoppt',
       missing: 'Fehlt',
       unknown: 'Unbekannt',
@@ -4300,6 +4314,7 @@ const de: Messages = {
       starting: 'Startet',
       booting: 'Fährt hoch',
       stopping: 'Stoppt',
+      resuming: 'Läuft weiter',
       resetting: 'Wird zurückgesetzt',
       removing: 'Wird entfernt',
       changing: 'Wird geändert',
@@ -4318,6 +4333,9 @@ const de: Messages = {
     disks: 'Festplatten',
     problem: 'Ihr System hat sich nicht bereit gemeldet: Das serielle Protokoll sagt, warum.',
     showLog: 'Serielles Protokoll zeigen',
+    paused:
+      'Sie ist angehalten, höchstwahrscheinlich weil auf ihrem Speicher kein Platz mehr ist. Schaffen Sie Platz auf dem Pool und lassen Sie sie dann weiterlaufen: In ihr geht nichts verloren.',
+    resume: 'Weiterlaufen lassen',
     noMemory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher.',
     terminal: 'Terminal',
     start: 'Starten',
@@ -4364,6 +4382,8 @@ const de: Messages = {
       },
       folderSpeed:
         'Viele kleine Dateien, wie npm install sie schreibt, brauchen im Ordner ein Mehrfaches der Zeit wie auf der eigenen Festplatte der Sandbox: Abhängigkeiten und Builds gehören in ihr Home.',
+      folderMoved:
+        'Die bisherigen Prüfpunkte in der Freigabe des Ordners bleiben dort, unter den Snapshots dieser Freigabe: Diese Sandbox zeigt und löscht sie nicht mehr.',
       folderPlaceholder: 'freigabe/ordner',
       browse: 'Durchsuchen',
       account: 'Konto',
@@ -4498,8 +4518,13 @@ const de: Messages = {
       disks:
         'Ihre Festplatten sind nicht auf dem Speicher der Sandboxen (eine Konfiguration, wiederhergestellt auf einem neu installierten NAS): Sie lässt sich nur noch entfernen.',
       storage:
-        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein.',
+        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein. Ist der Pool endgültig weg, lässt sich die Sandbox nur noch entfernen.',
       failed: 'Ihre virtuelle Maschine konnte nicht neu definiert werden: {detail}',
+    },
+    unrecorded: {
+      title: 'Ohne Eintrag',
+      description:
+        'Diese Sandboxen sind auf dem NAS, zendiloOS weiß aber nichts von ihnen: Sie wurden angelegt, nachdem die wiederhergestellte Konfiguration gesichert worden war. Sie belegen Arbeitsspeicher und Platz, bis sie gestoppt und entfernt werden; die Ordner, an denen sie gearbeitet haben, bleiben.',
     },
     resetDialog: {
       title: 'System von {name} zurücksetzen?',
@@ -4515,6 +4540,8 @@ const de: Messages = {
       title: '{name} entfernen?',
       description:
         'Die Sandbox wird ausgeschaltet, ihre System- und Home-Festplatte werden gelöscht. Der Ordner in der Freigabe bleibt, wie er ist; ihre Prüfpunkte bleiben ebenfalls, als gewöhnliche Snapshots der Freigabe.',
+      poolGone:
+        'Der Pool ist endgültig fort: die Sandbox ohne ihre Festplatten entfernen. Kommt der Pool zurück, liegen sie noch darauf, und nichts hier löscht sie.',
       confirm: 'Geben Sie zur Bestätigung {name} ein',
       submit: 'Entfernen',
     },
@@ -4539,6 +4566,7 @@ const de: Messages = {
         undo: 'Ordner auf einen Prüfpunkt zurückgeholt',
         define_again: 'Nach einer Wiederherstellung neu definiert',
         openings: 'Zugang zum lokalen Netzwerk geändert',
+        resume: 'Weiterlaufen lassen',
         key_add: 'Schlüssel hinzugefügt',
         key_rename: 'Schlüssel umbenannt',
         key_replace: 'Schlüssel ersetzt',
@@ -4654,6 +4682,8 @@ const de: Messages = {
       remove: '{opening} entfernen',
       none: 'Nichts freigegeben: nur das Internet.',
       live: 'Gilt sofort, auch während die Sandbox läuft.',
+      notInForce:
+        'Gespeichert, gilt aber noch nicht: Das Relay hat nicht geantwortet und richtet sich noch nach dem, was vorher freigegeben war. Es wird jede halbe Minute erneut benachrichtigt.',
       invalid:
         'Eine IPv4-Adresse oder ein Netz (/8 bis /32), mit oder ohne Port; nie Loopback-, Link-Local-, Multicast- oder reservierte Adressen.',
       duplicate: 'Schon freigegeben.',
@@ -4917,6 +4947,16 @@ const de: Messages = {
       title: 'Sicherung „{task}“ abgeschlossen',
       body: '{files} Dateien übertragen.',
     },
+    image_updates_failed: {
+      title: 'Docker-Images nicht aktualisiert',
+      body: 'Die geplante Aktualisierung kam nicht zustande: {reason}',
+      bodyNames:
+        'Die geplante Aktualisierung schlug fehl für {names}: {reason} Prüfen Sie unter Docker, ob alles läuft.',
+    },
+    vm_snapshot_failed: {
+      title: 'Kein Snapshot von {vm}',
+      body: 'Geplante Snapshots virtueller Maschinen schlagen fehl: {reason} Die App „Virtuelle Maschinen“ zeigt die Snapshots.',
+    },
     docker_backup_failed: {
       title: 'Keine Sicherung des Volumes {volume}',
       body: '{reason} Die Container, die es nutzen, laufen wieder. Unter Docker → Volumes sehen Sie die Sicherungen.',
@@ -5019,6 +5059,14 @@ const de: Messages = {
     },
     pool_recovered: {
       title: 'Pool {pool} ist wieder intakt',
+    },
+    pool_data_errors: {
+      title: 'Pool {pool} hat beschädigte Dateien',
+      body: 'Dateien haben Fehler, die ZFS nicht reparieren kann. | Eine Datei hat Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die gute Kopie verdrängen. | {files} Dateien haben Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die guten Kopien verdrängen.',
+    },
+    vms_not_started: {
+      title: 'Virtuelle Maschinen nicht gestartet',
+      body: 'Sie starten mit dem NAS, blieben aber aus: {names}. Starten Sie sie von Hand; schlägt das fehl, steht dort, woran es liegt.',
     },
     resilver_finished: {
       title: 'Pool {pool} ist wiederhergestellt',
@@ -5510,6 +5558,7 @@ const de: Messages = {
     backup_too_new:
       'Die Sicherung stammt von einem neueren zendiloOS als diesem. Aktualisieren Sie zuerst zendiloOS und stellen Sie sie dann wieder her.',
     not_planned: 'Wählen Sie zuerst einen Ordner und eine Passphrase für die Sicherungen.',
+    backup_running: 'Eine Sicherung wird bereits geschrieben.',
     pool_in_use:
       'Auf dem Pool liegen noch Daten, die sonst unbemerkt verloren gingen. Löschen oder verschieben Sie sie zuerst, jeweils an ihrer eigenen Stelle',
     drive_in_use:
@@ -5581,7 +5630,7 @@ const de: Messages = {
     sandbox_base_in_use:
       'Sandboxen benutzen dieses Basis-Image: Es geht erst, wenn sie zurückgesetzt oder entfernt sind',
     sandboxes_storage_in_use:
-      'Auf dem Speicher der Sandboxen liegen noch Basis-Images: Entfernen Sie sie zuerst',
+      'Auf dem Speicher der Sandboxen liegen noch Sandboxen oder Basis-Images: Entfernen Sie sie zuerst',
     sandbox_running:
       'Stoppen Sie die Sandbox zuerst: Das ändert sich nur, während sie gestoppt ist.',
     sandbox_not_running: 'Die Sandbox läuft nicht.',
@@ -5593,6 +5642,11 @@ const de: Messages = {
     sandbox_no_folder: 'Die Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
     sandbox_disks_missing:
       'Die Festplatten der Sandbox sind nicht da: Sie lässt sich nur noch entfernen.',
+    sandbox_storage_missing:
+      'Der Speicher der Sandboxen ist nicht da: Importieren Sie zuerst seinen Pool',
+    sandbox_folder_busy:
+      'Eine andere Sandbox arbeitet an diesem Ordner, an einem, der ihn enthält, oder an einem darin, oder er wird gerade zurückgeholt: Stoppen Sie sie, oder warten Sie, bis es erledigt ist',
+    sandbox_not_paused: 'Die Sandbox ist nicht angehalten.',
     sandbox_account_unknown: 'zendiloOS verwaltet kein solches Konto',
     share_not_found: 'Die Freigabe gibt es nicht mehr.',
     share_used_by_sandboxes:
@@ -5626,6 +5680,8 @@ const de: Messages = {
     restore_running: 'Eine Wiederherstellung dieser Aufgabe läuft.',
     share_missing: 'Die Freigabe gibt es nicht mehr.',
     drive_missing: 'Das USB-Laufwerk ist nicht angeschlossen.',
+    drive_not_mounted:
+      'Das USB-Laufwerk ist angeschlossen, aber nicht eingehängt. Hängen Sie es im Datei-Explorer ein oder stecken Sie es neu an.',
     drive_read_only: 'Das USB-Laufwerk ist schreibgeschützt.',
     host_key_changed:
       'Der Host-Schlüssel des Servers ist nicht der festgelegte: Wurde der Server neu eingerichtet, legen Sie seinen neuen Schlüssel in der Aufgabe fest; sonst gibt sich womöglich jemand als er aus',

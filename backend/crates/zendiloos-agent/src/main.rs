@@ -8,11 +8,11 @@ use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use zendiloos_agent::config::Config;
 use zendiloos_agent::{
-    HostPaths, Operations, PreparedUndo, Server, VmBackupWork, VolumeJob, choose_boot_kernel, docker_bridges,
-    lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive, prepare_sandbox_undo,
-    report_sandbox_unit, run_backup_unit, run_base_job, run_iso_job, run_packages, run_put_etc_file,
-    run_put_files, run_upload_job, run_vm_backup_job, run_volume_job, sandbox_down, sandbox_files,
-    sandbox_undo, sandbox_up, serve, unpin_project, unpin_shares,
+    HostPaths, NotUndone, Operations, PreparedUndo, Server, VmBackupWork, VolumeJob, choose_boot_kernel,
+    docker_bridges, lower_file_overrides, passwd, pin_project, pin_shares, power_off_drive,
+    prepare_sandbox_undo, report_sandbox_unit, run_backup_unit, run_base_job, run_iso_job, run_packages,
+    run_put_etc_file, run_put_files, run_upload_job, run_vm_backup_job, run_volume_job, sandbox_down,
+    sandbox_files, sandbox_undo, sandbox_up, serve, unpin_project, unpin_shares,
 };
 use zendiloos_agent_proto::{AppName, DiskName, ProjectName, Role};
 
@@ -185,15 +185,20 @@ fn main() -> anyhow::Result<()> {
     let undo = match &cli.command {
         Some(Command::SandboxUndo { job }) => match prepare_sandbox_undo(job) {
             Ok(prepared) => Some(prepared),
-            Err(error) => {
-                report_sandbox_unit(Err(error));
-                std::process::exit(1);
-            }
+            Err(error) => not_undone(error),
         },
         _ => None,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(lower).build()?;
     runtime.block_on(run(cli, undo))
+}
+
+/// Says why a folder was not copied back and ends with a status that tells
+/// whether anything was changed.
+fn not_undone(error: NotUndone) -> ! {
+    let (why, status) = error.said();
+    report_sandbox_unit(Err(why));
+    std::process::exit(status)
 }
 
 async fn run(cli: Cli, undo: Option<PreparedUndo>) -> anyhow::Result<()> {
@@ -279,10 +284,8 @@ async fn run(cli: Cli, undo: Option<PreparedUndo>) -> anyhow::Result<()> {
         }
         Some(Command::SandboxUndo { .. }) => {
             let prepared = undo.context("the copy back was not prepared")?;
-            let done =
-                tokio::task::spawn_blocking(move || report_sandbox_unit(sandbox_undo(prepared))).await?;
-            if !done {
-                std::process::exit(1);
+            if let Err(error) = tokio::task::spawn_blocking(move || sandbox_undo(prepared)).await? {
+                not_undone(error);
             }
             return Ok(());
         }

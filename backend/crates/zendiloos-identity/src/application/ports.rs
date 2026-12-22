@@ -81,6 +81,10 @@ pub trait GroupRepository: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Creation {
     Created,
+    /// One made through this port before, which no account or group has,
+    /// was taken over with its ID, which files on the pools have: it is not
+    /// for a failed creation to remove.
+    TakenOver,
     /// The operating system already has a user or group of that name.
     NameTaken,
 }

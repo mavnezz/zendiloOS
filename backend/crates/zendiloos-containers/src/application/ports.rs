@@ -7,8 +7,8 @@ use zendiloos_kernel::{Actor, PortError, RequestContext, Timestamp};
 
 use crate::domain::{
     Backup, BackupFile, BackupPlan, ComposeListing, ComposeModel, Container, ContainerAction,
-    ContainerDetails, ContainerProcess, DiskUsage, Image, Network, OwedStart, OwnProject, ProjectName,
-    RegistryImage, UpdateSettings, UsageSample, Volume, VolumeSize, WrittenBackup,
+    ContainerDetails, ContainerProcess, DiskUsage, Image, Network, NoDigest, OwedStart, OwnProject,
+    ProjectName, RegistryImage, UpdateSettings, UsageSample, Volume, VolumeSize, WrittenBackup,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -327,7 +327,7 @@ pub trait ProjectStorage: Send + Sync {
 #[async_trait]
 pub trait Registries: Send + Sync {
     /// The digest under `image`'s tag now; why it cannot be told otherwise.
-    async fn digest(&self, image: &RegistryImage) -> Result<String, String>;
+    async fn digest(&self, image: &RegistryImage) -> Result<String, NoDigest>;
 }
 
 /// When images are checked and taken; the defaults until set.
@@ -518,6 +518,16 @@ pub trait BackupRepository: Send + Sync {
 
     /// Runs of the plan are due from `at` on.
     async fn ran(&self, volume: &str, at: zendiloos_kernel::Timestamp) -> Result<(), PortError>;
+
+    /// Runs of the plan are due from `since` on again, if they still are
+    /// from `noted`; `false` if it was changed, paused or deleted meanwhile,
+    /// which then holds.
+    async fn due_again(
+        &self,
+        volume: &str,
+        noted: zendiloos_kernel::Timestamp,
+        since: zendiloos_kernel::Timestamp,
+    ) -> Result<bool, PortError>;
 
     /// Pauses the volume's plan, or resumes it with runs due from `at` on.
     async fn pause_plan(

@@ -75,6 +75,8 @@ call POST /accounts "$(jq -n --arg n "$marker" '{name: $n, role: "user", passwor
     | jq -e .id >/dev/null || fail "no account $marker"
 pools_before=$(vm 'sudo zpool list -H -o name' | sort | tr '\n' ' ')
 [[ -n ${pools_before// } ]] || fail "no pool imported to begin with"
+uid_before=$(vm "id -u $marker") || fail "$marker has no Linux user"
+hostid_before=$(vm 'od -An -tx1 /etc/hostid')
 saved_before=$(vm 'sudo grub-editenv list' | sed -n 's/^saved_entry=//p')
 check "backup $(du -h "$work/backup.tar.zst.age" | cut -f1); pools: $pools_before"
 
@@ -125,8 +127,15 @@ call GET /accounts | jq -e --arg n "$marker" 'all(.[]; .name != $n)' >/dev/null 
     || fail "$marker, made after the backup, is still there"
 wait_for "the pools" "[[ \"\$(vm 'sudo zpool list -H -o name' | sort | tr '\n' ' ')\" == \"$pools_before\" ]]" 120
 ! vm 'sudo test -e /var/lib/zendiloos/recovery' || fail "the recovery mode's state is left"
-# The Linux user of the account the restore took back stays: removed here.
-vm "sudo userdel $marker" 2>/dev/null || true
+[[ $(vm 'od -An -tx1 /etc/hostid') == "$hostid_before" ]] || fail "the host id changed"
+vm '! sudo ls /var/lib/zendiloos/restore | grep incoming' >/dev/null || fail "the restore left the backup's database"
+# The Linux user of the account the restore took back stays, and the
+# account made again has it: with it goes the user.
+again=$(call POST /accounts "$(jq -n --arg n "$marker" '{name: $n, role: "user", password: "recovery test Secret 1"}')" \
+    | jq -er .id) || fail "$marker cannot be made again: its Linux user is in the way"
+[[ $(vm "id -u $marker") == "$uid_before" ]] || fail "$marker has another UID than before"
+call DELETE "/accounts/$again" >/dev/null
+! vm "id -u $marker" >/dev/null 2>&1 || fail "the Linux user of $marker stayed"
 [[ $(vm 'sudo grub-editenv list' | sed -n 's/^saved_entry=//p') == "$saved_before" ]] \
     || fail "GRUB's default changed"
 check "the backup's configuration, the pools ($pools_before), GRUB's default as before"

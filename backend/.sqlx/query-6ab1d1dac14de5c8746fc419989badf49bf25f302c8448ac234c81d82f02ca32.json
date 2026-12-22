@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE configuration_backup\n             SET last_at = ?, last_ok = ?, last_file = ?, last_error = ?, running = NULL WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6ab1d1dac14de5c8746fc419989badf49bf25f302c8448ac234c81d82f02ca32"
+}

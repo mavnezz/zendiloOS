@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerNotification } from '@/shared/api/types'
 import { useNotifications } from '@/shared/lib/notifications'
 
-import { useServerNotices } from './store'
+import { useServerNotices, wording } from './store'
 
 const calls = vi.hoisted(() => ({
   list: { notifications: [] as unknown[], read_up_to: 0 },
@@ -276,5 +276,20 @@ describe('the wording of disk notices', () => {
     expect(wording(worn).body).toContain('the eMMC’s wear is')
     expect(wording(worn).body).toContain('Move the system to another disk')
     expect(wording(notice({ disk: 'sda', health: 'warning' })).body).toContain('SMART health')
+  })
+})
+
+describe('the wording of a pool’s damaged files', () => {
+  it.each([
+    ['1', 'One file has errors'],
+    ['3', '3 files have errors'],
+  ])('counts them: %s', (files, says) => {
+    const told = wording({
+      ...notice(1),
+      code: 'pool_data_errors',
+      params: { pool: 'tank', files },
+    })
+    expect(told.title).toBe('Pool tank has damaged files')
+    expect(told.body).toContain(says)
   })
 })

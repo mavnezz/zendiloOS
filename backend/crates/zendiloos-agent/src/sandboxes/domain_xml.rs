@@ -63,6 +63,10 @@ pub(crate) struct Places {
     pub gid: u32,
     /// Debian's name of the machine's architecture.
     pub architecture: &'static str,
+    /// The CPU's virtualisation as the machine names it (`vmx`, `svm`),
+    /// which the guest is not given: a hypervisor in the guest would reach
+    /// far more of KVM than a sandbox needs.
+    pub virtualization: Option<String>,
 }
 
 /// `&`, `<`, `>` and quotes as XML wants them. Checked values hold none of
@@ -96,6 +100,11 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
     } else {
         ("<type arch='aarch64' machine='virt'>hvm</type>", String::new(), "ttyAMA0", "")
     };
+    let cpu = "  <cpu mode='host-passthrough' check='none' migratable='off'";
+    let cpu = match &places.virtualization {
+        Some(name) => format!("{cpu}>\n    <feature policy='disable' name='{}'/>\n  </cpu>\n", escape(name)),
+        None => format!("{cpu}/>\n"),
+    };
     let serial_target = if amd64 { "\n      <target type='isa-serial' port='0'/>" } else { "" };
     let folder = match &spec.folder {
         Some(_) => format!(
@@ -120,8 +129,7 @@ pub(crate) fn domain_xml(spec: &SandboxSpec, places: &Places) -> String {
   <os>\n    {os_type}{loader}\n    <kernel>{kernel}</kernel>\n    <initrd>{initrd}</initrd>\n    \
 <cmdline>root=/dev/vda rw rootfstype=ext4 console={console} quiet</cmdline>\n  </os>\n\
 {features}\
-  <cpu mode='host-passthrough' check='none' migratable='off'/>\n\
-  <clock offset='utc'/>\n\
+{cpu}  <clock offset='utc'/>\n\
   <on_poweroff>destroy</on_poweroff>\n\
   <on_reboot>restart</on_reboot>\n\
   <on_crash>destroy</on_crash>\n\
@@ -218,6 +226,7 @@ mod tests {
             uid: 995,
             gid: 980,
             architecture,
+            virtualization: (architecture == "amd64").then(|| "svm".to_owned()),
         }
     }
 
@@ -236,7 +245,7 @@ mod tests {
             "<loader type='rom' readonly='yes'>/usr/share/qemu/qboot.rom</loader>",
             "<kernel>/volume1/@sandboxes/0a1b2c3d4e5f/vmlinuz</kernel>",
             "console=ttyS0",
-            "<cpu mode='host-passthrough' check='none' migratable='off'/>",
+            "<cpu mode='host-passthrough' check='none' migratable='off'>\n    <feature policy='disable' name='svm'/>\n  </cpu>",
             "<seclabel type='static' model='dac' relabel='yes'>\n    <label>+995:+980</label>",
             "<source dev='/dev/zvol/tank/zendiloos.sandboxes/0a1b2c3d4e5f-system'/>",
             "<source dev='/dev/zvol/tank/zendiloos.sandboxes/0a1b2c3d4e5f-home'/>",
@@ -275,6 +284,7 @@ mod tests {
         let xml = domain_xml(&spec(false), &places("arm64"));
         assert!(!xml.contains("<filesystem") && !xml.contains("folder.sock"));
         assert!(xml.contains("<type arch='aarch64' machine='virt'>hvm</type>"));
+        assert!(xml.contains("  <cpu mode='host-passthrough' check='none' migratable='off'/>\n  <clock"));
         assert!(!xml.contains("<loader") && !xml.contains("<acpi/>") && !xml.contains("ps2"));
         assert!(xml.contains("console=ttyAMA0"));
     }

@@ -105,7 +105,7 @@ pub use sandboxes::{
     SANDBOX_GUEST_FILES, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_NAS_RESERVE,
     SANDBOX_RELAY_UNIT, SANDBOX_ROOT_LABEL, SANDBOX_RUN, SANDBOX_TOOLS_LABEL, SANDBOXES_DATASET,
     SANDBOXES_DIRECTORY, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxCid, SandboxFolder,
-    SandboxGuestConfig, SandboxId, SandboxSpec, SandboxStorage, SpecFields as SandboxSpecFields,
+    SandboxGuestConfig, SandboxId, SandboxKept, SandboxSpec, SandboxStorage, SpecFields as SandboxSpecFields,
 };
 pub use services::{
     FileServices, InvalidVetoFiles, InvalidWorkgroup, SmbEncryption, SmbProtocol, SmbSigning, VetoFiles,
@@ -260,15 +260,22 @@ pub enum Request {
         name: PoolName,
         volume: VolumeNumber,
     },
-    /// Removes the mount units of `volume`, whose pool `name` is gone for
-    /// good: the volume's and its datasets'. Runs no ZFS command on it;
-    /// refused while a pool of that name is imported, anything is mounted
-    /// at or below the volume, or the virtual machines' or the sandboxes'
-    /// storage lies on it.
+    /// Removes the mount units of the pool `name`, volume `volume`, which is
+    /// gone for good: the volume's and its datasets', by what they mount.
+    /// With `docker`, Docker's data is taken off it too: Docker stays off
+    /// until its data is put on another pool. Runs no ZFS command on it;
+    /// refused while a pool of that name is imported, anything of it or
+    /// below its mount points is mounted, the sandboxes' storage lies on
+    /// it, or Docker's data and `docker` is not set.
     ForgetVolume {
         name: PoolName,
         volume: VolumeNumber,
+        #[serde(default)]
+        docker: bool,
     },
+    /// The pools this machine has volumes' mount units for, imported or
+    /// not: answers [`Response::VolumeUnits`].
+    VolumeUnits {},
     /// Erases `disk`, gives it a partition of the pool's member size and
     /// replaces the device with GUID `device` with it.
     ReplaceDisk {
@@ -781,10 +788,15 @@ pub enum Request {
         action: VmAction,
     },
     /// Powers the VM off if it runs, undefines it, and destroys its disks
-    /// on every location; the library's images stay.
+    /// on every location; the library's images stay. Disks on a pool that
+    /// is neither imported nor on any disk here went with it; refused while
+    /// it may have some on one that only needs importing.
     DeleteVm {
         id: VmId,
     },
+    /// The VMs that stayed off though they start with the machine, each
+    /// said once: answers [`Response::VmStartFailures`].
+    TakeVmStartFailures {},
     /// `virsh list --all`: every domain and its state. Answers
     /// [`Response::VmStates`].
     VmStates {},
@@ -901,10 +913,15 @@ pub enum Request {
     /// runs or a zvol is below its dataset (a base image, later a
     /// sandbox's disk); what a build cut off left goes first. Its mount is
     /// stopped, `<pool>/zendiloos.sandboxes` destroyed with what is below
-    /// it (`zfs destroy -r`, never `-R`) and its unit removed.
+    /// it (`zfs destroy -r`, never `-R`) and its unit removed. Of a pool
+    /// that is gone for good (`pool_gone`: zendiloosd found it neither
+    /// imported nor on a disk), only the unit goes; refused while that pool
+    /// is imported after all, and while a sandbox is kept on it.
     RemoveSandboxStorage {
         pool: PoolName,
         volume: VolumeNumber,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pool_gone: bool,
     },
     /// Builds base image `base` on the sandboxes' storage: Debian from its
     /// signed archives (`mmdebstrap`, the mirrors the NAS uses for Debian's
@@ -953,9 +970,18 @@ pub enum Request {
     /// Stops a sandbox: an ACPI shutdown, the domain destroyed after a
     /// minute (at once with `force`), then virtiofsd, the pin and the run
     /// directory go. One stopped already only loses what is left of them.
+    /// With `unmark` it no longer starts with the machine: for one no
+    /// record of zendiloosd's names, whose settings nobody can change.
     StopSandbox {
         id: SandboxId,
         force: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unmark: bool,
+    },
+    /// Lets a paused sandbox go on: QEMU pauses one whose write found no
+    /// space left on its storage. Refused for one that is not paused.
+    ResumeSandbox {
+        id: SandboxId,
     },
     /// Gives a stopped sandbox a new system disk, a clone of `spec`'s base,
     /// with that base's kernel; its home disk stays.
@@ -964,10 +990,14 @@ pub enum Request {
     },
     /// Removes a sandbox: its domain powered off and undefined, its units,
     /// disks, kernel, account and kept files gone. What is gone already is
-    /// no failure.
+    /// no failure; a pool that is not imported is one, as its disks are on
+    /// it still. Of a pool that is gone for good (`pool_gone`, as for
+    /// [`Request::RemoveSandboxStorage`]) disks and kernel are passed by.
     RemoveSandbox {
         id: SandboxId,
         storage: SandboxStorage,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pool_gone: bool,
     },
     /// What the sandboxes do and use: `virsh list --all` and `virsh
     /// domstats` of their domains alone, the memory every running domain
@@ -1351,8 +1381,9 @@ pub enum Request {
         name: ShareName,
     },
     /// Creates a Linux user in group `zendiloos-users`: UID from 2000, no
-    /// login shell, no home directory, locked Linux password. `conflict` if
-    /// the name is taken.
+    /// login shell, no home directory, locked Linux password. A user made so
+    /// before that is still there is taken over with its UID, its Samba
+    /// entry removed (`taken_over`). `conflict` if the name is another's.
     CreateUser {
         name: UserName,
     },
@@ -1371,8 +1402,10 @@ pub enum Request {
         name: UserName,
         enabled: bool,
     },
-    /// Creates a Linux group with a GID from 2000. `conflict` if the name is
-    /// taken.
+    /// Creates a Linux group with a GID from 2000. A group made so before
+    /// that is still there is taken over with its GID, without its members
+    /// (`taken_over`).
+    /// `conflict` if the name is another's.
     CreateGroup {
         name: GroupName,
     },
@@ -1511,6 +1544,7 @@ impl Request {
             Request::CreatePool { .. } => "create_pool",
             Request::DestroyPool { .. } => "destroy_pool",
             Request::ForgetVolume { .. } => "forget_volume",
+            Request::VolumeUnits {} => "volume_units",
             Request::ReplaceDisk { .. } => "replace_disk",
             Request::ImportablePools {} => "importable_pools",
             Request::ImportPool { .. } => "import_pool",
@@ -1540,6 +1574,7 @@ impl Request {
             Request::SetVmAutostart { .. } => "set_vm_autostart",
             Request::ControlVm { .. } => "control_vm",
             Request::DeleteVm { .. } => "delete_vm",
+            Request::TakeVmStartFailures {} => "take_vm_start_failures",
             Request::VmStates {} => "vm_states",
             Request::VmStats {} => "vm_stats",
             Request::OpenVmConsole { .. } => "open_vm_console",
@@ -1562,6 +1597,7 @@ impl Request {
             Request::DefineSandbox { .. } => "define_sandbox",
             Request::StartSandbox { .. } => "start_sandbox",
             Request::StopSandbox { .. } => "stop_sandbox",
+            Request::ResumeSandbox { .. } => "resume_sandbox",
             Request::ResetSandboxSystem { .. } => "reset_sandbox_system",
             Request::RemoveSandbox { .. } => "remove_sandbox",
             Request::SandboxStats {} => "sandbox_stats",
@@ -1689,6 +1725,31 @@ impl Request {
     }
 }
 
+/// A pool this machine has mount units for, and its volume number by them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeUnit {
+    pub pool: PoolName,
+    pub volume: VolumeNumber,
+}
+
+/// Where Docker's data is: the volume its `data-root` is on, and the pool
+/// that volume's mount units name; none without one, as on a machine whose
+/// pool never came back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerPlace {
+    pub volume: VolumeNumber,
+    pub pool: Option<PoolName>,
+}
+
+impl DockerPlace {
+    /// Whether it is on the pool `pool`, volume `volume`.
+    pub fn is_on(&self, pool: &PoolName, volume: VolumeNumber) -> bool {
+        self.pool.as_ref().map_or(self.volume == volume, |named| named == pool)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
@@ -1698,6 +1759,9 @@ pub enum Response {
     },
     /// The operation was carried out; it has no output.
     Done,
+    /// To [`Request::CreateUser`] and [`Request::CreateGroup`]: the name's
+    /// user or group, made before, was taken over.
+    TakenOver,
     /// Before the answer of a long operation: the step it is at now (a
     /// word for the interface to name, such as `creating_pool`), and how
     /// far in percent where that can be told. Any number may come; the
@@ -1757,9 +1821,19 @@ pub enum Response {
     ImportablePools {
         zpool_import: String,
     },
+    VmStartFailures {
+        vms: Vec<VmId>,
+    },
+    VolumeUnits {
+        /// By volume number.
+        volumes: Vec<VolumeUnit>,
+        /// Where Docker's data is, if zendiloOS put it on a pool.
+        #[serde(default)]
+        docker: Option<DockerPlace>,
+    },
     /// The volume's mounts are in place; `missing`: shares named whose
-    /// datasets the pool does not have; `changed`: a unit was written or
-    /// enabled anew.
+    /// datasets the pool does not have; `changed`: a unit was written, or
+    /// one was there but not mounted, as after a boot without the pool.
     VolumeMounted {
         #[serde(default)]
         missing: Vec<ShareName>,
@@ -2013,6 +2087,10 @@ pub enum Response {
         storage: Option<SandboxStorage>,
         /// The base images on it, the oldest first.
         bases: Vec<SandboxBaseFacts>,
+        /// The bases were looked for: the storage is there and ZFS listed
+        /// it. Where not (its pool not imported), `bases` says nothing.
+        #[serde(default)]
+        bases_known: bool,
         /// Other pools that carry a dataset `zendiloos.sandboxes` (one
         /// imported from another installation): not mounted, not used.
         #[serde(default)]
@@ -2032,6 +2110,10 @@ pub enum Response {
         /// The machine's memory, and the least ZFS keeps for its cache.
         memory_bytes: u64,
         arc_min_bytes: u64,
+        /// The sandboxes the agent keeps, whether or not zendiloosd has a
+        /// record of them.
+        #[serde(default)]
+        kept: Vec<SandboxKept>,
     },
     /// The socket comes beside this answer ([`Request::OpenSandboxTerminal`]).
     SandboxTerminal {},
@@ -2526,7 +2608,7 @@ impl Request {
             | Request::DestroyPool { .. }
             | Request::ReplaceDisk { .. }
             // Opening a pool reads all its disks' labels; a large one
-            // replays its log.
+            // replays its log: up to hours.
             | Request::ImportPool { .. }
             | Request::DestroyShare { .. }
             // A file system replays its journal; unmounting writes what is
@@ -2561,16 +2643,25 @@ impl Request {
         }
     }
 
-    /// The user a long files request acts as: each has one such place at a
-    /// time, so nobody takes them all.
+    /// The user a long files request, a search or a count acts as: each has
+    /// one such place at a time, so nobody takes them all.
     pub fn acting_user(&self) -> Option<&UserName> {
         match self {
             Request::CopyEntry { user, .. }
             | Request::MoveEntry { user, .. }
             | Request::RemoveEntry { user, .. }
             | Request::ArchiveFolder { user, .. } => self.is_long().then_some(user),
+            Request::SearchFiles { user, .. } | Request::EntryFacts { user, .. } => Some(user),
             _ => None,
         }
+    }
+
+    /// A search, or the count of what a folder holds: bounded, but up to
+    /// half a minute of walking each time; in places of their own, so that
+    /// one account's never keep everybody's lists, downloads and uploads
+    /// waiting.
+    pub fn is_look(&self) -> bool {
+        matches!(self, Request::SearchFiles { .. } | Request::EntryFacts { .. })
     }
 
     /// A walk through a whole share's permissions: it has places of its
@@ -2632,6 +2723,9 @@ impl Request {
                 | Request::ArrayStatus {}
                 | Request::ZfsStatus {}
                 | Request::ImportablePools {}
+                | Request::VolumeUnits {}
+                // Asked every minute, and there is nothing to take but once.
+                | Request::TakeVmStartFailures {}
                 | Request::DockerState {}
                 | Request::VmHost {}
                 | Request::VmImages { .. }
@@ -3504,7 +3598,10 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(&search, Request::SearchFiles { hidden: false, .. }));
-        assert!(!search.is_long() && search.acting_user().is_none());
+        assert!(!search.is_long() && search.is_look());
+        assert_eq!(search.acting_user(), Some(&user()), "one search each");
+        let facts = Request::EntryFacts { user: user(), location: location.clone() };
+        assert!(!facts.is_long() && facts.is_look() && facts.acting_user() == Some(&user()));
         assert_eq!((search.name(), search.role()), ("search_files", Role::Files));
         assert!(!Request::ScrubPool { pool: PoolName::parse("tank").unwrap() }.is_long());
         let bin = FileLocation { path: SharePath::parse(".recycle/anna/a.txt").unwrap(), ..location.clone() };

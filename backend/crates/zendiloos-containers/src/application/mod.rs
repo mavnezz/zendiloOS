@@ -25,7 +25,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use zendiloos_jobs::{JobError, Jobs};
-use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext, Timestamp};
+use zendiloos_kernel::{
+    Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext, Timestamp, TryAgain,
+};
 use zendiloos_notify::Notifier;
 
 pub use backups::{PlanInput, PlanView, RestoreTarget};
@@ -171,6 +173,8 @@ pub struct Containers {
     terminals: Arc<container::OpenTerminals>,
     /// Backups and restores of volumes: their turns, and what they hold.
     work: Arc<work::Work>,
+    /// Volumes whose backup on schedule failed and is tried again shortly.
+    again: Arc<TryAgain>,
 }
 
 impl Containers {
@@ -181,6 +185,7 @@ impl Containers {
             report: Arc::new(Mutex::new(None)),
             terminals: Arc::default(),
             work: Arc::default(),
+            again: Arc::default(),
         }
     }
 

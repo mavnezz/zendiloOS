@@ -40,6 +40,7 @@ describe('checkpoints', () => {
       start: false,
       stop: false,
       restart: false,
+      resume: false,
       terminal: false,
       edit: false,
       editHardware: false,

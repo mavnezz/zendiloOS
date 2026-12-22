@@ -28,10 +28,11 @@ export function wording(notification: ServerNotification): { title: string; body
     else if (te(service)) params.service = t(service)
   }
   if (!te(`${key}.title`)) return { title: notification.code }
-  const count = Number(params.errors ?? 0)
+  const count = Number(params.errors ?? params.files ?? 0)
   let body = `${key}.body`
   if (notification.code === 'address_blocked' && params.service === 'smb') body = `${key}.bodySmb`
   if (notification.code === 'updates_available' && !params.version) body = `${key}.bodyDebian`
+  if (notification.code === 'image_updates_failed' && params.names) body = `${key}.bodyNames`
   // An eMMC is soldered to the board: the system moves instead.
   if (notification.code === 'disk_health' && params.source === 'emmc') body = `${key}.bodyEmmc`
   if (notification.code === 'updates_installed') {

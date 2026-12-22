@@ -10,11 +10,11 @@ use zendiloos_kernel::{AuditEntry, AuditLog, PortError, RequestContext, Timestam
 
 use crate::application::{
     BaseBuilt, BaseOnHost, BaseRepository, BaseUsers, CheckpointFound, CheckpointHost, ConnectionLog,
-    DomainAgain, FolderPlace, HostError, HostFacts, HostServices, KeyChange, KeyRemoval, KeyRepository,
-    Lines, NothingWithIt, RelayControl, RelayError, RunningSandbox, RuntimeStats, SandboxAccounts,
-    SandboxHost, SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares, SandboxTerminals,
-    Sandboxes, SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window, WindowInput,
-    WindowOutput,
+    DomainAgain, FolderPlace, HostError, HostFacts, HostServices, KeptOnHost, KeyChange, KeyRemoval,
+    KeyRepository, Lines, LostPools, NothingWithIt, RelayControl, RelayError, RunningSandbox, RuntimeStats,
+    SandboxAccounts, SandboxHost, SandboxIds, SandboxPool, SandboxRepository, SandboxRuntime, SandboxShares,
+    SandboxTerminals, Sandboxes, SandboxesPorts, SettingsRepository, ShareRef, TerminalError, Undone, Window,
+    WindowInput, WindowOutput,
 };
 use crate::domain::{
     AgentStatus, Base, Change, ChangeKind, Changes, CheckpointWhy, Counters, GatewayKey, Key, KeyKind,
@@ -103,6 +103,17 @@ pub struct FakeHost {
     pub storage_removed: Mutex<u32>,
 }
 
+/// The pools that are gone for good.
+#[derive(Default)]
+pub struct FakeLost(pub Mutex<BTreeSet<String>>);
+
+#[async_trait]
+impl LostPools for FakeLost {
+    async fn lost(&self, pool: &str, _: &RequestContext) -> Result<bool, PortError> {
+        Ok(self.0.lock().unwrap().contains(pool))
+    }
+}
+
 /// The packages the plugin brings on amd64.
 pub const PACKAGES: [&str; 7] = [
     "libvirt-daemon",
@@ -137,6 +148,7 @@ impl Default for FakeHost {
                 ssh_generator_masked: false,
                 storage: None,
                 bases: Vec::new(),
+                bases_known: true,
                 unused_storage: Vec::new(),
             }),
             pools: Mutex::new(vec![pool("tank", 1), pool("cold", 2)]),
@@ -217,8 +229,11 @@ impl SandboxHost for FakeHost {
         Ok(())
     }
 
-    async fn remove_storage(&self, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
+    async fn remove_storage(&self, _: &Storage, gone: bool, _: &RequestContext) -> Result<(), HostError> {
         let mut facts = self.facts.lock().unwrap();
+        if !gone && !facts.bases_known {
+            return Err(HostError::Failed("the pool is not imported".into()));
+        }
         if !facts.bases.is_empty() {
             return Err(HostError::Refused("a zvol is on the sandboxes' storage".into()));
         }
@@ -320,6 +335,11 @@ pub struct FakeRuntime {
     pub log: String,
     /// The shares' snapshots, which a start of a read-write folder adds to.
     pub checkpoints: Arc<FakeCheckpoints>,
+    /// What the host keeps of sandboxes, besides their domains.
+    pub kept: Mutex<Vec<KeptOnHost>>,
+    /// The domains' states the next look finds, once: what was true a
+    /// moment before.
+    pub stale_states: Mutex<Option<BTreeMap<String, String>>>,
     /// Sandboxes whose disks are not there to define them again.
     pub disks_gone: Mutex<BTreeSet<String>>,
     /// The sandboxes as their domains were defined, in order.
@@ -338,6 +358,8 @@ impl Default for FakeRuntime {
             cpu_time_ns: Mutex::default(),
             log: "[  OK  ] Reached target multi-user.target\n".into(),
             checkpoints: Arc::default(),
+            kept: Mutex::default(),
+            stale_states: Mutex::default(),
             disks_gone: Mutex::default(),
             defined: Mutex::default(),
         }
@@ -421,18 +443,34 @@ impl SandboxRuntime for FakeRuntime {
         Ok(())
     }
 
+    async fn stop_unrecorded(&self, id: &str, _: &RequestContext) -> Result<(), HostError> {
+        self.called("stop-unrecorded", id)?;
+        if let Some(state) = self.states.lock().unwrap().get_mut(id) {
+            *state = "shut off".into();
+        }
+        Ok(())
+    }
+
+    async fn resume(&self, id: &str, _: &RequestContext) -> Result<(), HostError> {
+        self.called("resume", id)?;
+        self.states.lock().unwrap().insert(id.to_owned(), "running".into());
+        Ok(())
+    }
+
     async fn reset(&self, sandbox: &Sandbox, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
         self.called("reset", &format!("{} base-{}", sandbox.id, sandbox.base))
     }
 
-    async fn remove(&self, id: &str, _: &Storage, _: &RequestContext) -> Result<(), HostError> {
-        self.called("remove", id)?;
+    async fn remove(&self, id: &str, _: &Storage, gone: bool, _: &RequestContext) -> Result<(), HostError> {
+        self.called(if gone { "remove-gone" } else { "remove" }, id)?;
         self.states.lock().unwrap().remove(id);
+        self.kept.lock().unwrap().retain(|kept| kept.id != id);
         Ok(())
     }
 
     async fn stats(&self, _: &RequestContext) -> Result<RuntimeStats, PortError> {
-        let states = self.states.lock().unwrap().clone();
+        let stale = self.stale_states.lock().unwrap().take();
+        let states = stale.unwrap_or_else(|| self.states.lock().unwrap().clone());
         let cpu = *self.cpu_time_ns.lock().unwrap();
         let running: Vec<&String> =
             states.iter().filter(|(_, state)| *state == "running").map(|(id, _)| id).collect();
@@ -452,6 +490,7 @@ impl SandboxRuntime for FakeRuntime {
             given_bytes: running.len() as u64 * (4 << 30) + *self.others_given.lock().unwrap(),
             memory_bytes: self.memory,
             arc_min_bytes: self.arc_min,
+            kept: self.kept.lock().unwrap().clone(),
             states,
         })
     }
@@ -886,21 +925,23 @@ impl ConnectionLog for MemoryConnections {
         let mut entries = self.entries.lock().unwrap();
         let before = entries.len();
         entries.retain(|(_, entry)| when_and_whose(entry).0 >= retention.before_ms);
-        let mut newer: BTreeMap<String, usize> = BTreeMap::new();
+        let mut newer: BTreeMap<(String, bool), usize> = BTreeMap::new();
         let mut kept: Vec<(i64, LogEntry)> = Vec::new();
         for (id, entry) in entries.iter().rev() {
             if let Some(sandbox) = when_and_whose(entry).1 {
-                let seen = newer.entry(sandbox.clone()).or_default();
+                let carried = entry.carried();
+                let seen = newer.entry((sandbox.clone(), carried)).or_default();
                 *seen += 1;
-                if *seen > retention.keep_each as usize {
+                let keep = if carried { retention.keep_carried } else { retention.keep_others };
+                if *seen > keep as usize {
                     continue;
                 }
             }
-            if kept.len() < retention.keep as usize {
-                kept.push((*id, entry.clone()));
-            }
+            kept.push((*id, entry.clone()));
         }
-        kept.reverse();
+        kept.sort_by_key(|(id, entry)| (std::cmp::Reverse(entry.carried()), std::cmp::Reverse(*id)));
+        kept.truncate(retention.keep as usize);
+        kept.sort_by_key(|(id, _)| *id);
         *entries = kept;
         Ok((before - entries.len()) as u64)
     }
@@ -922,18 +963,23 @@ impl SandboxShares for FakeShares {
     }
 }
 
-/// The accounts zendiloOS manages: `alice`, `bob` and `admin` at first.
-pub struct FakeAccounts(pub Mutex<Vec<String>>);
+/// The accounts zendiloOS manages: `alice`, `bob` and `admin` at first;
+/// and a hold the next question waits for (taken by it), if one is there.
+pub struct FakeAccounts(pub Mutex<Vec<String>>, pub Mutex<Option<Arc<tokio::sync::Notify>>>);
 
 impl Default for FakeAccounts {
     fn default() -> Self {
-        Self(Mutex::new(["alice", "bob", "admin"].map(str::to_owned).to_vec()))
+        Self(Mutex::new(["alice", "bob", "admin"].map(str::to_owned).to_vec()), Mutex::default())
     }
 }
 
 #[async_trait]
 impl SandboxAccounts for FakeAccounts {
     async fn exists(&self, name: &str) -> Result<bool, PortError> {
+        let hold = self.1.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
         Ok(self.0.lock().unwrap().iter().any(|account| account == name))
     }
 }
@@ -960,6 +1006,7 @@ pub struct Fakes {
     pub settings: Arc<MemorySettings>,
     pub users: Arc<FakeUsers>,
     pub host: Arc<FakeHost>,
+    pub lost: Arc<FakeLost>,
     pub sandboxes: Arc<MemorySandboxes>,
     pub runtime: Arc<FakeRuntime>,
     pub relay: Arc<FakeRelay>,
@@ -980,6 +1027,7 @@ pub fn sandboxes(fakes: &Fakes) -> Sandboxes {
         settings: fakes.settings.clone(),
         users: fakes.users.clone(),
         host: fakes.host.clone(),
+        lost: fakes.lost.clone(),
         sandboxes: fakes.sandboxes.clone(),
         runtime: fakes.runtime.clone(),
         relay: fakes.relay.clone(),

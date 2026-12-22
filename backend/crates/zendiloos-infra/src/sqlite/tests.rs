@@ -71,8 +71,8 @@ async fn creates_a_private_database_and_applies_all_migrations() {
         OpenReport {
             created: true,
             schema_before: None,
-            schema_after: 77,
-            applied: (1..=77).collect(),
+            schema_after: 79,
+            applied: (1..=79).collect(),
             backup: None
         }
     );
@@ -146,6 +146,7 @@ async fn creates_a_private_database_and_applies_all_migrations() {
             "notifications",
             "password_policy",
             "pending_uploads",
+            "pool_errors_told",
             "pool_guids",
             "removable_ejected",
             "sandbox_base_numbers",
@@ -193,8 +194,8 @@ async fn reopening_an_up_to_date_database_changes_nothing() {
         report,
         OpenReport {
             created: false,
-            schema_before: Some(77),
-            schema_after: 77,
+            schema_before: Some(79),
+            schema_after: 79,
             applied: vec![],
             backup: None
         }
@@ -513,12 +514,13 @@ async fn the_vms_of_one_location_keep_their_disks_and_cards_where_they_were() {
     // configuration backups written, the shares' datasets, the sessions'
     // link tokens, HSTS and since when it is off, the VMs' UUIDs, and the
     // sandboxes' storage, bases, sandboxes, how many checkpoints each keeps,
-    // keys and connection log, and the wrong passwords over SMB.
+    // keys and connection log, what was told of the pools' damage, the
+    // configuration backup under way, and the wrong passwords over SMB.
     assert_eq!(
         report.applied,
         [
             51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-            75, 76, 77
+            75, 76, 77, 78, 79
         ]
     );
     let cold = Location { pool: "cold".into(), volume: 2 };
@@ -563,7 +565,7 @@ async fn the_sandboxes_of_before_keep_everything_and_get_no_keys() {
     db.close().await;
 
     let (db, report) = open(&env).await;
-    assert_eq!(report.applied, [73, 74, 75, 76, 77]);
+    assert_eq!(report.applied, [73, 74, 75, 76, 77, 78, 79]);
     let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
     assert_eq!(kept.len(), 1);
     let website = &kept[0];
@@ -601,7 +603,7 @@ async fn the_checkpoints_a_sandbox_keeps_stay_when_its_table_is_made_anew() {
     db.close().await;
 
     let (db, report) = open(&env).await;
-    assert_eq!(report.applied, [74, 75, 76, 77]);
+    assert_eq!(report.applied, [74, 75, 76, 77, 78, 79]);
     let kept = super::SqliteSandboxes::new(db).list().await.unwrap();
     assert_eq!((kept[0].name.as_str(), kept[0].checkpoints_keep), ("website", 3));
 }

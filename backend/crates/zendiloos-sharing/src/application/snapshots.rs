@@ -165,18 +165,28 @@ impl SharingUseCases {
 
     /// Takes the snapshots that are due and lets go of those the schedules
     /// no longer keep; call every few minutes. A failure is reported once
-    /// per share as a notification, until a snapshot works again. While an
+    /// per share as a notification, until a snapshot works again; so is a
+    /// list of the snapshots that fails time after time, as nothing is taken
+    /// without it. While an
     /// update of the system installs, what is due waits for the next call.
     pub async fn take_due_snapshots(&self) {
         if let Some(why) = self.ports.jobs.held().await {
             return tracing::info!(why, "snapshots: what is due waits until the update is done");
         }
         let request = RequestContext::default();
-        let (shares, all) = match (self.ports.shares.list().await, self.ports.host.snapshots(&request).await)
-        {
-            (Ok(shares), Ok(all)) => (shares, all),
-            (Err(error), _) => return tracing::warn!(%error, "snapshots: cannot read the shares"),
-            (_, Err(error)) => return tracing::warn!(%error, "snapshots: cannot read them from the host"),
+        let shares = match self.ports.shares.list().await {
+            Ok(shares) => shares,
+            Err(error) => return tracing::warn!(%error, "snapshots: cannot read the shares"),
+        };
+        let all = match self.ports.host.snapshots(&request).await {
+            Ok(all) => {
+                self.unlisted.worked(LIST);
+                all
+            }
+            Err(error) => {
+                tracing::warn!(%error, "snapshots: cannot read them from the host");
+                return self.not_listed(&shares).await;
+            }
         };
         for share in shares {
             let schedules = match self.ports.shares.snapshot_schedules(share.id).await {
@@ -189,6 +199,23 @@ impl SharingUseCases {
             };
             self.keep_up(&share, &schedules, of_share(&share, all.clone()), &request).await;
         }
+    }
+
+    /// The host does not list the snapshots: told once it happens again and
+    /// again, naming the shares with schedules.
+    async fn not_listed(&self, shares: &[Share]) {
+        let mut names = Vec::new();
+        for share in shares {
+            match self.ports.shares.snapshot_schedules(share.id).await {
+                Ok(schedules) if schedules.is_empty() => {}
+                _ => names.push(share.name.as_str()),
+            }
+        }
+        if names.is_empty() || !self.unlisted.failed(LIST) {
+            return;
+        }
+        let notice = NewNotification::new(Level::Warning, "snapshot_failed").with("share", names.join(", "));
+        self.ports.notifier.notify(notice).await;
     }
 
     async fn keep_up(
@@ -262,6 +289,9 @@ impl SharingUseCases {
         }
     }
 }
+
+/// What the list of all snapshots is called among what fails.
+const LIST: &str = "list";
 
 /// Those of `all` that belong to `share`, newest first.
 fn of_share(share: &Share, all: Vec<Snapshot>) -> Vec<Snapshot> {

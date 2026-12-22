@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE configuration_backup SET since = ? WHERE id = 1 AND since = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "098976cb54205faee8fce446621fcc60352277a57f0d401d62757154dd18d483"
+}

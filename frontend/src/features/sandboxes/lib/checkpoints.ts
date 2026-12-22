@@ -29,7 +29,8 @@ export function canCheckpoint(sandbox: Sandbox): boolean {
 
 /**
  * Its disks, or the storage they are on, are not there (a configuration
- * restored onto a NAS installed afresh): it can only be removed.
+ * restored onto a NAS installed afresh, a pool not imported): nothing can
+ * be done with it but removing it, or bringing its storage back.
  */
 export function blocked(sandbox: Sandbox): boolean {
   return sandbox.missing?.reason === 'disks' || sandbox.missing?.reason === 'storage'

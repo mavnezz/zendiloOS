@@ -118,7 +118,12 @@ impl Restorer for FakeRestorer {
 /// The plan, and the backups it wrote by target (`share3:folder`), in the
 /// order written.
 #[derive(Default)]
-pub struct MemoryPlans(pub Mutex<Plan>, pub Mutex<Vec<(String, WrittenBackup)>>);
+pub struct MemoryPlans(
+    pub Mutex<Plan>,
+    pub Mutex<Vec<(String, WrittenBackup)>>,
+    /// The run under way, and whether it was scheduled.
+    pub Mutex<Option<bool>>,
+);
 
 #[async_trait]
 impl PlanRepository for MemoryPlans {
@@ -133,9 +138,29 @@ impl PlanRepository for MemoryPlans {
         Ok(())
     }
 
+    async fn begin(&self, at: Timestamp, scheduled: bool) -> Result<(), PortError> {
+        self.0.lock().unwrap().since = at;
+        *self.2.lock().unwrap() = Some(scheduled);
+        Ok(())
+    }
+
     async fn record(&self, run: &LastRun) -> Result<(), PortError> {
         self.0.lock().unwrap().last = Some(run.clone());
+        *self.2.lock().unwrap() = None;
         Ok(())
+    }
+
+    async fn under_way(&self) -> Result<Option<bool>, PortError> {
+        Ok(*self.2.lock().unwrap())
+    }
+
+    async fn due_again(&self, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let mut plan = self.0.lock().unwrap();
+        let unchanged = plan.since == noted;
+        if unchanged {
+            plan.since = since;
+        }
+        Ok(unchanged)
     }
 
     async fn written(&self, target: &Target) -> Result<Vec<WrittenBackup>, PortError> {

@@ -38,6 +38,9 @@ impl CompleteSetup {
 
         let keys = c.throttle_keys(request, None).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
+        // One setup at a time: another of the same name would take over the
+        // user this one makes, and remove it as it loses the race.
+        let _changes = c.changes.lock().await;
         if c.ports.accounts.any_admin().await? {
             return Err(IdentityError::SetupCompleted);
         }
@@ -65,7 +68,7 @@ impl CompleteSetup {
         let name = AccountName::parse(input.name.trim())?;
         let policy = c.ports.accounts.password_policy().await?;
         let password = NewPassword::parse(input.password, &name, &policy)?;
-        c.provision_user(&name, password.secret(), request).await?;
+        let creation = c.provision_user(&name, password.secret(), request).await?;
         let created = async {
             let password_hash = c.ports.hasher.hash(password.secret()).await?;
             let new_account = NewAccount {
@@ -86,7 +89,7 @@ impl CompleteSetup {
         let account = match created {
             Ok(account) => account,
             Err(error) => {
-                c.unprovision_user(&name, request).await;
+                c.unprovision_user(&name, creation, request).await;
                 return Err(error);
             }
         };

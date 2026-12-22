@@ -35,7 +35,7 @@ use zendiloos_vms::domain::VmStatsSample;
 
 use crate::auth::{Auth, SOCKET_PROTOCOL, check_same_origin, credentials};
 use crate::error::ApiError;
-use crate::routes::jobs::{sees_job, sees_notifications};
+use crate::routes::jobs::{seen_by, sees_notifications};
 use crate::state::ApiState;
 
 /// How often an open connection checks that its session is still valid.
@@ -399,10 +399,10 @@ async fn serve(mut socket: WebSocket, state: ApiState, credentials: Credentials,
                 metrics = None;
                 true
             }
-            Event::Job(Ok(job)) if sees_job(&viewer, &job) => {
-                send(&mut socket, &LiveMessage::Job { data: job.into() }).await
-            }
-            Event::Job(Ok(_)) => true,
+            Event::Job(Ok(job)) => match seen_by(&viewer, job) {
+                Some(data) => send(&mut socket, &LiveMessage::Job { data }).await,
+                None => true,
+            },
             // Changes were missed, a job's end among them maybe: the client
             // loads the list again.
             Event::Job(Err(broadcast::error::RecvError::Lagged(_))) => {

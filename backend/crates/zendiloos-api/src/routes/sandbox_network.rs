@@ -45,7 +45,7 @@ pub struct SandboxOpeningsRequest {
 /// SSH, Samba, NFS, being found, NUT's server); the loopback, link-local,
 /// multicast and reserved addresses never. At any time: the relay takes
 /// them at once while the sandbox runs (one taken away is refused from
-/// then on); its guest lets a new one through from its next start. Needs
+/// then on, and what it held open is closed); its guest lets a new one through from its next start. Needs
 /// `sandboxes.manage`.
 #[utoipa::path(
     put,

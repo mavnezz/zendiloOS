@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use zendiloos_identity::domain::Role;
 use zendiloos_kernel::{PortError, Timestamp};
 use zendiloos_sharing::application::ports::{Directory, Names, PendingUpload, ShareRepository};
 use zendiloos_sharing::domain::{
@@ -405,6 +404,14 @@ impl ShareRepository for SqliteShares {
         Ok(())
     }
 
+    async fn delete_on_pool(&self, pool: &str) -> Result<(), PortError> {
+        sqlx::query!("DELETE FROM shares WHERE pool = ?", pool)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     async fn migrations_owed(&self) -> Result<Vec<ShareId>, PortError> {
         let rows = sqlx::query_scalar!(
             r#"SELECT id AS "id!" FROM shares
@@ -741,7 +748,7 @@ impl ShareRepository for SqliteShares {
 impl Directory for SqliteShares {
     async fn names(&self) -> Result<Names, PortError> {
         let accounts =
-            sqlx::query!(r#"SELECT id AS "id!", name, role, disabled AS "disabled: bool" FROM accounts"#)
+            sqlx::query!(r#"SELECT id AS "id!", name, disabled AS "disabled: bool", role FROM accounts"#)
                 .fetch_all(self.db.pool())
                 .await
                 .map_err(db_error)?;
@@ -762,11 +769,8 @@ impl Directory for SqliteShares {
         }
         Ok(Names {
             disabled: accounts.iter().filter(|a| a.disabled).map(|a| a.id).collect(),
-            read_only: accounts
-                .iter()
-                .filter(|a| Role::parse(&a.role) == Some(Role::ReadOnly))
-                .map(|a| a.id)
-                .collect(),
+            readers: accounts.iter().filter(|a| a.role == "readonly").map(|a| a.id).collect(),
+            administrators: accounts.iter().filter(|a| a.role == "admin").map(|a| a.id).collect(),
             accounts: accounts.into_iter().map(|a| (a.id, a.name)).collect(),
             groups: groups.into_iter().map(|g| (g.id, g.name)).collect(),
             members,
@@ -787,7 +791,7 @@ impl Directory for SqliteShares {
 #[cfg(test)]
 mod tests {
     use zendiloos_identity::application::ports::{AccountRepository, GroupRepository};
-    use zendiloos_identity::domain::{AccountName, GroupName, NewAccount, NewGroup, PasswordHash};
+    use zendiloos_identity::domain::{AccountName, GroupName, NewAccount, NewGroup, PasswordHash, Role};
 
     use super::*;
     use crate::sqlite::tests::temporary_database;
@@ -992,6 +996,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pool_gone_takes_all_its_shares_those_being_deleted_too() {
+        let (_dir, db) = temporary_database().await;
+        let shares = SqliteShares::new(db.clone());
+        shares.create(share_named("photos")).await.unwrap().unwrap();
+        let media = shares.create(share_named("media")).await.unwrap().unwrap().id;
+        shares.set_deleting(media, true).await.unwrap();
+        let other = NewShare { pool: "cold".into(), volume: 2, ..share_named("scans") };
+        shares.create(other).await.unwrap().unwrap();
+
+        shares.delete_on_pool("tank").await.unwrap();
+
+        let left: Vec<String> =
+            shares.list().await.unwrap().iter().map(|share| share.name.as_str().to_owned()).collect();
+        assert_eq!(left, ["scans"], "another pool's stay");
+        assert!(shares.deleting().await.unwrap().is_empty());
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn a_new_share_owes_no_walk_one_from_before_does_until_walked() {
         let (_dir, db) = temporary_database().await;
         let shares = SqliteShares::new(db.clone());
@@ -1082,9 +1105,16 @@ mod tests {
 
         let names = SqliteShares::new(db.clone()).names().await.unwrap();
         assert_eq!(names.accounts.len(), 3);
-        assert_eq!(names.read_only, [carol.id.get()].into_iter().collect());
+        assert_eq!(names.readers, [carol.id.get()].into_iter().collect());
         assert_eq!(names.disabled, [bob.id.get()].into_iter().collect());
         assert!(!names.disabled.contains(&alice.id.get()));
+        assert!(names.administrators.is_empty());
+        for role in [Role::ReadOnly, Role::Admin] {
+            accounts.update(&zendiloos_identity::domain::Account { role, ..alice.clone() }).await.unwrap();
+            let names = SqliteShares::new(db.clone()).names().await.unwrap();
+            let of_alice = [names.readers, names.administrators].map(|ids| ids.contains(&alice.id.get()));
+            assert_eq!(of_alice, [role == Role::ReadOnly, role == Role::Admin]);
+        }
         db.close().await;
     }
 }

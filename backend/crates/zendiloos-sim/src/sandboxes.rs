@@ -12,8 +12,8 @@ use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
 use zendiloos_agent_proto::{
-    ErrorCode, Request, Response, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxId, SandboxSpec,
-    SandboxStorage,
+    ErrorCode, Request, Response, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxId, SandboxKept,
+    SandboxSpec, SandboxStorage,
 };
 
 /// A sandbox as the simulation keeps it.
@@ -22,6 +22,8 @@ struct SimSandbox {
     spec: SandboxSpec,
     /// Since when it runs.
     running: Option<Instant>,
+    /// Paused, as QEMU does where a write finds no space.
+    paused: bool,
 }
 
 /// What a base image holds once built, as the prototype's did.
@@ -119,6 +121,7 @@ impl SimSandboxes {
                         clones: *clones,
                     })
                     .collect(),
+                bases_known: self.storage.is_some(),
                 unused_storage: Vec::new(),
             },
             Request::SetUpSandboxStorage { .. } if !self.installed => {
@@ -135,7 +138,7 @@ impl SimSandboxes {
             },
             Request::BuildSandboxBase { pool, volume, .. }
             | Request::RemoveSandboxBase { pool, volume, .. }
-            | Request::RemoveSandboxStorage { pool, volume }
+            | Request::RemoveSandboxStorage { pool, volume, .. }
                 if self
                     .storage
                     .as_ref()
@@ -198,9 +201,17 @@ impl SimSandboxes {
             Request::StopSandbox { id, .. } => {
                 if let Some(sandbox) = self.sandboxes.get_mut(id) {
                     sandbox.running = None;
+                    sandbox.paused = false;
                 }
                 Response::Done
             }
+            Request::ResumeSandbox { id } => match self.sandboxes.get_mut(id) {
+                Some(sandbox) if sandbox.paused => {
+                    sandbox.paused = false;
+                    Response::Done
+                }
+                _ => refused("the sandbox is not paused"),
+            },
             Request::ResetSandboxSystem { spec } => match self.sandboxes.get(&spec.id) {
                 Some(sandbox) if sandbox.running.is_some() => refused("the sandbox runs: stop it first"),
                 Some(_) if !self.bases.contains_key(&spec.base) => {
@@ -251,7 +262,8 @@ impl SimSandboxes {
             return refused(&format!("the sandbox {} is there already", spec.id.as_str()));
         }
         *self.bases.entry(spec.base).or_default() += 1;
-        self.sandboxes.insert(spec.id.clone(), SimSandbox { spec: spec.clone(), running: None });
+        self.sandboxes
+            .insert(spec.id.clone(), SimSandbox { spec: spec.clone(), running: None, paused: false });
         Response::Done
     }
 
@@ -287,7 +299,11 @@ impl SimSandboxes {
         );
         let mut domstats = String::new();
         for (number, (id, sandbox)) in self.sandboxes.iter().enumerate() {
-            let state = if sandbox.running.is_some() { "running" } else { "shut off" };
+            let state = match sandbox.running {
+                Some(_) if sandbox.paused => "paused",
+                Some(_) => "running",
+                None => "shut off",
+            };
             let shown = if sandbox.running.is_some() { (number + 1).to_string() } else { "-".to_owned() };
             list.push_str(&format!(" {shown:<4} {:<32} {state}\n", id.domain()));
             if let Some(since) = sandbox.running {
@@ -308,6 +324,15 @@ impl SimSandboxes {
             given_bytes: self.given(),
             memory_bytes: MEMORY,
             arc_min_bytes: ARC_MIN,
+            kept: self
+                .sandboxes
+                .values()
+                .map(|sandbox| SandboxKept {
+                    id: sandbox.spec.id.clone(),
+                    cid: sandbox.spec.cid,
+                    name: guest_name(&sandbox.spec),
+                })
+                .collect(),
         }
     }
 
@@ -321,15 +346,18 @@ impl SimSandboxes {
             Ok(pair) => pair,
             Err(e) => return (error(ErrorCode::Failed, &format!("no terminal: {e}")), None),
         };
-        let name = serde_json::from_str::<serde_json::Value>(sandbox.spec.guest.as_str())
-            .ok()
-            .and_then(|config| config.get("name").and_then(|name| name.as_str().map(str::to_owned)))
-            .unwrap_or_else(|| "sandbox".to_owned());
+        let name = guest_name(&sandbox.spec).unwrap_or_else(|| "sandbox".to_owned());
         std::thread::spawn(move || {
             let _ = serve_terminal(theirs, &name);
         });
         (Response::SandboxTerminal {}, Some(OwnedFd::from(ours)))
     }
+}
+
+/// The sandbox's name, as its guest's configuration has it.
+fn guest_name(spec: &SandboxSpec) -> Option<String> {
+    let guest: serde_json::Value = serde_json::from_str(spec.guest.as_str()).ok()?;
+    guest.get("name")?.as_str().map(str::to_owned)
 }
 
 /// What a sandbox's serial console wrote as it booted.
@@ -416,7 +444,7 @@ mod tests {
         let remove = Request::RemoveSandboxBase { pool: pool.clone(), volume, base };
         assert!(matches!(sim.handle(&remove), Some(Response::Error { .. })), "in use");
         sim.bases.insert(base, 0);
-        let off = Request::RemoveSandboxStorage { pool: pool.clone(), volume };
+        let off = Request::RemoveSandboxStorage { pool: pool.clone(), volume, pool_gone: false };
         assert!(matches!(sim.handle(&off), Some(Response::Error { .. })), "a base is there");
         assert_eq!(sim.handle(&remove), Some(Response::Done));
         assert_eq!(sim.handle(&off), Some(Response::Done));
@@ -485,7 +513,7 @@ mod tests {
             Some(Response::Error { .. })
         ));
         assert_eq!(
-            sim.handle(&Request::StopSandbox { id: spec.id.clone(), force: false }),
+            sim.handle(&Request::StopSandbox { id: spec.id.clone(), force: false, unmark: false }),
             Some(Response::Done)
         );
         let Some(Response::SandboxSerialLog { text }) =
@@ -496,7 +524,7 @@ mod tests {
         assert!(text.contains("zendiloos-sandbox-terminal.service"));
         let storage = SandboxStorage { pool: PoolName::parse("tank").unwrap(), volume };
         assert_eq!(
-            sim.handle(&Request::RemoveSandbox { id: spec.id.clone(), storage }),
+            sim.handle(&Request::RemoveSandbox { id: spec.id.clone(), storage, pool_gone: false }),
             Some(Response::Done)
         );
         assert_eq!(sim.bases.get(&base), Some(&0), "the base is free again");

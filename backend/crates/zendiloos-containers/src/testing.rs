@@ -19,9 +19,9 @@ use crate::application::{Containers, ContainersPorts};
 use crate::domain::{
     AttachedNetwork, Backup, BackupFile, BackupOutcome, BackupPlan, ComposeListing, ComposeModel,
     ComposeService, Container, ContainerAction, ContainerDetails, ContainerProcess, ContainerState,
-    ContainerUsage, DiskUsage, Image, Mount, Network, OwedStart, OwnProject, PROJECT_LABEL, Privileges,
-    ProjectName, PublishedPort, RegistryImage, ResourceLimits, ServiceMount, UpdateSettings, UsageSample,
-    Volume, VolumeSize, WrittenBackup,
+    ContainerUsage, DiskUsage, Image, Mount, Network, NoDigest, OwedStart, OwnProject, PROJECT_LABEL,
+    Privileges, ProjectName, PublishedPort, RegistryImage, ResourceLimits, ServiceMount, UpdateSettings,
+    UsageSample, Volume, VolumeSize, WrittenBackup,
 };
 
 /// A container of `project` (if any) from `image`.
@@ -111,7 +111,8 @@ pub struct FakeEngine {
     pub images: Mutex<Vec<Image>>,
     pub networks: Mutex<Vec<Network>>,
     pub volumes: Mutex<Vec<Volume>>,
-    /// Containers, by ID, that will not start.
+    /// Containers, by ID, that will not start, and projects, by name, that
+    /// will not come up.
     pub stubborn: Mutex<Vec<String>>,
     /// How long a stop takes, the container running meanwhile: one that
     /// ignores SIGTERM takes Docker's ten seconds.
@@ -525,6 +526,9 @@ impl DockerEngine for FakeEngine {
         _: &RequestContext,
     ) -> Result<(), EngineError> {
         self.call(format!("project {} {project}", action.as_str()));
+        if action == ProjectAction::Up && self.stubborn.lock().unwrap().iter().any(|s| s == project) {
+            return Err(EngineError::Failed("port is already allocated".into()));
+        }
         let mut containers = self.containers.lock().unwrap();
         match action {
             ProjectAction::Up => {
@@ -675,17 +679,18 @@ impl ProjectStorage for MemoryStorage {
     }
 }
 
-/// Registries that publish something newer for `nginx` only, and know
-/// nothing of `alpine`.
+/// Registries that publish something newer for `nginx` only; `alpine`'s
+/// does not answer, and none knows `built-here`.
 #[derive(Default)]
 pub struct FakeRegistries;
 
 #[async_trait]
 impl Registries for FakeRegistries {
-    async fn digest(&self, image: &RegistryImage) -> Result<String, String> {
+    async fn digest(&self, image: &RegistryImage) -> Result<String, NoDigest> {
         match image.repository.as_str() {
             "library/nginx" => Ok("sha256:new".into()),
-            "library/alpine" => Err("the registry does not answer".into()),
+            "library/alpine" => Err(NoDigest::Unreachable("the registry does not answer".into())),
+            "library/built-here" => Err(NoDigest::Refused("the registry does not know this tag".into())),
             _ => Ok("sha256:old".into()),
         }
     }
@@ -930,6 +935,12 @@ impl BackupRepository for MemoryBackups {
             plan.since = at;
         }
         Ok(())
+    }
+
+    async fn due_again(&self, volume: &str, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let mut plans = self.plans.lock().unwrap();
+        let plan = plans.iter_mut().find(|p| p.volume == volume && p.since == noted && !p.paused);
+        Ok(plan.map(|plan| plan.since = since).is_some())
     }
 
     async fn pause_plan(&self, volume: &str, paused: bool, at: Timestamp) -> Result<(), PortError> {

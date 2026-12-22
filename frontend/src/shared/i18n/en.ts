@@ -341,6 +341,8 @@ const en = {
       storageRemoveTitle: 'Remove the storage from {pool}?',
       storageRemoveText:
         'The dataset zendiloos.sandboxes on {pool} and its mount are deleted; nothing is on it. The pool can then be deleted, or the storage set up on another.',
+      storageRemoveGone:
+        '{pool} is not imported, and no disk here has it. It is gone for good: remove the storage without it.',
       about:
         'A sandbox is a small virtual machine in which a coding agent (Claude Code, Codex or just a shell) works on one folder of a share. It has its own kernel and its own Docker, never the NAS’s, and no way to the rest of the NAS’s files.',
       aboutNetwork:
@@ -1811,13 +1813,16 @@ const en = {
         disk_health: 'Disk reports problems',
         volume_filling: 'Pool filling up',
         scrub_errors: 'Data check found errors',
+        pool_data_errors: 'Pool has damaged files',
         scrub_finished: 'Data check finished without errors',
         resilver_finished: 'Pool rebuilt',
         removable_pulled: 'Drive pulled out without ejecting',
         snapshot_failed: 'Scheduled snapshot failed',
+        vm_snapshot_failed: 'Scheduled snapshot of a virtual machine failed',
         updates_available: 'Updates available',
         updates_installed: 'Updates installed',
         updates_failed: 'Update failed',
+        vms_not_started: 'Virtual machines did not start',
         network_drift: 'Network files changed outside zendiloOS',
         pools_not_imported: 'Pools not imported',
         pools_not_the_configurations: 'Pools that are not the configuration’s',
@@ -1833,6 +1838,7 @@ const en = {
         firewall_blocked: 'Firewall blocks a service',
         address_blocked: 'Address blocked',
         docker_backup_failed: 'Backup of a Docker volume failed',
+        image_updates_failed: 'Scheduled update of Docker images failed',
         backup_failed: 'Backup task failed',
         backup_partial: 'Backup task incomplete',
         backup_succeeded: 'Backup task done',
@@ -2368,6 +2374,8 @@ const en = {
       forgetTitle: 'Forget {name}?',
       forgetDescription:
         'Only if {name} is gone for good, with its disks dead or erased elsewhere. zendiloOS forgets the pool, its volume and the shares on it, so that their names are free again. Nothing is deleted on any disk; should the disks come back, the pool can be adopted again, without its shares’ settings.',
+      forgetDescriptionDocker:
+        'Only if {name} is gone for good, with its disks dead or erased elsewhere. Docker’s data was on it: its containers, images and volumes are given up, and Docker stays off until you put its data on another pool. If Docker projects still use a share on it, put Docker’s data on another pool first and delete them. zendiloOS also forgets the pool, its volume and the shares on it. Nothing is deleted on any disk; should the disks come back, the pool can be adopted again, without its shares’ settings.',
       foreignTitle: 'Other pools on the disks',
       foreignIntro:
         'The configuration does not name them. A pool zendiloOS made on another installation is adopted as a volume of this one; no share of this configuration points to its folders.',
@@ -3167,6 +3175,11 @@ const en = {
         'The share’s data could not be deleted, and its folder could not be mounted again. The share stays hidden; its deletion is finished the next time zendiloOS starts.',
       change_pending: 'Another change waits for confirmation.',
       not_carried_over: 'ifupdown sets up something zendiloOS does not carry over.',
+      drive_gone: 'The drive was pulled out or ejected before all was done.',
+      partly_moved_unnamed:
+        'Moved in part: some of it stayed where it was, as it changed during the move or cannot be moved.',
+      copied_not_moved_unnamed:
+        'Copied, not moved: too many entries to check one by one before removing them, so the originals stayed.',
       partly_moved:
         'Moved in part: {example} stayed where it was, as it changed during the move or cannot be moved. What of it was copied is in the target too. | Moved in part: {count} entries stayed where they were, such as {example}, as they changed during the move or cannot be moved. What of them was copied is in the target too.',
       sandbox_not_ready:
@@ -4210,6 +4223,7 @@ const en = {
     power: {
       creating: 'Being created',
       running: 'Running',
+      paused: 'Paused',
       stopped: 'Stopped',
       missing: 'Missing',
       unknown: 'Unknown',
@@ -4219,6 +4233,7 @@ const en = {
       starting: 'Starting',
       booting: 'Booting',
       stopping: 'Stopping',
+      resuming: 'Going on',
       resetting: 'Being reset',
       removing: 'Being removed',
       changing: 'Being changed',
@@ -4237,6 +4252,9 @@ const en = {
     disks: 'Disks',
     problem: 'Its system did not say it was ready: the serial log tells why.',
     showLog: 'Show the serial log',
+    paused:
+      'It is held, most likely because its storage has no space left. Make room on the pool, then let it go on: nothing in it is lost.',
+    resume: 'Go on',
     noMemory: 'Starting it would leave the NAS too little memory.',
     terminal: 'Terminal',
     start: 'Start',
@@ -4282,6 +4300,8 @@ const en = {
       folderSpeed:
         'Many small files, as npm install writes them, take several times longer in the folder than on the sandbox’s own disk: keep dependencies and builds in its home.',
       folderPlaceholder: 'share/folder',
+      folderMoved:
+        'The checkpoints taken in the folder’s share so far stay there, among that share’s snapshots: this sandbox no longer lists or removes them.',
       browse: 'Browse',
       account: 'Account',
       accountMine: 'Yours',
@@ -4406,8 +4426,13 @@ const en = {
       disks:
         'Its disks are not on the sandboxes’ storage (a configuration restored onto a NAS installed afresh): it can only be removed.',
       storage:
-        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the App Center.',
+        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the App Center. If the pool is gone for good, the sandbox can only be removed.',
       failed: 'Its virtual machine could not be defined again: {detail}',
+    },
+    unrecorded: {
+      title: 'Without a record',
+      description:
+        'The NAS has these sandboxes, but zendiloOS knows nothing of them: they were made after the configuration was backed up that was restored. They take memory and space until they are stopped and removed; the folders they worked on stay.',
     },
     resetDialog: {
       title: 'Reset {name}’s system?',
@@ -4423,6 +4448,8 @@ const en = {
       title: 'Remove {name}?',
       description:
         'The sandbox is powered off and its system and home disks are deleted. The folder in the share stays as it is; its checkpoints stay too, as ordinary snapshots of the share.',
+      poolGone:
+        'The pool is gone for good: remove the sandbox without its disks. Should the pool come back, they are still on it, and nothing here deletes them.',
       confirm: 'Type {name} to confirm',
       submit: 'Remove',
     },
@@ -4447,6 +4474,7 @@ const en = {
         undo: 'Folder undone to a checkpoint',
         define_again: 'Defined again after a restore',
         openings: 'Access to the local network changed',
+        resume: 'Let go on',
         key_add: 'Key added',
         key_rename: 'Key renamed',
         key_replace: 'Key replaced',
@@ -4561,6 +4589,8 @@ const en = {
       remove: 'Remove {opening}',
       none: 'Nothing is allowed: the internet only.',
       live: 'Takes effect at once, also while the sandbox runs.',
+      notInForce:
+        'Saved, but not in force yet: the relay did not answer and still goes by what was allowed before. It is told again every half minute.',
       invalid:
         'An IPv4 address or network (/8 to /32), with a port or without; never the loopback, link-local, multicast or reserved addresses.',
       duplicate: 'Allowed already.',
@@ -4820,6 +4850,16 @@ const en = {
       title: 'Backup "{task}" done',
       body: '{files} files transferred.',
     },
+    image_updates_failed: {
+      title: 'Docker images not updated',
+      body: 'The scheduled update did not come about: {reason}',
+      bodyNames:
+        'The scheduled update failed for {names}: {reason} Check under Docker that everything runs.',
+    },
+    vm_snapshot_failed: {
+      title: 'No snapshot of {vm}',
+      body: 'Scheduled snapshots of virtual machines fail: {reason} The Virtual machines app shows the snapshots.',
+    },
     docker_backup_failed: {
       title: 'No backup of the volume {volume}',
       body: '{reason} The containers that use it run again. Docker → Volumes shows its backups.',
@@ -4921,6 +4961,14 @@ const en = {
     },
     pool_recovered: {
       title: 'Pool {pool} is healthy again',
+    },
+    pool_data_errors: {
+      title: 'Pool {pool} has damaged files',
+      body: 'Files have errors that ZFS cannot repair. | One file has errors that ZFS cannot repair. Restore it from a backup before the next backups replace the good copy. | {files} files have errors that ZFS cannot repair. Restore them from a backup before the next backups replace the good copies.',
+    },
+    vms_not_started: {
+      title: 'Virtual machines did not start',
+      body: 'They start with the NAS but stayed off: {names}. Start them by hand; should that fail, it says why.',
     },
     resilver_finished: {
       title: 'Pool {pool} is rebuilt',
@@ -5398,6 +5446,7 @@ const en = {
     backup_too_new:
       'The backup was made by a newer zendiloOS than this one. Update zendiloOS first, then restore it.',
     not_planned: 'Choose a folder and a passphrase for the backups first.',
+    backup_running: 'A backup is being written already.',
     pool_in_use:
       'The pool still holds data that would be lost without notice. Delete or move it first, each in its own place',
     drive_in_use:
@@ -5465,7 +5514,8 @@ const en = {
     sandboxes_storage_elsewhere: 'The sandboxes’ storage is on another pool already',
     sandbox_base_building: 'A base image is being built; wait until it is done.',
     sandbox_base_in_use: 'Sandboxes use this base image: it goes once they are reset or removed',
-    sandboxes_storage_in_use: 'Base images are still on the sandboxes’ storage: remove them first',
+    sandboxes_storage_in_use:
+      'Sandboxes or base images are still on the sandboxes’ storage: remove them first',
     sandbox_running: 'Stop the sandbox first: this changes only while it is stopped.',
     sandbox_not_running: 'The sandbox is not running.',
     sandbox_busy: 'Something is being done with the sandbox already; wait until it is done',
@@ -5475,6 +5525,10 @@ const en = {
     sandbox_no_base: 'There is no base image yet: build one in the App Center.',
     sandbox_no_folder: 'The sandbox works on no folder, so it has no checkpoints.',
     sandbox_disks_missing: 'The sandbox’s disks are not there: it can only be removed.',
+    sandbox_storage_missing: 'The sandboxes’ storage is not there: import its pool first',
+    sandbox_folder_busy:
+      'Another sandbox works on this folder, on one around it or on one in it, or that is being undone: stop it, or wait until it is done',
+    sandbox_not_paused: 'The sandbox is not paused.',
     sandbox_account_unknown: 'zendiloOS manages no such account',
     share_not_found: 'The share is not there any more.',
     share_used_by_sandboxes:
@@ -5505,6 +5559,8 @@ const en = {
     restore_running: 'A restore of this task is under way.',
     share_missing: 'The share is gone.',
     drive_missing: 'The USB drive is not plugged in.',
+    drive_not_mounted:
+      'The USB drive is plugged in but not mounted. Mount it in the file explorer, or plug it in again.',
     drive_read_only: 'The USB drive is write-protected.',
     host_key_changed:
       "The server's host key is not the one pinned: if the server was set up anew, pin its new key in the task; otherwise someone may be posing as it",
