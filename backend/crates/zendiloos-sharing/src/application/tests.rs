@@ -915,6 +915,51 @@ async fn readers_cannot_change_anything() {
 }
 
 #[tokio::test]
+async fn a_job_ends_once_its_account_may_no_longer_do_it() {
+    let people = Arc::new(People::new());
+    let s = setup_with(people.clone());
+    let id = with_photos(&s).await;
+    let (request, alice) = (RequestContext::default(), alice());
+    let paths = || vec![file("a.jpg"), file("b.jpg")];
+    // During the first entry's work `change` happens to alice.
+    let meanwhile = |change: fn(&mut Names)| {
+        let people = people.clone();
+        *s.file_host.meanwhile.lock().unwrap() = Some(Box::new(move || people.change(change)));
+    };
+    let left_the_group: fn(&mut Names) = |names| {
+        names.members.clear();
+    };
+    let disabled: fn(&mut Names) = |names| {
+        names.disabled.insert(1);
+    };
+    let label = s.sharing.take_snapshot(id, "", &alice, &request).await.unwrap().label;
+
+    for change in [left_the_group, disabled] {
+        for kind in ["delete", "copy", "move", "restore"] {
+            meanwhile(change);
+            let before = s.file_host.calls().len();
+            let job = match kind {
+                "delete" => s.files.delete(&alice, id, paths(), &request).await,
+                "copy" => {
+                    s.files.transfer(&alice, Transfer::Copy, id, paths(), id, file("x"), &request).await
+                }
+                "move" => {
+                    s.files.transfer(&alice, Transfer::Move, id, paths(), id, file("x"), &request).await
+                }
+                _ => s.files.restore_from_snapshot(&alice, id, &label, paths(), &request).await,
+            };
+            let ended = finished(&s.jobs, job.unwrap()).await;
+            assert_eq!(ended.state, JobState::Failed, "{kind}");
+            assert_eq!(ended.error.unwrap().code, "denied", "{kind}");
+            assert_eq!(s.file_host.calls().len(), before + 1, "{kind}: the second is not touched");
+            people.change(|names| *names = People::new().0.into_inner().unwrap());
+        }
+    }
+    let job = s.files.delete(&alice, id, paths(), &request).await.unwrap();
+    assert_eq!(finished(&s.jobs, job).await.state, JobState::Succeeded);
+}
+
+#[tokio::test]
 async fn uploads_get_their_name_at_the_end() {
     let s = setup();
     let id = with_photos(&s).await;

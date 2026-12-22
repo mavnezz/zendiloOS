@@ -195,7 +195,9 @@ pub struct AuditRecord {
     pub id: i64,
     /// Unix seconds.
     pub at: i64,
-    /// Account name; for failed logins the name that was tried.
+    /// Account name; for failed logins the name that was tried, which may be
+    /// a password typed into the wrong field: of an account there is not
+    /// (`unknown_account`), only administrators get it.
     pub actor: Option<String>,
     pub client_ip: Option<String>,
     /// Dotted name, e.g. `identity.login`.
@@ -206,6 +208,9 @@ pub struct AuditRecord {
     pub reason: Option<String>,
     pub request_id: Option<String>,
 }
+
+/// Why a sign-in with a name no account has failed.
+const UNKNOWN_ACCOUNT: &str = "unknown_account";
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuditPage {
@@ -236,6 +241,8 @@ async fn audit(
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, AuditQuery::MAX_LIMIT);
     let search = zendiloos_system::domain::audit_search(params.search.as_deref())
         .map_err(|error| ApiError::InvalidInput(error.to_string()))?;
+    let everything = auth.0.can(Permission::UsersManage);
+    let searched = search.as_deref().map(str::to_ascii_lowercase).filter(|_| !everything);
     let query =
         AuditQuery { limit, before: params.before, action: params.action, prefix: params.prefix, search };
     let records = state.system.read_audit_log.execute(query).await?;
@@ -243,6 +250,20 @@ async fn audit(
     Ok(Json(AuditPage {
         entries: records
             .into_iter()
+            .map(|mut r| {
+                if !everything && r.reason.as_deref() == Some(UNKNOWN_ACCOUNT) {
+                    r.actor = None;
+                }
+                r
+            })
+            // A search that found nothing but the name kept back says nothing.
+            .filter(|r| {
+                let shown = [&r.actor, &r.client_ip, &r.target, &r.reason].into_iter().flatten();
+                searched.as_deref().is_none_or(|text| {
+                    r.reason.as_deref() != Some(UNKNOWN_ACCOUNT)
+                        || shown.chain([&r.action]).any(|field| field.to_ascii_lowercase().contains(text))
+                })
+            })
             .map(|r| AuditRecord {
                 id: r.id,
                 at: r.at.unix_seconds(),

@@ -18881,7 +18881,7 @@
               "string",
               "null"
             ],
-            "description": "Account name; for failed logins the name that was tried."
+            "description": "Account name; for failed logins the name that was tried, which may be\na password typed into the wrong field: of an account there is not\n(`unknown_account`), only administrators get it."
           },
           "at": {
             "type": "integer",
@@ -25261,7 +25261,7 @@
               "string",
               "null"
             ],
-            "description": "Details for administrators, e.g. a tool's message."
+            "description": "Details for administrators, e.g. a tool's message. For the file\nmanager's jobs (`files.…`) only whoever started them and\nadministrators get it, as it may name files."
           },
           "finished_at": {
             "type": [
