@@ -12,7 +12,8 @@ import { Label } from '@/shared/ui/label'
 
 import { useSandboxActions } from '../api'
 
-const props = defineProps<{ sandbox: Sandbox }>()
+/** `unrecorded`: zendiloOS has no record of it, only the NAS has it. */
+const props = defineProps<{ sandbox: Pick<Sandbox, 'id' | 'name'>; unrecorded?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ removed: [] }>()
 
@@ -35,7 +36,8 @@ async function remove(): Promise<void> {
   pending.value = true
   error.value = null
   try {
-    await actions.remove(props.sandbox.id, confirm.value.trim())
+    const remove = props.unrecorded ? actions.removeUnrecorded : actions.remove
+    await remove(props.sandbox.id, confirm.value.trim())
     emit('removed')
     open.value = false
   } catch (failure) {

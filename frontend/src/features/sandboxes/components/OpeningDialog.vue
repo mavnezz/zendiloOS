@@ -25,6 +25,8 @@ const { t } = useI18n()
 const actions = useSandboxActions()
 const typed = ref('')
 const error = ref<string | null>(null)
+/** Allowed, but the relay could not be told yet. */
+const waiting = ref(false)
 const pending = ref(false)
 
 watch(
@@ -32,6 +34,7 @@ watch(
   () => {
     typed.value = props.suggested
     error.value = null
+    waiting.value = false
   },
   { immediate: true },
 )
@@ -46,10 +49,11 @@ async function save(): Promise<void> {
   error.value = null
   try {
     const opening = typed.value.trim()
-    if (!sandbox.openings.includes(opening)) {
-      await actions.setOpenings(sandbox.id, [...sandbox.openings, opening])
-    }
-    open.value = false
+    // One allowed already is sent again: the relay may not know of it yet.
+    const others = sandbox.openings.filter((other) => other !== opening)
+    const set = await actions.setOpenings(sandbox.id, [...others, opening])
+    waiting.value = !set.in_force
+    open.value = waiting.value
   } catch (failure) {
     error.value = problemMessage(failure)
   } finally {
@@ -69,6 +73,13 @@ async function save(): Promise<void> {
     <form id="sandbox-opening-allow" class="grid gap-4" @submit.prevent="save">
       <Alert v-if="error" variant="destructive" data-testid="sandbox-opening-allow-error">
         {{ error }}
+      </Alert>
+      <Alert
+        v-if="waiting"
+        class="border-warning/40 bg-warning/5"
+        data-testid="sandbox-opening-allow-waiting"
+      >
+        {{ t('sandboxes.openings.notInForce') }}
       </Alert>
       <div class="grid gap-2">
         <Label for="sandbox-opening-allow-input">{{ t('sandboxes.openings.label') }}</Label>

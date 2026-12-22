@@ -30,11 +30,13 @@ import {
   allowed,
   formatMemory,
   isBusy,
+  isOn,
   stateKey,
   stateVariant,
 } from '../lib/sandboxes'
 import AgentIcon from './AgentIcon.vue'
 import MissingNotice from './MissingNotice.vue'
+import PausedNotice from './PausedNotice.vue'
 
 /**
  * One sandbox: what it is, what it uses, and what can be done with it.
@@ -195,6 +197,11 @@ function clicked(event: MouseEvent): void {
     </dl>
 
     <MissingNotice v-if="sandbox.missing" :missing="sandbox.missing" compact />
+    <PausedNotice
+      v-else-if="sandbox.power === 'paused'"
+      :disabled="pending || !can.resume"
+      @resume="emit('action', 'resume')"
+    />
     <div
       v-else-if="sandbox.problem"
       class="grid gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
@@ -223,7 +230,7 @@ function clicked(event: MouseEvent): void {
         {{ t('sandboxes.terminal') }}
       </Button>
       <SplitButton
-        v-if="running"
+        v-if="isOn(sandbox)"
         :label="t('sandboxes.stop')"
         :icon="Square"
         :actions="stops"

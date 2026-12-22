@@ -16,7 +16,7 @@ import { MAX_OPENINGS, openingValid } from '../lib/sandboxes'
 /**
  * What is allowed to one sandbox in the local network: devices and
  * networks, the NAS itself on a port named. Each change is saved at once
- * and reaches the relay at once.
+ * and reaches the relay at once, or as soon as it answers again.
  */
 const props = defineProps<{ sandbox: Sandbox }>()
 
@@ -25,6 +25,8 @@ const actions = useSandboxActions()
 const typed = ref('')
 const pending = ref(false)
 const error = ref<string | null>(null)
+/** The relay could not be told of the last change yet. */
+const waiting = ref(false)
 
 const openings = computed(() => props.sandbox.openings)
 /** Why what is typed cannot be allowed, said before it is sent. */
@@ -42,7 +44,7 @@ async function save(next: string[]): Promise<boolean> {
   pending.value = true
   error.value = null
   try {
-    await actions.setOpenings(props.sandbox.id, next)
+    waiting.value = !(await actions.setOpenings(props.sandbox.id, next)).in_force
     return true
   } catch (failure) {
     error.value = problemMessage(failure)
@@ -122,6 +124,12 @@ async function remove(opening: string): Promise<void> {
         {{ t('sandboxes.openings.add') }}
       </Button>
     </form>
-    <p class="text-xs text-muted-foreground">{{ t('sandboxes.openings.live') }}</p>
+    <Alert
+      v-if="waiting"
+      class="border-warning/40 bg-warning/5"
+      data-testid="sandbox-openings-waiting"
+      >{{ t('sandboxes.openings.notInForce') }}</Alert
+    >
+    <p v-else class="text-xs text-muted-foreground">{{ t('sandboxes.openings.live') }}</p>
   </section>
 </template>

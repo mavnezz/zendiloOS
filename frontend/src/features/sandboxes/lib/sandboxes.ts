@@ -133,6 +133,7 @@ export const BUSY = [
   'starting',
   'booting',
   'stopping',
+  'resuming',
   'resetting',
   'removing',
   'changing',
@@ -144,9 +145,14 @@ export const BUSY = [
  * What a sandbox does, as its badge says it (a key under `sandboxes.`):
  * what a job does with it, else its power.
  */
-export function stateKey(sandbox: Sandbox): string {
+export function stateKey(sandbox: Pick<Sandbox, 'power' | 'busy'>): string {
   if (!sandbox.busy) return `power.${sandbox.power}`
   return `busy.${BUSY.includes(sandbox.busy) ? sandbox.busy : 'working'}`
+}
+
+/** Whether it holds its memory: it runs, or is paused. */
+export function isOn(sandbox: Pick<Sandbox, 'power'>): boolean {
+  return sandbox.power === 'running' || sandbox.power === 'paused'
 }
 
 /** Whether something is under way: its badge turns. */
@@ -156,7 +162,8 @@ export function isBusy(sandbox: Sandbox): boolean {
 
 /**
  * How a state is shown: what is fine is quiet, colour only where a look
- * is worth it (its guest did not come up, libvirt does not know it).
+ * is worth it (its guest did not come up, it is held, libvirt does not
+ * know it).
  */
 export function stateVariant(
   sandbox: Sandbox,
@@ -167,6 +174,7 @@ export function stateVariant(
       return sandbox.problem ? 'warning' : 'success'
     case 'missing':
       return 'destructive'
+    case 'paused':
     case 'unknown':
       return 'warning'
     default:
@@ -179,6 +187,8 @@ export interface Allowed {
   start: boolean
   stop: boolean
   restart: boolean
+  /** Going on, held because its storage took no more. */
+  resume: boolean
   terminal: boolean
   /** Its name, agent, account and start with the NAS. */
   edit: boolean
@@ -189,13 +199,14 @@ export interface Allowed {
 }
 
 export function allowed(sandbox: Sandbox, relay = true): Allowed {
-  // Its disks are gone after a restore: it can only be removed.
+  // Its disks or their storage are not there: until they are, it can only be removed.
   if (blocked(sandbox)) {
     const idle = !sandbox.busy
     return {
       start: false,
       stop: false,
       restart: false,
+      resume: false,
       terminal: false,
       edit: false,
       editHardware: false,
@@ -205,13 +216,15 @@ export function allowed(sandbox: Sandbox, relay = true): Allowed {
   }
   const idle = !sandbox.busy
   const running = sandbox.power === 'running'
+  const paused = sandbox.power === 'paused'
   const stopped = sandbox.power === 'stopped'
   // Its start waits for the guest: a stop ends the wait.
   const booting = sandbox.busy === 'booting'
   return {
     start: stopped && idle && relay,
-    stop: running && (idle || booting),
-    restart: running && idle && relay,
+    stop: isOn(sandbox) && (idle || booting),
+    restart: isOn(sandbox) && idle && relay,
+    resume: paused && idle,
     terminal: running && idle,
     edit: idle && sandbox.power !== 'creating',
     editHardware: stopped && idle,
@@ -221,11 +234,12 @@ export function allowed(sandbox: Sandbox, relay = true): Allowed {
 }
 
 /** What a sandbox's card asks for beyond its terminal, starting and stopping. */
-export type CardAction = 'open' | 'settings' | 'restart' | 'stop_now' | 'reset' | 'remove'
+export type CardAction =
+  'open' | 'settings' | 'restart' | 'resume' | 'stop_now' | 'reset' | 'remove'
 
 /** Worth asking again soon: something is under way, or it runs and its load changes. */
 export function settling(sandbox: Sandbox): boolean {
-  return isBusy(sandbox) || sandbox.power === 'running'
+  return isBusy(sandbox) || isOn(sandbox)
 }
 
 /** How often the list is asked for: every few seconds while one settles or runs. */
@@ -417,6 +431,12 @@ export function folder(form: SandboxForm, context: Context): SandboxFolder | nul
       ? { share_id: before.folder.share_id, path: before.folder.path }
       : folderPick(form.folder, context.shares)
   return picked ? { ...picked, read_only: form.mode === 'read_only' } : undefined
+}
+
+/** Whether the form leaves the share a sandbox's checkpoints are in: they stay there. */
+export function leavesShare(form: SandboxForm, before: Sandbox | undefined): boolean {
+  if (!before?.folder || !before.share) return false
+  return form.mode === 'none' || form.folder.trim().split('/')[0] !== before.share
 }
 
 const whole = (value: number, least: number, most: number) =>

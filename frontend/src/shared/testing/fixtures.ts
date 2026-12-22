@@ -164,6 +164,7 @@ export function sandboxesOverview(
   const given = running.reduce((sum, one) => sum + one.resources.memory_mib * 1024 ** 2, 0)
   return {
     sandboxes,
+    unrecorded: [],
     running: running.length,
     sandboxes_memory_bytes: given,
     given_bytes: given,

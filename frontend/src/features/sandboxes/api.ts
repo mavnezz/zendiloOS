@@ -11,6 +11,7 @@ import type {
   Job,
   Sandbox,
   SandboxKey,
+  SandboxOpeningsSet,
 } from '@/shared/api/types'
 import { useJobsStore } from '@/shared/jobs/store'
 
@@ -172,7 +173,20 @@ export function useSandboxActions() {
     reset: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/reset', id(sandbox)))),
     remove: (sandbox: string, confirm: string) =>
       job(unwrap(api.POST('/api/v1/sandboxes/{id}/delete', { ...id(sandbox), body: { confirm } }))),
-    setOpenings: (sandbox: string, openings: string[]): Promise<Sandbox> =>
+    resume: (sandbox: string): Promise<unknown> =>
+      refreshing(unwrap(api.POST('/api/v1/sandboxes/{id}/resume', id(sandbox)))),
+    stopUnrecorded: (sandbox: string) =>
+      job(unwrap(api.POST('/api/v1/sandboxes/unrecorded/{id}/stop', id(sandbox)))),
+    removeUnrecorded: (sandbox: string, confirm: string) =>
+      job(
+        unwrap(
+          api.POST('/api/v1/sandboxes/unrecorded/{id}/delete', {
+            ...id(sandbox),
+            body: { confirm },
+          }),
+        ),
+      ),
+    setOpenings: (sandbox: string, openings: string[]): Promise<SandboxOpeningsSet> =>
       refreshing(
         unwrap(api.PUT('/api/v1/sandboxes/{id}/openings', { ...id(sandbox), body: { openings } })),
       ),

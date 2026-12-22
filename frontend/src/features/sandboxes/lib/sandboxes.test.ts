@@ -14,6 +14,7 @@ import {
   gibToMib,
   hardwareChanged,
   isBusy,
+  leavesShare,
   limits,
   mibToGib,
   nameValid,
@@ -65,6 +66,7 @@ function sandbox(extra: Partial<Sandbox> = {}): Sandbox {
 function overview(extra: Partial<SandboxesOverview> = {}): SandboxesOverview {
   return {
     sandboxes: [sandbox()],
+    unrecorded: [],
     running: 1,
     sandboxes_memory_bytes: 4 * GIB,
     given_bytes: 8 * GIB,
@@ -102,6 +104,7 @@ describe('a sandbox’s state', () => {
     expect(stateVariant(sandbox({ power: 'creating' }))).toBe('secondary')
     expect(stateVariant(sandbox({ power: 'missing' }))).toBe('destructive')
     expect(stateVariant(sandbox({ power: 'unknown' }))).toBe('warning')
+    expect(stateVariant(sandbox({ power: 'paused' }))).toBe('warning')
   })
 
   it('allows starting only when stopped, idle and the relay is there', () => {
@@ -156,11 +159,43 @@ describe('a sandbox’s state', () => {
     expect(allowed(sandbox({ power: 'running', busy: 'starting' })).stop).toBe(false)
   })
 
+  it('lets a paused one go on, be stopped or restarted, but opens no terminal', () => {
+    const paused = sandbox({ power: 'paused' })
+    expect(stateKey(paused)).toBe('power.paused')
+    expect(stateKey(sandbox({ power: 'paused', busy: 'resuming' }))).toBe('busy.resuming')
+    expect(allowed(paused)).toMatchObject({
+      start: false,
+      stop: true,
+      restart: true,
+      resume: true,
+      terminal: false,
+      editHardware: false,
+      reset: false,
+      remove: true,
+    })
+    expect(allowed(sandbox({ power: 'paused', busy: 'stopping' })).resume).toBe(false)
+    expect(allowed(sandbox({ power: 'running' })).resume).toBe(false)
+    expect(pollInterval(overview({ sandboxes: [paused] }))).toBe(3000)
+  })
+
   it('is asked for often while one is busy or runs', () => {
     expect(pollInterval(undefined)).toBe(30_000)
     expect(pollInterval(overview())).toBe(30_000)
     expect(pollInterval(overview({ sandboxes: [sandbox({ busy: 'creating' })] }))).toBe(3000)
     expect(pollInterval(overview({ sandboxes: [sandbox({ power: 'running' })] }))).toBe(3000)
+  })
+})
+
+describe('a sandbox’s share', () => {
+  it('is left when its folder goes to another share, or it gets none', () => {
+    const before = sandbox()
+    const form = fromSandbox(before)
+    expect(leavesShare(form, before)).toBe(false)
+    expect(leavesShare({ ...form, folder: 'projects/other' }, before)).toBe(false)
+    expect(leavesShare({ ...form, folder: 'media/web' }, before)).toBe(true)
+    expect(leavesShare({ ...form, mode: 'none' }, before)).toBe(true)
+    expect(leavesShare({ ...form, folder: 'media/web' }, undefined)).toBe(false)
+    expect(leavesShare(form, sandbox({ folder: null, share: null }))).toBe(false)
   })
 })
 

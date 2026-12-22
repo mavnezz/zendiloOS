@@ -23,6 +23,7 @@ import {
   MIN_SYSTEM_GIB,
   PROVIDERS,
   keysFor,
+  leavesShare,
   type FormProblem,
   type SandboxForm,
 } from '../lib/sandboxes'
@@ -240,6 +241,9 @@ const leastHome = computed(() => Math.max(MIN_HOME_GIB, props.before?.resources.
         <p class="text-xs text-muted-foreground">{{ t('sandboxes.form.folderSpeed') }}</p>
       </template>
       <p v-else class="text-xs text-muted-foreground">{{ t('sandboxes.form.modeHints.none') }}</p>
+      <p v-if="leavesShare(form, before)" class="text-xs" data-testid="sandbox-folder-moved">
+        {{ t('sandboxes.form.folderMoved') }}
+      </p>
     </fieldset>
 
     <div class="grid max-w-md gap-2">

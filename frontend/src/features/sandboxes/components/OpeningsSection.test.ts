@@ -33,11 +33,10 @@ describe('what a sandbox is allowed in the local network', () => {
   })
 
   it('says when nothing is allowed, and adds what is typed at once', async () => {
-    on(
-      'PUT',
-      '/api/v1/sandboxes/sb-web/openings',
-      sandbox('sb-web', 'web', { openings: ['192.168.1.20'] }),
-    )
+    on('PUT', '/api/v1/sandboxes/sb-web/openings', {
+      sandbox: sandbox('sb-web', 'web', { openings: ['192.168.1.20'] }),
+      in_force: true,
+    })
     await mountApp(OpeningsSection, { props: { sandbox: sandbox('sb-web', 'web') } })
     expect(page()).toContain(t('sandboxes.openings.none'))
     expect(page()).toContain(t('sandboxes.openings.live'))
@@ -47,10 +46,31 @@ describe('what a sandbox is allowed in the local network', () => {
     expect(called('PUT', '/api/v1/sandboxes/sb-web/openings').map((call) => call.body)).toEqual([
       { openings: ['192.168.1.20'] },
     ])
+    expect(document.querySelector('[data-testid="sandbox-openings-waiting"]')).toBeNull()
+  })
+
+  it('says so when the relay still goes by what was allowed before', async () => {
+    on('PUT', '/api/v1/sandboxes/sb-web/openings', {
+      sandbox: sandbox('sb-web', 'web'),
+      in_force: false,
+    })
+    const openings = ['192.168.1.20']
+    await mountApp(OpeningsSection, { props: { sandbox: sandbox('sb-web', 'web', { openings }) } })
+    document
+      .querySelector<HTMLButtonElement>(
+        `[aria-label="${t('sandboxes.openings.remove', { opening: '192.168.1.20' })}"]`,
+      )!
+      .click()
+    await settle()
+    expect(page()).toContain(t('sandboxes.openings.notInForce'))
+    expect(page()).not.toContain(t('sandboxes.openings.live'))
   })
 
   it('lists what is allowed and takes one away', async () => {
-    on('PUT', '/api/v1/sandboxes/sb-web/openings', sandbox('sb-web', 'web'))
+    on('PUT', '/api/v1/sandboxes/sb-web/openings', {
+      sandbox: sandbox('sb-web', 'web'),
+      in_force: true,
+    })
     const openings = ['192.168.1.0/24', '10.20.30.79:5432']
     await mountApp(OpeningsSection, { props: { sandbox: sandbox('sb-web', 'web', { openings }) } })
     expect(document.querySelectorAll('[data-opening]')).toHaveLength(2)

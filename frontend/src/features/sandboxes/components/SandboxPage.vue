@@ -43,6 +43,7 @@ import {
   fromSandbox,
   hardwareChanged,
   isBusy,
+  isOn,
   limits,
   problems,
   stateKey,
@@ -56,6 +57,7 @@ import ConnectionList from './ConnectionList.vue'
 import MissingNotice from './MissingNotice.vue'
 import OpeningDialog from './OpeningDialog.vue'
 import OpeningsSection from './OpeningsSection.vue'
+import PausedNotice from './PausedNotice.vue'
 import RemoveSandboxDialog from './RemoveSandboxDialog.vue'
 import SandboxFields from './SandboxFields.vue'
 
@@ -145,7 +147,7 @@ function stopMenu(id: string): void {
 
 // Overview: since when, what it uses, its serial log when its guest did not come up.
 const since = computed(() => {
-  const at = running.value ? props.sandbox.started_at : props.sandbox.stopped_at
+  const at = isOn(props.sandbox) ? props.sandbox.started_at : props.sandbox.stopped_at
   return at ? t('sandboxes.page.since', { at: formatDateTime(at * 1000) }) : null
 })
 const load = computed(() => props.sandbox.load ?? null)
@@ -289,7 +291,7 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
           {{ t('sandboxes.terminal') }}
         </Button>
         <SplitButton
-          v-if="running"
+          v-if="isOn(sandbox)"
           :label="t('sandboxes.stop')"
           :icon="Square"
           :actions="stops"
@@ -324,6 +326,11 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
     </Alert>
 
     <MissingNotice v-if="sandbox.missing" :missing="sandbox.missing" />
+    <PausedNotice
+      v-else-if="sandbox.power === 'paused'"
+      :disabled="pending || !can.resume"
+      @resume="act(actions.resume)"
+    />
 
     <PageTabs v-model="tab" :tabs="tabs" :label="sandbox.name" />
 
