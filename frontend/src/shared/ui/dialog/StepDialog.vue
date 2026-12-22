@@ -1,15 +1,11 @@
 <script setup lang="ts">
 import { Check, X } from 'lucide-vue-next'
-import {
-  DialogClose,
-  DialogContent,
-  DialogOverlay,
-  DialogPortal,
-  DialogRoot,
-  DialogTitle,
-} from 'reka-ui'
+import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 
 import { cn } from '@/shared/lib/utils'
+
+import { type GuardProps, useGuard } from './guard'
+import LeaveQuestion from './LeaveQuestion.vue'
 
 /**
  * `steps` shows numbered steps across the top, `step` the current one
@@ -17,14 +13,17 @@ import { cn } from '@/shared/lib/utils'
  * `wide` gives room for content side by side, such as a list to choose from
  * next to the choices it allows.
  */
-defineProps<{
-  title: string
-  closeLabel: string
-  steps?: string[]
-  step?: number
-  wide?: boolean
-}>()
+const props = defineProps<
+  {
+    title: string
+    closeLabel: string
+    steps?: string[]
+    step?: number
+    wide?: boolean
+  } & GuardProps
+>()
 const open = defineModel<boolean>('open', { default: false })
+const { typed, asking, beside, escape, close } = useGuard(props, open)
 </script>
 
 <!--
@@ -46,15 +45,22 @@ const open = defineModel<boolean>('open', { default: false })
               : 'h-[min(40rem,calc(100dvh-2rem))] max-w-3xl',
           )
         "
+        @escape-key-down="escape"
+        @interact-outside="beside"
+        @input="typed = true"
+        @change="typed = true"
       >
         <header class="flex items-center gap-2 px-5 pt-4 pb-2">
           <DialogTitle class="flex-1 text-base font-semibold">{{ title }}</DialogTitle>
-          <DialogClose
+          <button
+            v-if="!locked"
+            type="button"
             :aria-label="closeLabel"
             class="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:-m-1.5 pointer-coarse:p-2.5"
+            @click="close"
           >
             <X class="size-4" />
-          </DialogClose>
+          </button>
         </header>
         <ol v-if="steps?.length" class="flex items-center gap-3 px-6 py-3" :aria-label="title">
           <template v-for="(label, index) in steps" :key="label">
@@ -99,6 +105,7 @@ const open = defineModel<boolean>('open', { default: false })
         <footer class="flex flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
           <slot name="footer" />
         </footer>
+        <LeaveQuestion v-model:open="asking" :running="running" @leave="open = false" />
       </DialogContent>
     </DialogPortal>
   </DialogRoot>

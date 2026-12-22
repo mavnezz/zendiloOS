@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { X } from 'lucide-vue-next'
 import {
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogOverlay,
@@ -10,9 +9,15 @@ import {
   DialogTitle,
 } from 'reka-ui'
 
+import { type GuardProps, useGuard } from './guard'
+import LeaveQuestion from './LeaveQuestion.vue'
+
 /** `wide` for content such as pictures. */
-defineProps<{ title: string; description?: string; closeLabel: string; wide?: boolean }>()
+const props = defineProps<
+  { title: string; description?: string; closeLabel: string; wide?: boolean } & GuardProps
+>()
 const open = defineModel<boolean>('open', { default: false })
+const { typed, asking, beside, escape, close } = useGuard(props, open)
 </script>
 
 <!--
@@ -30,6 +35,10 @@ const open = defineModel<boolean>('open', { default: false })
           $slots.footer ? 'flex flex-col' : 'grid gap-4 overflow-y-auto p-6',
         ]"
         v-bind="description ? {} : { 'aria-describedby': undefined }"
+        @escape-key-down="escape"
+        @interact-outside="beside"
+        @input="typed = true"
+        @change="typed = true"
       >
         <div class="flex items-start gap-2" :class="$slots.footer && 'px-6 pt-5 pb-4'">
           <div class="grid flex-1 gap-1">
@@ -38,12 +47,15 @@ const open = defineModel<boolean>('open', { default: false })
               {{ description }}
             </DialogDescription>
           </div>
-          <DialogClose
+          <button
+            v-if="!locked"
+            type="button"
             :aria-label="closeLabel"
             class="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:-m-1.5 pointer-coarse:p-2.5"
+            @click="close"
           >
             <X class="size-4" />
-          </DialogClose>
+          </button>
         </div>
         <div
           v-if="$slots.footer"
@@ -58,6 +70,7 @@ const open = defineModel<boolean>('open', { default: false })
         >
           <slot name="footer" />
         </div>
+        <LeaveQuestion v-model:open="asking" :running="running" @leave="open = false" />
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
