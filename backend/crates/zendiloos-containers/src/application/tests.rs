@@ -428,7 +428,7 @@ async fn newer_images_are_found_and_their_projects_updated() {
     let report = t.containers.check_updates(&context()).await.unwrap();
 
     let states: Vec<_> = report.images.iter().map(|i| (i.reference.as_str(), i.state.clone())).collect();
-    assert_eq!(states[0], ("alpine", UpdateState::Unknown("the registry does not answer".into())));
+    assert_eq!(states[0], ("alpine", UpdateState::Unreachable("the registry does not answer".into())));
     assert_eq!(states[2], ("nginx", UpdateState::Available));
     assert_eq!(states[3], ("postgres", UpdateState::Current));
     assert_eq!(t.containers.update_report(), Some(report));
@@ -534,6 +534,20 @@ async fn updates_on_schedule_that_fail_are_told_with_what_failed() {
     assert_eq!(all.len(), 2);
     assert_eq!(all[1].1["reason"], "alpine: the registry does not answer");
     assert!(!all[1].1.contains_key("names"));
+
+    // With an image built here beside it the same; that one alone, which
+    // no registry ever tells of, is no failure.
+    t.engine.containers.lock().unwrap()[0].name = "zz".into();
+    let mut built = t.engine.containers.lock().unwrap()[0].clone();
+    built.image = "built-here".into();
+    t.engine.containers.lock().unwrap().push(built);
+    *clock.0.lock().unwrap() = at(MONDAY + 3 * DAY);
+    assert!(t.containers.run_schedule().await.unwrap().is_none());
+    assert_eq!(told()[2].1["reason"], "alpine: the registry does not answer");
+    t.engine.containers.lock().unwrap().retain(|c| c.image == "built-here");
+    *clock.0.lock().unwrap() = at(MONDAY + 4 * DAY);
+    assert!(t.containers.run_schedule().await.unwrap().is_none());
+    assert_eq!(told().len(), 3);
 }
 
 #[tokio::test]

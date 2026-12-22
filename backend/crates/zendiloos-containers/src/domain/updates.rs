@@ -141,8 +141,29 @@ pub enum UpdateState {
     Current,
     /// The registry has another image under the tag.
     Available,
-    /// Why it cannot be told: no registry, an image built here, an error.
+    /// Why it cannot be told: no registry knows it (an image built here),
+    /// or none tells without a login.
     Unknown(String),
+    /// Why its registry could not say it now: no network, or it is busy.
+    Unreachable(String),
+}
+
+/// Why a registry names no digest for a tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoDigest {
+    /// It will not later either: it does not know the tag, or wants a login.
+    Refused(String),
+    /// It may later: it did not answer, or asks to wait.
+    Unreachable(String),
+}
+
+impl From<NoDigest> for UpdateState {
+    fn from(why: NoDigest) -> Self {
+        match why {
+            NoDigest::Refused(why) => Self::Unknown(why),
+            NoDigest::Unreachable(why) => Self::Unreachable(why),
+        }
+    }
 }
 
 /// One image the containers run, as checked.
@@ -165,6 +186,19 @@ impl UpdateReport {
     /// The references with a newer image.
     pub fn available(&self) -> impl Iterator<Item = &ImageCheck> {
         self.images.iter().filter(|image| image.state == UpdateState::Available)
+    }
+
+    /// Why nothing could be told on this check: no registry answered for
+    /// any of the images there is one for. Images no registry tells of
+    /// (built here, private ones) do not count, as they never change that.
+    pub fn unreachable(&self) -> Option<String> {
+        let mut asked = self.images.iter().filter(|image| !matches!(image.state, UpdateState::Unknown(_)));
+        let mut why = asked.by_ref().map(|image| match &image.state {
+            UpdateState::Unreachable(why) => Some(format!("{}: {why}", image.reference)),
+            _ => None,
+        });
+        let first = why.next()??;
+        why.all(|why| why.is_some()).then_some(first)
     }
 }
 

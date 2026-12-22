@@ -53,7 +53,9 @@ impl AuditReader for SqliteAuditLog {
             r#"SELECT id AS "id!", at, actor, client_ip, action, target, outcome, request_id, details
                FROM audit_log WHERE (?1 IS NULL OR id < ?1) AND (?3 IS NULL OR action = ?3)
                    AND (?4 IS NULL OR substr(action, 1, length(?4)) = ?4)
-                   AND (?5 IS NULL OR instr(lower(coalesce(actor, '') || ' ' || action || ' '
+                   AND (?5 IS NULL OR instr(lower(CASE
+                            WHEN ?6 OR json_extract(details, '$.reason') IS NOT 'unknown_account'
+                            THEN coalesce(actor, '') ELSE '' END || ' ' || action || ' '
                         || coalesce(target, '') || ' ' || coalesce(client_ip, '') || ' '
                         || coalesce(details, '')), lower(?5)) > 0)
                ORDER BY id DESC LIMIT ?2"#,
@@ -61,7 +63,8 @@ impl AuditReader for SqliteAuditLog {
             limit,
             query.action,
             query.prefix,
-            query.search
+            query.search,
+            query.unknown_names
         )
         .fetch_all(self.db.pool())
         .await
@@ -147,7 +150,14 @@ mod tests {
         }
 
         let first = audit
-            .read(&AuditQuery { limit: 2, before: None, action: None, prefix: None, search: None })
+            .read(&AuditQuery {
+                limit: 2,
+                before: None,
+                action: None,
+                prefix: None,
+                search: None,
+                unknown_names: true,
+            })
             .await
             .unwrap();
         let targets: Vec<_> = first.iter().map(|r| r.target.clone().unwrap()).collect();
@@ -159,6 +169,7 @@ mod tests {
                 action: None,
                 prefix: None,
                 search: None,
+                unknown_names: true,
             })
             .await
             .unwrap();
@@ -172,6 +183,7 @@ mod tests {
             action: Some("identity.login".to_owned()),
             prefix: None,
             search: None,
+            unknown_names: true,
         };
         assert!(audit.read(&logins).await.unwrap().is_empty(), "only that action");
         let identity = AuditQuery {
@@ -180,6 +192,7 @@ mod tests {
             action: None,
             prefix: Some("identity.".to_owned()),
             search: None,
+            unknown_names: true,
         };
         assert_eq!(audit.read(&identity).await.unwrap().len(), 5, "every action that starts so");
         let other = AuditQuery {
@@ -188,6 +201,7 @@ mod tests {
             action: None,
             prefix: Some("identity_".to_owned()),
             search: None,
+            unknown_names: true,
         };
         assert!(audit.read(&other).await.unwrap().is_empty(), "no wildcards");
         let search = |text: &str| AuditQuery {
@@ -196,6 +210,7 @@ mod tests {
             action: None,
             prefix: Some("identity.".to_owned()),
             search: Some(text.to_owned()),
+            unknown_names: true,
         };
         let found = audit.read(&search("USER3")).await.unwrap();
         assert_eq!(
@@ -207,6 +222,20 @@ mod tests {
         assert_eq!(audit.read(&search("account_create")).await.unwrap().len(), 5, "by what");
         assert!(audit.read(&search("%")).await.unwrap().is_empty(), "no wildcards");
         assert!(audit.read(&search("user9")).await.unwrap().is_empty());
+
+        // A name no account has, tried at a sign-in, maybe a password.
+        for (name, reason) in [("hunter2", "unknown_account"), ("hunter3", "wrong_password")] {
+            let request = RequestContext::default();
+            let at = Timestamp::from_unix_seconds(6);
+            let entry = AuditEntry::new(at, "identity.login", Outcome::Failure, &request);
+            audit.record(entry.actor(name).reason(reason)).await.unwrap();
+        }
+        let all = audit.read(&search("hunter")).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let some = audit.read(&AuditQuery { unknown_names: false, ..search("hunter") }).await.unwrap();
+        assert_eq!(some.iter().map(|r| r.actor.as_deref()).collect::<Vec<_>>(), [Some("hunter3")]);
+        let shown = AuditQuery { unknown_names: false, ..search("unknown_acc") };
+        assert_eq!(audit.read(&shown).await.unwrap().len(), 1, "found by its reason");
         db.close().await;
     }
 }

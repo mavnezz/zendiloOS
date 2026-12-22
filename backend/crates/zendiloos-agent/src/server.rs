@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
 use zendiloos_agent_proto::{
-    Envelope, ErrorCode, FrameError, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request, Response, read_message,
-    write_message_with_file,
+    Envelope, ErrorCode, FrameError, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request, Response, Role,
+    read_message, write_message_with_file,
 };
 
 use crate::operations::Operations;
@@ -147,6 +147,7 @@ impl Server {
         let request_id = envelope.request_id.as_ref().map(|id| id.as_str()).unwrap_or("-");
         let op = envelope.request.name();
         let reads = envelope.request.only_reads();
+        let files = envelope.request.role() == Role::Files;
         if envelope.version != PROTOCOL_VERSION {
             tracing::warn!(
                 request_id,
@@ -219,6 +220,11 @@ impl Server {
             }
         };
         match &response {
+            // More people read the journal than may see the files of all:
+            // what is wrong with one goes to whoever asked alone.
+            Response::Error { code, .. } if files => {
+                tracing::warn!(request_id, op, uid, pid, ?code, "operation failed");
+            }
             Response::Error { code, message } => {
                 tracing::warn!(request_id, op, uid, pid, ?code, message, "operation failed");
             }
@@ -308,8 +314,6 @@ pub async fn serve(listener: UnixListener, server: Server, shutdown: impl Future
 
 #[cfg(test)]
 mod tests {
-    use zendiloos_agent_proto::Role;
-
     use super::*;
     use crate::config::Tools;
     use crate::pools::{Erasable, ErasePolicy};

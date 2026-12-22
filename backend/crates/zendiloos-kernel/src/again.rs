@@ -52,9 +52,9 @@ impl TryAgain {
         })
     }
 
-    /// `what` went well, or is not to be tried again.
-    pub fn forget(&self, what: &str) {
-        self.lock().remove(what);
+    /// `what` went well, or is not to be tried again: whether it was to be.
+    pub fn forget(&self, what: &str) -> bool {
+        self.lock().remove(what).is_some()
     }
 }
 
@@ -105,7 +105,7 @@ mod tests {
         assert!(!again.pending("a"));
         assert!(again.failed("a", at(9000)), "afresh the next time");
         assert!(!again.waits("a", at(8000)), "the clock was put back");
-        again.forget("a");
+        assert!(again.forget("a") && !again.forget("a"));
         assert!(!again.pending("a"));
     }
 

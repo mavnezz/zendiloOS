@@ -19,9 +19,9 @@ use crate::application::{Containers, ContainersPorts};
 use crate::domain::{
     AttachedNetwork, Backup, BackupFile, BackupOutcome, BackupPlan, ComposeListing, ComposeModel,
     ComposeService, Container, ContainerAction, ContainerDetails, ContainerProcess, ContainerState,
-    ContainerUsage, DiskUsage, Image, Mount, Network, OwedStart, OwnProject, PROJECT_LABEL, Privileges,
-    ProjectName, PublishedPort, RegistryImage, ResourceLimits, ServiceMount, UpdateSettings, UsageSample,
-    Volume, VolumeSize, WrittenBackup,
+    ContainerUsage, DiskUsage, Image, Mount, Network, NoDigest, OwedStart, OwnProject, PROJECT_LABEL,
+    Privileges, ProjectName, PublishedPort, RegistryImage, ResourceLimits, ServiceMount, UpdateSettings,
+    UsageSample, Volume, VolumeSize, WrittenBackup,
 };
 
 /// A container of `project` (if any) from `image`.
@@ -679,17 +679,18 @@ impl ProjectStorage for MemoryStorage {
     }
 }
 
-/// Registries that publish something newer for `nginx` only, and know
-/// nothing of `alpine`.
+/// Registries that publish something newer for `nginx` only; `alpine`'s
+/// does not answer, and none knows `built-here`.
 #[derive(Default)]
 pub struct FakeRegistries;
 
 #[async_trait]
 impl Registries for FakeRegistries {
-    async fn digest(&self, image: &RegistryImage) -> Result<String, String> {
+    async fn digest(&self, image: &RegistryImage) -> Result<String, NoDigest> {
         match image.repository.as_str() {
             "library/nginx" => Ok("sha256:new".into()),
-            "library/alpine" => Err("the registry does not answer".into()),
+            "library/alpine" => Err(NoDigest::Unreachable("the registry does not answer".into())),
+            "library/built-here" => Err(NoDigest::Refused("the registry does not know this tag".into())),
             _ => Ok("sha256:old".into()),
         }
     }

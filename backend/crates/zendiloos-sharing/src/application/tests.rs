@@ -29,6 +29,7 @@ impl Directory for Static {
         names.accounts.insert(2, "bob".into());
         names.groups.insert(10, "family".into());
         names.members.insert(10, vec![1]);
+        names.administrators.insert(1);
         Ok(names)
     }
 
@@ -78,6 +79,7 @@ impl People {
         names.accounts.insert(2, "bob".into());
         names.groups.insert(10, "family".into());
         names.members.insert(10, vec![1]);
+        names.administrators.insert(1);
         Self(std::sync::Mutex::new(names))
     }
 
@@ -934,7 +936,10 @@ async fn a_job_ends_once_its_account_may_no_longer_do_it() {
     };
     let label = s.sharing.take_snapshot(id, "", &alice, &request).await.unwrap().label;
 
-    for change in [left_the_group, disabled] {
+    let reads_only: fn(&mut Names) = |names| {
+        names.readers.insert(1);
+    };
+    for change in [left_the_group, disabled, reads_only] {
         for kind in ["delete", "copy", "move", "restore"] {
             meanwhile(change);
             let before = s.file_host.calls().len();
@@ -1231,7 +1236,7 @@ async fn a_search_looks_where_the_user_may_look_and_only_for_text() {
     assert!(matches!(refused, Err(FilesError::Invalid(_))));
     assert!(matches!(search(carol(), id.into(), "beach", None).await, Err(FilesError::ShareNotFound)));
     let stick = crate::domain::PlaceId::Removable("1A2B-3C4D".into());
-    assert!(matches!(search(alice(), stick.clone(), "beach", None).await, Err(FilesError::ShareNotFound)));
+    assert!(matches!(search(alice(), stick.clone(), "beach", None).await, Err(FilesError::DriveGone)));
     s.removable.plug("1A2B-3C4D", Some("STICK"), false);
     s.files.search(&alice(), stick.clone(), FilePath::root(), "song", true, None, &request).await.unwrap();
     let frozen = search(alice(), stick, "beach", label).await;
@@ -1254,7 +1259,7 @@ async fn a_removable_drive_is_worked_on_while_mounted_and_has_no_bin() {
     let request = RequestContext::default();
     let stick = || crate::domain::PlaceId::Removable("1A2B-3C4D".into());
     let gone = s.files.list(&alice(), stick(), FilePath::root(), None, &request).await;
-    assert!(matches!(gone, Err(FilesError::ShareNotFound)), "not mounted: {gone:?}");
+    assert!(matches!(gone, Err(FilesError::DriveGone)), "not mounted: {gone:?}");
     let (alice, bob) = (alice(), bob());
     let odd = crate::domain::PlaceId::Removable("../x".into());
     let odd = s.files.list(&alice, odd, FilePath::root(), None, &request).await;
@@ -1308,6 +1313,32 @@ async fn a_removable_drive_is_worked_on_while_mounted_and_has_no_bin() {
     assert!(matches!(refused, Err(FilesError::Denied)), "{refused:?}");
     let (_, _, name) = s.files.archive(&alice, stick(), FilePath::root(), None, &request).await.unwrap();
     assert_eq!(name, "1A2B-3C4D", "without a label, by its ID");
+}
+
+/// A drive pulled out is no lack of permission, and one who is no
+/// administrator any more works on none.
+#[tokio::test]
+async fn a_job_on_a_drive_ends_once_it_is_pulled_out_or_its_administrator_is_none() {
+    for (what, code) in [("pulled", "drive_gone"), ("demoted", "denied")] {
+        let people = Arc::new(People::new());
+        let s = setup_with(people.clone());
+        s.removable.plug("1A2B-3C4D", Some("STICK"), false);
+        let (removable, people) = (s.removable.clone(), people.clone());
+        *s.file_host.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            if what == "pulled" {
+                removable.0.lock().unwrap().clear();
+            } else {
+                people.change(|names| {
+                    names.administrators.clear();
+                });
+            }
+        }));
+        let stick = crate::domain::PlaceId::Removable("1A2B-3C4D".into());
+        let paths = vec![file("a.jpg"), file("b.jpg")];
+        let job = s.files.delete(&alice(), stick, paths, &RequestContext::default()).await.unwrap();
+        assert_eq!(finished(&s.jobs, job).await.error.unwrap().code, code, "{what}");
+        assert_eq!(s.file_host.calls().len(), 1, "{what}: the second is not touched");
+    }
 }
 
 // Snapshots

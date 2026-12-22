@@ -40,6 +40,9 @@ pub enum FilesError {
     ShareNotFound,
     #[error("no such file or folder")]
     NotFound,
+    /// The removable drive is not there, or not mounted.
+    #[error("the drive is not there any more")]
+    DriveGone,
     #[error("permission denied")]
     Denied,
     #[error("the name is taken")]
@@ -367,8 +370,7 @@ impl FilesUseCases {
                 if !domain::is_drive_id(&id) {
                     return Err(FilesError::ShareNotFound);
                 }
-                let drive =
-                    self.ports.removable.mounted(&id, context).await?.ok_or(FilesError::ShareNotFound)?;
+                let drive = self.ports.removable.mounted(&id, context).await?.ok_or(FilesError::DriveGone)?;
                 let access = if drive.read_only { Access::Read } else { Access::ReadWrite };
                 let name = drive.label.unwrap_or_else(|| drive.id.clone());
                 return Ok(Usable { place: Place::Removable { id: drive.id, name }, access });
@@ -399,8 +401,8 @@ impl FilesUseCases {
     }
 
     /// Whether a job of the user's may go on, asked before each of its
-    /// entries: an account disabled or gone, or access taken away since,
-    /// ends it, as it ends their SMB connections.
+    /// entries: an account disabled or gone, another role, or access taken
+    /// away since, ends it, as it ends their SMB connections.
     async fn still_allowed(
         &self,
         actor: &Actor,
@@ -414,6 +416,10 @@ impl FilesUseCases {
             if !names.accounts.contains_key(&id) || names.disabled.contains(&id) {
                 return Err(FilesError::Denied);
             }
+            let drives = reads.iter().chain(writes).any(|place| matches!(place, PlaceId::Removable(_)));
+            if names.readers.contains(&id) || (drives && !names.administrators.contains(&id)) {
+                return Err(FilesError::Denied);
+            }
             for place in reads {
                 self.share(actor, place.clone(), context).await?;
             }
@@ -424,6 +430,7 @@ impl FilesUseCases {
         };
         allowed.await.map_err(|error| match error {
             FilesError::Port(error) => JobError::new("agent_failed", Some(error.to_string())),
+            FilesError::DriveGone => JobError::new("drive_gone", Some(error.to_string())),
             _ => {
                 tracing::warn!(user = actor.name, "files: a job ends, as its account may no longer do it");
                 JobError::new("denied", Some(FilesError::Denied.to_string()))

@@ -33,7 +33,7 @@ pub use project::{
     assemble, bind_folders,
 };
 pub use updates::{
-    ImageCheck, InvalidUpdateSettings, RegistryImage, UpdateReport, UpdateSchedule, UpdateSettings,
+    ImageCheck, InvalidUpdateSettings, NoDigest, RegistryImage, UpdateReport, UpdateSchedule, UpdateSettings,
     UpdateState, is_newer,
 };
 pub use volumes::{PROJECT_LABEL, Volume, VolumeSize, VolumeUser, is_volume_name, users};

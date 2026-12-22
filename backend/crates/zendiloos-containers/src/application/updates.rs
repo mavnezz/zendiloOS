@@ -12,7 +12,7 @@ use zendiloos_notify::{Level, NewNotification};
 
 use super::projects::{Deployment, JobLines};
 use super::{Containers, ContainersError, job_error};
-use crate::domain::{ImageCheck, Origin, RegistryImage, UpdateReport, UpdateSettings, UpdateState, is_newer};
+use crate::domain::{ImageCheck, Origin, RegistryImage, UpdateReport, UpdateSettings, is_newer};
 
 impl Containers {
     pub async fn update_settings(&self) -> Result<UpdateSettings, ContainersError> {
@@ -57,7 +57,7 @@ impl Containers {
                 images.iter().find(|i| i.id == image_id).map(|i| i.digests.clone()).unwrap_or_default();
             let state = match self.ports.registries.digest(&image).await {
                 Ok(remote) => is_newer(&image, &remote, &local),
-                Err(reason) => UpdateState::Unknown(reason),
+                Err(why) => why.into(),
             };
             checks.push(ImageCheck { reference, state, containers: names });
         }
@@ -195,15 +195,8 @@ impl Containers {
         match &updated {
             Err(error) => self.told_not_updated("", &error.to_string()).await,
             Ok(None) => {
-                let images = self.update_report().map(|report| report.images).unwrap_or_default();
-                let mut unknown = images.iter().map(|image| match &image.state {
-                    UpdateState::Unknown(reason) => Some(format!("{}: {reason}", image.reference)),
-                    _ => None,
-                });
-                if let Some(Some(reason)) = unknown.next()
-                    && unknown.all(|reason| reason.is_some())
-                {
-                    self.told_not_updated("", &reason).await;
+                if let Some(why) = self.update_report().and_then(|report| report.unreachable()) {
+                    self.told_not_updated("", &why).await;
                 }
             }
             Ok(Some(_)) => {}

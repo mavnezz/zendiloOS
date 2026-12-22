@@ -1,9 +1,10 @@
 //! Self-tests on a schedule (docs/architecture.md, 5): the plans, and
 //! starting the tests whose time has come.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, RequestContext};
+use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, RequestContext, Timestamp};
 
 use super::StorageError;
 use super::ports::{BlockDeviceSource, SelfTestPlanStore, SmartSource};
@@ -24,6 +25,10 @@ pub struct SelfTestSchedule {
     store: Arc<dyn SelfTestPlanStore>,
     audit: Arc<dyn AuditLog>,
     clock: Arc<dyn Clock>,
+    /// The disks tested for a plan that waits for others, which tested
+    /// otherwise as its time came: by plan and disk, and since when. In
+    /// memory: after a restart they are tested once more.
+    tested: Arc<Mutex<BTreeMap<(&'static str, String), Timestamp>>>,
 }
 
 impl SelfTestSchedule {
@@ -34,7 +39,7 @@ impl SelfTestSchedule {
         audit: Arc<dyn AuditLog>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        Self { devices, smart, store, audit, clock }
+        Self { devices, smart, store, audit, clock, tested: Arc::default() }
     }
 
     pub async fn plans(&self) -> Result<SelfTestPlans, StorageError> {
@@ -57,13 +62,15 @@ impl SelfTestSchedule {
             tracing::error!(%error, "cannot write the audit log");
         }
         saved?;
+        self.tested.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.plans().await
     }
 
     /// Starts the tests of the plans that are due; call every few minutes.
-    /// A disk that sleeps is woken: the plan asked for it. A plan none of
-    /// whose disks could start, though one may later (it tests already, or
-    /// did not answer), stays due. A failing test
+    /// A disk that sleeps is woken: the plan asked for it. A plan stays due
+    /// for the disks that test already (by hand, or the short test) and
+    /// starts theirs once they are done; also one none of whose disks
+    /// could start, though one may later (it did not answer). A failing test
     /// shows in the disk's SMART, which the monitor reports.
     pub async fn run_due(&self) {
         let request = RequestContext::default();
@@ -85,11 +92,17 @@ impl SelfTestSchedule {
             Err(error) => return tracing::warn!(%error, "self-tests: cannot list the disks"),
         };
         let mut started: Vec<&str> = Vec::new();
-        for ScheduledSelfTest { plan, .. } in &due {
+        for ScheduledSelfTest { plan, last_run } in &due {
             let kind = plan.kind.as_str();
-            let (mut tested, mut later) = (false, false);
+            let (mut tested, mut later, mut busy) = (false, false, false);
             for disk in disks.iter().filter(|d| plan.covers(d.serial.as_deref())) {
                 if started.contains(&disk.name.as_str()) {
+                    tested = true;
+                    self.note_tested(kind, &disk.name, now);
+                    continue;
+                }
+                let own = self.tested_at(kind, &disk.name);
+                if own.is_some() && !plan.is_due(own.max(*last_run), now, offset) {
                     tested = true;
                     continue;
                 }
@@ -98,7 +111,7 @@ impl SelfTestSchedule {
                         if data.self_tests_supported && data.running_self_test.is_none() => {}
                     Ok(SmartReport::Standby) => {}
                     Ok(SmartReport::Available(data)) => {
-                        later |= data.running_self_test.is_some();
+                        busy |= data.running_self_test.is_some();
                         continue;
                     }
                     Ok(SmartReport::Unsupported { .. }) => continue,
@@ -113,6 +126,7 @@ impl SelfTestSchedule {
                         tracing::info!(disk = disk.name, kind, "self-tests: started on schedule");
                         started.push(&disk.name);
                         tested = true;
+                        self.note_tested(kind, &disk.name, now);
                     }
                     Err(error) => {
                         later = true;
@@ -120,16 +134,29 @@ impl SelfTestSchedule {
                     }
                 }
             }
-            if later && !tested {
-                tracing::info!(kind, "self-tests: no disk could start its test; tried again");
+            if busy || (later && !tested) {
+                tracing::info!(kind, "self-tests: not every disk could start its test; tried again");
                 continue;
             }
             // Recorded even if a disk failed: retrying every five minutes
             // would not make it work, and the next run comes.
             if let Err(error) = self.store.ran(plan.kind, now).await {
                 tracing::warn!(%error, kind, "self-tests: cannot record the run");
+                continue;
             }
+            let mut tested = self.tested.lock().unwrap_or_else(PoisonError::into_inner);
+            tested.retain(|(of, _), _| *of != kind);
         }
+    }
+
+    fn tested_at(&self, kind: &'static str, disk: &str) -> Option<Timestamp> {
+        let tested = self.tested.lock().unwrap_or_else(PoisonError::into_inner);
+        tested.get(&(kind, disk.to_owned())).copied()
+    }
+
+    fn note_tested(&self, kind: &'static str, disk: &str, at: Timestamp) {
+        let mut tested = self.tested.lock().unwrap_or_else(PoisonError::into_inner);
+        tested.insert((kind, disk.to_owned()), at);
     }
 }
 
@@ -274,6 +301,35 @@ mod tests {
         schedule.run_due().await;
         assert_eq!(fake.calls(), ["self-test sda Long"]);
         assert_eq!(schedule.plans().await.unwrap().plans[0].last_run, Some(clock.now()));
+    }
+
+    /// One of several disks tests by hand as the monthly test comes due: it
+    /// has its turn once it is done, and the others are not tested twice.
+    #[tokio::test]
+    async fn a_busy_disk_has_its_turn_once_the_others_were_tested() {
+        let (storage, fake, clock, _) = setup();
+        let schedule = &storage.self_test_schedule;
+        let monthly = SelfTestPlan {
+            kind: SelfTestKind::Long,
+            frequency: SelfTestFrequency::Monthly,
+            hour: 3,
+            disks: vec!["T1".into(), "T3".into()],
+        };
+        schedule.set_plans(vec![monthly], &alice(), &RequestContext::default()).await.unwrap();
+        fake.testing.lock().unwrap().push("sda".into());
+        clock.set(2 * HOUR);
+        schedule.run_due().await;
+        assert_eq!(fake.calls(), ["self-test sdc Long"]);
+        assert_eq!(schedule.plans().await.unwrap().plans[0].last_run, None, "sda still waits");
+
+        fake.testing.lock().unwrap().clear();
+        clock.set(26 * HOUR);
+        schedule.run_due().await;
+        assert_eq!(fake.calls(), ["self-test sdc Long", "self-test sda Long"]);
+        assert_eq!(schedule.plans().await.unwrap().plans[0].last_run, Some(clock.now()));
+        clock.set(26 * HOUR + 300);
+        schedule.run_due().await;
+        assert_eq!(fake.calls().len(), 2);
     }
 
     #[tokio::test]

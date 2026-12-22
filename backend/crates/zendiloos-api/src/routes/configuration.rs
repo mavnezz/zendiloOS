@@ -64,6 +64,12 @@ impl From<RecoveryError> for ApiError {
             RecoveryError::JobsRunning(named) => {
                 rejected(StatusCode::CONFLICT, "jobs_running", Some(named.join(", ")))
             }
+            error @ RecoveryError::Running => {
+                rejected(StatusCode::CONFLICT, "backup_running", Some(error.to_string()))
+            }
+            error @ RecoveryError::AdministratorGone => {
+                rejected(StatusCode::CONFLICT, "refused", Some(error.to_string()))
+            }
             RecoveryError::NotPlanned => rejected(StatusCode::CONFLICT, "not_planned", None),
             RecoveryError::Refused(why) => rejected(StatusCode::CONFLICT, "refused", Some(why)),
             RecoveryError::Port(e) => ApiError::internal(e),

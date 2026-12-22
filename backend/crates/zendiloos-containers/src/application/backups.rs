@@ -10,6 +10,7 @@
 //! replaces the volume's contents, the containers that use it stopped
 //! meanwhile only when asked to.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use zendiloos_jobs::{Job, Progress};
@@ -29,8 +30,8 @@ fn answered<T>(outcome: &Result<T, EngineError>) -> bool {
     !matches!(outcome, Err(EngineError::Port(_)))
 }
 
-/// A run on schedule that failed this soon after its start is tried again;
-/// not one that failed late, as its containers stood still meanwhile.
+/// A run on schedule that failed this soon after its start is tried again:
+/// one that failed late got far, and would each time.
 const FAILED_SOON_SECONDS: i64 = 10 * 60;
 
 /// Whether `error` may be gone in some minutes (Docker still starting, a
@@ -185,6 +186,7 @@ impl Containers {
         .checked()?;
         let done = self.ports.backups.save_plan(&plan).await.map_err(Into::into);
         self.audited("containers.backup_plan", volume, actor, context, done).await?;
+        self.again.forget(&plan.volume);
         Ok(self.plan_view(plan))
     }
 
@@ -195,7 +197,10 @@ impl Containers {
         context: &RequestContext,
     ) -> Result<(), ContainersError> {
         let done = match self.ports.backups.delete_plan(volume).await {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.again.forget(volume);
+                Ok(())
+            }
             Ok(false) => return Err(ContainersError::NotFound),
             Err(error) => Err(error.into()),
         };
@@ -388,16 +393,32 @@ impl Containers {
                 return Err(error);
             }
         };
-        let (written, restarted) = self.backup_steps(plan, started_at, context, steps).await;
+        let stood = AtomicBool::new(false);
+        let (written, restarted) = self.backup_steps(plan, started_at, &stood, context, steps).await;
         let outcome: Result<&WrittenBackup, String> = written.as_ref().map_err(ToString::to_string);
         let finished = outcome.as_ref().map(|written| *written).map_err(String::as_str);
         if let Err(error) = self.ports.backups.finish(id, self.now(), finished).await {
             tracing::error!(%error, volume = plan.volume, "backups: cannot record how the run ended");
         }
         let again = match &written {
-            Err(error) => self.tried_again(plan, noted, started_at, error).await,
-            Ok(_) => {
+            // Not once its containers stood still: they would again with
+            // every try.
+            Err(error) if !stood.load(Ordering::Relaxed) => {
+                self.tried_again(plan, noted, started_at, error).await
+            }
+            Err(_) => {
                 self.again.forget(&plan.volume);
+                false
+            }
+            Ok(_) => {
+                // Backed up by hand while the run on schedule was to be
+                // tried again: that one is done with too.
+                if self.again.forget(&plan.volume)
+                    && noted.is_none()
+                    && let Err(error) = self.ports.backups.ran(&plan.volume, self.now()).await
+                {
+                    tracing::warn!(%error, volume = plan.volume, "backups: cannot note the run");
+                }
                 false
             }
         };
@@ -438,11 +459,12 @@ impl Containers {
 
     /// Stops what the plan says, backs up, starts again once nothing else
     /// holds them: what was written, and whether everything stopped runs
-    /// again.
+    /// again. `stood` says once containers were asked to stop.
     async fn backup_steps(
         &self,
         plan: &BackupPlan,
         started_at: Timestamp,
+        stood: &AtomicBool,
         context: &RequestContext,
         steps: &dyn Steps,
     ) -> (Result<WrittenBackup, ContainersError>, Result<(), ContainersError>) {
@@ -467,6 +489,7 @@ impl Containers {
             Ok(place) => place,
             Err(error) => return (Err(error), self.finish(&plan.volume, true, steps, context).await),
         };
+        stood.store(plan.stop_containers, Ordering::Relaxed);
         if plan.stop_containers
             && let Err(error) = self.stop_users(&plan.volume, steps, context).await
         {

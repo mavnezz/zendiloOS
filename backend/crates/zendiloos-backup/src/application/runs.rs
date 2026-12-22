@@ -423,7 +423,15 @@ impl Backups {
         let again = match &done {
             Err(error) if !stopping => self.tried_again(task, noted, error).await,
             _ => {
-                self.again.forget(&task.id.to_string());
+                // Backed up, or stopped, by hand or as its drive was
+                // plugged in, while the run on schedule was to be tried
+                // again: that one is done with too.
+                if self.again.forget(&task.id.to_string())
+                    && noted.is_none()
+                    && let Err(error) = self.ports.tasks.noted(task.id, self.now()).await
+                {
+                    tracing::warn!(%error, task = task.id, "backup: cannot note the run");
+                }
                 false
             }
         };

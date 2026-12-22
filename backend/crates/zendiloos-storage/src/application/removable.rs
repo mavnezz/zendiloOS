@@ -113,7 +113,9 @@ impl RemovableDrives {
             .filter(|(id, _)| !present.contains(*id))
             .map(|(i, l)| (i.clone(), l.clone()))
             .collect();
-        watched.held.keys().filter(|id| !present.contains(*id)).for_each(|id| watched.again.forget(id));
+        watched.held.keys().filter(|id| !present.contains(*id)).for_each(|id| {
+            watched.again.forget(id);
+        });
         watched.mounted.retain(|id, _| present.contains(id));
         watched.held.retain(|id, _| present.contains(id));
         watched.read_only.retain(|id, _| present.contains(id));

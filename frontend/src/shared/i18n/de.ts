@@ -3213,6 +3213,11 @@ const de: Messages = {
         'Die Daten der Freigabe ließen sich nicht löschen, und ihr Ordner ließ sich nicht wieder einhängen. Die Freigabe bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
       change_pending: 'Eine andere Änderung wartet auf Bestätigung.',
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
+      drive_gone: 'Das Laufwerk wurde abgezogen oder ausgeworfen, bevor alles erledigt war.',
+      partly_moved_unnamed:
+        'Zum Teil verschoben: Einiges ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann.',
+      copied_not_moved_unnamed:
+        'Kopiert, nicht verschoben: Es sind zu viele Einträge, um jeden vor dem Entfernen zu prüfen, daher sind die Originale geblieben.',
       partly_moved:
         'Zum Teil verschoben: {example} ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann. Was davon kopiert wurde, liegt auch im Ziel. |Zum Teil verschoben: {count} Einträge sind geblieben, wo sie waren, etwa {example}, da sie sich während des Verschiebens geändert haben oder nicht verschoben werden können. Was davon kopiert wurde, liegt auch im Ziel.',
       sandbox_not_ready:
@@ -5500,6 +5505,7 @@ const de: Messages = {
     backup_too_new:
       'Die Sicherung stammt von einem neueren zendiloOS als diesem. Aktualisieren Sie zuerst zendiloOS und stellen Sie sie dann wieder her.',
     not_planned: 'Wählen Sie zuerst einen Ordner und eine Passphrase für die Sicherungen.',
+    backup_running: 'Eine Sicherung wird bereits geschrieben.',
     pool_in_use:
       'Auf dem Pool liegen noch Daten, die sonst unbemerkt verloren gingen. Löschen oder verschieben Sie sie zuerst, jeweils an ihrer eigenen Stelle',
     drive_in_use:

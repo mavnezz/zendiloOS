@@ -7,8 +7,8 @@ use zendiloos_kernel::{Actor, PortError, RequestContext, Timestamp};
 
 use crate::domain::{
     Backup, BackupFile, BackupPlan, ComposeListing, ComposeModel, Container, ContainerAction,
-    ContainerDetails, ContainerProcess, DiskUsage, Image, Network, OwedStart, OwnProject, ProjectName,
-    RegistryImage, UpdateSettings, UsageSample, Volume, VolumeSize, WrittenBackup,
+    ContainerDetails, ContainerProcess, DiskUsage, Image, Network, NoDigest, OwedStart, OwnProject,
+    ProjectName, RegistryImage, UpdateSettings, UsageSample, Volume, VolumeSize, WrittenBackup,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -327,7 +327,7 @@ pub trait ProjectStorage: Send + Sync {
 #[async_trait]
 pub trait Registries: Send + Sync {
     /// The digest under `image`'s tag now; why it cannot be told otherwise.
-    async fn digest(&self, image: &RegistryImage) -> Result<String, String>;
+    async fn digest(&self, image: &RegistryImage) -> Result<String, NoDigest>;
 }
 
 /// When images are checked and taken; the defaults until set.

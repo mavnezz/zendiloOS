@@ -375,6 +375,28 @@ async fn a_scheduled_backup_that_fails_is_tried_again_before_that_is_told() {
     assert_eq!(run(48 * 60).await, 1);
     t.containers.set_backup_plan("orphan", nightly(7, false), &alice(), &context()).await.unwrap();
     assert_eq!(run(48 * 60 + 30).await, 0);
+
+    // Backed up by hand meanwhile: that was it for this time.
+    assert_eq!(run(72 * 60).await, 1);
+    *t.archiver.fail.lock().unwrap() = None;
+    let by_hand = t.containers.back_up_now("orphan", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&t, by_hand.id).await.state, JobState::Succeeded);
+    assert_eq!(run(72 * 60 + 10).await, 0);
+}
+
+/// Each try would stop them again.
+#[tokio::test]
+async fn a_scheduled_backup_that_stopped_containers_is_not_tried_again() {
+    let (t, _, clock) = setup();
+    t.containers.set_backup_plan("kuma_data", nightly(7, true), &alice(), &context()).await.unwrap();
+    *t.archiver.fail.lock().unwrap() = Some("No space left on device".into());
+    clock.set(2 * HOUR);
+    let job = t.containers.run_due_backups().await.pop().unwrap();
+    assert_eq!(finished(&t, job.id).await.state, JobState::Failed);
+    assert_eq!(container_calls(&t), ["stop kuma-1-id", "start kuma-1-id"]);
+    assert_eq!(t.notifications.all().len(), 1, "told at once");
+    clock.set(2 * HOUR + 30 * 60);
+    assert!(t.containers.run_due_backups().await.is_empty());
 }
 
 const DAY: i64 = 24 * HOUR;

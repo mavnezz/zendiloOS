@@ -92,6 +92,10 @@ pub enum RecoveryError {
     JobsRunning(Vec<String>),
     #[error("no backup is planned: choose a folder and a passphrase first")]
     NotPlanned,
+    #[error("a configuration backup is being written")]
+    Running,
+    #[error("the administrator who set it up is gone or no longer one: set it up again")]
+    AdministratorGone,
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -139,11 +143,13 @@ pub struct Recovery {
     ports: RecoveryPorts,
     /// The scheduled backup, if it failed and is tried again shortly.
     again: Arc<TryAgain>,
+    /// Held by the backup being written: one at a time.
+    writing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Recovery {
     pub fn new(ports: RecoveryPorts) -> Self {
-        Self { ports, again: Arc::default() }
+        Self { ports, again: Arc::default(), writing: Arc::default() }
     }
 
     async fn audit(&self, entry: AuditEntry) {
@@ -224,6 +230,7 @@ impl Recovery {
         self.audit(self.entry("configuration.backup_settings", outcome, request).by(actor).target(target))
             .await;
         saved?;
+        self.again.forget(BACKUP);
         self.plan().await
     }
 
@@ -264,6 +271,10 @@ impl Recovery {
             return None;
         }
         if !plan.schedule.is_due(plan.since, now, &offsets) || self.again.waits(BACKUP, now) {
+            return None;
+        }
+        // One by hand is being written: looked at again once it ended.
+        if self.writing.try_lock().is_err() {
             return None;
         }
         // An update installing or a restore: due once it is done.
@@ -341,7 +352,15 @@ impl Recovery {
         false
     }
 
+    /// The plan is due from `since` again, if it still is from `noted`.
+    async fn still_due(&self, noted: Timestamp, since: Timestamp) {
+        if let Err(error) = self.ports.plans.due_again(noted, since).await {
+            tracing::warn!(%error, "configuration backup: cannot note that it is due still");
+        }
+    }
+
     async fn start(&self, plan: Plan, actor: Option<&Actor>) -> Result<Job, RecoveryError> {
+        let writing = Arc::clone(&self.writing).try_lock_owned().map_err(|_| RecoveryError::Running)?;
         // Started: not due again before its next time, unless it is tried
         // again.
         let (noted, since, scheduled) = (self.ports.clock.now(), plan.since, actor.is_none());
@@ -362,13 +381,19 @@ impl Recovery {
                     error: done.as_ref().err().map(reason),
                 };
                 let again = match &done {
-                    Err(error) => scheduled && this.tried_again(noted, since, error).await,
+                    Err(error) if scheduled => this.tried_again(noted, since, error).await,
+                    // By hand: what was due on schedule stays so.
+                    Err(_) => {
+                        this.still_due(noted, since).await;
+                        false
+                    }
                     Ok(_) => {
                         this.again.forget(BACKUP);
                         false
                     }
                 };
                 this.record(&last).await;
+                drop(writing);
                 let Err(error) = done else { return Ok(()) };
                 let reason = reason(&error);
                 if !again {
@@ -387,11 +412,14 @@ impl Recovery {
             if !again {
                 self.tell(&reason(&error)).await;
             }
-        } else if let Some(last) = last {
-            // Nothing ran: what is known of the run before stays.
-            self.record(&last).await;
         } else {
-            self.failed(&reason(&error)).await;
+            // Nothing ran: what was due stays due, and what is known of the
+            // run before stays too.
+            self.still_due(noted, since).await;
+            match last {
+                Some(last) => self.record(&last).await,
+                None => self.failed(&reason(&error)).await,
+            }
         }
         Err(error)
     }
@@ -405,10 +433,7 @@ impl Recovery {
             return Err(RecoveryError::NotPlanned);
         };
         let Some(user) = self.ports.operators.administrator(account).await? else {
-            return Err(RecoveryError::Port(PortError::new(
-                "configuration backup",
-                "the administrator who set it up is gone or no longer one: set it up again",
-            )));
+            return Err(RecoveryError::AdministratorGone);
         };
         let context = RequestContext::default();
         let passphrase = Passphrase::new(secret.expose())?;

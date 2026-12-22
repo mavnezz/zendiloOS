@@ -3155,6 +3155,11 @@ const en = {
         'The share’s data could not be deleted, and its folder could not be mounted again. The share stays hidden; its deletion is finished the next time zendiloOS starts.',
       change_pending: 'Another change waits for confirmation.',
       not_carried_over: 'ifupdown sets up something zendiloOS does not carry over.',
+      drive_gone: 'The drive was pulled out or ejected before all was done.',
+      partly_moved_unnamed:
+        'Moved in part: some of it stayed where it was, as it changed during the move or cannot be moved.',
+      copied_not_moved_unnamed:
+        'Copied, not moved: too many entries to check one by one before removing them, so the originals stayed.',
       partly_moved:
         'Moved in part: {example} stayed where it was, as it changed during the move or cannot be moved. What of it was copied is in the target too. | Moved in part: {count} entries stayed where they were, such as {example}, as they changed during the move or cannot be moved. What of them was copied is in the target too.',
       sandbox_not_ready:
@@ -5387,6 +5392,7 @@ const en = {
     backup_too_new:
       'The backup was made by a newer zendiloOS than this one. Update zendiloOS first, then restore it.',
     not_planned: 'Choose a folder and a passphrase for the backups first.',
+    backup_running: 'A backup is being written already.',
     pool_in_use:
       'The pool still holds data that would be lost without notice. Delete or move it first, each in its own place',
     drive_in_use:

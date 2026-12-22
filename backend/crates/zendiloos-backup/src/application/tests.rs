@@ -480,6 +480,17 @@ async fn a_run_on_schedule_that_fails_is_tried_again_before_it_is_told() {
     assert_eq!(codes(&fakes).len(), 3);
     fakes.clock.set(start + 200 * 60);
     assert!(backups.run_due().await.is_empty());
+
+    // Backed up by hand before the next try: that was it for this time.
+    fakes.clock.set(start + 300 * 60);
+    fail(&fakes);
+    let job = backups.run_due().await.pop().unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    fakes.clock.set(start + 304 * 60);
+    let job = backups.run_now(id, &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    fakes.clock.set(start + 310 * 60);
+    assert!(backups.run_due().await.is_empty());
 }
 
 /// Its plugging in would start the task, but it is plugged in already.

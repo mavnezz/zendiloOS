@@ -161,6 +161,38 @@ async fn a_scheduled_backup_that_fails_is_tried_again_before_that_is_told() {
     assert_eq!((runs, fakes.notifications.all().len()), (4, 1));
 }
 
+/// "Back up now" that comes to nothing takes nothing from the schedule.
+#[tokio::test]
+async fn a_backup_by_hand_that_fails_leaves_the_scheduled_one_due() {
+    let (recovery, fakes) = recovery();
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    fakes.clock.0.store(NOW + 86_400, Ordering::SeqCst);
+    let held = fakes.restoring.take().unwrap();
+    assert!(recovery.run_due().await.is_none(), "it waits");
+    assert!(recovery.run_now(&alice(), &context()).await.is_err());
+    drop(held);
+    *fakes.folders.fail.lock().unwrap() = true;
+    let job = recovery.run_now(&alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    *fakes.folders.fail.lock().unwrap() = false;
+    let job = recovery.run_due().await.expect("still due");
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+}
+
+#[tokio::test]
+async fn one_backup_is_written_at_a_time() {
+    let (recovery, fakes) = recovery();
+    recovery.set_plan(change(true, Some("correct horse battery")), &alice(), &context()).await.unwrap();
+    fakes.clock.0.store(NOW + 86_400, Ordering::SeqCst);
+    let writing = Arc::clone(&recovery.writing).lock_owned().await;
+    let second = recovery.run_now(&alice(), &context()).await;
+    assert!(matches!(second, Err(RecoveryError::Running)), "{second:?}");
+    assert!(recovery.run_due().await.is_none(), "nor on schedule");
+    drop(writing);
+    let job = recovery.run_due().await.expect("due still");
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+}
+
 #[tokio::test]
 async fn a_backup_cut_off_is_told_and_made_up_once() {
     let (recovery, fakes) = recovery();

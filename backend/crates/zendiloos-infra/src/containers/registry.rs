@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use hyper::Method;
 use hyper::header::{ACCEPT, AUTHORIZATION, HeaderName, WWW_AUTHENTICATE};
 use zendiloos_containers::application::ports::Registries;
-use zendiloos_containers::domain::RegistryImage;
+use zendiloos_containers::domain::{NoDigest, RegistryImage};
 
 use crate::https::{self, Answer};
 
@@ -38,17 +38,18 @@ impl HttpsRegistries {
         Self { tls }
     }
 
-    async fn head(&self, address: &str, token: Option<&str>) -> Result<Answer, String> {
+    async fn head(&self, address: &str, token: Option<&str>) -> Result<Answer, NoDigest> {
         let mut headers: Vec<(HeaderName, String)> = vec![(ACCEPT, MANIFESTS.to_owned())];
         if let Some(token) = token {
             headers.push((AUTHORIZATION, format!("Bearer {token}")));
         }
-        https::send(&self.tls, Method::HEAD, address, &headers, 0).await
+        https::send(&self.tls, Method::HEAD, address, &headers, 0).await.map_err(NoDigest::Unreachable)
     }
 
     /// The anonymous token a `Bearer` challenge points to.
-    async fn token(&self, challenge: &str) -> Result<String, String> {
-        let realm = parameter(challenge, "realm").ok_or("the registry names no place for a token")?;
+    async fn token(&self, challenge: &str) -> Result<String, NoDigest> {
+        let realm = parameter(challenge, "realm")
+            .ok_or_else(|| refused("the registry names no place for a token"))?;
         let mut address = realm.clone();
         let mut separator = if realm.contains('?') { '&' } else { '?' };
         for key in ["service", "scope"] {
@@ -57,16 +58,19 @@ impl HttpsRegistries {
                 separator = '&';
             }
         }
-        let answer = https::send(&self.tls, Method::GET, &address, &[], MAX_TOKEN).await?;
+        let answer = https::send(&self.tls, Method::GET, &address, &[], MAX_TOKEN)
+            .await
+            .map_err(NoDigest::Unreachable)?;
         if !answer.status.is_success() {
-            return Err(format!("the registry gives no token: {}", answer.status));
+            return Err(by_status(&answer, format!("the registry gives no token: {}", answer.status)));
         }
-        let body: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|e| e.to_string())?;
+        let body: serde_json::Value =
+            serde_json::from_slice(&answer.body).map_err(|e| refused(e.to_string()))?;
         body.get("token")
             .or_else(|| body.get("access_token"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| "the registry's answer holds no token".to_owned())
+            .ok_or_else(|| refused("the registry's answer holds no token"))
     }
 }
 
@@ -94,13 +98,27 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
+fn refused(why: impl Into<String>) -> NoDigest {
+    NoDigest::Refused(why.into())
+}
+
+/// `why`, for an answer that is no success: too many requests and errors
+/// of the registry's own pass.
+fn by_status(answer: &Answer, why: String) -> NoDigest {
+    if answer.status.as_u16() == 429 || answer.status.is_server_error() {
+        NoDigest::Unreachable(why)
+    } else {
+        NoDigest::Refused(why)
+    }
+}
+
 fn digest_of(answer: &Answer) -> Option<String> {
     answer.headers.get(DIGEST).and_then(|d| d.to_str().ok()).map(str::to_owned)
 }
 
 #[async_trait]
 impl Registries for HttpsRegistries {
-    async fn digest(&self, image: &RegistryImage) -> Result<String, String> {
+    async fn digest(&self, image: &RegistryImage) -> Result<String, NoDigest> {
         let address = format!("https://{}/v2/{}/manifests/{}", image.registry, image.repository, image.tag);
         let mut answer = self.head(&address, None).await?;
         if answer.status.as_u16() == 401 {
@@ -108,17 +126,17 @@ impl Registries for HttpsRegistries {
                 .headers
                 .get(WWW_AUTHENTICATE)
                 .and_then(|c| c.to_str().ok())
-                .ok_or("the registry wants a login")?
+                .ok_or_else(|| refused("the registry wants a login"))?
                 .to_owned();
             let token = self.token(&challenge).await?;
             answer = self.head(&address, Some(&token)).await?;
         }
         match answer.status.as_u16() {
-            200 => digest_of(&answer).ok_or_else(|| "the registry names no digest".to_owned()),
-            401 | 403 => Err("the registry wants a login".to_owned()),
-            404 => Err("the registry does not know this tag".to_owned()),
-            429 => Err("the registry asks to wait".to_owned()),
-            status => Err(format!("the registry answered {status}")),
+            200 => digest_of(&answer).ok_or_else(|| refused("the registry names no digest")),
+            401 | 403 => Err(refused("the registry wants a login")),
+            404 => Err(refused("the registry does not know this tag")),
+            429 => Err(by_status(&answer, "the registry asks to wait".to_owned())),
+            status => Err(by_status(&answer, format!("the registry answered {status}"))),
         }
     }
 }
@@ -205,8 +223,12 @@ mod tests {
             ("oddtoken", "holds no token"),
             ("broken", "answered 500"),
         ] {
-            let error = registries.digest(&image(repository)).await.unwrap_err();
+            let (passes, error) = match registries.digest(&image(repository)).await.unwrap_err() {
+                NoDigest::Unreachable(why) => (true, why),
+                NoDigest::Refused(why) => (false, why),
+            };
             assert!(error.contains(says), "{repository}: {error}");
+            assert_eq!(passes, ["busy", "broken"].contains(&repository), "{repository}: {error}");
         }
     }
 }

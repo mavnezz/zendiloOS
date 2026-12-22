@@ -138,7 +138,13 @@ pub struct AuditQuery {
     /// Only records whose actor, action, target, address or reason holds
     /// this, whatever the case of ASCII letters.
     pub search: Option<String>,
+    /// Whether a search looks at the names tried that no account has
+    /// ([`UNKNOWN_ACCOUNT`]): only for those who may see them.
+    pub unknown_names: bool,
 }
+
+/// Why a sign-in with a name no account has failed.
+pub const UNKNOWN_ACCOUNT: &str = "unknown_account";
 
 impl AuditQuery {
     pub const MAX_LIMIT: u16 = 500;

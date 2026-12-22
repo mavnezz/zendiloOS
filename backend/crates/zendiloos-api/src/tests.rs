@@ -264,7 +264,13 @@ impl AuditReader for FakeAuditReader {
                 query.search.as_deref().is_none_or(|search| {
                     let text = format!(
                         "{} {} {}",
-                        record.actor.as_deref().unwrap_or_default(),
+                        record
+                            .actor
+                            .as_deref()
+                            .filter(|_| {
+                                query.unknown_names || record.reason.as_deref() != Some("unknown_account")
+                            })
+                            .unwrap_or_default(),
                         record.action,
                         record.target.as_deref().unwrap_or_default()
                     );
@@ -444,6 +450,20 @@ impl zendiloos_sharing::application::ports::Directory for IdentityDirectory {
                 .map(|g| (g.id.get(), g.members.iter().map(|m| m.get()).collect()))
                 .collect(),
             disabled: self.0.all().into_iter().filter(|a| a.disabled).map(|a| a.id.get()).collect(),
+            readers: self
+                .0
+                .all()
+                .into_iter()
+                .filter(|a| a.role == Role::ReadOnly)
+                .map(|a| a.id.get())
+                .collect(),
+            administrators: self
+                .0
+                .all()
+                .into_iter()
+                .filter(|a| a.role == Role::Admin)
+                .map(|a| a.id.get())
+                .collect(),
         })
     }
 
@@ -2769,6 +2789,8 @@ async fn names_no_account_has_are_shown_to_administrators_only() {
     let seen = log("", &viewer).await;
     assert_eq!((seen.len(), &seen[0]["actor"]), (1, &Value::Null), "that somebody tried is seen");
     assert!(log("?search=hunter", &viewer).await.is_empty());
+    let page = h.send(empty(with_csrf(get("/api/v1/logs/audit?search=hunter&limit=1"), &viewer))).await;
+    assert_eq!(page.body["older"], Value::Null, "nor does another page say that there is one");
     assert_eq!(log("?search=identity.LOGIN", &viewer).await.len(), 1, "found by what is shown");
 }
 

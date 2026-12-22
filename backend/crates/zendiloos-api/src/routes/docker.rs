@@ -1365,7 +1365,9 @@ impl From<UpdateReport> for ImageUpdates {
                     let (state, reason) = match image.state {
                         UpdateState::Current => (ImageUpdateState::Current, None),
                         UpdateState::Available => (ImageUpdateState::Available, None),
-                        UpdateState::Unknown(reason) => (ImageUpdateState::Unknown, Some(reason)),
+                        UpdateState::Unknown(reason) | UpdateState::Unreachable(reason) => {
+                            (ImageUpdateState::Unknown, Some(reason))
+                        }
                     };
                     ImageUpdate { reference: image.reference, state, reason, containers: image.containers }
                 })

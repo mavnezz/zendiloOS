@@ -7,7 +7,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
-use zendiloos_system::domain::{self as system, AuditQuery, JournalCursor, JournalQuery};
+use zendiloos_system::domain::{self as system, AuditQuery, JournalCursor, JournalQuery, UNKNOWN_ACCOUNT};
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
@@ -209,9 +209,6 @@ pub struct AuditRecord {
     pub request_id: Option<String>,
 }
 
-/// Why a sign-in with a name no account has failed.
-const UNKNOWN_ACCOUNT: &str = "unknown_account";
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuditPage {
     pub entries: Vec<AuditRecord>,
@@ -242,9 +239,15 @@ async fn audit(
     let search = zendiloos_system::domain::audit_search(params.search.as_deref())
         .map_err(|error| ApiError::InvalidInput(error.to_string()))?;
     let everything = auth.0.can(Permission::UsersManage);
-    let searched = search.as_deref().map(str::to_ascii_lowercase).filter(|_| !everything);
-    let query =
-        AuditQuery { limit, before: params.before, action: params.action, prefix: params.prefix, search };
+    let query = AuditQuery {
+        limit,
+        before: params.before,
+        action: params.action,
+        prefix: params.prefix,
+        search,
+        // Else a search would tell them letter by letter.
+        unknown_names: everything,
+    };
     let records = state.system.read_audit_log.execute(query).await?;
     let older = (records.len() >= usize::from(limit)).then(|| records.last().map(|r| r.id)).flatten();
     Ok(Json(AuditPage {
@@ -255,14 +258,6 @@ async fn audit(
                     r.actor = None;
                 }
                 r
-            })
-            // A search that found nothing but the name kept back says nothing.
-            .filter(|r| {
-                let shown = [&r.actor, &r.client_ip, &r.target, &r.reason].into_iter().flatten();
-                searched.as_deref().is_none_or(|text| {
-                    r.reason.as_deref() != Some(UNKNOWN_ACCOUNT)
-                        || shown.chain([&r.action]).any(|field| field.to_ascii_lowercase().contains(text))
-                })
             })
             .map(|r| AuditRecord {
                 id: r.id,
