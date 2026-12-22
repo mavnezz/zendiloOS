@@ -36,7 +36,7 @@ describe('what a sandbox is allowed in the local network', () => {
     on(
       'PUT',
       '/api/v1/sandboxes/sb-web/openings',
-      sandbox('sb-web', 'web', { openings: ['192.168.1.20'] }),
+      sandbox('sb-web', 'web', { openings: ['192.168.1.20'], openings_in_force: true }),
     )
     await mountApp(OpeningsSection, { props: { sandbox: sandbox('sb-web', 'web') } })
     expect(page()).toContain(t('sandboxes.openings.none'))
@@ -47,6 +47,28 @@ describe('what a sandbox is allowed in the local network', () => {
     expect(called('PUT', '/api/v1/sandboxes/sb-web/openings').map((call) => call.body)).toEqual([
       { openings: ['192.168.1.20'] },
     ])
+    expect(document.querySelector('[data-testid="sandbox-openings-waiting"]')).toBeNull()
+  })
+
+  it('says so when the relay still goes by what was allowed before', async () => {
+    on(
+      'PUT',
+      '/api/v1/sandboxes/sb-web/openings',
+      sandbox('sb-web', 'web', { openings_in_force: false }),
+    )
+    const openings = ['192.168.1.20']
+    const { wrapper } = await mountApp(OpeningsSection, {
+      props: { sandbox: sandbox('sb-web', 'web', { openings }) },
+    })
+    document
+      .querySelector<HTMLButtonElement>(
+        `[aria-label="${t('sandboxes.openings.remove', { opening: '192.168.1.20' })}"]`,
+      )!
+      .click()
+    await settle()
+    await wrapper.setProps({ sandbox: sandbox('sb-web', 'web', { openings_in_force: false }) })
+    expect(page()).toContain(t('sandboxes.openings.notInForce'))
+    expect(page()).not.toContain(t('sandboxes.openings.live'))
   })
 
   it('lists what is allowed and takes one away', async () => {

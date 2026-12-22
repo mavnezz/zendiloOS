@@ -141,6 +141,7 @@ export function sandbox(id: string, name: string, extra: Partial<Sandbox> = {}):
     missing: null,
     checkpoints_keep: 10,
     openings: [],
+    openings_in_force: true,
     base: 1,
     created_at: 1_790_000_000,
     started_at: null,
@@ -164,6 +165,7 @@ export function sandboxesOverview(
   const given = running.reduce((sum, one) => sum + one.resources.memory_mib * 1024 ** 2, 0)
   return {
     sandboxes,
+    unrecorded: [],
     running: running.length,
     sandboxes_memory_bytes: given,
     given_bytes: given,

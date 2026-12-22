@@ -1281,6 +1281,23 @@ impl Pools {
         Ok(())
     }
 
+    /// The sandboxes' storage taken off a pool that is gone for good: its
+    /// mount unit goes, nothing else is there. The caller checked that the
+    /// pool is not imported and that no sandbox is kept on it.
+    pub(crate) async fn forget_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        tracing::warn!(pool = pool.as_str(), "sandboxes: the storage is taken off a pool that is gone");
+        self.remove_unit(&crate::sandboxes::sandboxes_unit_name(volume)).await?;
+        if self.libvirt_waits_for_none()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
     /// As the agent starts, whatever pools there are: libvirt waits for none.
     pub(crate) async fn recover(&self) {
         let reloaded = match self.libvirt_waits_for_none() {

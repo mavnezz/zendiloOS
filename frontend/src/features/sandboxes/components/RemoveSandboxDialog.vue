@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Sandbox } from '@/shared/api/types'
+import { ApiProblem } from '@/shared/api/client'
 import { problemMessage } from '@/shared/i18n'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
@@ -12,7 +13,8 @@ import { Label } from '@/shared/ui/label'
 
 import { useSandboxActions } from '../api'
 
-const props = defineProps<{ sandbox: Sandbox }>()
+/** `unrecorded`: zendiloOS has no record of it, only the NAS has it. */
+const props = defineProps<{ sandbox: Pick<Sandbox, 'id' | 'name'>; unrecorded?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ removed: [] }>()
 
@@ -21,12 +23,17 @@ const actions = useSandboxActions()
 const confirm = ref('')
 const error = ref<string | null>(null)
 const pending = ref(false)
+/** Asked once the storage's pool was found missing: whether it is gone for good. */
+const poolMissing = ref(false)
+const poolGone = ref(false)
 
 watch(
   open,
   () => {
     confirm.value = ''
     error.value = null
+    poolMissing.value = false
+    poolGone.value = false
   },
   { immediate: true },
 )
@@ -35,11 +42,13 @@ async function remove(): Promise<void> {
   pending.value = true
   error.value = null
   try {
-    await actions.remove(props.sandbox.id, confirm.value.trim())
+    const remove = props.unrecorded ? actions.removeUnrecorded : actions.remove
+    await remove(props.sandbox.id, confirm.value.trim(), poolGone.value)
     emit('removed')
     open.value = false
   } catch (failure) {
     error.value = problemMessage(failure)
+    poolMissing.value = failure instanceof ApiProblem && failure.code === 'sandbox_storage_missing'
   } finally {
     pending.value = false
   }
@@ -69,6 +78,10 @@ async function remove(): Promise<void> {
           required
         />
       </div>
+      <label v-if="poolMissing" class="flex items-start gap-2 text-sm">
+        <input v-model="poolGone" type="checkbox" class="mt-0.5 size-4 accent-primary" />
+        {{ t('sandboxes.removeDialog.poolGone') }}
+      </label>
     </form>
     <template #footer>
       <Button type="button" variant="secondary" @click="open = false">

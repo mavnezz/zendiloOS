@@ -1,13 +1,16 @@
 //! What the sandboxes reach (docs/architecture.md, 4.18): the relay's
 //! connection log kept, in batches, for [`LOG_KEEP_DAYS`] days and
-//! [`LOG_KEEP_ENTRIES`] entries at most ([`LOG_KEEP_PER_SANDBOX`] of one
-//! sandbox's), and looked at across the sandboxes or one's.
+//! [`LOG_KEEP_ENTRIES`] entries at most ([`LOG_KEEP_CARRIED`] of what one
+//! sandbox carried, [`LOG_KEEP_OTHERS`] of its queries and refusals), and
+//! looked at across the sandboxes or one's.
 //!
 //! A sandbox can make entries as fast as it likes (DNS queries in a loop,
 //! connections to the NAS again and again). The relay passes each one's at
 //! a bounded rate and counts the rest; here each sandbox's pass a looser
 //! bucket of their own as a second line ([`LOG_BURST`], then [`LOG_RATE`] a
-//! second), what goes beyond kept as one lost entry a minute. The bounds
+//! second), what goes beyond kept as one lost entry a minute. What it
+//! carried has another bucket than its queries and refusals, so no flood of
+//! those hides or pushes out where its data went. The bounds
 //! hold all along: the oldest entries are forgotten once
 //! [`PRUNE_SLACK`] were kept since they last were, and every ten minutes,
 //! in short transactions of a few thousand rows, so nothing else that
@@ -22,8 +25,8 @@ use zendiloos_kernel::{PortError, RequestContext};
 
 use super::{Sandboxes, SandboxesError};
 use crate::domain::{
-    LOG_BURST, LOG_KEEP_DAYS, LOG_KEEP_ENTRIES, LOG_KEEP_PER_SANDBOX, LOG_PAGE_MOST, LOG_RATE, LogEntry,
-    LogQuery, LogRetention, Logged, LostWhy,
+    LOG_BURST, LOG_KEEP_CARRIED, LOG_KEEP_DAYS, LOG_KEEP_ENTRIES, LOG_KEEP_OTHERS, LOG_PAGE_MOST, LOG_RATE,
+    LogEntry, LogQuery, LogRetention, Logged, LostWhy,
 };
 
 /// How often the log's oldest entries are forgotten when few come.
@@ -74,8 +77,9 @@ pub struct ConnectionsView {
 /// bucket, and when its oldest entries were last forgotten.
 #[derive(Debug, Default)]
 pub(super) struct LogIntake {
-    /// By sandbox; `None` for the peers that are no running sandbox.
-    buckets: HashMap<Option<String>, Bucket>,
+    /// By sandbox (`None` for the peers that are no running sandbox), and
+    /// whether for what it carried or for all else.
+    buckets: HashMap<(Option<String>, bool), Bucket>,
     /// Entries kept since the oldest were last forgotten.
     kept_since: u64,
     pruned_at: Option<Instant>,
@@ -114,14 +118,14 @@ impl LogIntake {
         for entry in entries {
             match entry {
                 LogEntry::Connection(connection) => {
-                    if self.buckets.len() >= BUCKETS && !self.buckets.contains_key(&connection.sandbox) {
+                    let key = (connection.sandbox.clone(), entry.carried());
+                    if self.buckets.len() >= BUCKETS && !self.buckets.contains_key(&key) {
                         self.buckets.retain(|_, bucket| {
                             bucket.refill(now);
                             bucket.dropped > 0 || bucket.tokens < f64::from(LOG_BURST)
                         });
                     }
-                    let bucket =
-                        self.buckets.entry(connection.sandbox.clone()).or_insert_with(|| Bucket::full(now));
+                    let bucket = self.buckets.entry(key).or_insert_with(|| Bucket::full(now));
                     bucket.refill(now);
                     if bucket.tokens >= 1.0 {
                         bucket.tokens -= 1.0;
@@ -134,7 +138,7 @@ impl LogIntake {
                 LogEntry::Lost { .. } => kept.push(entry.clone()),
             }
         }
-        for (sandbox, bucket) in &mut self.buckets {
+        for ((sandbox, _), bucket) in &mut self.buckets {
             if bucket.dropped > 0 && bucket.said.is_none_or(|said| now.duration_since(said) >= TOO_FAST_EVERY)
             {
                 kept.push(LogEntry::Lost {
@@ -185,7 +189,8 @@ impl Sandboxes {
             let retention = LogRetention {
                 before_ms: (self.ports.clock.now().unix_seconds() - LOG_KEEP_DAYS * 86_400) * 1000,
                 keep: LOG_KEEP_ENTRIES,
-                keep_each: LOG_KEEP_PER_SANDBOX,
+                keep_carried: LOG_KEEP_CARRIED,
+                keep_others: LOG_KEEP_OTHERS,
             };
             let gone = self.ports.connections.prune(&retention).await?;
             if gone > 0 {
@@ -260,9 +265,14 @@ mod tests {
         let mut batch = flood.clone();
         batch.push(entry(Some("0a1b2c3d4e60"), 1001));
         batch.push(LogEntry::lagged(5, 7));
+        // What it carried meanwhile is not held up by its queries.
+        let LogEntry::Connection(query) = entry(Some("0a1b2c3d4e5f"), 1000) else { panic!() };
+        let upload = LogEntry::Connection(Connection { service: Service::Tcp, up: 9_000_000, ..query });
+        batch.push(upload.clone());
         let kept = intake.admit(&batch, now, 9_000);
         let connections = kept.iter().filter(|entry| matches!(entry, LogEntry::Connection(_))).count();
-        assert_eq!(connections, LOG_BURST as usize + 1, "the burst, and the other's");
+        assert_eq!(connections, LOG_BURST as usize + 2, "the burst, the other's and the upload");
+        assert!(kept.contains(&upload));
         assert!(kept.contains(&LogEntry::lagged(5, 7)));
         assert_eq!(lost_of(&kept), [(Some("0a1b2c3d4e5f".to_owned()), 300)]);
         let LogEntry::Lost { cid, at_ms, .. } = kept.last().unwrap() else { panic!() };

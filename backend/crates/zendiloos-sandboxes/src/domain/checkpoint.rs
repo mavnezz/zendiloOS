@@ -71,10 +71,22 @@ pub struct Checkpoint {
 }
 
 /// Those of a sandbox's `checkpoints` beyond its `keep` newest: what its
-/// retention removes. Newest by when ZFS took them, then by label.
-pub fn outdated(checkpoints: &[Checkpoint], keep: u32) -> Vec<&Checkpoint> {
+/// retention removes. Newest by when ZFS took them, then by label. Those
+/// that say a time after `now` were taken while the clock was ahead: they
+/// count as older than all others, else they would keep every one taken
+/// since from staying. `just_taken` stays whatever the clock says.
+pub fn outdated<'a>(
+    checkpoints: &'a [Checkpoint],
+    keep: u32,
+    now: Timestamp,
+    just_taken: Option<&str>,
+) -> Vec<&'a Checkpoint> {
     let mut newest_first: Vec<&Checkpoint> = checkpoints.iter().collect();
-    newest_first.sort_by(|a, b| (b.taken_at, &b.label).cmp(&(a.taken_at, &a.label)));
+    newest_first.sort_by_key(|checkpoint| {
+        let taken = just_taken == Some(checkpoint.label.as_str());
+        let ahead = checkpoint.taken_at > now;
+        std::cmp::Reverse((taken, !ahead, checkpoint.taken_at, checkpoint.label.as_str()))
+    });
     newest_first.into_iter().skip(usize::try_from(keep).unwrap_or(usize::MAX)).collect()
 }
 
@@ -135,7 +147,10 @@ mod tests {
     fn retention_lets_go_of_all_but_the_newest() {
         let checkpoints = [at("c", 30), at("a", 10), at("e", 50), at("b", 20), at("d", 40)];
         let labels = |keep| -> Vec<&str> {
-            outdated(&checkpoints, keep).into_iter().map(|checkpoint| checkpoint.label.as_str()).collect()
+            outdated(&checkpoints, keep, Timestamp::from_unix_seconds(60), None)
+                .into_iter()
+                .map(|checkpoint| checkpoint.label.as_str())
+                .collect()
         };
         assert_eq!(labels(3), ["b", "a"]);
         assert_eq!(labels(5), Vec::<&str>::new());
@@ -143,8 +158,26 @@ mod tests {
         assert_eq!(labels(1), ["d", "c", "b", "a"]);
         // Taken within one second (a label a second ahead): by label.
         let same = [at("zdl-2026-12-07_10.00.01", 100), at("zdl-2026-12-07_10.00.00", 100)];
-        let gone: Vec<&str> = outdated(&same, 1).iter().map(|c| c.label.as_str()).collect();
+        let now = Timestamp::from_unix_seconds(100);
+        let gone: Vec<&str> = outdated(&same, 1, now, None).iter().map(|c| c.label.as_str()).collect();
         assert_eq!(gone, ["zdl-2026-12-07_10.00.00"]);
+    }
+
+    /// Taken while the clock was ahead, they go before those taken since;
+    /// the one just taken never goes at once.
+    #[test]
+    fn checkpoints_of_a_clock_ahead_do_not_push_the_real_ones_out() {
+        let checkpoints = [at("ahead-1", 9_000), at("ahead-2", 9_001), at("real-1", 10), at("real-2", 20)];
+        let labels = |keep, now, taken| -> Vec<&str> {
+            outdated(&checkpoints, keep, Timestamp::from_unix_seconds(now), taken)
+                .into_iter()
+                .map(|checkpoint| checkpoint.label.as_str())
+                .collect()
+        };
+        assert_eq!(labels(2, 20, Some("real-2")), ["ahead-2", "ahead-1"]);
+        assert_eq!(labels(1, 20, Some("real-2")), ["real-1", "ahead-2", "ahead-1"]);
+        // The clock went back a little between ZFS and here.
+        assert_eq!(labels(1, 19, Some("real-2")), ["real-1", "ahead-2", "ahead-1"]);
     }
 
     #[test]

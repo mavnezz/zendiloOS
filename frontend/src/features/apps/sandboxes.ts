@@ -33,8 +33,12 @@ export function buildSandboxBase(): Promise<Job> {
 }
 
 /** Takes the sandboxes' storage off its pool, once no base image is on it. */
-export function removeSandboxStorage(): Promise<unknown> {
-  return unwrap(api.POST('/api/v1/sandboxes/plugin/storage/delete'))
+export function removeSandboxStorage(poolGone: boolean): Promise<unknown> {
+  return unwrap(
+    api.POST('/api/v1/sandboxes/plugin/storage/delete', {
+      params: { query: { pool_gone: poolGone } },
+    }),
+  )
 }
 
 /** Removes a base image no sandbox uses. */

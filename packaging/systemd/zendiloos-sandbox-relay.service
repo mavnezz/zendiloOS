@@ -9,6 +9,8 @@ Documentation=https://github.com/mavnezz/zendiloOS
 # it (and its socket).
 Requires=zendiloos-sandbox-relay.socket
 After=zendiloos-sandbox-relay.socket network.target
+# At a shutdown the guests go first, then their way out.
+Before=virt-guest-shutdown.target libvirt-guests.service
 
 [Service]
 Type=exec
@@ -18,8 +20,14 @@ Group=zendiloos-sandbox-relay
 UMask=0077
 Restart=on-failure
 RestartSec=2
-# A connection of a guest is two descriptors here.
-LimitNOFILE=65536
+# A connection of a guest is three descriptors here (two on vsock, one to
+# its destination); each guest has 1472 at once at most.
+LimitNOFILE=262144
+# Far above what every connection of several busy guests takes, so what a
+# guest found to make the relay grow ends the relay (systemd starts it
+# again) rather than the NAS. Threads: Tokio's, up to 512 for names looked up.
+MemoryMax=2G
+TasksMax=1024
 
 # It carries untrusted guests' traffic and holds their keys in memory: no
 # capabilities, no writable path, no devices. It listens on vsock, connects

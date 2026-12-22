@@ -12,6 +12,7 @@ import {
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { ApiProblem } from '@/shared/api/client'
 import type { Job, SandboxBase } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
@@ -248,8 +249,27 @@ const takingOff = ref(false)
 const canTakeOff = computed(
   () => Boolean(plugin.value?.storage) && !plugin.value?.bases.length && !building.value,
 )
+/** Asked once the storage's pool was found missing: whether it is gone for good. */
+const poolMissing = ref(false)
+const poolGone = ref(false)
+watch(takingOff, () => {
+  poolMissing.value = false
+  poolGone.value = false
+})
 async function takeOff(): Promise<void> {
-  await confirmed(removeSandboxStorage, () => (takingOff.value = false))
+  await confirmed(
+    async () => {
+      try {
+        await removeSandboxStorage(poolGone.value)
+        poolMissing.value = false
+      } catch (problem) {
+        poolMissing.value =
+          problem instanceof ApiProblem && problem.code === 'sandbox_storage_missing'
+        if (!poolMissing.value) throw problem
+      }
+    },
+    () => (takingOff.value = poolMissing.value),
+  )
 }
 const builtAt = (base: SandboxBase) =>
   base.built_at != null ? formatDateTime(base.built_at * 1000) : '–'
@@ -629,6 +649,10 @@ const select =
       <p class="text-sm text-muted-foreground">
         {{ t('appStore.sandboxes.storageRemoveText', { pool: plugin?.storage?.pool ?? '' }) }}
       </p>
+      <label v-if="poolMissing" class="mt-3 flex items-start gap-2 text-sm">
+        <input v-model="poolGone" type="checkbox" class="mt-0.5 size-4 accent-primary" />
+        {{ t('appStore.sandboxes.storageRemoveGone', { pool: plugin?.storage?.pool ?? '' }) }}
+      </label>
       <template #footer>
         <Button type="button" variant="secondary" @click="takingOff = false">{{
           t('desktop.cancel')
@@ -636,7 +660,7 @@ const select =
         <Button
           variant="destructive"
           data-testid="sandboxes-storage-remove-confirm"
-          :disabled="busy"
+          :disabled="busy || (poolMissing && !poolGone)"
           @click="takeOff"
           >{{ t('appStore.sandboxes.storageRemove') }}</Button
         >

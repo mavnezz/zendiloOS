@@ -16,7 +16,7 @@ import { MAX_OPENINGS, openingValid } from '../lib/sandboxes'
 /**
  * What is allowed to one sandbox in the local network: devices and
  * networks, the NAS itself on a port named. Each change is saved at once
- * and reaches the relay at once.
+ * and reaches the relay at once, or as soon as it answers again.
  */
 const props = defineProps<{ sandbox: Sandbox }>()
 
@@ -122,6 +122,12 @@ async function remove(opening: string): Promise<void> {
         {{ t('sandboxes.openings.add') }}
       </Button>
     </form>
-    <p class="text-xs text-muted-foreground">{{ t('sandboxes.openings.live') }}</p>
+    <Alert
+      v-if="!sandbox.openings_in_force"
+      class="border-warning/40 bg-warning/5"
+      data-testid="sandbox-openings-waiting"
+      >{{ t('sandboxes.openings.notInForce') }}</Alert
+    >
+    <p v-else class="text-xs text-muted-foreground">{{ t('sandboxes.openings.live') }}</p>
   </section>
 </template>

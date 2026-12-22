@@ -102,10 +102,11 @@ const rows = computed(() => props.entries)
             ↑ {{ formatBytes(entry.up) }} ↓ {{ formatBytes(entry.down) }}
           </span>
         </div>
-        <p v-if="reason(entry)" class="text-xs text-muted-foreground">
+        <p v-if="reason(entry) || entry.count" class="text-xs text-muted-foreground">
           {{ reason(entry) }}
           <template v-if="entry.count">
-            · {{ t('sandboxes.network.suppressed', { count: entry.count }, entry.count) }}
+            <template v-if="reason(entry)">·</template>
+            {{ t('sandboxes.network.suppressed', { count: entry.count }, entry.count) }}
           </template>
         </p>
       </template>

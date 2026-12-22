@@ -13,7 +13,7 @@ use zendiloos_agent_proto::{
     AppFolder, SandboxChange, SandboxChangeKind, SandboxId, SandboxShare, SandboxSpec, SnapshotLabel,
 };
 
-use super::undo::{UndoJob, Undone, undo_unit, undo_unit_args};
+use super::undo::{UNDO_UNTOUCHED, UndoJob, Undone, undo_unit, undo_unit_args};
 use super::*;
 
 /// How long zendiloosd waits for a long request, a folder's copy back
@@ -144,8 +144,10 @@ impl Sandboxes {
     /// Copies a stopped sandbox's folder back from its checkpoint `label`
     /// ([`Request::UndoSandboxFolder`]): only a snapshot that names the
     /// sandbox, only while its domain is off and nothing of a run is left
-    /// (no pin, no virtiofsd), in a unit that may write the share alone
-    /// and works name by name from descriptors, never through a link.
+    /// (no pin, no virtiofsd: what a start or stop that was cut off left
+    /// goes first), in a unit that may write the share alone and works name
+    /// by name from descriptors, never through a link. Refused, not failed,
+    /// where the unit changed nothing.
     ///
     /// [`Request::UndoSandboxFolder`]: zendiloos_agent_proto::Request::UndoSandboxFolder
     pub(crate) async fn undo_folder(
@@ -163,11 +165,17 @@ impl Sandboxes {
         if self.tools.virsh.exists() && self.is_on(id).await? {
             return Err(refused("the sandbox runs: stop it first"));
         }
-        if fs::symlink_metadata(super::run::run_directory(&self.paths.run, id)).is_ok() {
-            return Err(refused("what the sandbox's last run left is still there: stop it first"));
-        }
         if self.undo_runs(id).await? {
             return Err(OperationError::Busy("its folder is being copied back from a checkpoint".into()));
+        }
+        // The domain is off: only what a start or stop that was cut off
+        // left, which nothing else would clear.
+        let left = super::run::run_directory(&self.paths.run, id);
+        if fs::symlink_metadata(&left).is_ok() {
+            self.stop_units(id).await;
+            if fs::symlink_metadata(&left).is_ok() {
+                return Err(refused("what the sandbox's last run left cannot be cleared"));
+            }
         }
         let snapshot = self.pools.share_snapshot(share, label).await?;
         if self.pools.checkpoint_of(&snapshot).await?.as_ref() != Some(id) {
@@ -217,7 +225,11 @@ impl Sandboxes {
         if !output.status.success() {
             let why = output.stderr.trim();
             let why = if why.is_empty() { stdout.trim() } else { why };
-            return Err(OperationError::Failed(format!("the folder was not copied back: {why}")));
+            let why = format!("the folder was not copied back: {why}");
+            return Err(match output.status.code() {
+                Some(UNDO_UNTOUCHED) => refused(why),
+                _ => OperationError::Failed(why),
+            });
         }
         let undone: Undone = stdout
             .lines()

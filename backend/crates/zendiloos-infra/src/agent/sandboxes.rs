@@ -115,6 +115,7 @@ impl SandboxHost for AgentSandboxes {
                 ssh_generator_masked,
                 storage,
                 bases,
+                bases_known,
                 unused_storage,
             } => Ok(HostFacts {
                 architecture,
@@ -141,6 +142,7 @@ impl SandboxHost for AgentSandboxes {
                         clones: facts.clones,
                     })
                     .collect(),
+                bases_known,
                 unused_storage: unused_storage.into_iter().map(|pool| pool.as_str().to_owned()).collect(),
             }),
             other => Err(unexpected(other)),
@@ -236,11 +238,15 @@ impl SandboxHost for AgentSandboxes {
         }
     }
 
-    async fn remove_storage(&self, storage: &Storage, context: &RequestContext) -> Result<(), HostError> {
+    async fn remove_storage(
+        &self,
+        storage: &Storage,
+        pool_gone: bool,
+        context: &RequestContext,
+    ) -> Result<(), HostError> {
         let (pool, volume) = place(storage)?;
-        match host_answer(
-            call_raw(self.transport(), Request::RemoveSandboxStorage { pool, volume }, context).await?,
-        )? {
+        let request = Request::RemoveSandboxStorage { pool, volume, pool_gone };
+        match host_answer(call_raw(self.transport(), request, context).await?)? {
             Response::Done => Ok(()),
             other => Err(unexpected(other).into()),
         }
@@ -294,6 +300,7 @@ mod tests {
                 referenced_bytes: 9,
                 clones: 2,
             }],
+            bases_known: true,
             unused_storage: vec![PoolName::parse("cold").unwrap()],
         }]);
         let host = AgentSandboxes::new(Arc::new(agent));
@@ -408,9 +415,9 @@ mod tests {
         assert_eq!(facts.bases.len(), 1);
         host.remove_base(&first, 1, &context).await.unwrap();
         assert!(host.facts(&context).await.unwrap().bases.is_empty());
-        host.remove_storage(&first, &context).await.unwrap();
+        host.remove_storage(&first, false, &context).await.unwrap();
         assert_eq!(host.facts(&context).await.unwrap().storage, None);
-        let refused = host.remove_storage(&first, &context).await;
+        let refused = host.remove_storage(&first, false, &context).await;
         assert!(matches!(refused, Err(HostError::Refused(_))), "{refused:?}");
     }
 }
