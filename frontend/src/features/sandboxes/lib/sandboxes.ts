@@ -15,6 +15,7 @@ import type {
   SandboxResources,
   SandboxesOverview,
 } from '@/shared/api/types'
+import { formatNumber } from '@/shared/lib/format'
 
 import { DEFAULT_KEEP, blocked, keepValid } from './checkpoints'
 
@@ -237,7 +238,7 @@ export function pollInterval(overview: SandboxesOverview | undefined): number {
 export function formatMemory(mib: number): string {
   if (mib < 1024) return `${mib} MiB`
   const gib = mib / 1024
-  return `${Number.isInteger(gib) ? gib : gib.toFixed(1)} GiB`
+  return `${formatNumber(gib, 1)} GiB`
 }
 
 export function mibToGib(mib: number): number {
@@ -325,15 +326,16 @@ export interface SandboxForm {
   runAtStart: string
 }
 
-export function newForm(): SandboxForm {
+/** A new sandbox's form; its resources no more than the machine allows (`most`). */
+export function newForm(most = limits(undefined, undefined)): SandboxForm {
   return {
     name: '',
     agent: 'claude-code',
     account: '',
     mode: 'read_write',
     folder: '',
-    vcpus: DEFAULT_RESOURCES.vcpus,
-    memoryGib: mibToGib(DEFAULT_RESOURCES.memory_mib),
+    vcpus: Math.min(DEFAULT_RESOURCES.vcpus, most.vcpus),
+    memoryGib: Math.min(mibToGib(DEFAULT_RESOURCES.memory_mib), most.memoryGib),
     systemGib: DEFAULT_RESOURCES.system_gib,
     homeGib: DEFAULT_RESOURCES.home_gib,
     autostart: false,
@@ -383,6 +385,15 @@ export function limits(cores: number | undefined, memoryBytes: number | undefine
     memoryGib: memoryBytes ? Math.floor((memoryBytes / MIB / 1024) * 2) / 2 : Infinity,
   }
 }
+
+/** The problems of what the form of a new sandbox folds away. */
+export const FOLDED_PROBLEMS: readonly FormProblem[] = [
+  'vcpus',
+  'memory',
+  'system',
+  'home',
+  'runAtStart',
+]
 
 export interface Context {
   /** The other sandboxes' names. */

@@ -59,6 +59,7 @@ const target = (item: Item) => item.kind === 'directory' && !item.personal
         )
       "
       :data-selected="selected.has(item.key) || undefined"
+      :data-key="item.unreadable ? undefined : item.key"
       :draggable="!item.unreadable && !item.volumeFolder && !item.personal"
       @click="!item.unreadable && emit('pick', item, $event)"
       @dblclick="!item.unreadable && emit('open', item)"

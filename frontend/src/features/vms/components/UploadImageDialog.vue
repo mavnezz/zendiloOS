@@ -76,6 +76,7 @@ async function upload(): Promise<void> {
 <template>
   <ModalDialog
     v-model:open="open"
+    :running="progress === null ? null : t('vms.images.uploadDialog.leave')"
     :title="t('vms.images.uploadDialog.title')"
     :close-label="t('desktop.close')"
   >

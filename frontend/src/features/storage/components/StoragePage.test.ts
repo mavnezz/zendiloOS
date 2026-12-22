@@ -403,6 +403,45 @@ describe('the storage pages', () => {
   })
 })
 
+describe('disks no longer in the NAS', () => {
+  const gone = {
+    serial: 'WD-9',
+    size_bytes: 4e12,
+    first_seen: 1_790_000_000,
+    last_seen: 1_800_000_000,
+    model: 'WD Red',
+    disk: null,
+  }
+
+  it('are only forgotten once that is confirmed', async () => {
+    on('GET', '/api/v1/storage/inventory', [gone])
+    on('DELETE', '/api/v1/storage/inventory/WD-9', null)
+    await open('disks')
+    await press(t('storage.inventory.forget', { serial: 'WD-9' }))
+    expect(called('DELETE', '/api/v1/storage/inventory/WD-9')).toHaveLength(0)
+    await click(t('desktop.cancel'))
+    expect(called('DELETE', '/api/v1/storage/inventory/WD-9')).toHaveLength(0)
+    await press(t('storage.inventory.forget', { serial: 'WD-9' }))
+    await click(t('storage.inventory.forgetConfirm'))
+    expect(called('DELETE', '/api/v1/storage/inventory/WD-9')).toHaveLength(1)
+  })
+})
+
+describe('without any pool', () => {
+  it('says so to an administrator too, next to the button that makes one', async () => {
+    on('GET', '/api/v1/storage/pools', [])
+    on('GET', '/api/v1/storage/pools/absent', {
+      known: [],
+      missing: [],
+      foreign: [],
+      free_volume: 1,
+      not_the_configurations: [],
+    })
+    await open('pools')
+    expect(page()).toContain(t('storage.noPools'))
+  })
+})
+
 describe('pools to import', () => {
   const found = (name: string, id: string, other_host = false) => ({
     name,
@@ -605,6 +644,69 @@ describe('pools to import', () => {
       confirm: 'cold',
       docker: true,
     })
+  })
+
+  it('waits for a pool being forgotten, and says why a pool cannot be imported', async () => {
+    on('GET', '/api/v1/storage/pools/absent', {
+      known: [
+        {
+          pool: { name: 'media', volume: 3, mount_point: '/volume3', shares: [] },
+          found: {
+            ...found('media', '7'),
+            state: 'UNAVAIL',
+            can_import: false,
+            action: 'The pool cannot be imported due to damaged devices or data.',
+          },
+        },
+      ],
+      missing: [
+        { name: 'cold', volume: 4, mount_point: '/volume4', shares: [] },
+        { name: 'dark', volume: 5, mount_point: '/volume5', shares: [] },
+      ],
+      foreign: [{ ...found('stray', '99'), state: 'UNAVAIL' }],
+      free_volume: 6,
+      not_the_configurations: [],
+    })
+    let forgotten!: () => void
+    on(
+      'POST',
+      '/api/v1/storage/pools/forget',
+      () => new Promise((done) => (forgotten = () => done(null))),
+    )
+    await open('pools')
+    expect(page()).toContain('The pool cannot be imported due to damaged devices or data.')
+    expect(page()).toContain(t('storage.vdevState.unavailable'))
+    expect(page()).not.toContain('UNAVAIL')
+
+    const forget = () => [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="missing-pool"] button'),
+    ]
+    forget()[0]!.click()
+    await settle()
+    ;[...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
+      .find((button) => button.textContent?.trim() === t('storage.imports.forget'))!
+      .click()
+    await settle()
+    expect(forget().map((button) => button.disabled)).toEqual([true, true])
+    forgotten()
+    await settle()
+    expect(forget().map((button) => button.disabled)).toEqual([false, false])
+  })
+
+  it('says when the pools to import cannot be looked for, and asks again', async () => {
+    on('GET', '/api/v1/storage/pools/absent', problem(502, 'agent_failed', 'zpool timed out'))
+    await open('pools')
+    expect(page()).toContain('zpool timed out')
+    on('GET', '/api/v1/storage/pools/absent', {
+      known: [],
+      missing: [],
+      foreign: [found('stray', '99')],
+      free_volume: 6,
+      not_the_configurations: [],
+    })
+    await click(t('common.tryAgain'))
+    expect(page()).not.toContain('zpool timed out')
+    expect(page()).toContain('stray')
   })
 
   it('is not shown to those who may not manage storage', async () => {

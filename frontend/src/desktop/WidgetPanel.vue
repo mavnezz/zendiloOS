@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CircleHelp,
   Cpu,
   Database,
   MemoryStick,
@@ -37,17 +38,28 @@ const preferences = usePreferences()
 const latest = useLatestMetrics()
 const { data: info } = useSystemInfo()
 const { data: network } = useNetwork()
-const { data: pools } = useQuery({
+const { data: pools, error: poolsError } = useQuery({
   queryKey: ['storage', 'pools'],
   queryFn: () => unwrap(api.GET('/api/v1/storage/pools')),
   enabled: computed(() => session.can('storage.view')),
+  refetchInterval: 60_000,
 })
 const editing = ref(false)
 
 const memory = computed(() => (latest.value ? memoryRatio(latest.value) : 0))
 const cpu = computed(() => (latest.value?.cpu_percent ?? 0) / 100)
 const net = computed(() => (latest.value ? networkRates(latest.value) : null))
-const busy = computed(() => cpu.value >= BUSY || memory.value >= BUSY)
+/** Fine is only said of what is known: readings that come, and pools that all work. */
+const status = computed(() => {
+  if (pools.value?.some((pool) => pool.state !== 'online' && pool.state !== 'unknown'))
+    return { icon: TriangleAlert, tone: 'text-warning', text: t('desktop.poolTrouble') }
+  const poolsKnown = !session.can('storage.view') || (pools.value && !poolsError.value)
+  if (!latest.value || !poolsKnown)
+    return { icon: CircleHelp, tone: 'text-muted-foreground', text: t('desktop.systemUnknown') }
+  if (cpu.value >= BUSY || memory.value >= BUSY)
+    return { icon: TriangleAlert, tone: 'text-warning', text: t('desktop.systemBusy') }
+  return { icon: CheckCircle2, tone: 'text-success', text: t('desktop.systemNormal') }
+})
 const uptime = computed(() => latest.value?.uptime_seconds ?? info.value?.uptime_seconds)
 /** The first IPv4 address of an interface that is up. */
 const address = computed(
@@ -138,11 +150,10 @@ const widget = 'glass glass-strong rounded-panel p-3.5'
             {{ t('desktop.widget.status') }}
           </h3>
           <div class="flex items-center gap-2.5">
-            <TriangleAlert v-if="busy" class="size-7 shrink-0 text-warning" />
-            <CheckCircle2 v-else class="size-7 shrink-0 text-success" />
+            <component :is="status.icon" :class="['size-7 shrink-0', status.tone]" />
             <div class="min-w-0">
               <p class="text-sm font-medium">
-                {{ busy ? t('desktop.systemBusy') : t('desktop.systemNormal') }}
+                {{ status.text }}
               </p>
               <p class="truncate font-mono text-2xs text-muted-foreground">{{ info?.hostname }}</p>
             </div>
@@ -179,7 +190,9 @@ const widget = 'glass glass-strong rounded-panel p-3.5'
                   <component :is="meter.icon" class="size-3.5" />
                   {{ meter.label }}
                 </span>
-                <span class="font-medium tabular-nums">{{ formatPercent(meter.ratio * 100) }}</span>
+                <span class="font-medium tabular-nums">{{
+                  latest ? formatPercent(meter.ratio * 100) : '–'
+                }}</span>
               </div>
               <div class="h-1.5 overflow-hidden rounded-full bg-foreground/10">
                 <div

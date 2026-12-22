@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { LoaderCircle } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -13,6 +14,7 @@ import { Button } from '@/shared/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/ui/card'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 
 import { completeSetup, fetchSetupStatus, restoreSetup } from '../api'
 import { useSessionStore } from '../store'
@@ -47,19 +49,33 @@ const recovery = ref(false)
 
 /**
  * Whether the setup asks for the code on the console. An open setup (a NAS
- * installed from the ISO) does not; unknown until asked, and asked for if
- * the answer does not come.
+ * installed from the ISO) does not; unknown until asked.
  */
 const codeRequired = ref<boolean | null>(null)
-onMounted(async () => {
+/** Why the setup's state is not known: what to offer is not guessed. */
+const unread = ref<unknown>(null)
+async function ask(): Promise<void> {
+  unread.value = null
   try {
     const status = await fetchSetupStatus()
     codeRequired.value = status.code_required
     recovery.value = status.recovery
     if (status.recovery) mode.value = 'restore'
-  } catch {
-    codeRequired.value = true
+  } catch (failure) {
+    unread.value = failure
   }
+}
+onMounted(ask)
+
+/** Where the web interface is after the restore, as far as it can be told. */
+const address = computed(() => {
+  const here = window.location
+  const port = restored.value?.https_port
+  const host = here.hostname.endsWith('.local')
+    ? `${restored.value?.host_name}.local`
+    : here.hostname
+  if (!port) return here.origin
+  return `https://${host}${port === 443 ? '' : `:${port}`}`
 })
 
 const passwordsDiffer = computed(
@@ -151,7 +167,8 @@ async function submit(): Promise<void> {
           <ul v-if="restored.warnings.length" class="list-disc pl-5 text-muted-foreground">
             <li v-for="warning in restored.warnings" :key="warning">{{ warning }}</li>
           </ul>
-          <p class="text-muted-foreground">
+          <p class="flex items-start gap-2 text-muted-foreground" role="status">
+            <LoaderCircle v-if="back === null" class="mt-0.5 size-4 shrink-0 animate-spin" />
             {{
               back === false
                 ? t('setup.restoredSlow')
@@ -160,10 +177,19 @@ async function submit(): Promise<void> {
                   : t('setup.restarting')
             }}
           </p>
+          <p class="text-muted-foreground">
+            {{ t('setup.restoredAddress') }}
+            <a :href="address" class="font-mono text-foreground underline">{{ address }}</a>
+          </p>
           <RouterLink v-if="back === false" :to="{ name: 'login' }" class="underline">
             {{ t('setup.toLogin') }}
           </RouterLink>
         </div>
+        <Alert v-else-if="unread" variant="destructive" class="flex-col items-start gap-2">
+          <span>{{ t('setup.unreadable') }} {{ problemMessage(unread) }}</span>
+          <Button size="sm" variant="outline" @click="ask">{{ t('common.tryAgain') }}</Button>
+        </Alert>
+        <LoadState v-else-if="codeRequired === null" :loaded="false" />
         <form v-else class="grid gap-5" @submit.prevent="submit">
           <Alert v-if="error" variant="destructive" class="flex-col gap-2">
             <span>{{ error }}</span>
@@ -174,7 +200,7 @@ async function submit(): Promise<void> {
           <p v-if="codeRequired === false" class="text-sm text-muted-foreground">
             {{ t('setup.openHint') }}
           </p>
-          <div v-else-if="codeRequired" class="grid gap-2">
+          <div v-else class="grid gap-2">
             <Label for="setup-code">{{ t('setup.code') }}</Label>
             <Input
               id="setup-code"

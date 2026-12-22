@@ -60,6 +60,9 @@ const actions = useVmActions()
 
 const tab = ref<string>('general')
 const form = ref<VmForm>(fromVm(props.vm))
+/** The form as it was opened: disks and cards change by buttons alone. */
+const opened = ref('')
+const changed = computed(() => JSON.stringify(form.value) !== opened.value)
 const confirm = ref('')
 const pending = ref(false)
 const error = ref<string | null>(null)
@@ -69,6 +72,7 @@ watch(
   (isOpen) => {
     if (!isOpen) return
     form.value = fromVm(props.vm)
+    opened.value = JSON.stringify(form.value)
     tab.value = 'general'
     confirm.value = ''
     error.value = null
@@ -122,6 +126,8 @@ const tabs = computed(() => TABS.map((id) => ({ id, label: t(`vms.edit.tabs.${id
 <template>
   <ModalDialog
     v-model:open="open"
+    keeps-input
+    :changed="changed"
     :title="t('vms.edit.title', { name: vm.name })"
     :close-label="t('desktop.close')"
     wide

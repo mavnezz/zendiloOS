@@ -405,6 +405,31 @@ describe('browsing', () => {
   })
 })
 
+describe('while a folder loads', () => {
+  it('shows none of the folder before, so nothing there can be acted on', async () => {
+    serve()
+    await show()
+    await goTo('photos')
+    let arrive: (value: unknown) => void = () => undefined
+    on('GET', '/api/v1/files/shares/1/folder', ({ query }) =>
+      query.get('path') === 'Album'
+        ? new Promise((resolve) => (arrive = resolve))
+        : folder('', [entry('Album', 'directory')]),
+    )
+    await fire(row('Album'), 'dblclick')
+    expect(crumbs()).toContain('Album')
+    expect(names()).toEqual([])
+    expect(document.body.querySelector('[data-testid="loading"]')).not.toBeNull()
+    // Not yet known to be empty either.
+    expect(page()).not.toContain('This folder is empty')
+
+    arrive(folder('Album', [entry('c.png')]))
+    await settle()
+    expect(names()).toEqual(['c.png'])
+    expect(document.body.querySelector('[data-testid="loading"]')).toBeNull()
+  })
+})
+
 describe('searching', () => {
   /** Types `text` and waits until the NAS is asked. */
   async function search(text: string): Promise<void> {
@@ -484,6 +509,71 @@ describe('choosing and acting', () => {
     await fire(row('Album'), 'click')
     await key('ArrowDown')
     expect(row('a.jpg').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('moves the focus with the arrow keys, so Enter opens the entry chosen', async () => {
+    serve()
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    await show()
+    await goTo('photos')
+    const focusedKey = () =>
+      document.activeElement?.closest<HTMLElement>('[data-key]')?.dataset.key ?? null
+    const typed = async (name: string) => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }),
+      )
+      await settle()
+    }
+    // A click gives the entry's button the focus.
+    const first = row('Album').querySelector('button')!
+    first.focus()
+    await fire(first, 'click')
+    await typed('ArrowDown')
+    expect(focusedKey()).toBe('1:a.jpg')
+    expect(row('a.jpg').getAttribute('aria-selected')).toBe('true')
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' })
+    await typed('ArrowUp')
+    await typed('Enter')
+    expect(names()).toEqual(['c.png'])
+    // The entry with the focus is gone with its folder: the keys still work.
+    await typed('ArrowDown')
+    expect(focusedKey()).toBe('1:Album/c.png')
+  })
+
+  it('adds a favourite to those there are, also before they were read', async () => {
+    serve()
+    let answered = false
+    on('GET', '/api/v1/files/favourites', () => {
+      if (!answered) {
+        answered = true
+        return problem(503, 'unavailable')
+      }
+      return [{ share_id: 3, path: 'Films', share_name: 'media' }]
+    })
+    await show()
+    await goTo('photos')
+    await fire(row('Album'), 'click')
+    await use('Add to favourites')
+    expect(callsTo('PUT', '/api/v1/files/favourites').map((call) => call.body)).toEqual([
+      {
+        favourites: [
+          { share_id: 3, path: 'Films' },
+          { share_id: 1, path: 'Album' },
+        ],
+      },
+    ])
+  })
+
+  it('changes no favourites while they cannot be read', async () => {
+    serve()
+    on('GET', '/api/v1/files/favourites', () => problem(503, 'unavailable'))
+    await show()
+    await goTo('photos')
+    await fire(row('Album'), 'click')
+    await use('Add to favourites')
+    expect(callsTo('PUT', '/api/v1/files/favourites')).toHaveLength(0)
+    expect(useNotifications().items.some((item) => item.kind === 'error')).toBe(true)
   })
 
   it('makes folders, renames and deletes, from the context menu and by keys', async () => {
@@ -1081,11 +1171,13 @@ describe('removable drives', () => {
     )
     await menu(node('STICK'), 'Eject')
     expect(notified('(the backup task photos)')).toBe(true)
-    on('POST', '/api/v1/storage/removable/1A2B-3C4D/eject', () => null)
+    // Powered off, it is gone from the list once asked again.
+    on('POST', '/api/v1/storage/removable/1A2B-3C4D/eject', () => {
+      answer('GET', '/api/v1/storage/removable', [])
+      return null
+    })
     await goTo('STICK')
     expect(names()).toContain('song.mp3')
-    // Powered off, it is gone from the list once asked again.
-    answer('GET', '/api/v1/storage/removable', [])
     await use('Eject')
     expect(callsTo('POST', '/api/v1/storage/removable/1A2B-3C4D/eject').at(-1)!.body).toEqual({
       power_off: true,

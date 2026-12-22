@@ -1,6 +1,7 @@
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type { FirewallChange } from '@/shared/api/types'
 
 /** The firewall's rules, a change waiting for confirmation, the services and what is blocked. */

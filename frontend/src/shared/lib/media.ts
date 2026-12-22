@@ -21,12 +21,14 @@ export function useCompactLayout(): Ref<boolean> {
   return useMediaQuery(COMPACT_LAYOUT)
 }
 
+export const TOUCH = '(pointer: coarse)'
+
 /**
  * A touch screen is what is pointed with: a phone or a tablet, whose
  * keyboard has no Esc, Tab, Ctrl or arrows, and comes up only for a field.
  */
 export function useTouchInput(): Ref<boolean> {
-  return useMediaQuery('(pointer: coarse)')
+  return useMediaQuery(TOUCH)
 }
 
 /**

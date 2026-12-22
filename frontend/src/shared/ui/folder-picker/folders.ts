@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/vue-query'
-
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 
 /**
  * The shares the signed-in administrator may use, as the file manager has

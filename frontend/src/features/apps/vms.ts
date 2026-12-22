@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/vue-query'
-
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type { VmPlugin } from '@/shared/api/types'
 
 /** The Virtual machines plugin: the hardware check, libvirt installed, its storage. */

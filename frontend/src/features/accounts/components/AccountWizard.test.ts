@@ -130,7 +130,7 @@ describe('creating an account', () => {
     expect(input('#account-name').value).toBe('ben')
     await type('input[type="number"]', '0.5')
     await click('Next')
-    expect(document.body.textContent).toContain('A quota is at least 1 GB.')
+    expect(document.body.textContent).toContain('A quota is at least 1 GiB.')
   })
 
   it('says the account exists when what follows fails, and shows other failures in place', async () => {

@@ -12,6 +12,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ModalDialog } from '@/shared/ui/dialog'
+import { LoadState } from '@/shared/ui/load-state'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
 import { backUpNow, useBackups, useRefreshDocker } from '../api'
@@ -28,7 +29,7 @@ const refresh = useRefreshDocker()
 const name = computed(() => props.volume?.name ?? '')
 /** A backup or restore of it runs: its list is asked again meanwhile. */
 const working = computed(() => volumeJob(jobs.list, name.value) !== undefined)
-const { data: backups, error, isPending } = useBackups(name, working)
+const { data: backups, error, refetch } = useBackups(name, working)
 const restoring = ref<VolumeBackup | null>(null)
 const failure = ref<string | null>(null)
 const starting = ref(false)
@@ -59,79 +60,82 @@ const variants = { running: 'info', succeeded: 'success', failed: 'destructive' 
     :close-label="t('desktop.close')"
     wide
   >
-    <Alert v-if="error || failure" variant="destructive">{{
-      failure ?? problemMessage(error)
-    }}</Alert>
-    <div v-if="isPending" class="h-24 animate-pulse rounded-xl bg-muted" />
-    <p v-else-if="!backups?.length" class="py-8 text-center text-sm text-muted-foreground">
-      {{ t('docker.volumes.list.none') }}
-    </p>
-    <div v-else class="overflow-hidden rounded-xl border bg-card">
-      <Table>
-        <TableHeader class="bg-muted/50">
-          <TableRow class="hover:bg-transparent">
-            <TableHead>{{ t('docker.volumes.list.when') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.list.size') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.list.result') }}</TableHead>
-            <TableHead class="hidden @xl:table-cell">{{ t('docker.volumes.list.by') }}</TableHead>
-            <TableHead class="w-12"
-              ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
-            >
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="backup in backups" :key="backup.id">
-            <TableCell class="whitespace-nowrap">
-              <span class="grid gap-0.5">
-                <span>{{ formatDateTime(backup.started_at * 1000) }}</span>
-                <span
-                  v-if="backup.archive"
-                  class="font-mono text-xs break-all text-muted-foreground"
-                  >{{ backup.archive }}</span
-                >
-              </span>
-            </TableCell>
-            <TableCell class="whitespace-nowrap tabular-nums">{{
-              backup.archive_bytes == null ? '–' : formatBytes(backup.archive_bytes)
-            }}</TableCell>
-            <TableCell>
-              <span class="grid gap-0.5">
-                <span class="flex flex-wrap gap-1">
-                  <Badge :variant="variants[backup.state]">{{
-                    t(`docker.volumes.list.states.${backup.state}`)
-                  }}</Badge>
-                  <Badge
-                    v-if="backup.imported"
-                    variant="outline"
-                    :title="t('docker.backups.importedHint')"
-                    >{{ t('docker.backups.imported') }}</Badge
+    <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
+    <LoadState
+      :loaded="backups !== undefined"
+      :error="error"
+      :retry="refetch"
+      :empty="!backups?.length"
+      :empty-text="t('docker.volumes.list.none')"
+      class="h-24"
+    >
+      <div class="overflow-hidden rounded-xl border bg-card">
+        <Table>
+          <TableHeader class="bg-muted/50">
+            <TableRow class="hover:bg-transparent">
+              <TableHead>{{ t('docker.volumes.list.when') }}</TableHead>
+              <TableHead>{{ t('docker.volumes.list.size') }}</TableHead>
+              <TableHead>{{ t('docker.volumes.list.result') }}</TableHead>
+              <TableHead class="hidden @xl:table-cell">{{ t('docker.volumes.list.by') }}</TableHead>
+              <TableHead class="w-12"
+                ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
+              >
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="backup in backups" :key="backup.id">
+              <TableCell class="whitespace-nowrap">
+                <span class="grid gap-0.5">
+                  <span>{{ formatDateTime(backup.started_at * 1000) }}</span>
+                  <span
+                    v-if="backup.archive"
+                    class="font-mono text-xs break-all text-muted-foreground"
+                    >{{ backup.archive }}</span
                   >
                 </span>
-                <span v-if="backup.error" class="text-xs break-words text-destructive">{{
-                  backup.error
-                }}</span>
-              </span>
-            </TableCell>
-            <TableCell class="hidden text-muted-foreground @xl:table-cell">{{
-              backup.started_by ??
-              (backup.imported ? t('docker.backups.imported') : t('docker.volumes.list.schedule'))
-            }}</TableCell>
-            <TableCell>
-              <Button
-                variant="ghost"
-                size="icon"
-                :disabled="backup.state !== 'succeeded' || working"
-                :title="t('docker.volumes.list.restore')"
-                :aria-label="t('docker.volumes.list.restore')"
-                @click="restoring = backup"
-              >
-                <RotateCcw />
-              </Button>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
+              </TableCell>
+              <TableCell class="whitespace-nowrap tabular-nums">{{
+                backup.archive_bytes == null ? '–' : formatBytes(backup.archive_bytes)
+              }}</TableCell>
+              <TableCell>
+                <span class="grid gap-0.5">
+                  <span class="flex flex-wrap gap-1">
+                    <Badge :variant="variants[backup.state]">{{
+                      t(`docker.volumes.list.states.${backup.state}`)
+                    }}</Badge>
+                    <Badge
+                      v-if="backup.imported"
+                      variant="outline"
+                      :title="t('docker.backups.importedHint')"
+                      >{{ t('docker.backups.imported') }}</Badge
+                    >
+                  </span>
+                  <span v-if="backup.error" class="text-xs break-words text-destructive">{{
+                    backup.error
+                  }}</span>
+                </span>
+              </TableCell>
+              <TableCell class="hidden text-muted-foreground @xl:table-cell">{{
+                backup.started_by ??
+                (backup.imported ? t('docker.backups.imported') : t('docker.volumes.list.schedule'))
+              }}</TableCell>
+              <TableCell>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  :disabled="backup.state !== 'succeeded' || working"
+                  :title="t('docker.volumes.list.restore')"
+                  :aria-label="t('docker.volumes.list.restore')"
+                  @click="restoring = backup"
+                >
+                  <RotateCcw />
+                </Button>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+    </LoadState>
     <div v-if="volume?.plan" class="flex justify-end">
       <Button :disabled="working || starting || volume.plan.paused" @click="now">
         <HardDriveDownload />

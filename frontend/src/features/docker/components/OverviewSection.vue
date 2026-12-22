@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { problemMessage } from '@/shared/i18n'
-import { formatBytes } from '@/shared/lib/format'
+import { formatBytes, formatPercent } from '@/shared/lib/format'
 import { Alert } from '@/shared/ui/alert'
 import { Gauge } from '@/shared/ui/gauge'
 
@@ -77,10 +77,10 @@ const card = 'rounded-xl border bg-card p-5'
           :size="96"
           :thickness="10"
           :label="t('docker.usage.cpu')"
-          :value-text="overview?.cpu_share != null ? `${overview.cpu_share.toFixed(0)} %` : '–'"
+          :value-text="overview?.cpu_share != null ? formatPercent(overview.cpu_share, 0) : '–'"
         >
           <span class="text-lg font-semibold">{{
-            overview?.cpu_share != null ? `${overview.cpu_share.toFixed(0)} %` : '–'
+            overview?.cpu_share != null ? formatPercent(overview.cpu_share, 0) : '–'
           }}</span>
         </Gauge>
       </section>
@@ -99,10 +99,10 @@ const card = 'rounded-xl border bg-card p-5'
           :size="96"
           :thickness="10"
           :label="t('docker.usage.memory')"
-          :value-text="memoryShare != null ? `${(memoryShare * 100).toFixed(0)} %` : '–'"
+          :value-text="memoryShare != null ? formatPercent(memoryShare * 100, 0) : '–'"
         >
           <span class="text-lg font-semibold">{{
-            memoryShare != null ? `${(memoryShare * 100).toFixed(0)} %` : '–'
+            memoryShare != null ? formatPercent(memoryShare * 100, 0) : '–'
           }}</span>
         </Gauge>
       </section>

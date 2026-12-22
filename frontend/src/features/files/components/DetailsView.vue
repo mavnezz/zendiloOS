@@ -58,7 +58,7 @@ function pointerUp(item: Item, event: PointerEvent): void {
         <th class="w-8 py-2 pr-1 pl-3">
           <input
             type="checkbox"
-            class="size-4 accent-primary"
+            class="block size-4 accent-primary"
             :checked="allSelected()"
             :aria-label="t('files.selectAll')"
             @change="emit('toggleAll')"
@@ -107,6 +107,7 @@ function pointerUp(item: Item, event: PointerEvent): void {
           )
         "
         :aria-selected="selected.has(item.key)"
+        :data-key="item.unreadable ? undefined : item.key"
         :draggable="!item.unreadable && !item.volumeFolder && !item.personal"
         @click="!item.unreadable && emit('pick', item, $event)"
         @dblclick="!item.unreadable && emit('open', item)"
@@ -121,7 +122,7 @@ function pointerUp(item: Item, event: PointerEvent): void {
           <input
             v-if="!item.unreadable"
             type="checkbox"
-            class="size-4 accent-primary"
+            class="block size-4 accent-primary"
             :checked="selected.has(item.key)"
             :aria-label="item.name"
             @change="emit('toggle', item)"
@@ -143,7 +144,7 @@ function pointerUp(item: Item, event: PointerEvent): void {
           <button
             v-else
             type="button"
-            class="flex w-full min-w-0 items-center gap-2 text-left outline-none focus-visible:underline"
+            class="flex w-full min-w-0 scroll-mt-10 items-center gap-2 text-left outline-none focus-visible:underline"
             @pointerup="pointerUp(item, $event)"
             @keydown.enter.stop.prevent="emit('open', item)"
           >

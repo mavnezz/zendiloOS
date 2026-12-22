@@ -159,7 +159,7 @@ describe('the volumes page', () => {
     await type(`input[aria-label="${t('docker.search')}"]`, 'cach')
     expect(page()).not.toContain('tesla_db')
     await type(`input[aria-label="${t('docker.search')}"]`, 'nothing at all')
-    expect(page()).toContain(t('docker.volumes.none'))
+    expect(page()).toContain(t('common.noMatch'))
   })
 
   it('shows a backup under way with its step', async () => {

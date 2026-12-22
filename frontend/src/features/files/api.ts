@@ -1,7 +1,8 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { computed, onScopeDispose, type Ref, ref, watch } from 'vue'
 
 import { ApiProblem, api, csrfToken, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import { sessionHeaders, withLinkToken } from '@/shared/api/session-secrets'
 import type {
   EntryFacts,
@@ -264,7 +265,11 @@ export function useSetFavourites() {
   }
 }
 
-/** One folder of a place, or of a share's snapshot; `share` null shows nothing. */
+/**
+ * One folder of a place, or of a share's snapshot; `share` null shows
+ * nothing. Nothing stands in while another one loads: the entries of the
+ * folder before would be taken for this one's, and acted on.
+ */
 export function useFolder(
   share: Ref<Place | null>,
   path: Ref<string>,
@@ -274,7 +279,6 @@ export function useFolder(
     queryKey: ['files', 'folder', share, path, snapshot],
     queryFn: () => listFolder(share.value ?? 0, path.value, snapshot.value),
     enabled: computed(() => share.value !== null),
-    placeholderData: keepPreviousData,
     retry: false,
     // A snapshot does not change.
     refetchInterval: () => (snapshot.value ? false : FOLDER_POLL_MS),

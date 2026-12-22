@@ -17,6 +17,7 @@ import { called, on, reset } from '@/shared/test-support/server'
 import { i18n } from '@/shared/i18n'
 import { DELAY_MS, RETRY_MS } from '@/shared/lib/star-prompt'
 
+import { findApp } from './apps'
 import DesktopShell from './DesktopShell.vue'
 import { useWindows } from './windows'
 
@@ -354,6 +355,44 @@ describe('the desktop', () => {
     expect(widgets().style.display).toBe('')
   })
 
+  it('has a window of an app that is not listed, such as a console, in its dock', async () => {
+    on('GET', '/api/v1/vms/plugin', { installed: true, storage: { pool: 'tank', volume: 1 } })
+    on('GET', '/api/v1/vms', [])
+    await shell()
+    const dock = () => document.querySelector(`nav[aria-label="${t('desktop.dock')}"]`)!
+    const label = `[aria-label^="${t('apps.vm-console')}"]`
+    expect(dock().querySelector(label)).toBeNull()
+    useWindows().open(findApp('vm-console')!, '0a1b2c3d4e5f')
+    await settle()
+    expect(dock().querySelector(label)).not.toBeNull()
+  })
+
+  it('says all is well only while it is known to be', async () => {
+    const state = [
+      { name: 'tank', state: 'online', used_bytes: 1e12, available_bytes: 3e12 },
+      { name: 'cold', state: 'degraded', used_bytes: 1e12, available_bytes: 3e12 },
+    ]
+    on('GET', '/api/v1/storage/pools', state.slice(0, 1))
+    const { queryClient } = await shell()
+    // No reading yet.
+    expect(page()).toContain(t('desktop.systemUnknown'))
+    expect(page()).not.toContain(t('desktop.systemNormal'))
+    vi.useFakeTimers()
+    push('metrics', sample(1))
+    await vi.advanceTimersByTimeAsync(10)
+    expect(page()).toContain(t('desktop.systemNormal'))
+    // The connection went: the last reading says nothing any more.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(page()).toContain(t('desktop.systemUnknown'))
+    vi.useRealTimers()
+
+    push('metrics', sample(2))
+    on('GET', '/api/v1/storage/pools', state)
+    await queryClient.invalidateQueries({ queryKey: ['storage', 'pools'] })
+    await settle()
+    expect(page()).toContain(t('desktop.poolTrouble'))
+  })
+
   it('hides and shows the widgets, remembered in this browser', async () => {
     await shell()
     await press(t('desktop.widgets'))
@@ -366,7 +405,8 @@ describe('the desktop', () => {
     on('POST', '/api/v1/notifications/read', null)
     on('POST', '/api/v1/notifications/clear', null)
     await shell()
-    await pointer(document.querySelector(`button[aria-label="${t('desktop.notifications')}"]`)!)
+    const label = t('desktop.unreadNotifications', { count: 1 })
+    await pointer(document.querySelector(`button[aria-label="${label}"]`)!)
     await click(new RegExp(t('desktop.clearNotifications')))
     expect(called('POST', '/api/v1/notifications/clear')).toHaveLength(1)
   })

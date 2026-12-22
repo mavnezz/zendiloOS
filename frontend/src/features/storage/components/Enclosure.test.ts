@@ -406,6 +406,7 @@ describe('the enclosure on the disks page', () => {
     expect(page()).toContain(t('storage.inventory.warrantyEnded'))
     labelled(t('storage.inventory.forget', { serial: 'OLD-1' })).click()
     await settle()
+    await click(t('storage.inventory.forgetConfirm'))
     expect(called('DELETE', '/api/v1/storage/inventory/OLD-1')).toHaveLength(1)
   })
 

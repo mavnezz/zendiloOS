@@ -70,6 +70,12 @@ const found = computed(() => problems(form.value, props.taken))
 const stepDone = computed(
   () => !STEP_PROBLEMS[step.value]!.some((problem) => found.value.includes(problem)),
 )
+/** What the button waits for: this step's, all of them when the task is saved. */
+const shownProblems = computed(() =>
+  editing.value || step.value === STEPS.length - 1
+    ? found.value
+    : found.value.filter((problem) => STEP_PROBLEMS[step.value]!.includes(problem)),
+)
 const folder = computed(() => props.task?.folder ?? folderName(form.value.name))
 const preview = computed(() => request(form.value, shareIds.value))
 const reviewRows = computed(() => {
@@ -141,6 +147,7 @@ const current = computed(() => (editing.value ? tab.value : STEPS[step.value]))
 <template>
   <StepDialog
     v-model:open="open"
+    keeps-input
     :title="task ? t('backup.wizard.editTitle', { name: task.name }) : t('backup.wizard.title')"
     :close-label="t('desktop.close')"
     :steps="editing ? undefined : STEPS.map((name) => t(`backup.wizard.steps.${name}`))"
@@ -223,15 +230,8 @@ const current = computed(() => (editing.value ? tab.value : STEPS[step.value]))
           <dd class="break-words">{{ value }}</dd>
         </div>
       </dl>
-      <ul
-        v-if="current !== 'kind' && current !== 'review' && found.length"
-        class="grid gap-1 text-xs text-muted-foreground"
-      >
-        <li
-          v-for="problem in found.filter((p) => editing || STEP_PROBLEMS[step]!.includes(p))"
-          :key="problem"
-          :data-problem="problem"
-        >
+      <ul v-if="shownProblems.length" class="grid gap-1 text-xs text-muted-foreground">
+        <li v-for="problem in shownProblems" :key="problem" :data-problem="problem">
           {{ t(`backup.wizard.problems.${problem}`) }}
         </li>
       </ul>

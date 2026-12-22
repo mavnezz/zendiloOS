@@ -3,10 +3,25 @@ import { onScopeDispose, shallowRef } from 'vue'
 import { live } from '@/shared/api/live'
 import type { Metrics } from '@/shared/api/types'
 
-/** The newest live sample while the caller exists: for the bar and the widgets. */
+/** A sample comes every other second; after this long without one, the last says nothing any more. */
+const OUTDATED_MS = 15_000
+
+/**
+ * The newest live sample while the caller exists: for the bar and the
+ * widgets. None once they stop coming, as when the connection is down.
+ */
 export function useLatestMetrics() {
   const latest = shallowRef<Metrics | null>(null)
-  onScopeDispose(live.subscribe('metrics', (sample) => (latest.value = sample)))
+  let outdated: ReturnType<typeof setTimeout> | undefined
+  const unsubscribe = live.subscribe('metrics', (sample) => {
+    latest.value = sample
+    clearTimeout(outdated)
+    outdated = setTimeout(() => (latest.value = null), OUTDATED_MS)
+  })
+  onScopeDispose(() => {
+    unsubscribe()
+    clearTimeout(outdated)
+  })
   return latest
 }
 

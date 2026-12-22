@@ -40,8 +40,10 @@ import {
   Terminal,
   UserRound,
 } from 'lucide-vue-next'
-import { type Component, defineAsyncComponent } from 'vue'
+import { type AsyncComponentLoader, type Component, defineAsyncComponent } from 'vue'
 
+import AppFailed from './AppFailed.vue'
+import AppLoading from './AppLoading.vue'
 import type { Size } from './windowManager'
 
 export type AppId =
@@ -225,6 +227,15 @@ export const SETTINGS_SECTIONS: AppSection[] = SETTINGS_PAGES.map((section) => (
   keywords: `controlPanel.keywords.${section.id}`,
 }))
 
+/** An app's page, loaded when its window opens: a sign while that takes, and when it fails. */
+const page = (loader: AsyncComponentLoader<Component>) =>
+  defineAsyncComponent({
+    loader,
+    loadingComponent: AppLoading,
+    errorComponent: AppFailed,
+    delay: 200,
+  })
+
 /** Every app of the desktop, in the order of its icons. Features provide the pages; this puts them in windows. */
 export const APPS: AppDefinition[] = [
   {
@@ -236,7 +247,7 @@ export const APPS: AppDefinition[] = [
     size: { width: 1160, height: 760 },
     minimum: { width: 360, height: 320 },
     sections: SETTINGS_SECTIONS,
-    component: defineAsyncComponent(() => import('./apps/SettingsApp.vue')),
+    component: page(() => import('./apps/SettingsApp.vue')),
   },
   {
     id: 'files',
@@ -245,7 +256,7 @@ export const APPS: AppDefinition[] = [
     permission: 'files.read',
     size: { width: 1100, height: 700 },
     minimum: { width: 360, height: 320 },
-    component: defineAsyncComponent(() => import('./apps/FilesApp.vue')),
+    component: page(() => import('./apps/FilesApp.vue')),
   },
   {
     id: 'apps',
@@ -259,7 +270,7 @@ export const APPS: AppDefinition[] = [
       { id: 'installed', label: 'appStore.sections.installed', icon: LayoutGrid },
       { id: 'sources', label: 'appStore.sections.sources', icon: LibraryBig },
     ],
-    component: defineAsyncComponent(() => import('@/features/apps/components/AppsApp.vue')),
+    component: page(() => import('@/features/apps/components/AppsApp.vue')),
   },
   {
     id: 'docker',
@@ -278,7 +289,7 @@ export const APPS: AppDefinition[] = [
       { id: 'activity', label: 'docker.sections.activity', icon: ScrollText },
       { id: 'management', label: 'docker.sections.management', icon: Settings2 },
     ],
-    component: defineAsyncComponent(() => import('@/features/docker/components/DockerApp.vue')),
+    component: page(() => import('@/features/docker/components/DockerApp.vue')),
   },
   {
     id: 'vms',
@@ -295,7 +306,7 @@ export const APPS: AppDefinition[] = [
       { id: 'networks', label: 'vms.sections.networks', icon: Network },
       { id: 'log', label: 'vms.sections.log', icon: ScrollText },
     ],
-    component: defineAsyncComponent(() => import('@/features/vms/components/VmsApp.vue')),
+    component: page(() => import('@/features/vms/components/VmsApp.vue')),
   },
   {
     id: 'sandboxes',
@@ -331,9 +342,7 @@ export const APPS: AppDefinition[] = [
         keywords: 'sandboxes.keywords.log',
       },
     ],
-    component: defineAsyncComponent(
-      () => import('@/features/sandboxes/components/SandboxesApp.vue'),
-    ),
+    component: page(() => import('@/features/sandboxes/components/SandboxesApp.vue')),
   },
   {
     id: 'backup',
@@ -350,7 +359,7 @@ export const APPS: AppDefinition[] = [
       { id: 'log', label: 'backup.sections.log', icon: ScrollText },
       { id: 'settings', label: 'backup.sections.settings', icon: Settings2 },
     ],
-    component: defineAsyncComponent(() => import('@/features/backup/components/BackupApp.vue')),
+    component: page(() => import('@/features/backup/components/BackupApp.vue')),
   },
   {
     // One console window at a time; its page is the VM's id.
@@ -362,7 +371,7 @@ export const APPS: AppDefinition[] = [
     hidden: true,
     size: { width: 1024, height: 720 },
     minimum: { width: 480, height: 360 },
-    component: defineAsyncComponent(() => import('@/features/vms/components/VmConsoleWindow.vue')),
+    component: page(() => import('@/features/vms/components/VmConsoleWindow.vue')),
   },
   {
     // One terminal window, with a tab per window into a sandbox; its page is the sandbox's id.
@@ -374,9 +383,7 @@ export const APPS: AppDefinition[] = [
     hidden: true,
     size: { width: 960, height: 640 },
     minimum: { width: 420, height: 300 },
-    component: defineAsyncComponent(
-      () => import('@/features/sandboxes/components/SandboxTerminalWindow.vue'),
-    ),
+    component: page(() => import('@/features/sandboxes/components/SandboxTerminalWindow.vue')),
   },
 ]
 

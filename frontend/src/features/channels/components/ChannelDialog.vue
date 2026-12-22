@@ -143,6 +143,7 @@ const select = 'h-9 w-full rounded-md border bg-background px-3 text-sm'
 <template>
   <ModalDialog
     v-model:open="open"
+    keeps-input
     :title="channel ? t('channels.edit', { name: channel.name }) : t('channels.add')"
     :description="t('channels.dialogHint')"
     :close-label="t('desktop.close')"

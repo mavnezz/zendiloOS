@@ -184,7 +184,7 @@ describe('the backups page', () => {
     await type(`input[aria-label="${t('docker.search')}"]`, 'lost')
     expect(page()).not.toContain('gone_db')
     await type(`input[aria-label="${t('docker.search')}"]`, 'nothing at all')
-    expect(page()).toContain(t('docker.backups.none'))
+    expect(page()).toContain(t('common.noMatch'))
   })
 
   it('restores the backup of a deleted volume under its own name', async () => {

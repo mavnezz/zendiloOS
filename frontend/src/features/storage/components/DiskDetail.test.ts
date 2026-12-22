@@ -228,6 +228,23 @@ describe('a disk’s purchase and warranty', () => {
     expect(wrapper.text()).toContain('Saved.')
   })
 
+  it('keep what is typed when the list is read again', async () => {
+    disks.value = [sda()]
+    inventory.value = [seen({ vendor: 'Shop' })]
+    const wrapper = mountDetail()
+    const vendor = () => (wrapper.get('#inventory-vendor').element as HTMLInputElement).value
+    await wrapper.get('#inventory-vendor').setValue('Other shop')
+    inventory.value = [seen({ vendor: 'Shop', last_seen: 1_800_000_060 })]
+    await flushPromises()
+    expect(vendor()).toBe('Other shop')
+
+    // Untouched, it follows what somebody else noted.
+    await wrapper.get('#inventory-vendor').setValue('Shop')
+    inventory.value = [seen({ vendor: 'Third shop' })]
+    await flushPromises()
+    expect(vendor()).toBe('Third shop')
+  })
+
   it('say why they were not kept, and need a serial number', async () => {
     disks.value = [sda()]
     inventory.value = [seen()]

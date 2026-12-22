@@ -161,6 +161,7 @@ async function finish(): Promise<void> {
 <template>
   <StepDialog
     v-model:open="open"
+    keeps-input
     :title="editing ? t('groups.editTitle', { name: group?.name }) : t('people.createGroup')"
     :close-label="t('desktop.close')"
     :steps="

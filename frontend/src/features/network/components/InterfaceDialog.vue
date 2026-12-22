@@ -3,7 +3,12 @@ import { TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import type { InterfaceSettingsInput, NetworkInfo, NetworkInterface } from '@/shared/api/types'
+import type {
+  InterfaceSettingsInput,
+  NetworkInfo,
+  NetworkInterface,
+  NetworkSetup,
+} from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
@@ -13,8 +18,12 @@ import { Label } from '@/shared/ui/label'
 
 import { useNetworkActions } from '../api'
 
-/** The interface to change, and the network around it (to start from). */
-const props = defineProps<{ item: NetworkInterface | null; network: NetworkInfo | null }>()
+/** The interface to change; the network around it and its settings (to start from). */
+const props = defineProps<{
+  item: NetworkInterface | null
+  network: NetworkInfo | null
+  setup: NetworkSetup | null
+}>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ applied: [address: string | null] }>()
 
@@ -53,8 +62,9 @@ const off = computed(() => form.value.mode === 'off' && form.value.ipv6 === 'off
 const confirmingOff = ref(false)
 watch(form, () => (confirmingOff.value = false), { deep: true })
 
-// Starts from how the interface is set up now; one without any address
-// starts with DHCP and IPv6, to be switched on.
+// Starts from the settings zendiloOS keeps for the interface, otherwise from
+// how it is set up now; one switched off starts with DHCP and IPv6, to be
+// switched on.
 watch(open, (isOpen) => {
   if (!isOpen || !props.item) return
   failure.value = null
@@ -73,6 +83,20 @@ watch(open, (isOpen) => {
     // Without any IPv6 address, not even link-local, IPv6 is off.
     ipv6: v6 || item.addresses.length === 0 ? 'automatic' : 'off',
     dns: v4 && !v4.dynamic ? servers.join(', ') : '',
+  }
+  // Only these tell its own name servers from those DHCP gave.
+  const kept = props.setup?.interfaces.find((settings) => settings.name === item.name)
+  if (!kept || (kept.ipv4.mode === 'off' && kept.ipv6 === 'off')) return
+  form.value = {
+    ...form.value,
+    mode: kept.ipv4.mode,
+    ipv6: kept.ipv6,
+    dns: kept.dns.join(', '),
+    ...(kept.ipv4.mode === 'static' && {
+      address: kept.ipv4.address,
+      prefix: String(kept.ipv4.prefix),
+      gateway: kept.ipv4.gateway ?? '',
+    }),
   }
 })
 

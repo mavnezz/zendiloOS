@@ -26306,7 +26306,8 @@
           "managed",
           "manager",
           "devices",
-          "internal"
+          "internal",
+          "interfaces"
         ],
         "properties": {
           "devices": {
@@ -26326,6 +26327,13 @@
                 "type": "null"
               }
             ]
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlannedInterface"
+            },
+            "description": "The settings of the interfaces zendiloOS set up, as they were given:\nwhat a change starts from. Ports of a bridge or bond have none."
           },
           "internal": {
             "type": "array",

@@ -25,7 +25,7 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.54 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
@@ -35,6 +35,10 @@
   --success: oklch(0.627 0.17 149.2);
   --warning: oklch(0.666 0.157 58.3);
   --info: oklch(0.62 0.15 240);
+  /* The same as text and icons: dark enough to read on white and on their tints. */
+  --success-text: oklch(0.51 0.17 149.2);
+  --warning-text: oklch(0.52 0.157 58.3);
+  --info-text: oklch(0.5 0.15 240);
   --chart-1: #2a78d6;
   --chart-2: #eb6834;
   --chart-3: oklch(0.7 0.15 165);
@@ -64,6 +68,9 @@
   --success: oklch(0.792 0.209 151.7);
   --warning: oklch(0.769 0.188 70.08);
   --info: oklch(0.7 0.13 240);
+  --success-text: var(--success);
+  --warning-text: var(--warning);
+  --info-text: var(--info);
   --chart-1: #3987e5;
   --chart-2: #d95926;
   --chart-3: oklch(0.74 0.13 165);
@@ -108,6 +115,9 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-info: var(--info);
+  --text-color-success: var(--success-text);
+  --text-color-warning: var(--warning-text);
+  --text-color-info: var(--info-text);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -305,6 +315,17 @@
 
 @utility animate-slide-in-right {
   animation: slide-in-right 200ms ease-out;
+}
+
+/* Shows only after a moment: a placeholder nobody sees when the answer is quick. */
+@keyframes late {
+  from {
+    visibility: hidden;
+  }
+}
+
+@utility animate-late {
+  animation: late 1ms 200ms backwards;
 }
 
 /*

@@ -17,6 +17,7 @@ import type {
   VmPlugin,
   VmPowerState,
 } from '@/shared/api/types'
+import { formatNumber } from '@/shared/lib/format'
 
 export const NAME_MAX = 48
 export const IMAGE_NAME_MAX = 128
@@ -583,7 +584,7 @@ export function stateVariant(
 export function formatMemory(mib: number): string {
   if (mib < 1024) return `${mib} MiB`
   const gib = mib / 1024
-  return `${Number.isInteger(gib) ? gib : gib.toFixed(1)} GiB`
+  return `${formatNumber(gib, 1)} GiB`
 }
 
 /** The disks' sizes added up. */

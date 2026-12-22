@@ -4,7 +4,7 @@ import { defineComponent, h } from 'vue'
 
 import { mountApp, press, settle } from '@/desktop/testing/mount'
 import { i18n } from '@/shared/i18n'
-import { useOpenApp } from '@/shared/lib/window-section'
+import { useOpenApp, useWindowFront, useWindowVisible } from '@/shared/lib/window-section'
 
 import { type AppDefinition, findApp } from './apps'
 import AppWindow from './AppWindow.vue'
@@ -21,12 +21,16 @@ HTMLElement.prototype.setPointerCapture = () => undefined
 
 /** How the app in the window opens another, as it got it. */
 let openApp: ReturnType<typeof useOpenApp> = null
+let shows: ReturnType<typeof useWindowVisible> = null
+let front: ReturnType<typeof useWindowFront> | null = null
 
 const app: AppDefinition = {
   ...findApp('files')!,
   component: defineComponent({
     setup() {
       openApp = useOpenApp()
+      shows = useWindowVisible()
+      front = useWindowFront()
       return () => h('p', 'the app')
     },
   }),
@@ -51,7 +55,8 @@ async function opened(compact = false) {
       windows.open(app)
       return () => {
         const window = windows.state.windows.find((entry) => entry.appId === app.id)
-        return window ? h(AppWindow, { app, window, layer: 0, active: true, compact }) : null
+        const active = windows.active === app.id
+        return window ? h(AppWindow, { app, window, layer: 0, active, compact }) : null
       }
     },
   })
@@ -122,5 +127,58 @@ describe('a window', () => {
       ['files', undefined],
       ['docker', 'project:media'],
     ])
+  })
+
+  it('has the keyboard while it is in front, and gives it back when it closes', async () => {
+    const icon = document.createElement('button')
+    document.body.append(icon)
+    icon.focus()
+    const { wrapper, windows } = await opened()
+    expect(wrapper.element.contains(document.activeElement)).toBe(true)
+    windows.close('files')
+    await settle()
+    expect(document.activeElement).toBe(icon)
+  })
+
+  it('comes to the front when Tab leads into it, not when a dialog gives the focus back', async () => {
+    const { wrapper, windows } = await opened()
+    windows.open(findApp('docker')!)
+    await settle()
+    const inside = wrapper.get<HTMLElement>(`[aria-label="${t('desktop.close')}"]`).element
+    const focus = async (key: string) => {
+      inside.blur()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key }))
+      inside.focus()
+      await settle()
+    }
+    await focus('Enter')
+    expect(windows.active).toBe('docker')
+    await focus('Tab')
+    expect(windows.active).toBe('files')
+  })
+
+  it('moves and grows by the arrow keys on its title bar', async () => {
+    const { wrapper, window } = await opened()
+    const before = { ...window().geometry }
+    const bar = wrapper.get('header')
+    expect(bar.attributes('tabindex')).toBe('0')
+    await bar.trigger('keydown', { key: 'ArrowRight' })
+    await bar.trigger('keydown', { key: 'ArrowDown' })
+    expect(window().geometry).toMatchObject({ x: before.x + 24, y: before.y + 24 })
+    await bar.trigger('keydown', { key: 'ArrowRight', shiftKey: true })
+    expect(window().geometry.width).toBe(before.width + 24)
+    // Those of a button in it are the button's.
+    await wrapper
+      .get(`[aria-label="${t('desktop.close')}"]`)
+      .trigger('keydown', { key: 'ArrowRight' })
+    expect(window().geometry.x).toBe(before.x + 24)
+  })
+
+  it('tells its app whether it shows and is in front', async () => {
+    const { windows } = await opened()
+    expect([shows?.value, front?.value]).toEqual([true, true])
+    windows.minimize('files')
+    await settle()
+    expect([shows?.value, front?.value]).toEqual([false, false])
   })
 })

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { ApiProblem } from '@/shared/api/client'
+import { backendSources } from '@/shared/testing/backend'
 
 import { i18n, problemMessage } from './index'
+import { RULES_DE } from './rules'
 
 /** Codes the API sends that once reached people as "unknown". */
 const CODES = [
@@ -116,5 +118,31 @@ describe('problem messages', () => {
   it('names the disk a plan could not use', () => {
     i18n.global.locale.value = 'en'
     expect(problemMessage(new ApiProblem(422, 'duplicate_disk', 'sdb'))).toContain('(sdb)')
+  })
+
+  it('explain a broken rule in German, by the server’s own sentence', () => {
+    const broken = (detail: string) => problemMessage(new ApiProblem(422, 'invalid_input', detail))
+    i18n.global.locale.value = 'en'
+    expect(broken('the name must not be empty')).toBe('the name must not be empty')
+    i18n.global.locale.value = 'de'
+    expect(broken('the name must not be empty')).toBe('Der Name darf nicht leer sein.')
+    expect(broken('the name must be at most 32 characters long')).toBe(
+      'Der Name darf höchstens 32 Zeichen lang sein.',
+    )
+    expect(broken('the name "root" is reserved for the system')).toBe(
+      'Der Name „root“ ist für das System reserviert.',
+    )
+    // One without a translation still says in German that the entry is wrong.
+    expect(broken('the moon is full')).toBe('Die Eingabe ist nicht gültig. (the moon is full)')
+  })
+
+  it('know the server’s sentences as its sources have them', () => {
+    const sources = backendSources.join('\n').replaceAll('\\"', '"')
+    const gone = RULES_DE.map(([sentence]) => sentence).filter((s) => !sources.includes(s))
+    expect(gone).toEqual([])
+    for (const [sentence, german] of RULES_DE) {
+      const parts = sentence.match(/\{[^}]*\}/g)?.length ?? 0
+      for (const [, n] of german.matchAll(/\{(\d)\}/g)) expect(Number(n)).toBeLessThanOrEqual(parts)
+    }
   })
 })

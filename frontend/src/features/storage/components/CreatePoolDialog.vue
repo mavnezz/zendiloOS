@@ -213,6 +213,7 @@ async function create(): Promise<void> {
 <template>
   <StepDialog
     v-model:open="open"
+    keeps-input
     :title="t('storage.create.title')"
     :close-label="t('desktop.close')"
     :steps="STEPS.map((name) => t(`storage.create.steps.${name}`))"

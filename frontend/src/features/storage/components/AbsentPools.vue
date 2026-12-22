@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { DatabaseBackup, Import, Trash2 } from 'lucide-vue-next'
+import { DatabaseBackup, Import, LoaderCircle, Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -9,6 +9,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
+import { LoadState } from '@/shared/ui/load-state'
 
 import { claimPool, forgetPool, useAbsentPools, useRefreshStorage } from '../api'
 import ImportPoolDialog from './ImportPoolDialog.vue'
@@ -21,14 +22,18 @@ import ImportPoolDialog from './ImportPoolDialog.vue'
  * once confirmed. A pool on no disk here can be forgotten, with its shares,
  * once it is gone for good. For administrators (`storage.manage`) only.
  */
-const { t } = useI18n()
-const { data: absent } = useAbsentPools(true)
+const i18n = useI18n()
+const { t } = i18n
+const { data: absent, error, refetch } = useAbsentPools(true)
 const refresh = useRefreshStorage()
 const importing = ref<{ found: FoundPool; known: NamedPool | null } | null>(null)
 const claiming = ref<OtherPool | null>(null)
 const claimError = ref<string | null>(null)
 const forgetting = ref<NamedPool | null>(null)
 const forgetError = ref<string | null>(null)
+
+/** The pool being claimed or forgotten now: its button waits. */
+const working = ref<string | null>(null)
 
 const others = computed(() => absent.value?.not_the_configurations ?? [])
 const shown = computed(
@@ -40,28 +45,42 @@ const shown = computed(
       others.value.length > 0),
 )
 
+/** ZFS's word for a pool's state, in ours. */
+function state(found: FoundPool): string {
+  const word = found.state.toLowerCase()
+  const key = `storage.vdevState.${word === 'unavail' ? 'unavailable' : word}`
+  return i18n.te(key) ? t(key) : found.state
+}
+
 async function claim(other: OtherPool): Promise<void> {
   claimError.value = null
+  working.value = other.pool.name
   try {
     await claimPool(other.pool.name)
     await refresh()
   } catch (failure) {
     claimError.value = problemMessage(failure)
+  } finally {
+    working.value = null
   }
 }
 
 async function forget(pool: NamedPool): Promise<void> {
   forgetError.value = null
+  working.value = pool.name
   try {
     await forgetPool(pool.name, pool.docker)
     await refresh()
   } catch (failure) {
     forgetError.value = problemMessage(failure)
+  } finally {
+    working.value = null
   }
 }
 </script>
 
 <template>
+  <LoadState v-if="error" :loaded="absent !== undefined" :error="error" :retry="refetch" />
   <section
     v-if="shown && absent"
     class="grid gap-3 rounded-lg border border-dashed p-4"
@@ -101,17 +120,19 @@ async function forget(pool: NamedPool): Promise<void> {
           <Badge v-if="entry.found.other_host" variant="warning">
             {{ t('storage.imports.otherHost') }}
           </Badge>
-          <Badge
-            v-if="!entry.found.can_import"
-            variant="destructive"
-            :title="entry.found.action ?? ''"
-          >
+          <Badge v-if="!entry.found.can_import" variant="destructive">
             {{ t('storage.imports.cannotImport') }}
           </Badge>
           <Button v-else size="sm" @click="importing = { found: entry.found, known: entry.pool }">
             <Import />
             {{ t('storage.imports.import') }}
           </Button>
+          <p
+            v-if="!entry.found.can_import && entry.found.action"
+            class="basis-full text-xs text-muted-foreground"
+          >
+            {{ entry.found.action }}
+          </p>
         </li>
       </ul>
     </template>
@@ -135,7 +156,13 @@ async function forget(pool: NamedPool): Promise<void> {
             }}
           </span>
           <span class="flex-1" />
-          <Button size="sm" variant="outline" @click="claiming = other">
+          <Button
+            size="sm"
+            variant="outline"
+            :disabled="working !== null"
+            @click="claiming = other"
+          >
+            <LoaderCircle v-if="working === other.pool.name" class="animate-spin" />
             {{ t('storage.imports.claim') }}
           </Button>
         </li>
@@ -157,8 +184,14 @@ async function forget(pool: NamedPool): Promise<void> {
               {{ t('storage.imports.missingShares', { names: pool.shares.join(', ') }) }}
             </template>
           </span>
-          <Button size="sm" variant="outline" @click="forgetting = pool">
-            <Trash2 />
+          <Button
+            size="sm"
+            variant="outline"
+            :disabled="working !== null"
+            @click="forgetting = pool"
+          >
+            <LoaderCircle v-if="working === pool.name" class="animate-spin" />
+            <Trash2 v-else />
             {{ t('storage.imports.forget') }}
           </Button>
         </li>
@@ -174,18 +207,24 @@ async function forget(pool: NamedPool): Promise<void> {
           class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/50 px-3 py-2"
         >
           <span class="font-mono text-sm font-semibold">{{ found.name }}</span>
-          <span class="text-xs text-muted-foreground">{{ found.state }}</span>
+          <span class="text-xs text-muted-foreground">{{ state(found) }}</span>
           <span class="flex-1" />
           <Badge v-if="found.other_host" variant="warning">
             {{ t('storage.imports.otherHost') }}
           </Badge>
-          <Badge v-if="!found.can_import" variant="destructive" :title="found.action ?? ''">
+          <Badge v-if="!found.can_import" variant="destructive">
             {{ t('storage.imports.cannotImport') }}
           </Badge>
           <Button v-else size="sm" variant="outline" @click="importing = { found, known: null }">
             <Import />
             {{ t('storage.imports.adopt') }}
           </Button>
+          <p
+            v-if="!found.can_import && found.action"
+            class="basis-full text-xs text-muted-foreground"
+          >
+            {{ found.action }}
+          </p>
         </li>
       </ul>
     </template>

@@ -13,13 +13,14 @@ import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { ModalDialog } from '@/shared/ui/dialog'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
 import { useImages, usePruneImages, usePullImage, useRemoveImage } from '../api'
 
 const { t } = useI18n()
 const notifications = useNotifications()
-const { data: images, isPending } = useImages()
+const { data: images, error: unread, refetch } = useImages()
 const pull = usePullImage()
 const remove = useRemoveImage()
 const prune = usePruneImages()
@@ -89,62 +90,70 @@ function confirmRemove(): void {
       </Button>
     </div>
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
-    <div v-else class="overflow-hidden rounded-xl border bg-card">
-      <Table>
-        <TableHeader class="bg-muted/50">
-          <TableRow class="hover:bg-transparent">
-            <TableHead>{{ t('docker.images.name') }}</TableHead>
-            <TableHead>ID</TableHead>
-            <TableHead>{{ t('docker.images.size') }}</TableHead>
-            <TableHead class="hidden @3xl:table-cell">{{ t('docker.images.created') }}</TableHead>
-            <TableHead>{{ t('docker.images.usedBy') }}</TableHead>
-            <TableHead class="w-12"
-              ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
-            >
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="image in shown" :key="image.id">
-            <TableCell>
-              <span class="grid gap-0.5">
-                <span v-for="name in image.references" :key="name" class="font-medium">{{
-                  name
-                }}</span>
-                <span v-if="!image.references.length" class="text-muted-foreground">{{
-                  t('docker.images.unnamed')
-                }}</span>
-              </span>
-            </TableCell>
-            <TableCell class="font-mono text-dense text-muted-foreground">{{
-              short(image.id)
-            }}</TableCell>
-            <TableCell class="tabular-nums">{{ formatBytes(image.size_bytes) }}</TableCell>
-            <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
-              image.created_at ? formatDateTime(image.created_at * 1000) : '–'
-            }}</TableCell>
-            <TableCell>
-              <span v-if="image.used_by.length" class="text-sm">{{
-                image.used_by.join(', ')
-              }}</span>
-              <Badge v-else variant="outline">{{ t('docker.images.unused') }}</Badge>
-            </TableCell>
-            <TableCell>
-              <Button
-                variant="ghost"
-                size="icon"
-                :disabled="image.used_by.length > 0"
-                :title="t('docker.actions.delete')"
-                :aria-label="t('docker.actions.delete')"
-                @click="removing = image"
+    <LoadState
+      :loaded="images !== undefined"
+      :error="unread"
+      :retry="refetch"
+      :empty="!images?.length"
+      :empty-text="t('docker.images.none')"
+      :no-match="!shown.length"
+    >
+      <div class="overflow-hidden rounded-xl border bg-card">
+        <Table>
+          <TableHeader class="bg-muted/50">
+            <TableRow class="hover:bg-transparent">
+              <TableHead>{{ t('docker.images.name') }}</TableHead>
+              <TableHead>ID</TableHead>
+              <TableHead>{{ t('docker.images.size') }}</TableHead>
+              <TableHead class="hidden @3xl:table-cell">{{ t('docker.images.created') }}</TableHead>
+              <TableHead>{{ t('docker.images.usedBy') }}</TableHead>
+              <TableHead class="w-12"
+                ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
               >
-                <Trash2 />
-              </Button>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="image in shown" :key="image.id">
+              <TableCell>
+                <span class="grid gap-0.5">
+                  <span v-for="name in image.references" :key="name" class="font-medium">{{
+                    name
+                  }}</span>
+                  <span v-if="!image.references.length" class="text-muted-foreground">{{
+                    t('docker.images.unnamed')
+                  }}</span>
+                </span>
+              </TableCell>
+              <TableCell class="font-mono text-dense text-muted-foreground">{{
+                short(image.id)
+              }}</TableCell>
+              <TableCell class="tabular-nums">{{ formatBytes(image.size_bytes) }}</TableCell>
+              <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
+                image.created_at ? formatDateTime(image.created_at * 1000) : '–'
+              }}</TableCell>
+              <TableCell>
+                <span v-if="image.used_by.length" class="text-sm">{{
+                  image.used_by.join(', ')
+                }}</span>
+                <Badge v-else variant="outline">{{ t('docker.images.unused') }}</Badge>
+              </TableCell>
+              <TableCell>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  :disabled="image.used_by.length > 0"
+                  :title="t('docker.actions.delete')"
+                  :aria-label="t('docker.actions.delete')"
+                  @click="removing = image"
+                >
+                  <Trash2 />
+                </Button>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+    </LoadState>
     <ModalDialog
       v-model:open="pulling"
       :title="t('docker.images.pull')"
