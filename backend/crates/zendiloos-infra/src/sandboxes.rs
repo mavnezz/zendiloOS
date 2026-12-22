@@ -220,6 +220,7 @@ mod tests {
             volume: VolumeNumber::new(1).unwrap(),
             shares: Vec::new(),
             guid: None,
+            docker: false,
         };
         let found = ImportablePool {
             name: "stray".into(),

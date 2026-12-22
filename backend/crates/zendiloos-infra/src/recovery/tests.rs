@@ -94,6 +94,28 @@ async fn a_backup_is_restored_on_another_installation_with_its_database_staged()
     );
 }
 
+/// A restore cut off leaves the backup's database, in the clear, beside
+/// what a finished one staged: the next start removes it, and that only.
+#[test]
+fn what_a_restore_cut_off_left_goes_at_the_next_start() {
+    let state = tempfile::tempdir().unwrap();
+    forget_cut_off_restores(state.path());
+    let restore = state.path().join("restore");
+    fs::create_dir(&restore).unwrap();
+    for name in ["incoming-12-34.db", "incoming-12-34.db-wal", "zendiloos.db", "follow-up"] {
+        fs::write(restore.join(name), b"secret").unwrap();
+    }
+
+    forget_cut_off_restores(state.path());
+
+    let mut left: Vec<_> = fs::read_dir(&restore)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["follow-up", "zendiloos.db"]);
+}
+
 /// The sandboxes' connection log is no configuration: the backup leaves
 /// its rows out (the keys stay), and the restored database takes new ones.
 #[tokio::test]

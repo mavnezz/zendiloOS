@@ -29,6 +29,10 @@ pub trait ShareRepository: Send + Sync {
 
     async fn delete(&self, id: ShareId) -> Result<(), PortError>;
 
+    /// Deletes the records of every share on `pool`, those being deleted
+    /// too: all of them or none.
+    async fn delete_on_pool(&self, pool: &str) -> Result<(), PortError>;
+
     /// Hides a share while its data goes (`true`), or shows it again. A
     /// hidden share is left out of `list` and `find`; its name stays taken.
     async fn set_deleting(&self, id: ShareId, deleting: bool) -> Result<(), PortError>;

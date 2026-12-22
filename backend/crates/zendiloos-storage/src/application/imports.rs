@@ -334,16 +334,23 @@ impl PoolImports {
 
 impl PoolImports {
     /// Forgets a pool gone for good ([`AbsentPools::missing`]: not imported
-    /// and on no disk here), with `confirm` naming it again: the records of
-    /// its shares go, then its mount units and its GUID, so that its name,
-    /// its volume number and its shares' names are free again. No ZFS
-    /// command touches it. Refused while apps, the personal folders, the
-    /// virtual machines' or the sandboxes' storage, or Docker's data are on
-    /// it, and while something uses one of its shares. Audited.
+    /// and on no disk here), with `confirm` naming it again: its mount units
+    /// go, then the records of its shares and of the virtual machines'
+    /// location, and its GUID last, so that its name, its volume number and
+    /// its shares' names are free again. No ZFS command touches it.
+    ///
+    /// Refused, before anything is done, while apps, the personal folders or
+    /// the sandboxes' storage are on it, Docker's data unless `docker` says
+    /// it goes too, a virtual machine has a disk or the image library an
+    /// image on it, or something uses one of its shares. Cut off or failing
+    /// in between, the pool is still known and forgetting it again goes on:
+    /// the units removed first touch no data, and are made again should its
+    /// disks come back meanwhile. Audited.
     pub async fn forget(
         &self,
         name: &str,
         confirm: &str,
+        docker: bool,
         actor: &Actor,
         request: &RequestContext,
     ) -> Result<(), StorageError> {
@@ -356,18 +363,24 @@ impl PoolImports {
         let others: Vec<Occupant> = self
             .context
             .occupants
-            .on_volume(pool.volume, request)
+            .of_pool(name, pool.volume, request)
             .await?
             .into_iter()
-            .filter(|occupant| !matches!(occupant, Occupant::Share(_)))
+            .filter(|occupant| match occupant {
+                // Those who keep them say whether they may go.
+                Occupant::Share(_) | Occupant::VirtualMachines => false,
+                Occupant::Docker => !docker,
+                _ => true,
+            })
             .collect();
         if !others.is_empty() {
             return Err(StorageError::PoolInUse(others));
         }
         let pool_name = PoolName::parse(name).map_err(domain::PlanError::from)?;
+        self.observer.pool_forgettable(name, request).await?;
         let forgotten = async {
+            self.context.admin.forget_volume(&pool_name, pool.volume, docker, request).await?;
             self.observer.pool_forgotten(name, request).await?;
-            self.context.admin.forget_volume(&pool_name, pool.volume, request).await?;
             self.known.forget_guid(name).await?;
             Ok::<(), StorageError>(())
         }
@@ -437,6 +450,7 @@ mod tests {
             volume: VolumeNumber::new(volume).unwrap(),
             shares: shares.iter().map(|&s| s.to_owned()).collect(),
             guid: None,
+            docker: false,
         }
     }
 
@@ -565,7 +579,7 @@ mod tests {
         let forget = |name: &'static str, confirm: &'static str| {
             let imports = s.storage.imports.clone();
             let request = request.clone();
-            async move { imports.forget(name, confirm, &alice(), &request).await }
+            async move { imports.forget(name, confirm, false, &alice(), &request).await }
         };
 
         let mistyped = forget("cold", "clod").await;
@@ -600,6 +614,55 @@ mod tests {
         assert_eq!(*s.fake.guids.lock().unwrap(), [("cold".to_owned(), None)]);
         let entry = s.audit.entries().pop().unwrap();
         assert_eq!((entry.action, entry.target.as_deref()), ("storage.forget_pool", Some("cold")));
+    }
+
+    /// The agent refuses, or does not answer: every record is still there,
+    /// and forgetting the pool again goes on.
+    #[tokio::test]
+    async fn the_host_forgets_a_pool_before_its_records_go() {
+        let s = setup();
+        let request = RequestContext::default();
+        s.fake.known.lock().unwrap().push(known("cold", 3, &["old"]));
+        *s.fake.forget_volume_refusal.lock().unwrap() = Some("/volume3 is mounted".into());
+        let refused = s.storage.imports.forget("cold", "cold", false, &alice(), &request).await;
+        assert!(
+            matches!(refused, Err(StorageError::Refused(ref why)) if why.contains("mounted")),
+            "{refused:?}"
+        );
+        assert!(s.fake.pools_forgotten.lock().unwrap().is_empty(), "no record went");
+        assert!(s.fake.guids.lock().unwrap().is_empty(), "nor its GUID");
+        assert_eq!(s.audit.entries().pop().unwrap().outcome, Outcome::Failure);
+
+        *s.fake.forget_volume_refusal.lock().unwrap() = None;
+        s.storage.imports.forget("cold", "cold", false, &alice(), &request).await.unwrap();
+        assert_eq!(*s.fake.pools_forgotten.lock().unwrap(), ["cold"]);
+    }
+
+    /// Docker's data goes with its pool only when that is asked for; the
+    /// virtual machines' location when nothing keeps it.
+    #[tokio::test]
+    async fn dockers_data_is_forgotten_with_its_pool_only_when_asked_for() {
+        let s = setup();
+        let request = RequestContext::default();
+        s.fake.known.lock().unwrap().push(KnownPool { docker: true, ..known("cold", 3, &[]) });
+        s.fake.occupants.lock().unwrap().extend([(3, Occupant::VirtualMachines), (3, Occupant::Docker)]);
+        let refused = s.storage.imports.forget("cold", "cold", false, &alice(), &request).await;
+        assert!(
+            matches!(refused, Err(StorageError::PoolInUse(ref others)) if *others == [Occupant::Docker]),
+            "{refused:?}"
+        );
+        assert!(s.fake.calls().is_empty());
+
+        s.storage.imports.forget("cold", "cold", true, &alice(), &request).await.unwrap();
+        assert_eq!(s.fake.calls(), ["forget cold 3 with Docker's data"]);
+
+        // The sandboxes' storage keeps it, whatever is asked for.
+        s.fake.occupants.lock().unwrap().push((3, Occupant::Sandboxes));
+        let refused = s.storage.imports.forget("cold", "cold", true, &alice(), &request).await;
+        assert!(
+            matches!(refused, Err(StorageError::PoolInUse(ref others)) if *others == [Occupant::Sandboxes]),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]

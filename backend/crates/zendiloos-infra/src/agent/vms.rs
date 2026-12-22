@@ -827,6 +827,13 @@ impl VmHost for AgentVms {
         }
     }
 
+    async fn take_start_failures(&self, context: &RequestContext) -> Result<Vec<String>, PortError> {
+        match call(self.transport(), Request::TakeVmStartFailures {}, context).await? {
+            Response::VmStartFailures { vms } => Ok(vms.iter().map(|id| id.as_str().to_owned()).collect()),
+            other => Err(unexpected(other)),
+        }
+    }
+
     async fn host_devices(&self, context: &RequestContext) -> Result<HostDevices, PortError> {
         match call(self.transport(), Request::VmHostDevices {}, context).await? {
             Response::VmHostDevices { iommu, usb, pci } => Ok(HostDevices {

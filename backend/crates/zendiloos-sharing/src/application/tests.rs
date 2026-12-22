@@ -2110,6 +2110,24 @@ async fn a_readers_listing_is_not_writable_although_the_agent_could_write() {
     assert!(alices.writable);
 }
 
+/// zendiloosd stops while Samba and NFS are applied, and the disks, only
+/// unplugged, are back at the next start: no share's data is destroyed.
+#[tokio::test]
+async fn forgetting_a_pool_cut_off_leaves_nothing_to_destroy() {
+    let s = setup();
+    let request = RequestContext::default();
+    s.sharing.create(input("photos", "tank"), &alice(), &request).await.unwrap();
+    s.host.hang_apply.store(true, std::sync::atomic::Ordering::Relaxed);
+    let forgetting = s.sharing.pool_forgotten("tank", &request);
+    let cut_off = tokio::time::timeout(std::time::Duration::from_millis(50), forgetting).await;
+    assert!(cut_off.is_err(), "still applying");
+    s.host.hang_apply.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.shares.deleting().await.unwrap().is_empty(), "never marked as being deleted");
+    assert_eq!(s.sharing.finish_deletions(&request).await.unwrap(), 0);
+    assert_eq!(s.sharing.list().await.unwrap().len(), 1, "recorded as before");
+    assert!(!s.host.calls().iter().any(|c| c.starts_with("destroy")), "{:?}", s.host.calls());
+}
+
 #[tokio::test]
 async fn the_shares_of_a_pool_forgotten_go_without_touching_a_dataset() {
     let s = setup();
@@ -2129,6 +2147,13 @@ async fn the_shares_of_a_pool_forgotten_go_without_touching_a_dataset() {
     assert_eq!(s.sharing.list().await.unwrap().len(), 1, "offered again");
     assert_eq!(s.shares.deleting().await.unwrap().len(), 1, "still waiting");
     s.host.refuse_apply.store(false, std::sync::atomic::Ordering::Relaxed);
+    // The records cannot go: none did, and none waits to be destroyed.
+    s.shares.11.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.sharing.pool_forgotten("tank", &request).await.is_err());
+    assert_eq!(s.shares.deleting().await.unwrap().len(), 1, "photos is not marked as being deleted");
+    let config = s.host.configs.lock().unwrap().last().unwrap().clone();
+    assert!(config.smb.iter().any(|spec| spec.name == photos.name), "offered again");
+    s.shares.11.store(false, std::sync::atomic::Ordering::Relaxed);
 
     let forgotten = s.sharing.pool_forgotten("tank", &request).await.unwrap();
 

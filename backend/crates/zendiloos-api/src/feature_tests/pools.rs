@@ -34,12 +34,14 @@ fn restored(h: &Harness) {
             volume: VolumeNumber::new(1).unwrap(),
             shares: vec!["photos".into()],
             guid: None,
+            docker: false,
         },
         KnownPool {
             name: "cold".into(),
             volume: VolumeNumber::new(2).unwrap(),
             shares: Vec::new(),
             guid: None,
+            docker: false,
         },
     ]);
     h.storage
@@ -59,7 +61,7 @@ async fn administrators_see_the_pools_to_import_and_import_them() {
     assert_eq!(
         absent.body["known"],
         json!([{
-            "pool": { "name": "tank", "volume": 1, "mount_point": "/volume1", "shares": ["photos"] },
+            "pool": { "name": "tank", "volume": 1, "mount_point": "/volume1", "shares": ["photos"], "docker": false },
             "found": {
                 "name": "tank", "id": "9846106214133009000", "state": "ONLINE", "other_host": true,
                 "can_import": true, "status": "The pool was last accessed by another system.",
@@ -71,7 +73,7 @@ async fn administrators_see_the_pools_to_import_and_import_them() {
     );
     assert_eq!(
         absent.body["missing"],
-        json!([{ "name": "cold", "volume": 2, "mount_point": "/volume2", "shares": [] }])
+        json!([{ "name": "cold", "volume": 2, "mount_point": "/volume2", "shares": [], "docker": false }])
     );
     assert_eq!(absent.body["foreign"][0]["name"], "stray");
     assert_eq!(absent.body["free_volume"], 3);
@@ -157,13 +159,14 @@ async fn another_pool_of_the_configurations_name_is_taken_as_its_own() {
         volume: VolumeNumber::new(1).unwrap(),
         shares: vec!["photos".into()],
         guid: Some(1),
+        docker: false,
     });
     let admin = h.sign_in("alice", Role::Admin).await;
     let absent = h.send(empty(with_csrf(get("/api/v1/storage/pools/absent"), &admin))).await;
     assert_eq!(
         absent.body["not_the_configurations"],
         json!([{
-            "pool": { "name": "tank", "volume": 1, "mount_point": "/volume1", "shares": ["photos"] },
+            "pool": { "name": "tank", "volume": 1, "mount_point": "/volume1", "shares": ["photos"], "docker": false },
             "guid": "9846106214133009000",
         }])
     );
@@ -215,4 +218,12 @@ async fn a_pool_gone_for_good_is_forgotten() {
     assert_eq!(forgotten.status, StatusCode::NO_CONTENT, "{:?}", forgotten.body);
     assert_eq!(h.storage.calls(), ["forget cold 2"]);
     assert_eq!(*h.storage.pools_forgotten.lock().unwrap(), ["cold"]);
+
+    // Docker's data goes with it only when the request says so.
+    h.storage.occupants.lock().unwrap().push((2, zendiloos_storage::domain::Occupant::Docker));
+    let refused = forget(&admin, json!({ "name": "cold", "confirm": "cold" })).await;
+    assert_problem(&refused, StatusCode::CONFLICT, "pool_in_use");
+    let forgotten = forget(&admin, json!({ "name": "cold", "confirm": "cold", "docker": true })).await;
+    assert_eq!(forgotten.status, StatusCode::NO_CONTENT, "{:?}", forgotten.body);
+    assert_eq!(h.storage.calls()[1], "forget cold 2 with Docker's data");
 }
