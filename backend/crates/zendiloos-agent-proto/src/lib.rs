@@ -104,7 +104,7 @@ pub use sandboxes::{
     SANDBOX_GUEST_FILES, SANDBOX_GUEST_PROGRAM, SANDBOX_GUEST_TOOLS, SANDBOX_HOME_LABEL, SANDBOX_NAS_RESERVE,
     SANDBOX_RELAY_UNIT, SANDBOX_ROOT_LABEL, SANDBOX_RUN, SANDBOX_TOOLS_LABEL, SANDBOXES_DATASET,
     SANDBOXES_DIRECTORY, SandboxBase, SandboxBaseBuilt, SandboxBaseFacts, SandboxCid, SandboxFolder,
-    SandboxGuestConfig, SandboxId, SandboxSpec, SandboxStorage, SpecFields as SandboxSpecFields,
+    SandboxGuestConfig, SandboxId, SandboxKept, SandboxSpec, SandboxStorage, SpecFields as SandboxSpecFields,
 };
 pub use services::{
     FileServices, InvalidVetoFiles, InvalidWorkgroup, SmbEncryption, SmbProtocol, SmbSigning, VetoFiles,
@@ -896,10 +896,15 @@ pub enum Request {
     /// runs or a zvol is below its dataset (a base image, later a
     /// sandbox's disk); what a build cut off left goes first. Its mount is
     /// stopped, `<pool>/zendiloos.sandboxes` destroyed with what is below
-    /// it (`zfs destroy -r`, never `-R`) and its unit removed.
+    /// it (`zfs destroy -r`, never `-R`) and its unit removed. Of a pool
+    /// that is gone for good (`pool_gone`: zendiloosd found it neither
+    /// imported nor on a disk), only the unit goes; refused while that pool
+    /// is imported after all, and while a sandbox is kept on it.
     RemoveSandboxStorage {
         pool: PoolName,
         volume: VolumeNumber,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pool_gone: bool,
     },
     /// Builds base image `base` on the sandboxes' storage: Debian from its
     /// signed archives (`mmdebstrap`, the mirrors the NAS uses for Debian's
@@ -948,9 +953,18 @@ pub enum Request {
     /// Stops a sandbox: an ACPI shutdown, the domain destroyed after a
     /// minute (at once with `force`), then virtiofsd, the pin and the run
     /// directory go. One stopped already only loses what is left of them.
+    /// With `unmark` it no longer starts with the machine: for one no
+    /// record of zendiloosd's names, whose settings nobody can change.
     StopSandbox {
         id: SandboxId,
         force: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unmark: bool,
+    },
+    /// Lets a paused sandbox go on: QEMU pauses one whose write found no
+    /// space left on its storage. Refused for one that is not paused.
+    ResumeSandbox {
+        id: SandboxId,
     },
     /// Gives a stopped sandbox a new system disk, a clone of `spec`'s base,
     /// with that base's kernel; its home disk stays.
@@ -959,10 +973,14 @@ pub enum Request {
     },
     /// Removes a sandbox: its domain powered off and undefined, its units,
     /// disks, kernel, account and kept files gone. What is gone already is
-    /// no failure.
+    /// no failure; a pool that is not imported is one, as its disks are on
+    /// it still. Of a pool that is gone for good (`pool_gone`, as for
+    /// [`Request::RemoveSandboxStorage`]) disks and kernel are passed by.
     RemoveSandbox {
         id: SandboxId,
         storage: SandboxStorage,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pool_gone: bool,
     },
     /// What the sandboxes do and use: `virsh list --all` and `virsh
     /// domstats` of their domains alone, the memory every running domain
@@ -1541,6 +1559,7 @@ impl Request {
             Request::DefineSandbox { .. } => "define_sandbox",
             Request::StartSandbox { .. } => "start_sandbox",
             Request::StopSandbox { .. } => "stop_sandbox",
+            Request::ResumeSandbox { .. } => "resume_sandbox",
             Request::ResetSandboxSystem { .. } => "reset_sandbox_system",
             Request::RemoveSandbox { .. } => "remove_sandbox",
             Request::SandboxStats {} => "sandbox_stats",
@@ -1990,6 +2009,10 @@ pub enum Response {
         storage: Option<SandboxStorage>,
         /// The base images on it, the oldest first.
         bases: Vec<SandboxBaseFacts>,
+        /// The bases were looked for: the storage is there and ZFS listed
+        /// it. Where not (its pool not imported), `bases` says nothing.
+        #[serde(default)]
+        bases_known: bool,
         /// Other pools that carry a dataset `zendiloos.sandboxes` (one
         /// imported from another installation): not mounted, not used.
         #[serde(default)]
@@ -2009,6 +2032,10 @@ pub enum Response {
         /// The machine's memory, and the least ZFS keeps for its cache.
         memory_bytes: u64,
         arc_min_bytes: u64,
+        /// The sandboxes the agent keeps, whether or not zendiloosd has a
+        /// record of them.
+        #[serde(default)]
+        kept: Vec<SandboxKept>,
     },
     /// The socket comes beside this answer ([`Request::OpenSandboxTerminal`]).
     SandboxTerminal {},

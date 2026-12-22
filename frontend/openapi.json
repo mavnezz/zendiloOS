@@ -11405,12 +11405,142 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Takes the sandboxes' storage off its pool, so the pool can be deleted or\nthe storage go on another: its dataset and mount unit go. Refused while\na base image is there or being built. Needs `sandboxes.manage`.",
+        "summary": "Takes the sandboxes' storage off its pool, so the pool can be deleted or\nthe storage go on another: its dataset and mount unit go. Refused while\na sandbox or a base image is there or one is being built. Off a pool\nthat is gone for good (not imported and on no disk here) once no sandbox\nis left: what was on it went with it. Needs `sandboxes.manage`.",
         "operationId": "remove_sandbox_storage",
         "responses": {
           "204": {},
           "409": {
             "description": "`sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/unrecorded/{id}/delete": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Removes a sandbox zendiloOS has no record of, as a job\n(`sandboxes.remove`): powered off, its domain, disks, account and units\ngone. Needs `sandboxes.manage`.",
+        "operationId": "remove_unrecorded_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none, or one zendiloOS has a record of",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_busy`; `sandboxes_not_set_up`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`confirmation_mismatch`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/unrecorded/{id}/stop": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Stops a sandbox zendiloOS has no record of, as a job (`sandboxes.stop`);\nit does not start with the NAS again. Needs `sandboxes.manage`.",
+        "operationId": "stop_unrecorded_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none, or one zendiloOS has a record of",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_busy`",
             "content": {
               "application/json": {
                 "schema": {
@@ -11850,7 +11980,7 @@
             }
           },
           "409": {
-            "description": "`sandbox_running`: stop it first; `sandbox_busy`; `sandbox_no_folder`",
+            "description": "`sandbox_running`: stop it first; `sandbox_folder_busy`: another sandbox (named) works on the folder, one around it or one in it; `sandbox_busy`; `sandbox_no_folder`",
             "content": {
               "application/json": {
                 "schema": {
@@ -11882,7 +12012,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare, and so do its checkpoints, as the share's snapshots. Needs\n`sandboxes.manage`.",
+        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare, and so do its checkpoints, as the share's snapshots. Where its\nstorage's pool is gone for good, its disks are not looked for. Needs\n`sandboxes.manage`.",
         "operationId": "remove_sandbox",
         "parameters": [
           {
@@ -11957,7 +12087,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Sets what is opened to a sandbox although the relay's rules close it\n(`sandboxes.openings`): hosts and networks in the LAN, a VPN's or\nDocker's, with all their ports or one. The NAS itself opens only on a\nport named, and never on one of its own services' (its web interface,\nSSH, Samba, NFS, being found, NUT's server); the loopback, link-local,\nmulticast and reserved addresses never. At any time: the relay takes\nthem at once while the sandbox runs (one taken away is refused from\nthen on); its guest lets a new one through from its next start. Needs\n`sandboxes.manage`.",
+        "summary": "Sets what is opened to a sandbox although the relay's rules close it\n(`sandboxes.openings`): hosts and networks in the LAN, a VPN's or\nDocker's, with all their ports or one. The NAS itself opens only on a\nport named, and never on one of its own services' (its web interface,\nSSH, Samba, NFS, being found, NUT's server); the loopback, link-local,\nmulticast and reserved addresses never. At any time: the relay takes\nthem at once while the sandbox runs (one taken away is refused from\nthen on, and what it held open is closed); its guest lets a new one through from its next start. Needs\n`sandboxes.manage`.",
         "operationId": "set_sandbox_openings",
         "parameters": [
           {
@@ -11984,7 +12114,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Sandbox"
+                  "$ref": "#/components/schemas/SandboxOpeningsSet"
                 }
               }
             }
@@ -12120,7 +12250,54 @@
             }
           },
           "409": {
-            "description": "`sandbox_busy`; `sandbox_relay_absent`",
+            "description": "`sandbox_busy`; `sandbox_relay_absent`; `sandbox_folder_busy`; `sandbox_disks_missing`, `sandbox_storage_missing`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{id}/resume": {
+      "post": {
+        "tags": [
+          "sandboxes"
+        ],
+        "summary": "Lets a paused sandbox go on: one whose storage had no space left. Where\nit still has none, it is paused again at its next write. Needs\n`sandboxes.manage`.",
+        "operationId": "resume_sandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sandbox_not_paused`; `sandbox_busy`; `refused`",
             "content": {
               "application/json": {
                 "schema": {
@@ -12220,7 +12397,7 @@
             }
           },
           "409": {
-            "description": "`sandbox_running`; `sandbox_busy`; `sandbox_relay_absent`: the relay is not running; `sandbox_memory`: it would leave the NAS too little memory (the detail says how much); `sandboxes_not_set_up`",
+            "description": "`sandbox_running`; `sandbox_busy`; `sandbox_relay_absent`: the relay is not running; `sandbox_memory`: it would leave the NAS too little memory (the detail says how much); `sandbox_folder_busy`: another sandbox's folder (named) that is its, around it or in it is copied back; `sandbox_disks_missing`, `sandbox_storage_missing`; `sandboxes_not_set_up`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28204,7 +28381,7 @@
         "properties": {
           "confirm": {
             "type": "string",
-            "description": "The sandbox's name, typed again."
+            "description": "The sandbox's name, typed again (the id of one without a name)."
           }
         },
         "additionalProperties": false
@@ -28796,7 +28973,7 @@
               "string",
               "null"
             ],
-            "description": "What a job does with it now: `creating`, `starting`, `booting` (its\ndomain runs and its start waits for the guest's tools; it may be\nstopped), `stopping`, `resetting`, `removing`, `changing`."
+            "description": "What a job does with it now: `creating`, `starting`, `booting` (its\ndomain runs and its start waits for the guest's tools; it may be\nstopped), `stopping`, `resuming`, `resetting`, `removing`,\n`changing`."
           },
           "checkpoints_keep": {
             "type": "integer",
@@ -29547,7 +29724,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "`disks`: its disks are not on the storage (it can only be removed);\n`storage`: the sandboxes' storage is not there (its pool not\nimported); `failed`: libvirt or the agent refused."
+            "description": "`disks`: its disks are not on the storage (it can only be removed);\n`storage`: the sandboxes' storage is not there (its pool not\nimported): the sandbox comes back with it; `failed`: libvirt or the agent refused."
           }
         }
       },
@@ -29568,6 +29745,23 @@
           }
         },
         "additionalProperties": false
+      },
+      "SandboxOpeningsSet": {
+        "type": "object",
+        "description": "What is opened to a sandbox now.",
+        "required": [
+          "sandbox",
+          "in_force"
+        ],
+        "properties": {
+          "in_force": {
+            "type": "boolean",
+            "description": "The relay goes by them (or the sandbox does not run). False where it\ncould not be told: until it is, asked again every half minute, it\ngoes by those of before."
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox"
+          }
+        }
       },
       "SandboxPlugin": {
         "type": "object",
@@ -29700,6 +29894,7 @@
         "enum": [
           "creating",
           "running",
+          "paused",
           "stopped",
           "missing",
           "unknown"
@@ -29798,6 +29993,7 @@
         "description": "The sandboxes and what they take of the machine.",
         "required": [
           "sandboxes",
+          "unrecorded",
           "running",
           "sandboxes_memory_bytes",
           "given_bytes",
@@ -29829,6 +30025,7 @@
           },
           "running": {
             "type": "integer",
+            "description": "How many run, those paused too.",
             "minimum": 0
           },
           "sandboxes": {
@@ -29842,6 +30039,13 @@
             "format": "int64",
             "description": "What the running sandboxes were given.",
             "minimum": 0
+          },
+          "unrecorded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnrecordedSandbox"
+            },
+            "description": "Those the NAS has and zendiloOS has no record of."
           }
         }
       },
@@ -31745,6 +31949,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "UnrecordedSandbox": {
+        "type": "object",
+        "description": "A sandbox the NAS has and zendiloOS has no record of: made after the\nconfiguration was backed up that was restored. It can only be stopped\nand removed.",
+        "required": [
+          "id",
+          "power"
+        ],
+        "properties": {
+          "busy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a job does with it now: `stopping`, `removing`."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name it had last, where it is known."
+          },
+          "power": {
+            "$ref": "#/components/schemas/SandboxPower"
+          }
+        }
       },
       "UpdateAccountRequest": {
         "type": "object",

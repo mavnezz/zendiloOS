@@ -3494,9 +3494,52 @@ export interface paths {
         /**
          * Takes the sandboxes' storage off its pool, so the pool can be deleted or
          *     the storage go on another: its dataset and mount unit go. Refused while
-         *     a base image is there or being built. Needs `sandboxes.manage`.
+         *     a sandbox or a base image is there or one is being built. Off a pool
+         *     that is gone for good (not imported and on no disk here) once no sandbox
+         *     is left: what was on it went with it. Needs `sandboxes.manage`.
          */
         post: operations["remove_sandbox_storage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/unrecorded/{id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Removes a sandbox zendiloOS has no record of, as a job
+         *     (`sandboxes.remove`): powered off, its domain, disks, account and units
+         *     gone. Needs `sandboxes.manage`.
+         */
+        post: operations["remove_unrecorded_sandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/unrecorded/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stops a sandbox zendiloOS has no record of, as a job (`sandboxes.stop`);
+         *     it does not start with the NAS again. Needs `sandboxes.manage`.
+         */
+        post: operations["stop_unrecorded_sandbox"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3627,7 +3670,8 @@ export interface paths {
         /**
          * Removes a sandbox as a job (`sandboxes.remove`): powered off, its
          *     domain, disks, kernel, account and units gone; its folder stays in its
-         *     share, and so do its checkpoints, as the share's snapshots. Needs
+         *     share, and so do its checkpoints, as the share's snapshots. Where its
+         *     storage's pool is gone for good, its disks are not looked for. Needs
          *     `sandboxes.manage`.
          */
         post: operations["remove_sandbox"];
@@ -3653,7 +3697,7 @@ export interface paths {
          *     SSH, Samba, NFS, being found, NUT's server); the loopback, link-local,
          *     multicast and reserved addresses never. At any time: the relay takes
          *     them at once while the sandbox runs (one taken away is refused from
-         *     then on); its guest lets a new one through from its next start. Needs
+         *     then on, and what it held open is closed); its guest lets a new one through from its next start. Needs
          *     `sandboxes.manage`.
          */
         put: operations["set_sandbox_openings"];
@@ -3699,6 +3743,27 @@ export interface paths {
          *     Needs `sandboxes.manage`.
          */
         post: operations["restart_sandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lets a paused sandbox go on: one whose storage had no space left. Where
+         *     it still has none, it is paused again at its next write. Needs
+         *     `sandboxes.manage`.
+         */
+        post: operations["resume_sandbox"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9224,7 +9289,7 @@ export interface components {
          */
         RemovableState: "mounted" | "ejected" | "failed" | "unmounted";
         RemoveSandboxRequest: {
-            /** @description The sandbox's name, typed again. */
+            /** @description The sandbox's name, typed again (the id of one without a name). */
             confirm: string;
         };
         RemoveVmLocationRequest: {
@@ -9433,7 +9498,8 @@ export interface components {
             /**
              * @description What a job does with it now: `creating`, `starting`, `booting` (its
              *     domain runs and its start waits for the guest's tools; it may be
-             *     stopped), `stopping`, `resetting`, `removing`, `changing`.
+             *     stopped), `stopping`, `resuming`, `resetting`, `removing`,
+             *     `changing`.
              */
             busy?: string | null;
             /**
@@ -9780,7 +9846,7 @@ export interface components {
             /**
              * @description `disks`: its disks are not on the storage (it can only be removed);
              *     `storage`: the sandboxes' storage is not there (its pool not
-             *     imported); `failed`: libvirt or the agent refused.
+             *     imported): the sandbox comes back with it; `failed`: libvirt or the agent refused.
              */
             reason: string;
         };
@@ -9792,6 +9858,16 @@ export interface components {
              *     The same one once; empty: none.
              */
             openings: string[];
+        };
+        /** @description What is opened to a sandbox now. */
+        SandboxOpeningsSet: {
+            /**
+             * @description The relay goes by them (or the sandbox does not run). False where it
+             *     could not be told: until it is, asked again every half minute, it
+             *     goes by those of before.
+             */
+            in_force: boolean;
+            sandbox: components["schemas"]["Sandbox"];
         };
         /**
          * @description The plugin: the hardware check, its packages, where its storage is and
@@ -9860,7 +9936,7 @@ export interface components {
          * @description What a sandbox does, as libvirt says it.
          * @enum {string}
          */
-        SandboxPower: "creating" | "running" | "stopped" | "missing" | "unknown";
+        SandboxPower: "creating" | "running" | "paused" | "stopped" | "missing" | "unknown";
         /**
          * @description A provider the gateway has a route for.
          * @enum {string}
@@ -9921,6 +9997,7 @@ export interface components {
              *     is refused when it would be left less.
              */
             reserve_bytes: number;
+            /** @description How many run, those paused too. */
             running: number;
             sandboxes: components["schemas"]["Sandbox"][];
             /**
@@ -9928,6 +10005,8 @@ export interface components {
              * @description What the running sandboxes were given.
              */
             sandboxes_memory_bytes: number;
+            /** @description Those the NAS has and zendiloOS has no record of. */
+            unrecorded: components["schemas"]["UnrecordedSandbox"][];
         };
         /** @enum {string} */
         ScanKind: "scrub" | "resilver";
@@ -10632,6 +10711,19 @@ export interface components {
         UninstallRequest: {
             /** @description The app's id, repeated: its data goes with it. */
             confirm: string;
+        };
+        /**
+         * @description A sandbox the NAS has and zendiloOS has no record of: made after the
+         *     configuration was backed up that was restored. It can only be stopped
+         *     and removed.
+         */
+        UnrecordedSandbox: {
+            /** @description What a job does with it now: `stopping`, `removing`. */
+            busy?: string | null;
+            id: string;
+            /** @description The name it had last, where it is known. */
+            name?: string | null;
+            power: components["schemas"]["SandboxPower"];
         };
         /** @description Absent fields stay as they are. */
         UpdateAccountRequest: {
@@ -19849,6 +19941,97 @@ export interface operations {
             };
         };
     };
+    remove_unrecorded_sandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveSandboxRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `not_found`: none, or one zendiloOS has a record of */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_busy`; `sandboxes_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `confirmation_mismatch` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stop_unrecorded_sandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `not_found`: none, or one zendiloOS has a record of */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_busy` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_sandbox: {
         parameters: {
             query?: never;
@@ -20143,7 +20326,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `sandbox_running`: stop it first; `sandbox_busy`; `sandbox_no_folder` */
+            /** @description `sandbox_running`: stop it first; `sandbox_folder_busy`: another sandbox (named) works on the folder, one around it or one in it; `sandbox_busy`; `sandbox_no_folder` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20235,7 +20418,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Sandbox"];
+                    "application/json": components["schemas"]["SandboxOpeningsSet"];
                 };
             };
             /** @description `not_found` */
@@ -20334,7 +20517,44 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `sandbox_busy`; `sandbox_relay_absent` */
+            /** @description `sandbox_busy`; `sandbox_relay_absent`; `sandbox_folder_busy`; `sandbox_disks_missing`, `sandbox_storage_missing` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resume_sandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `sandbox_not_paused`; `sandbox_busy`; `refused` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20403,7 +20623,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `sandbox_running`; `sandbox_busy`; `sandbox_relay_absent`: the relay is not running; `sandbox_memory`: it would leave the NAS too little memory (the detail says how much); `sandboxes_not_set_up` */
+            /** @description `sandbox_running`; `sandbox_busy`; `sandbox_relay_absent`: the relay is not running; `sandbox_memory`: it would leave the NAS too little memory (the detail says how much); `sandbox_folder_busy`: another sandbox's folder (named) that is its, around it or in it is copied back; `sandbox_disks_missing`, `sandbox_storage_missing`; `sandboxes_not_set_up` */
             409: {
                 headers: {
                     [name: string]: unknown;

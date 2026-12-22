@@ -89,6 +89,9 @@ pub struct HostFacts {
     pub ssh_generator_masked: bool,
     pub storage: Option<Storage>,
     pub bases: Vec<BaseOnHost>,
+    /// Whether `bases` says what the storage has: false while it cannot be
+    /// read, its pool not imported.
+    pub bases_known: bool,
     /// Other pools that carry a dataset of the sandboxes' (imported from
     /// another installation): not mounted, not used.
     pub unused_storage: Vec<String>,
@@ -182,8 +185,21 @@ pub trait SandboxHost: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), HostError>;
     /// Takes the storage off its pool: its dataset and mount unit go;
-    /// refused while anything is on it.
-    async fn remove_storage(&self, storage: &Storage, context: &RequestContext) -> Result<(), HostError>;
+    /// refused while anything is on it. Off one that is gone for good
+    /// (`pool_gone`), only its mount unit is there to go.
+    async fn remove_storage(
+        &self,
+        storage: &Storage,
+        pool_gone: bool,
+        context: &RequestContext,
+    ) -> Result<(), HostError>;
+}
+
+/// Pools that are gone, as the storage knows them.
+#[async_trait]
+pub trait LostPools: Send + Sync {
+    /// Whether `pool` is neither imported nor on any disk here.
+    async fn lost(&self, pool: &str, context: &RequestContext) -> Result<bool, PortError>;
 }
 
 pub struct SandboxesPorts {
@@ -191,6 +207,7 @@ pub struct SandboxesPorts {
     pub settings: Arc<dyn SettingsRepository>,
     pub users: Arc<dyn BaseUsers>,
     pub host: Arc<dyn SandboxHost>,
+    pub lost: Arc<dyn LostPools>,
     pub sandboxes: Arc<dyn SandboxRepository>,
     pub runtime: Arc<dyn SandboxRuntime>,
     pub relay: Arc<dyn RelayControl>,
@@ -279,10 +296,22 @@ pub enum SandboxesError {
     /// It works on no folder: it has no checkpoints.
     #[error("the sandbox works on no folder")]
     NoFolder,
-    /// Its disks, or its storage, are not there (a configuration restored
-    /// onto a NAS installed afresh): it can only be removed.
+    /// Its disks are not on the storage (a configuration restored onto a
+    /// NAS installed afresh): it can only be removed.
     #[error("the sandbox's disks are not there; it can only be removed")]
     DisksMissing,
+    /// The storage is not there: its pool (as kept) is not imported, or the
+    /// storage is not set up. The sandbox comes back with it.
+    #[error("the sandboxes' storage is not there{}", .0.as_ref().map(|pool| format!(": {pool} is not imported")).unwrap_or_default())]
+    StorageMissing(Option<String>),
+    /// Another sandbox, by name, works on the same folder, one around it or
+    /// one in it: a copy back and a sandbox writing there exclude each
+    /// other.
+    #[error("the sandbox {0} works on the same folder")]
+    FolderBusy(String),
+    /// Only a paused sandbox goes on.
+    #[error("the sandbox is not paused")]
+    NotPaused,
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -715,37 +744,80 @@ impl Sandboxes {
         Ok(())
     }
 
+    /// Whether the storage's pool is gone for good: not imported, and on no
+    /// disk here. What was on it need not be looked for.
+    pub(crate) async fn pool_gone(
+        &self,
+        storage: &Storage,
+        context: &RequestContext,
+    ) -> Result<bool, SandboxesError> {
+        if self.pool_here(storage, context).await? {
+            return Ok(false);
+        }
+        Ok(self.ports.lost.lost(&storage.pool, context).await?)
+    }
+
+    /// Whether the storage's pool is imported.
+    pub(crate) async fn pool_here(
+        &self,
+        storage: &Storage,
+        context: &RequestContext,
+    ) -> Result<bool, SandboxesError> {
+        Ok(self.ports.host.pools(context).await?.iter().any(|found| found.storage.pool == storage.pool))
+    }
+
     /// Takes the storage off its pool, so that pool can be deleted or the
     /// storage go on another: refused while a sandbox is there, a base
-    /// image is recorded or ready on the host, or one is being built. Its dataset and mount unit go, and the setting
-    /// with them; the numbers given stay taken. Audited as
-    /// `sandboxes.storage_remove`.
+    /// image is on the host, or one is being built. Its dataset and mount
+    /// unit go, and the setting with them, and what is still recorded of
+    /// base images; the numbers given stay taken. Off a pool that is gone
+    /// for good too: what the setting names, where the host knows of no
+    /// storage. Audited as `sandboxes.storage_remove`.
     pub async fn remove_storage(
         &self,
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<(), SandboxesError> {
         let facts = self.ports.host.facts(context).await?;
-        let storage = facts.storage.clone().ok_or(SandboxesError::NotSetUp)?;
         let _once = self.setting_up.lock().await;
+        let storage = match &facts.storage {
+            Some(storage) => storage.clone(),
+            None => self.ports.settings.storage().await?.ok_or(SandboxesError::NotSetUp)?,
+        };
+        let gone = self.pool_gone(&storage, context).await?;
+        if facts.storage.is_none() && !gone {
+            return Err(SandboxesError::NotSetUp);
+        }
         let records = self.records.lock().await;
         if self.building_now().is_some() {
             return Err(SandboxesError::Building);
         }
-        let mut held: Vec<u32> =
-            self.reconcile(&facts, &records).await?.iter().map(|base| base.number).collect();
-        held.extend(facts.bases.iter().filter(|found| found.ready).map(|found| found.number));
+        let recorded = self.reconcile(&facts, &records).await?;
+        // A base recorded that the host lacks holds nothing: it is on no
+        // list to be removed from. Where the host cannot say, it may.
+        let mut held: Vec<u32> = if gone {
+            Vec::new()
+        } else if facts.bases_known {
+            facts.bases.iter().filter(|found| found.ready).map(|found| found.number).collect()
+        } else {
+            recorded.iter().map(|base| base.number).collect()
+        };
         held.sort_unstable();
-        held.dedup();
         let mut names: Vec<String> =
             self.ports.sandboxes.list().await?.into_iter().map(|sandbox| sandbox.name).collect();
         names.extend(held.into_iter().map(base_name));
         if !names.is_empty() {
             return Err(SandboxesError::StorageInUse(names));
         }
-        let done = self.ports.host.remove_storage(&storage, context).await;
+        let done = match facts.storage {
+            Some(_) => self.ports.host.remove_storage(&storage, gone, context).await,
+            None => Ok(()),
+        };
         self.audit("sandboxes.storage_remove", outcome(&done), &storage.pool, actor, context).await;
         done?;
+        for base in recorded {
+            self.ports.bases.remove(base.number).await?;
+        }
         self.ports.settings.clear_storage().await?;
         Ok(())
     }

@@ -244,7 +244,7 @@ pub struct UndoRequest {
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem, description = "`not_found`: no such sandbox, or no checkpoint of its"),
-        (status = CONFLICT, body = Problem, description = "`sandbox_running`: stop it first; `sandbox_busy`; `sandbox_no_folder`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_running`: stop it first; `sandbox_folder_busy`: another sandbox (named) works on the folder, one around it or one in it; `sandbox_busy`; `sandbox_no_folder`"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]

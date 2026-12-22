@@ -208,6 +208,7 @@ impl Operations {
             sandboxes: std::sync::Arc::new(Sandboxes::new(
                 SandboxTools {
                     zfs: Program::new(&tools.zfs)?,
+                    zpool: Program::new(&tools.zpool)?,
                     systemctl: Program::new(&tools.systemctl)?,
                     systemd_run: Program::new(&tools.systemd_run)?,
                     udevadm: Program::new(&tools.udevadm)?,
@@ -381,8 +382,8 @@ impl Operations {
                 },
                 Err(error) => Err(error),
             },
-            Request::RemoveSandboxStorage { pool, volume } => {
-                self.sandboxes.remove_storage(pool, *volume, &self.pools).await
+            Request::RemoveSandboxStorage { pool, volume, pool_gone } => {
+                self.sandboxes.remove_storage(pool, *volume, *pool_gone, &self.pools).await
             }
             Request::BuildSandboxBase { pool, volume, base } => {
                 self.sandboxes.build_base(pool, *volume, *base).await
@@ -393,9 +394,14 @@ impl Operations {
             Request::CreateSandbox { spec } => self.sandboxes.create_sandbox(spec).await,
             Request::DefineSandbox { spec } => self.sandboxes.define_sandbox(spec).await,
             Request::StartSandbox { spec } => self.sandboxes.start_sandbox(spec).await,
-            Request::StopSandbox { id, force } => self.sandboxes.stop_sandbox(id, *force).await,
+            Request::StopSandbox { id, force, unmark } => {
+                self.sandboxes.stop_sandbox(id, *force, *unmark).await
+            }
+            Request::ResumeSandbox { id } => self.sandboxes.resume_sandbox(id).await,
             Request::ResetSandboxSystem { spec } => self.sandboxes.reset_sandbox(spec).await,
-            Request::RemoveSandbox { id, storage } => self.sandboxes.remove_sandbox(id, storage).await,
+            Request::RemoveSandbox { id, storage, pool_gone } => {
+                self.sandboxes.remove_sandbox(id, storage, *pool_gone).await
+            }
             Request::SandboxStats {} => self.sandboxes.sandbox_stats().await,
             Request::SandboxSerialLog { id } => self.sandboxes.serial_log(id),
             Request::CheckpointSandbox { sandbox, share, why, note } => self

@@ -1153,6 +1153,23 @@ impl Pools {
         Ok(())
     }
 
+    /// The sandboxes' storage taken off a pool that is gone for good: its
+    /// mount unit goes, nothing else is there. The caller checked that the
+    /// pool is not imported and that no sandbox is kept on it.
+    pub(crate) async fn forget_sandboxes(
+        &self,
+        pool: &PoolName,
+        volume: VolumeNumber,
+    ) -> Result<(), OperationError> {
+        let _serial = crate::waiting::lock(&self.serial).await?;
+        tracing::warn!(pool = pool.as_str(), "sandboxes: the storage is taken off a pool that is gone");
+        self.remove_unit(&crate::sandboxes::sandboxes_unit_name(volume)).await?;
+        if self.libvirt_forgets_sandboxes()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        Ok(())
+    }
+
     /// Removes the drop-in an earlier build of the sandboxes' plugin gave
     /// libvirt (`RequiresMountsFor=` the storage): with the pool missing,
     /// libvirt and every VM would not start. `true` when it was there.

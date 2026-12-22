@@ -32,6 +32,12 @@ pub(crate) fn folder_unit(id: &str) -> String {
     format!("zendiloos-sandbox-{id}-folder")
 }
 
+/// Stopped with the machine only once `libvirt-guests` shut the guests
+/// down (systemd stops in the reverse of the order it starts in): until
+/// then a guest works in its folder. libvirt has a target of its own for
+/// this, which `libvirt-guests` comes after.
+const UNTIL_THE_GUESTS_ARE_OFF: &str = "Before=virt-guest-shutdown.target libvirt-guests.service";
+
 /// The highest ID there is: `u32::MAX` itself means none.
 const MAX_ID: u64 = 4_294_967_295;
 
@@ -104,6 +110,7 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
         "SocketMode=0600".to_owned(),
         format!("BindsTo={run}"),
         format!("After={run}"),
+        UNTIL_THE_GUESTS_ARE_OFF.to_owned(),
     ] {
         args.push(format!("--socket-property={property}"));
     }
@@ -139,10 +146,21 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
             "SystemCallFilter=@system-service",
             "SystemCallFilter=@mount",
             "SystemCallFilter=unshare",
+            // It holds a descriptor for every file and folder its guest
+            // knows, and the kernel's memory for each counts as its own:
+            // room for half a million of them, but not for all the NAS has.
+            "LimitNOFILE=524288",
+            "MemoryHigh=2G",
+            "MemoryMax=4G",
+            "TasksMax=256",
         ]
         .map(str::to_owned),
     );
-    properties.extend([format!("BindsTo={run}"), format!("After={run}")]);
+    properties.extend([
+        format!("BindsTo={run}"),
+        format!("After={run}"),
+        UNTIL_THE_GUESTS_ARE_OFF.to_owned(),
+    ]);
     args.extend(properties.iter().map(|property| format!("--property={property}")));
     args.extend([
         unit.virtiofsd.display().to_string(),
@@ -162,8 +180,9 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
 /// `systemd-run` for the run unit: `sandbox-up` with the job `hex`, and
 /// `sandbox-down <id>` when it stops. In the host's mount namespace (the
 /// pin must be seen by virtiofsd's unit), with [`RUN_CAPABILITIES`] and
-/// nothing else.
-pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str) -> Vec<String> {
+/// nothing else. It stops before `mount`, the mount unit of its folder's
+/// share.
+pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str, mount: Option<&str>) -> Vec<String> {
     let agent = agent.display();
     let mut args = vec![
         format!("--unit={}", run_unit(id)),
@@ -182,9 +201,13 @@ pub(crate) fn run_unit_args(id: &str, agent: &Path, hex: &str) -> Vec<String> {
         "MemoryDenyWriteExecute=yes".to_owned(),
         "TimeoutStartSec=60".to_owned(),
         "TimeoutStopSec=60".to_owned(),
+        UNTIL_THE_GUESTS_ARE_OFF.to_owned(),
     ] {
         args.push(format!("--property={property}"));
     }
+    // systemd-run takes a backslash (a `-` in the share's name is `\x2d`) for
+    // an escape.
+    args.extend(mount.map(|mount| format!("--property=After={}", mount.replace('\\', "\\\\"))));
     args.extend([agent.to_string(), "sandbox-up".to_owned(), hex.to_owned()]);
     args
 }
@@ -310,6 +333,11 @@ mod tests {
             "--socket-property=SocketUser=zdl-sbx-0a1b2c3d4e5f",
             "--socket-property=SocketMode=0600",
             "--socket-property=BindsTo=zendiloos-sandbox-0a1b2c3d4e5f.service",
+            // Not taken away at a shutdown while the guest still works.
+            "--socket-property=Before=virt-guest-shutdown.target libvirt-guests.service",
+            "--property=Before=virt-guest-shutdown.target libvirt-guests.service",
+            "--property=LimitNOFILE=524288",
+            "--property=MemoryMax=4G",
             "--property=User=alice",
             "--property=Group=zendiloos-files",
             "--property=CapabilityBoundingSet=",
@@ -353,7 +381,14 @@ mod tests {
 
     #[test]
     fn the_run_unit_stops_into_sandbox_down() {
-        let args = run_unit_args("0a1b2c3d4e5f", Path::new("/usr/libexec/zendiloos/zendiloos-agent"), "7b7d");
+        let agent = Path::new("/usr/libexec/zendiloos/zendiloos-agent");
+        let args = run_unit_args("0a1b2c3d4e5f", agent, "7b7d", Some("volume1-my\\x2dshare.mount"));
+        assert!(
+            args.contains(&"--property=Before=virt-guest-shutdown.target libvirt-guests.service".to_owned())
+        );
+        // As systemd-run reads it: one backslash is left of two.
+        assert!(args.contains(&"--property=After=volume1-my\\\\x2dshare.mount".to_owned()), "{args:?}");
+        assert!(!run_unit_args("0a1b2c3d4e5f", agent, "7b7d", None).iter().any(|arg| arg.contains("After=")));
         assert!(args.contains(&"--unit=zendiloos-sandbox-0a1b2c3d4e5f.service".to_owned()));
         assert!(
             args.contains(

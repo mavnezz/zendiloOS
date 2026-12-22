@@ -33,6 +33,10 @@ pub const READY_WAIT: Duration = Duration::from_secs(300);
 pub const FOLLOW_EVERY: Duration = Duration::from_secs(30);
 /// Windows open at once on one sandbox: the guest takes 16.
 pub const WINDOWS_PER_SANDBOX: usize = 16;
+/// What a sandbox's job does that starts it.
+pub(super) const STARTING: &str = "starting";
+/// What a sandbox's job does that copies its folder back.
+pub(super) const UNDOING: &str = "undoing";
 /// What a sandbox's job is doing while its start waits for the guest's
 /// `Ready`: its domain runs, and a stop may end the wait.
 pub const BOOTING: &str = "booting";
@@ -52,11 +56,22 @@ pub trait SandboxRepository: Send + Sync {
     async fn delete(&self, id: &str) -> Result<bool, PortError>;
 }
 
+/// A sandbox as the host keeps it: what it was last defined with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptOnHost {
+    pub id: String,
+    pub cid: u32,
+    /// None where its guest's configuration does not say.
+    pub name: Option<String>,
+}
+
 /// What libvirt says of the sandboxes and the machine's memory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeStats {
     /// Each sandbox's domain's state as `virsh list` says it, by id.
     pub states: BTreeMap<String, String>,
+    /// Every sandbox something is kept of on the host, a record here or not.
+    pub kept: Vec<KeptOnHost>,
     /// The running ones' counters, by id.
     pub counters: BTreeMap<String, Counters>,
     /// What every running domain was given (VMs' too), the machine's
@@ -110,6 +125,11 @@ pub trait SandboxRuntime: Send + Sync {
     /// ACPI, then destroyed after a minute (at once with `force`); its
     /// virtiofsd, pin and run directory go.
     async fn stop(&self, id: &str, force: bool, context: &RequestContext) -> Result<(), HostError>;
+    /// [`SandboxRuntime::stop`] for one no record here knows: it does not
+    /// start with the machine again either.
+    async fn stop_unrecorded(&self, id: &str, context: &RequestContext) -> Result<(), HostError>;
+    /// A paused one goes on; refused where it is not paused.
+    async fn resume(&self, id: &str, context: &RequestContext) -> Result<(), HostError>;
     /// A new system disk from `sandbox`'s base.
     async fn reset(
         &self,
@@ -117,7 +137,15 @@ pub trait SandboxRuntime: Send + Sync {
         storage: &Storage,
         context: &RequestContext,
     ) -> Result<(), HostError>;
-    async fn remove(&self, id: &str, storage: &Storage, context: &RequestContext) -> Result<(), HostError>;
+    /// Everything of it; with its storage's pool gone for good
+    /// (`pool_gone`), all but its disks, which went with the pool.
+    async fn remove(
+        &self,
+        id: &str,
+        storage: &Storage,
+        pool_gone: bool,
+        context: &RequestContext,
+    ) -> Result<(), HostError>;
     async fn stats(&self, context: &RequestContext) -> Result<RuntimeStats, PortError>;
     /// The end of its serial log.
     async fn serial_log(&self, id: &str, context: &RequestContext) -> Result<String, HostError>;
@@ -336,10 +364,32 @@ pub struct SandboxView {
     pub missing: Option<DomainMissing>,
 }
 
+/// A sandbox the host has and no record here knows: made after the
+/// configuration was backed up that was restored, or its record lost. It
+/// can only be stopped and removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrecorded {
+    pub id: String,
+    /// The name it was last defined with.
+    pub name: Option<String>,
+    pub power: Power,
+    /// What a job does with it now: `stopping`, `removing`.
+    pub busy: Option<&'static str>,
+}
+
+impl Unrecorded {
+    /// Its name, else its id: what is typed again to remove it.
+    pub fn called(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+}
+
 /// The sandboxes and what they take of the machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SandboxesOverview {
     pub sandboxes: Vec<SandboxView>,
+    /// Those the host has and no record here knows.
+    pub unrecorded: Vec<Unrecorded>,
     pub running: usize,
     /// What the running sandboxes were given.
     pub sandboxes_memory_bytes: u64,
@@ -465,6 +515,18 @@ impl Sandboxes {
         facts.storage.ok_or(SandboxesError::NotSetUp)
     }
 
+    /// Takes a sandbox that is made for a job doing `what`, then reads its
+    /// record: what it says holds for as long as the seat is held.
+    pub(super) async fn take_ready(
+        &self,
+        id: &str,
+        what: &'static str,
+    ) -> Result<(Sandbox, Busy), SandboxesError> {
+        self.ready(id).await?;
+        let busy = self.take(id, what)?;
+        Ok((self.find(id).await?, busy))
+    }
+
     async fn stats(&self, context: &RequestContext) -> Option<RuntimeStats> {
         match self.ports.runtime.stats(context).await {
             Ok(stats) => Some(stats),
@@ -526,7 +588,7 @@ impl Sandboxes {
         let used = keys.iter().filter(|key| sandbox.keys.uses(key.id)).cloned().collect();
         let agent = match (power, sandbox.agent) {
             (_, AgentKind::Shell) => None,
-            (Power::Running, _) => self.ports.terminals.agent(&sandbox.id),
+            (power, _) if power.on() => self.ports.terminals.agent(&sandbox.id),
             _ => None,
         };
         Ok(SandboxView {
@@ -551,9 +613,10 @@ impl Sandboxes {
         for sandbox in self.ports.sandboxes.list().await? {
             views.push(self.view(sandbox, stats.as_ref(), &keys).await?);
         }
-        let running: Vec<&SandboxView> = views.iter().filter(|view| view.power == Power::Running).collect();
+        let running: Vec<&SandboxView> = views.iter().filter(|view| view.power.on()).collect();
         let stats = stats.unwrap_or_default();
         Ok(SandboxesOverview {
+            unrecorded: self.unrecorded(&stats, views.iter().map(|view| &view.sandbox)),
             running: running.len(),
             sandboxes_memory_bytes: running.iter().map(|view| view.sandbox.resources.memory_bytes()).sum(),
             given_bytes: stats.given_bytes,
@@ -562,6 +625,107 @@ impl Sandboxes {
             relay: self.ports.relay.connected(),
             sandboxes: views,
         })
+    }
+
+    /// What the host has that is none of `recorded`, by name.
+    fn unrecorded<'a>(
+        &self,
+        stats: &RuntimeStats,
+        recorded: impl Iterator<Item = &'a Sandbox>,
+    ) -> Vec<Unrecorded> {
+        let mut ids: BTreeSet<&str> = stats.states.keys().map(String::as_str).collect();
+        ids.extend(stats.kept.iter().map(|kept| kept.id.as_str()));
+        for sandbox in recorded {
+            ids.remove(sandbox.id.as_str());
+        }
+        let mut found: Vec<Unrecorded> = ids
+            .into_iter()
+            .map(|id| Unrecorded {
+                id: id.to_owned(),
+                name: stats.kept.iter().find(|kept| kept.id == id).and_then(|kept| kept.name.clone()),
+                power: stats.power(id),
+                busy: self.busy_with(id),
+            })
+            .collect();
+        found.sort_by(|a, b| (a.called(), &a.id).cmp(&(b.called(), &b.id)));
+        found
+    }
+
+    /// Takes one the host has and no record here knows, by its id.
+    async fn take_unrecorded(
+        &self,
+        id: &str,
+        what: &'static str,
+        context: &RequestContext,
+    ) -> Result<(Unrecorded, Busy), SandboxesError> {
+        let busy = self.take(id, what)?;
+        // The host first: one whose record comes or goes meanwhile is
+        // never taken for one without.
+        let stats = self.ports.runtime.stats(context).await?;
+        let recorded = self.ports.sandboxes.list().await?;
+        let found = self
+            .unrecorded(&stats, recorded.iter())
+            .into_iter()
+            .find(|found| found.id == id)
+            .ok_or(SandboxesError::NotFound)?;
+        Ok((found, busy))
+    }
+
+    /// Stops a sandbox the host has and no record here knows, in a job
+    /// (`sandboxes.stop`); it does not start with the NAS again.
+    pub async fn stop_unrecorded(
+        &self,
+        id: &str,
+        actor: &Actor,
+        context: &RequestContext,
+    ) -> Result<Job, SandboxesError> {
+        let (found, busy) = self.take_unrecorded(id, "stopping", context).await?;
+        let this = self.clone();
+        let (who, context, name) = (actor.clone(), context.clone(), found.called().to_owned());
+        let job = self
+            .ports
+            .jobs
+            .start("sandboxes.stop", Some(name.clone()), Some(actor), move |progress| async move {
+                let _busy = busy;
+                progress.step("stopping", Some(0.1)).await;
+                let done = this.ports.runtime.stop_unrecorded(&found.id, &context).await;
+                this.audit("sandboxes.stop", outcome(&done), &name, &who, &context).await;
+                done.map_err(job_error)
+            })
+            .await?;
+        Ok(job)
+    }
+
+    /// Removes a sandbox the host has and no record here knows, with its
+    /// disks, in a job (`sandboxes.remove`); its name (its id where it has
+    /// none) is typed again.
+    pub async fn remove_unrecorded(
+        &self,
+        id: &str,
+        confirm: &str,
+        actor: &Actor,
+        context: &RequestContext,
+    ) -> Result<Job, SandboxesError> {
+        let (found, busy) = self.take_unrecorded(id, "removing", context).await?;
+        if confirm.trim() != found.called() {
+            return Err(SandboxesError::ConfirmationMismatch);
+        }
+        let storage = self.storage_now(context).await?;
+        let gone = self.pool_gone(&storage, context).await?;
+        let this = self.clone();
+        let (who, context, name) = (actor.clone(), context.clone(), found.called().to_owned());
+        let job = self
+            .ports
+            .jobs
+            .start("sandboxes.remove", Some(name.clone()), Some(actor), move |progress| async move {
+                let _busy = busy;
+                progress.step("removing", Some(0.1)).await;
+                let done = this.ports.runtime.remove(&found.id, &storage, gone, &context).await;
+                this.audit("sandboxes.remove", outcome(&done), &name, &who, &context).await;
+                done.map_err(job_error)
+            })
+            .await?;
+        Ok(job)
     }
 
     pub async fn get(&self, id: &str, context: &RequestContext) -> Result<SandboxView, SandboxesError> {
@@ -586,12 +750,14 @@ impl Sandboxes {
         Ok(())
     }
 
-    /// The CIDs taken: the sandboxes' and those the relay may still hold.
-    async fn taken_cids(&self) -> Result<BTreeSet<u32>, SandboxesError> {
+    /// The CIDs taken: the sandboxes', those the relay may still hold, and
+    /// those of sandboxes the host has and no record here knows.
+    async fn taken_cids(&self, context: &RequestContext) -> Result<BTreeSet<u32>, SandboxesError> {
         let mut taken: BTreeSet<u32> =
             self.ports.sandboxes.list().await?.iter().map(|sandbox| sandbox.cid).collect();
         taken.extend(self.ports.relay.held_cids());
         taken.extend(lock(&self.life().running).values().copied());
+        taken.extend(self.ports.runtime.stats(context).await?.kept.iter().map(|kept| kept.cid));
         Ok(taken)
     }
 
@@ -641,7 +807,7 @@ impl Sandboxes {
             run_at_start,
             checkpoints_keep: DEFAULT_KEEP,
             openings: Vec::new(),
-            cid: next_cid(&self.taken_cids().await?),
+            cid: next_cid(&self.taken_cids(context).await?),
             uuid: self.ports.ids.new_uuid(),
             base,
             record: Record::Creating,
@@ -757,11 +923,11 @@ impl Sandboxes {
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
-        let sandbox = self.ready(id).await?;
+        let (sandbox, busy) = self.take_ready(id, STARTING).await?;
         self.not_missing(id)?;
         let storage = self.storage_now(context).await?;
         let (power, stats) = self.power(id, context).await?;
-        if power == Power::Running {
+        if power.on() {
             return Err(SandboxesError::Running);
         }
         if !self.ports.relay.connected() {
@@ -783,7 +949,7 @@ impl Sandboxes {
             )));
         }
         self.check_places(&sandbox.account, sandbox.folder.as_ref()).await?;
-        let busy = self.take(id, "starting")?;
+        self.not_copied_back(&sandbox).await?;
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let job = self
@@ -897,8 +1063,7 @@ impl Sandboxes {
     ) -> Result<Job, SandboxesError> {
         self.find(id).await?;
         self.give_way(id).await?;
-        let sandbox = self.ready(id).await?;
-        let busy = self.take(id, "stopping")?;
+        let (sandbox, busy) = self.take_ready(id, "stopping").await?;
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let job = self
@@ -943,6 +1108,24 @@ impl Sandboxes {
         }
     }
 
+    /// Lets a paused sandbox go on (`sandboxes.resume`): one whose storage
+    /// had no space left. Where it still has none, it is paused again at
+    /// its next write.
+    pub async fn resume(
+        &self,
+        id: &str,
+        actor: &Actor,
+        context: &RequestContext,
+    ) -> Result<(), SandboxesError> {
+        let (sandbox, _busy) = self.take_ready(id, "resuming").await?;
+        if self.power(id, context).await?.0 != Power::Paused {
+            return Err(SandboxesError::NotPaused);
+        }
+        let done = self.ports.runtime.resume(id, context).await;
+        self.audit_sandbox("sandboxes.resume", outcome(&done), &sandbox, actor, context).await;
+        Ok(done?)
+    }
+
     /// Stops and starts a sandbox again in one job (audited as a stop and a
     /// start).
     pub async fn restart(
@@ -951,13 +1134,13 @@ impl Sandboxes {
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
-        let sandbox = self.ready(id).await?;
+        let (sandbox, busy) = self.take_ready(id, STARTING).await?;
         self.not_missing(id)?;
         let storage = self.storage_now(context).await?;
         if !self.ports.relay.connected() {
             return Err(SandboxesError::RelayAbsent);
         }
-        let busy = self.take(id, "starting")?;
+        self.not_copied_back(&sandbox).await?;
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let job = self
@@ -985,7 +1168,7 @@ impl Sandboxes {
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
-        let sandbox = self.ready(id).await?;
+        let (sandbox, busy) = self.take_ready(id, "resetting").await?;
         self.not_missing(id)?;
         let plugin = self.plugin(context).await?;
         let storage = plugin.storage.clone().ok_or(SandboxesError::NotSetUp)?;
@@ -995,10 +1178,9 @@ impl Sandboxes {
             .find(|view| view.newest)
             .map(|view| view.base.number)
             .ok_or(SandboxesError::NoBase)?;
-        if self.power(id, context).await?.0 == Power::Running {
+        if self.power(id, context).await?.0.on() {
             return Err(SandboxesError::Running);
         }
-        let busy = self.take(id, "resetting")?;
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let job = self
@@ -1025,7 +1207,8 @@ impl Sandboxes {
 
     /// Removes a sandbox in a job (`sandboxes.remove`): powered off, its
     /// domain, disks, kernel, account and units gone, then its record; its
-    /// name is typed again. A sandbox whose making was cut off goes too.
+    /// name is typed again. A sandbox whose making was cut off goes too, and
+    /// one whose storage's pool is gone for good.
     pub async fn remove(
         &self,
         id: &str,
@@ -1042,6 +1225,7 @@ impl Sandboxes {
             None => self.storage_now(context).await?,
         };
         let busy = self.take(id, "removing")?;
+        let gone = self.pool_gone(&storage, context).await?;
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let job = self
@@ -1050,7 +1234,7 @@ impl Sandboxes {
             .start("sandboxes.remove", Some(sandbox.name.clone()), Some(actor), move |progress| async move {
                 let _busy = busy;
                 progress.step("removing", Some(0.1)).await;
-                let done = this.ports.runtime.remove(&sandbox.id, &storage, &context).await;
+                let done = this.ports.runtime.remove(&sandbox.id, &storage, gone, &context).await;
                 this.audit_sandbox("sandboxes.remove", outcome(&done), &sandbox, &who, &context).await;
                 done.map_err(job_error)?;
                 this.stopped(&sandbox).await;
@@ -1076,7 +1260,7 @@ impl Sandboxes {
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<SandboxView, SandboxesError> {
-        let before = self.ready(id).await?;
+        let (before, busy) = self.take_ready(id, "changing").await?;
         self.not_missing(id)?;
         let name = check_name(&change.name).map_err(|e| SandboxesError::Invalid(e.0))?;
         let keep = match change.checkpoints_keep {
@@ -1095,7 +1279,7 @@ impl Sandboxes {
         }
         self.check_places(&change.account, folder.as_ref()).await?;
         let (power, _) = self.power(id, context).await?;
-        if power == Power::Running && (change.resources != before.resources || folder != before.folder) {
+        if power.on() && (change.resources != before.resources || folder != before.folder) {
             return Err(SandboxesError::Running);
         }
         let run_at_start = match &change.run_at_start {
@@ -1104,7 +1288,6 @@ impl Sandboxes {
         };
         let keys = change.keys.unwrap_or(before.keys);
         self.check_keys(&keys).await?;
-        let busy = self.take(id, "changing")?;
         let after = Sandbox {
             name,
             agent: change.agent,
@@ -1144,7 +1327,7 @@ impl Sandboxes {
             tracing::warn!(%error, "sandboxes: the relay gets the sandbox's keys when it is back");
         }
         if after.checkpoints_keep < before.checkpoints_keep {
-            self.prune(&after, context).await;
+            self.prune(&after, None, context).await;
         }
         self.get(id, context).await
     }
@@ -1153,18 +1336,19 @@ impl Sandboxes {
     /// (`sandboxes.openings`): hosts and networks in the LAN, the NAS itself
     /// on a port named, at any time. The relay alone decides on them (the
     /// guest passes the LAN to it): while the sandbox runs, it takes them at
-    /// once.
+    /// once. Whether they are in force: false where the relay did not take
+    /// them (one taken away still counts there), which is asked again every
+    /// [`FOLLOW_EVERY`].
     pub async fn set_openings(
         &self,
         id: &str,
         texts: &[String],
         actor: &Actor,
         context: &RequestContext,
-    ) -> Result<SandboxView, SandboxesError> {
-        let before = self.ready(id).await?;
-        self.not_missing(id)?;
+    ) -> Result<(SandboxView, bool), SandboxesError> {
         let openings = check_openings(texts).map_err(|e| SandboxesError::Invalid(e.0))?;
-        let busy = self.take(id, "changing")?;
+        let (before, busy) = self.take_ready(id, "changing").await?;
+        self.not_missing(id)?;
         let after = Sandbox { openings, ..before.clone() };
         let done = match self.ports.sandboxes.update(&after).await {
             Ok(true) => Ok(()),
@@ -1174,13 +1358,16 @@ impl Sandboxes {
         self.audit_sandbox("sandboxes.openings", outcome(&done), &after, actor, context).await;
         done?;
         drop(busy);
-        if after.openings != before.openings
-            && lock(&self.life().running).contains_key(id)
+        // Told also where they are as they were: they may not have reached
+        // the relay the last time.
+        let mut in_force = true;
+        if lock(&self.life().running).contains_key(id)
             && let Err(error) = self.tell_relay().await
         {
             tracing::warn!(%error, "sandboxes: the relay gets the sandbox's openings when it is back");
+            in_force = false;
         }
-        self.get(id, context).await
+        Ok((self.get(id, context).await?, in_force))
     }
 
     /// Keeps an edited sandbox's record, its domain already defined anew;
@@ -1295,12 +1482,12 @@ impl Sandboxes {
             for sandbox in &sandboxes {
                 let busy = self.busy_with(&sandbox.id).is_some();
                 match stats.power(&sandbox.id) {
-                    Power::Running if !busy => {
+                    Power::Running | Power::Paused if !busy => {
                         if running.insert(sandbox.id.clone(), sandbox.cid).is_none() {
                             joined.push(sandbox.clone());
                         }
                     }
-                    Power::Stopped | Power::Missing if !busy && running.remove(&sandbox.id).is_some() => {
+                    Power::Stopped | Power::Missing if !busy && running.contains_key(&sandbox.id) => {
                         ended.push(sandbox.clone());
                     }
                     _ => {}
@@ -1325,6 +1512,15 @@ impl Sandboxes {
             self.joined(&sandbox, context).await;
         }
         for sandbox in ended {
+            // Started again, stopped or removed meanwhile: its job has it.
+            let Ok(_busy) = self.take(&sandbox.id, "following") else { continue };
+            match self.power(&sandbox.id, context).await {
+                Ok((Power::Stopped | Power::Missing, _)) => {}
+                _ => continue,
+            }
+            if !lock(&self.life().running).contains_key(&sandbox.id) {
+                continue;
+            }
             tracing::info!(sandbox = %sandbox.id, "sandboxes: a sandbox stopped by itself");
             if let Err(error) = self.ports.runtime.stop(&sandbox.id, true, context).await {
                 tracing::warn!(%error, sandbox = %sandbox.id, "sandboxes: what a stopped sandbox left stays");

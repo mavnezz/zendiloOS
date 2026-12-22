@@ -190,7 +190,7 @@ async fn base_images_are_built_with_their_log_and_removed_once_unused() {
 // The sandboxes themselves.
 
 /// Every route of the sandboxes themselves, with a body it takes.
-fn sandbox_routes() -> [(Method, &'static str, Value); 10] {
+fn sandbox_routes() -> [(Method, &'static str, Value); 13] {
     let edit = json!({ "name": "website", "agent": "shell", "account": "alice", "folder": null, "autostart": false,
                        "resources": { "vcpus": 2, "memory_mib": 4096, "system_gib": 32, "home_gib": 8 } });
     [
@@ -200,9 +200,12 @@ fn sandbox_routes() -> [(Method, &'static str, Value); 10] {
         (Method::PUT, "/api/v1/sandboxes/0a1b2c3d4e5f", edit),
         (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/start", Value::Null),
         (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/stop", json!({ "force": true })),
+        (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/resume", Value::Null),
         (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/restart", Value::Null),
         (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/reset", Value::Null),
         (Method::POST, "/api/v1/sandboxes/0a1b2c3d4e5f/delete", json!({ "confirm": "website" })),
+        (Method::POST, "/api/v1/sandboxes/unrecorded/0a1b2c3d4e5f/stop", Value::Null),
+        (Method::POST, "/api/v1/sandboxes/unrecorded/0a1b2c3d4e5f/delete", json!({ "confirm": "website" })),
         (Method::GET, "/api/v1/sandboxes/0a1b2c3d4e5f/serial-log", Value::Null),
     ]
 }
@@ -552,6 +555,14 @@ async fn a_sandbox_whose_disks_are_gone_after_a_restore_says_so_and_can_only_be_
     let admin = h.sign_in("alice", Role::Admin).await;
     ready(&h);
     let id = made(&h, &admin, "website").await;
+    // Its storage's pool is only not imported: it waits for it.
+    let storage = h.sandboxes.host.facts.lock().unwrap().storage.take();
+    h.sandboxes.host.facts.lock().unwrap().ssh_generator_masked = false;
+    let install = send(&h, &admin, Method::POST, "/api/v1/sandboxes/plugin/install", Value::Null).await;
+    assert_eq!(finished(&h, &install.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let start = send(&h, &admin, Method::POST, &format!("/api/v1/sandboxes/{id}/start"), Value::Null).await;
+    assert_problem(&start, StatusCode::CONFLICT, "sandbox_storage_missing");
+    h.sandboxes.host.facts.lock().unwrap().storage = storage;
     h.sandboxes.runtime.states.lock().unwrap().clear();
     h.sandboxes.runtime.disks_gone.lock().unwrap().insert(id.clone());
     // The plugin installed again on the NAS installed afresh: its sandboxes
@@ -573,4 +584,49 @@ async fn a_sandbox_whose_disks_are_gone_after_a_restore_says_so_and_can_only_be_
     .await;
     assert_eq!(removed.status, StatusCode::ACCEPTED, "{:?}", removed.body);
     assert_eq!(finished(&h, &removed.body).await.state, zendiloos_jobs::JobState::Succeeded);
+}
+
+/// A sandbox QEMU paused is shown so and let go on; one the NAS has and
+/// zendiloOS has no record of is listed, stopped and removed.
+#[tokio::test]
+async fn a_paused_sandbox_goes_on_and_one_without_a_record_can_be_removed() {
+    use zendiloos_sandboxes::application::KeptOnHost;
+
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    ready(&h);
+    let id = made(&h, &admin, "website").await;
+    let resume_uri = format!("/api/v1/sandboxes/{id}/resume");
+    let resume = || send(&h, &admin, Method::POST, &resume_uri, Value::Null);
+    assert_problem(&resume().await, StatusCode::CONFLICT, "sandbox_not_paused");
+    h.sandboxes.runtime.states.lock().unwrap().insert(id.clone(), "paused".into());
+    let list = h.send(empty(with_csrf(get("/api/v1/sandboxes"), &admin))).await;
+    assert_eq!(list.body["sandboxes"][0]["power"], "paused");
+    assert_eq!(list.body["unrecorded"], json!([]));
+    assert_eq!(resume().await.status, StatusCode::NO_CONTENT);
+    let one = h.send(empty(with_csrf(get(&format!("/api/v1/sandboxes/{id}")), &admin))).await;
+    assert_eq!(one.body["power"], "running");
+
+    let later = "0a1b2c3d4e5f";
+    h.sandboxes.runtime.states.lock().unwrap().insert(later.into(), "running".into());
+    h.sandboxes.runtime.kept.lock().unwrap().push(KeptOnHost {
+        id: later.into(),
+        cid: 1007,
+        name: Some("later".into()),
+    });
+    let list = h.send(empty(with_csrf(get("/api/v1/sandboxes"), &admin))).await;
+    let found = json!([{ "id": later, "name": "later", "power": "running", "busy": null }]);
+    assert_eq!(list.body["unrecorded"], found);
+    let at = |id: &str, what: &str| format!("/api/v1/sandboxes/unrecorded/{id}/{what}");
+    let recorded = send(&h, &admin, Method::POST, &at(&id, "stop"), Value::Null).await;
+    assert_problem(&recorded, StatusCode::NOT_FOUND, "not_found");
+    let stop = send(&h, &admin, Method::POST, &at(later, "stop"), Value::Null).await;
+    assert_eq!(finished(&h, &stop.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let wrong = send(&h, &admin, Method::POST, &at(later, "delete"), json!({ "confirm": "late" })).await;
+    assert_problem(&wrong, StatusCode::UNPROCESSABLE_ENTITY, "confirmation_mismatch");
+    let removed = send(&h, &admin, Method::POST, &at(later, "delete"), json!({ "confirm": "later" })).await;
+    assert_eq!(removed.status, StatusCode::ACCEPTED, "{:?}", removed.body);
+    assert_eq!(finished(&h, &removed.body).await.state, zendiloos_jobs::JobState::Succeeded);
+    let list = h.send(empty(with_csrf(get("/api/v1/sandboxes"), &admin))).await;
+    assert_eq!(list.body["unrecorded"], json!([]));
 }

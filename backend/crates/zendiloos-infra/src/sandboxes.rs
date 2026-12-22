@@ -4,7 +4,8 @@
 //! terminals' channels ([`TerminalHub`]), new ids, the ports of the NAS's
 //! own services from the other contexts ([`ServicesForSandboxes`]), and,
 //! for the Storage context, the sandboxes defined again once a volume's
-//! mounts came back ([`SandboxesFollowVolumes`]).
+//! mounts came back ([`SandboxesFollowVolumes`]) and, from it, whether a
+//! pool is gone for good ([`LostStoragePools`]).
 
 pub mod log;
 mod relay;
@@ -18,12 +19,13 @@ pub use relay::{CONTROL_SOCKET, RelayClient};
 pub use terminals::TerminalHub;
 use zendiloos_certificates::application::Certificates;
 use zendiloos_firewall::domain::{DISCOVERY_TCP, NFS_PORTS, SMB_TCP, UPS_TCP};
-use zendiloos_kernel::RequestContext;
+use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_sandboxes::application::{
-    HostServices, RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes,
+    HostServices, LostPools, RelayControl, RelayError, RunningSandbox, SandboxIds, Sandboxes,
 };
+use zendiloos_storage::application::imports::PoolImports;
 use zendiloos_storage::application::ports::VolumeObserver;
-use zendiloos_storage::domain::VolumeNumber;
+use zendiloos_storage::domain::{AbsentPools, VolumeNumber};
 use zendiloos_system::application::SystemUseCases;
 
 /// [`VolumeObserver`] for the Sandboxes context: once a volume's mounts
@@ -69,6 +71,32 @@ impl VolumeObserver for SandboxesFollowVolumes {
     /// The sandboxes wait for the volume's mounts: their disks are zvols of
     /// the pool and their storage is mounted with it.
     async fn pool_imported(&self, _: &str, _: &RequestContext) {}
+}
+
+/// [`LostPools`] from the Storage context: what it offers to forget (on no
+/// disk here), and a pool it no longer knows of, forgotten already.
+#[derive(Clone)]
+pub struct LostStoragePools(PoolImports);
+
+impl LostStoragePools {
+    pub fn new(imports: PoolImports) -> Self {
+        Self(imports)
+    }
+}
+
+#[async_trait]
+impl LostPools for LostStoragePools {
+    async fn lost(&self, pool: &str, context: &RequestContext) -> Result<bool, PortError> {
+        let absent =
+            self.0.absent(context).await.map_err(|error| PortError::new("the pools' imports", error))?;
+        Ok(lost(&absent, pool))
+    }
+}
+
+fn lost(absent: &AbsentPools, pool: &str) -> bool {
+    let known = absent.names_taken.iter().any(|name| name == pool)
+        || absent.foreign.iter().any(|found| found.name == pool);
+    absent.missing.iter().any(|missing| missing.name == pool) || !known
 }
 
 /// The relay of the simulated agent's NAS, for development: always
@@ -167,6 +195,8 @@ impl SandboxIds for RandomSandboxIds {
 
 #[cfg(test)]
 mod tests {
+    use zendiloos_storage::domain::{ImportablePool, KnownPool};
+
     use super::*;
 
     #[test]
@@ -179,5 +209,35 @@ mod tests {
         let uuid = RandomSandboxIds.new_uuid();
         assert_eq!((uuid.len(), &uuid[14..15]), (36, "4"));
         assert_ne!(RandomSandboxIds.new_id(), id);
+    }
+
+    /// Lost is what no disk here holds, known to the storage or forgotten;
+    /// one that is imported, or could be, is not.
+    #[test]
+    fn a_pool_is_lost_where_neither_an_import_nor_a_disk_has_it() {
+        let known = |name: &str| KnownPool {
+            name: name.into(),
+            volume: VolumeNumber::new(1).unwrap(),
+            shares: Vec::new(),
+            guid: None,
+        };
+        let found = ImportablePool {
+            name: "stray".into(),
+            id: 7,
+            state: "UNAVAIL".into(),
+            other_host: false,
+            can_import: false,
+            status: None,
+            action: None,
+            devices: Vec::new(),
+        };
+        let absent = AbsentPools {
+            missing: vec![known("cold")],
+            foreign: vec![found],
+            names_taken: vec!["cold".into(), "tank".into()],
+            ..AbsentPools::default()
+        };
+        assert!(lost(&absent, "cold") && lost(&absent, "forgotten"));
+        assert!(!lost(&absent, "tank") && !lost(&absent, "stray"));
     }
 }

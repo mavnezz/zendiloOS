@@ -18,7 +18,7 @@ use zendiloos_agent_proto::{
 use zendiloos_kernel::{PortError, RequestContext};
 use zendiloos_sandbox_proto::config::{self, GuestConfig};
 use zendiloos_sandboxes::application::{
-    DomainAgain, HostError, KeyRepository, RuntimeStats, SandboxRuntime, SandboxShares,
+    DomainAgain, HostError, KeptOnHost, KeyRepository, RuntimeStats, SandboxRuntime, SandboxShares,
 };
 use zendiloos_sandboxes::domain::{AgentKind, Counters, Sandbox, Storage, note};
 
@@ -282,7 +282,15 @@ impl SandboxRuntime for AgentSandboxRuntime {
     }
 
     async fn stop(&self, id: &str, force: bool, context: &RequestContext) -> Result<(), HostError> {
-        self.done(Request::StopSandbox { id: sandbox_id(id)?, force }, context).await
+        self.done(Request::StopSandbox { id: sandbox_id(id)?, force, unmark: false }, context).await
+    }
+
+    async fn stop_unrecorded(&self, id: &str, context: &RequestContext) -> Result<(), HostError> {
+        self.done(Request::StopSandbox { id: sandbox_id(id)?, force: false, unmark: true }, context).await
+    }
+
+    async fn resume(&self, id: &str, context: &RequestContext) -> Result<(), HostError> {
+        self.done(Request::ResumeSandbox { id: sandbox_id(id)? }, context).await
     }
 
     async fn reset(
@@ -295,21 +303,41 @@ impl SandboxRuntime for AgentSandboxRuntime {
         self.done(Request::ResetSandboxSystem { spec }, context).await
     }
 
-    async fn remove(&self, id: &str, storage: &Storage, context: &RequestContext) -> Result<(), HostError> {
-        self.done(Request::RemoveSandbox { id: sandbox_id(id)?, storage: place(storage)? }, context).await
+    async fn remove(
+        &self,
+        id: &str,
+        storage: &Storage,
+        pool_gone: bool,
+        context: &RequestContext,
+    ) -> Result<(), HostError> {
+        let request = Request::RemoveSandbox { id: sandbox_id(id)?, storage: place(storage)?, pool_gone };
+        self.done(request, context).await
     }
 
     async fn stats(&self, context: &RequestContext) -> Result<RuntimeStats, PortError> {
         match call(self.transport.as_ref(), Request::SandboxStats {}, context).await? {
-            Response::SandboxStats { virsh_list, domstats, given_bytes, memory_bytes, arc_min_bytes } => {
-                Ok(RuntimeStats {
-                    states: states(&virsh_list),
-                    counters: counters(&domstats),
-                    given_bytes,
-                    memory_bytes,
-                    arc_min_bytes,
-                })
-            }
+            Response::SandboxStats {
+                virsh_list,
+                domstats,
+                given_bytes,
+                memory_bytes,
+                arc_min_bytes,
+                kept,
+            } => Ok(RuntimeStats {
+                states: states(&virsh_list),
+                kept: kept
+                    .into_iter()
+                    .map(|kept| KeptOnHost {
+                        id: kept.id.as_str().to_owned(),
+                        cid: kept.cid.get(),
+                        name: kept.name,
+                    })
+                    .collect(),
+                counters: counters(&domstats),
+                given_bytes,
+                memory_bytes,
+                arc_min_bytes,
+            }),
             other => Err(unexpected(other)),
         }
     }
@@ -479,8 +507,32 @@ mod tests {
         assert_eq!(stats.power("0a1b2c3d4e5f"), zendiloos_sandboxes::domain::Power::Running);
         assert!(stats.counters.contains_key("0a1b2c3d4e5f"));
         assert!(runtime.serial_log("0a1b2c3d4e5f", &context).await.unwrap().contains("Linux"));
+        let kept = KeptOnHost { id: "0a1b2c3d4e5f".into(), cid: 1000, name: Some("website".into()) };
+        assert_eq!(stats.kept, [kept]);
+        assert!(matches!(runtime.resume("0a1b2c3d4e5f", &context).await, Err(HostError::Refused(_))));
         runtime.stop("0a1b2c3d4e5f", false, &context).await.unwrap();
-        runtime.remove("0a1b2c3d4e5f", &storage, &context).await.unwrap();
-        assert!(runtime.stats(&context).await.unwrap().states.is_empty());
+        runtime.remove("0a1b2c3d4e5f", &storage, false, &context).await.unwrap();
+        let stats = runtime.stats(&context).await.unwrap();
+        assert!(stats.states.is_empty() && stats.kept.is_empty());
+    }
+
+    /// One no record knows is shut down and does not start with the machine
+    /// again; an ordinary stop leaves that as it is.
+    #[tokio::test]
+    async fn only_a_stop_of_one_unrecorded_takes_its_start_with_the_machine() {
+        let agent = Arc::new(Scripted::answering([Response::Done, Response::Done]));
+        let runtime =
+            AgentSandboxRuntime::new(agent.clone(), Arc::new(Projects), Arc::new(MemoryKeys::default()));
+        let context = RequestContext::default();
+        runtime.stop("0a1b2c3d4e5f", true, &context).await.unwrap();
+        runtime.stop_unrecorded("0a1b2c3d4e5f", &context).await.unwrap();
+        let id = SandboxId::parse("0a1b2c3d4e5f").unwrap();
+        assert_eq!(
+            agent.asked(),
+            [
+                Request::StopSandbox { id: id.clone(), force: true, unmark: false },
+                Request::StopSandbox { id, force: false, unmark: true },
+            ]
+        );
     }
 }

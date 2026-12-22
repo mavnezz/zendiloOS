@@ -14,10 +14,10 @@ use async_trait::async_trait;
 use zendiloos_jobs::Job;
 use zendiloos_kernel::{Actor, AuditEntry, Outcome, RequestContext, Timestamp};
 
-use super::life::{DomainAgain, ShareRef, lock};
-use super::{HostError, Sandboxes, SandboxesError, job_error, outcome};
+use super::life::{BOOTING, DomainAgain, STARTING, ShareRef, UNDOING, lock};
+use super::{HostError, RuntimeStats, Sandboxes, SandboxesError, job_error, outcome};
 use crate::domain::{
-    BaseState, Changes, Checkpoint, CheckpointWhy, MAX_CHANGES, Power, Record, Sandbox, base_name, outdated,
+    BaseState, Changes, Checkpoint, CheckpointWhy, MAX_CHANGES, Record, Sandbox, base_name, outdated,
 };
 
 /// Where a sandbox's folder is: its checkpoints are snapshots of the share
@@ -124,14 +124,6 @@ pub enum DomainMissing {
     Failed(String),
 }
 
-impl DomainMissing {
-    /// Whether nothing but its removal can be done: its disks are not there
-    /// to start, reset or change.
-    fn blocks(&self) -> bool {
-        matches!(self, Self::Disks(_) | Self::Storage(_))
-    }
-}
-
 /// What [`Sandboxes::define_missing`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DefinedAgain {
@@ -144,12 +136,69 @@ pub struct DefinedAgain {
 }
 
 impl Sandboxes {
-    /// Refused where its disks or storage are gone: it can only be removed.
+    /// Refused where its disks are gone (it can only be removed), and while
+    /// the storage is not there (it comes back with its pool): nothing is
+    /// there to start, reset or change.
     pub(super) fn not_missing(&self, id: &str) -> Result<(), SandboxesError> {
         match lock(&self.life.missing).get(id) {
-            Some(missing) if missing.blocks() => Err(SandboxesError::DisksMissing),
-            _ => Ok(()),
+            Some(DomainMissing::Disks(_)) => Err(SandboxesError::DisksMissing),
+            Some(DomainMissing::Storage(pool)) => Err(SandboxesError::StorageMissing(pool.clone())),
+            Some(DomainMissing::Failed(_)) | None => Ok(()),
         }
+    }
+
+    /// Refused while another sandbox's folder is copied back that is
+    /// `sandbox`'s, around it or in it: a read-write sandbox does not start
+    /// into it. With `sandbox`'s seat taken before, one of the two always
+    /// sees the other.
+    pub(super) async fn not_copied_back(&self, sandbox: &Sandbox) -> Result<(), SandboxesError> {
+        if sandbox.folder.as_ref().is_none_or(|folder| folder.read_only) {
+            return Ok(());
+        }
+        for other in self.on_its_folder(sandbox).await? {
+            if self.busy_with(&other.id) == Some(UNDOING) {
+                return Err(SandboxesError::FolderBusy(other.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refused while another sandbox may write in `sandbox`'s folder, or
+    /// copies it back: what one writes meanwhile would be lost, or come
+    /// between. `sandbox`'s seat is taken before.
+    async fn alone_in_its_folder(
+        &self,
+        sandbox: &Sandbox,
+        context: &RequestContext,
+    ) -> Result<(), SandboxesError> {
+        let others = self.on_its_folder(sandbox).await?;
+        let writes = |other: &Sandbox| other.folder.as_ref().is_some_and(|folder| !folder.read_only);
+        // What jobs do first, then what runs: a start that ends in between
+        // is seen running.
+        for other in &others {
+            let busy = self.busy_with(&other.id);
+            if busy == Some(UNDOING) || (writes(other) && matches!(busy, Some(STARTING | BOOTING))) {
+                return Err(SandboxesError::FolderBusy(other.name.clone()));
+            }
+        }
+        if others.is_empty() {
+            return Ok(());
+        }
+        let stats: RuntimeStats = self.ports.runtime.stats(context).await?;
+        match others.into_iter().find(|other| writes(other) && stats.power(&other.id).on()) {
+            Some(other) => Err(SandboxesError::FolderBusy(other.name)),
+            None => Ok(()),
+        }
+    }
+
+    /// The other sandboxes whose folder is `sandbox`'s, around it or in it.
+    async fn on_its_folder(&self, sandbox: &Sandbox) -> Result<Vec<Sandbox>, SandboxesError> {
+        let Some(folder) = &sandbox.folder else { return Ok(Vec::new()) };
+        let mut others = self.ports.sandboxes.list().await?;
+        others.retain(|other| {
+            other.id != sandbox.id && other.folder.as_ref().is_some_and(|its| its.overlaps(folder))
+        });
+        Ok(others)
     }
 
     /// Where its folder is; none without one.
@@ -250,7 +299,7 @@ impl Sandboxes {
         context: &RequestContext,
     ) {
         self.audit_checkpoint(sandbox, label, who, self.ports.clock.now(), context).await;
-        self.prune(sandbox, context).await;
+        self.prune(sandbox, Some(label), context).await;
     }
 
     /// The labels of the checkpoints a start of `sandbox` takes that are
@@ -290,8 +339,8 @@ impl Sandboxes {
         for label in &taken {
             self.audit_checkpoint(sandbox, label, Some(who), self.ports.clock.now(), context).await;
         }
-        if !taken.is_empty() {
-            self.prune(sandbox, context).await;
+        if let Some(newest) = taken.first() {
+            self.prune(sandbox, Some(newest), context).await;
         }
     }
 
@@ -303,7 +352,7 @@ impl Sandboxes {
     /// its older ones beyond what it keeps go.
     pub(super) async fn joined(&self, sandbox: &Sandbox, context: &RequestContext) {
         self.audit_start_with_nas(sandbox, context).await;
-        self.prune(sandbox, context).await;
+        self.prune(sandbox, None, context).await;
     }
 
     async fn audit_start_with_nas(&self, sandbox: &Sandbox, context: &RequestContext) {
@@ -339,9 +388,9 @@ impl Sandboxes {
     }
 
     /// Lets go of the sandbox's checkpoints beyond the newest it keeps, as
-    /// its record says now; never another's. A failure is logged: the next
-    /// checkpoint tries again.
-    pub(super) async fn prune(&self, sandbox: &Sandbox, context: &RequestContext) {
+    /// its record says now; never another's, nor the one just taken. A
+    /// failure is logged: the next checkpoint tries again.
+    pub(super) async fn prune(&self, sandbox: &Sandbox, just_taken: Option<&str>, context: &RequestContext) {
         let kept = match self.ports.sandboxes.find(&sandbox.id).await {
             Ok(Some(kept)) => kept,
             _ => sandbox.clone(),
@@ -359,7 +408,7 @@ impl Sandboxes {
                 return tracing::warn!(%error, sandbox = %kept.id, "sandboxes: its checkpoints stay");
             }
         };
-        for old in outdated(&own, kept.checkpoints_keep) {
+        for old in outdated(&own, kept.checkpoints_keep, self.ports.clock.now(), just_taken) {
             match self.ports.checkpoints.release(&kept.id, &place, &old.label, context).await {
                 Ok(()) => {
                     tracing::info!(sandbox = %kept.id, label = old.label, "sandboxes: an old checkpoint went")
@@ -406,7 +455,7 @@ impl Sandboxes {
         if let Err(error) = self.ports.audit.record(entry).await {
             tracing::error!(%error, "sandboxes: cannot write the audit log");
         }
-        self.prune(&sandbox, context).await;
+        self.prune(&sandbox, Some(&label), context).await;
         let own = self.own(&sandbox, &place, context).await?;
         Ok(own.into_iter().find(|checkpoint| checkpoint.label == label).unwrap_or(Checkpoint {
             label,
@@ -447,9 +496,9 @@ impl Sandboxes {
     }
 
     /// Copies the sandbox's folder back from one of its checkpoints, in a
-    /// job (`sandboxes.undo`): only while it is stopped, its name typed
-    /// again; a checkpoint is taken first, so the undo can be undone too.
-    /// Never a rollback of the share.
+    /// job (`sandboxes.undo`): only while it is stopped and no other
+    /// sandbox writes there, its name typed again; a checkpoint is taken
+    /// first, so the undo can be undone too. Never a rollback of the share.
     pub async fn undo(
         &self,
         id: &str,
@@ -458,16 +507,16 @@ impl Sandboxes {
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
-        let sandbox = self.ready(id).await?;
+        let (sandbox, busy) = self.take_ready(id, UNDOING).await?;
         if confirm.trim() != sandbox.name {
             return Err(SandboxesError::ConfirmationMismatch);
         }
         let place = self.place_of(&sandbox).await?;
-        if self.power(id, context).await?.0 == Power::Running {
+        if self.power(id, context).await?.0.on() {
             return Err(SandboxesError::Running);
         }
+        self.alone_in_its_folder(&sandbox, context).await?;
         self.own_checkpoint(&sandbox, &place, label, context).await?;
-        let busy = self.take(id, "undoing")?;
         let this = self.clone();
         let (who, context, label) = (actor.clone(), context.clone(), label.to_owned());
         let job = self
@@ -524,7 +573,7 @@ impl Sandboxes {
                     kept = undone.kept,
                     "sandboxes: a folder was copied back from a checkpoint"
                 );
-                this.prune(&sandbox, &context).await;
+                this.prune(&sandbox, Some(&before), &context).await;
                 Ok(())
             })
             .await?;
@@ -539,7 +588,8 @@ impl Sandboxes {
     /// made as at a start); one whose disks are not says so and can only be
     /// removed; one being worked on is passed by. A base image the records
     /// had and the storage lacks (its pool was another) is built again in
-    /// its job, so sandboxes can be made again.
+    /// its job, so sandboxes can be made again; not while the storage
+    /// cannot be read.
     pub async fn define_missing(&self, context: &RequestContext) -> Result<DefinedAgain, SandboxesError> {
         let mut done = DefinedAgain::default();
         let facts = self.ports.host.facts(context).await?;
@@ -598,7 +648,11 @@ impl Sandboxes {
                         reason,
                         "sandboxes: its domain cannot be defined again"
                     );
-                    Some(DomainMissing::Failed(reason))
+                    // Its pool is only not imported: it comes back with it.
+                    match self.pool_here(&storage, context).await {
+                        Ok(false) => Some(DomainMissing::Storage(Some(storage.pool.clone()))),
+                        Ok(true) | Err(_) => Some(DomainMissing::Failed(reason)),
+                    }
                 }
                 Err(HostError::Port(error)) => return Err(error.into()),
             };
@@ -617,7 +671,7 @@ impl Sandboxes {
         let recorded = self.ports.bases.list().await?;
         let had = recorded.iter().any(|base| base.state == BaseState::Ready);
         let ready = facts.bases.iter().any(|found| found.ready);
-        if had && !ready && self.building_now().is_none() {
+        if facts.bases_known && had && !ready && self.building_now().is_none() {
             match self.build_base_for(None, context).await {
                 Ok((number, _)) => {
                     tracing::info!(base = base_name(number), "sandboxes: the base image is built again");

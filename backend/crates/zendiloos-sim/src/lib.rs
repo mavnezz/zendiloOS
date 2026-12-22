@@ -986,6 +986,7 @@ impl AgentTransport for SimulatedAgent {
             | Request::DefineSandbox { .. }
             | Request::DefineSandboxAgain { .. }
             | Request::StopSandbox { .. }
+            | Request::ResumeSandbox { .. }
             | Request::ResetSandboxSystem { .. }
             | Request::RemoveSandbox { .. }
             | Request::SandboxStats {}

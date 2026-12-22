@@ -38,6 +38,16 @@ pub struct SandboxOpeningsRequest {
     pub openings: Vec<String>,
 }
 
+/// What is opened to a sandbox now.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SandboxOpeningsSet {
+    pub sandbox: Sandbox,
+    /// The relay goes by them (or the sandbox does not run). False where it
+    /// could not be told: until it is, asked again every half minute, it
+    /// goes by those of before.
+    pub in_force: bool,
+}
+
 /// Sets what is opened to a sandbox although the relay's rules close it
 /// (`sandboxes.openings`): hosts and networks in the LAN, a VPN's or
 /// Docker's, with all their ports or one. The NAS itself opens only on a
@@ -45,7 +55,7 @@ pub struct SandboxOpeningsRequest {
 /// SSH, Samba, NFS, being found, NUT's server); the loopback, link-local,
 /// multicast and reserved addresses never. At any time: the relay takes
 /// them at once while the sandbox runs (one taken away is refused from
-/// then on); its guest lets a new one through from its next start. Needs
+/// then on, and what it held open is closed); its guest lets a new one through from its next start. Needs
 /// `sandboxes.manage`.
 #[utoipa::path(
     put,
@@ -55,7 +65,7 @@ pub struct SandboxOpeningsRequest {
     params(("id" = String, Path)),
     request_body = SandboxOpeningsRequest,
     responses(
-        (status = OK, body = Sandbox),
+        (status = OK, body = SandboxOpeningsSet),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
         (status = CONFLICT, body = Problem, description = "`sandbox_busy`; `refused`"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`invalid_input`: not an address or network, too wide, never opened, more than 64"),
@@ -67,10 +77,11 @@ async fn set_sandbox_openings(
     Client(client): Client,
     Path(id): Path<String>,
     ApiJson(request): ApiJson<SandboxOpeningsRequest>,
-) -> Result<Json<Sandbox>, ApiError> {
+) -> Result<Json<SandboxOpeningsSet>, ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let view = state.sandboxes.set_openings(&id, &request.openings, &auth.0.actor(), &client).await?;
-    Ok(Json(sandbox_dto(view)))
+    let (view, in_force) =
+        state.sandboxes.set_openings(&id, &request.openings, &auth.0.actor(), &client).await?;
+    Ok(Json(SandboxOpeningsSet { sandbox: sandbox_dto(view), in_force }))
 }
 
 /// The entries a page holds unless asked for fewer.
