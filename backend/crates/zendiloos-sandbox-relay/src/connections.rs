@@ -48,8 +48,8 @@ pub const RATE: u32 = 20;
 /// How often the entries left out are said, per CID at most.
 pub const DROPPED_EVERY: Duration = Duration::from_secs(10);
 /// Destinations one CID's carried connections beyond its bucket are
-/// gathered by at most; further ones are gathered as one without a
-/// destination.
+/// gathered by at most, those most was sent to; the others are gathered
+/// as one without a destination.
 const GATHERED: usize = 64;
 /// Buckets kept at most: full ones with nothing to say go first (a full
 /// bucket is as good as none).
@@ -137,12 +137,30 @@ impl Bucket {
     /// Adds a carried connection to the entry of its destination, which
     /// says as `suppressed` how many more like it there were.
     fn gather(&mut self, mut entry: Connection) {
-        let mut key = (entry.service, entry.destination.clone());
+        let key = (entry.service, entry.destination.clone());
         if self.gathered.len() >= GATHERED && !self.gathered.contains_key(&key) {
-            entry.destination = None;
-            entry.name = None;
-            key.1 = None;
+            // The least sent to loses its name, so none hides what much was
+            // sent to behind many of little.
+            let least = self
+                .gathered
+                .iter()
+                .filter(|((_, destination), _)| destination.is_some())
+                .min_by_key(|(_, sum)| sum.up)
+                .map(|(key, sum)| (key.clone(), sum.up));
+            if let Some((least, up)) = least
+                && up < entry.up
+                && let Some(sum) = self.gathered.remove(&least)
+            {
+                self.add(nameless(sum));
+            } else {
+                entry = nameless(entry);
+            }
         }
+        self.add(entry);
+    }
+
+    fn add(&mut self, entry: Connection) {
+        let key = (entry.service, entry.destination.clone());
         let Some(sum) = self.gathered.get_mut(&key) else {
             self.gathered.insert(key, entry);
             return;
@@ -160,6 +178,13 @@ impl Bucket {
             sum.status = None;
         }
     }
+}
+
+/// An entry without where it went.
+fn nameless(mut entry: Connection) -> Connection {
+    entry.destination = None;
+    entry.name = None;
+    entry
 }
 
 impl Default for ConnectionLog {
@@ -661,6 +686,18 @@ mod tests {
         assert_eq!(entries.iter().map(|entry| entry.up).sum::<u64>(), 5 * (GATHERED as u64 + 10));
         let rest = entries.iter().find(|entry| entry.destination.is_none()).unwrap();
         assert_eq!((rest.suppressed, rest.up), (9, 50));
+        // Much sent once so many others are gathered is said by its name.
+        for n in 0..BURST as usize + GATHERED {
+            log.record_at(carried(&format!("203.0.113.7:{}", 1000 + n % GATHERED), 5), now);
+        }
+        log.record_at(carried("198.51.100.9:443", 5_000_000), now);
+        log.say_dropped(now);
+        let mut entries = Vec::new();
+        while let Ok(message) = client.try_recv() {
+            entries.push(connection(message));
+        }
+        let upload = entries.iter().find(|entry| entry.destination.as_deref() == Some("198.51.100.9:443"));
+        assert_eq!(upload.unwrap().up, 5_000_000);
     }
 
     /// The journal hears of a flood of refusals once a minute, with how

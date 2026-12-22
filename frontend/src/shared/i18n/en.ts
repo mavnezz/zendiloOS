@@ -341,6 +341,8 @@ const en = {
       storageRemoveTitle: 'Remove the storage from {pool}?',
       storageRemoveText:
         'The dataset zendiloos.sandboxes on {pool} and its mount are deleted; nothing is on it. The pool can then be deleted, or the storage set up on another.',
+      storageRemoveGone:
+        '{pool} is not imported, and no disk here has it. It is gone for good: remove the storage without it.',
       about:
         'A sandbox is a small virtual machine in which a coding agent (Claude Code, Codex or just a shell) works on one folder of a share. It has its own kernel and its own Docker, never the NAS’s, and no way to the rest of the NAS’s files.',
       aboutNetwork:
@@ -4421,6 +4423,8 @@ const en = {
       title: 'Remove {name}?',
       description:
         'The sandbox is powered off and its system and home disks are deleted. The folder in the share stays as it is; its checkpoints stay too, as ordinary snapshots of the share.',
+      poolGone:
+        'The pool is gone for good: remove the sandbox without its disks. Should the pool come back, they are still on it, and nothing here deletes them.',
       confirm: 'Type {name} to confirm',
       submit: 'Remove',
     },

@@ -11,7 +11,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use zendiloos_identity::domain::Permission;
@@ -20,7 +20,7 @@ use zendiloos_sandboxes::domain::{self as domain, AgentState, BaseState, Power, 
 
 use crate::auth::Auth;
 use crate::error::{ApiError, Problem};
-use crate::extract::{ApiJson, ApiPath as Path, Client};
+use crate::extract::{ApiJson, ApiPath as Path, ApiQuery, Client};
 use crate::routes::jobs::Job;
 use crate::routes::sandbox_keys::{SandboxKeyRef, key_ref};
 use crate::state::ApiState;
@@ -353,28 +353,39 @@ async fn set_up_sandbox_storage(
     Ok((StatusCode::ACCEPTED, Json(job.into())))
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveStorageParams {
+    /// Its pool, not imported and on no disk here, is gone for good.
+    #[serde(default)]
+    pub pool_gone: bool,
+}
+
 /// Takes the sandboxes' storage off its pool, so the pool can be deleted or
 /// the storage go on another: its dataset and mount unit go. Refused while
 /// a sandbox or a base image is there or one is being built. Off a pool
 /// that is gone for good (not imported and on no disk here) once no sandbox
-/// is left: what was on it went with it. Needs `sandboxes.manage`.
+/// is left, where `pool_gone` says so: what was on it went with it. Needs `sandboxes.manage`.
 #[utoipa::path(
     post,
     path = "/sandboxes/plugin/storage/delete",
     tag = "sandboxes",
     security(("session" = [])),
+    params(RemoveStorageParams),
     responses(
         (status = NO_CONTENT),
-        (status = CONFLICT, body = Problem, description = "`sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there"),
+        (status = CONFLICT, body = Problem, description = "`sandboxes_not_set_up`; `sandbox_storage_missing`: its pool (named) is not imported; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there"),
     )
 )]
 async fn remove_sandbox_storage(
     auth: Auth,
     State(state): State<ApiState>,
     Client(client): Client,
+    ApiQuery(params): ApiQuery<RemoveStorageParams>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    state.sandboxes.remove_storage(&auth.0.actor(), &client).await?;
+    state.sandboxes.remove_storage(params.pool_gone, &auth.0.actor(), &client).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -623,6 +634,10 @@ pub struct Sandbox {
     /// networks in the LAN (`192.168.1.20`, `192.168.1.0/24`), the NAS
     /// itself on a port named (`10.20.30.79:5432`).
     pub openings: Vec<String>,
+    /// The relay goes by them (or the sandbox does not run). False where it
+    /// could not be told: until it is, asked again every half minute, it
+    /// goes by those of before.
+    pub openings_in_force: bool,
     /// The base image its system disk is a clone of.
     pub base: u32,
     /// Unix seconds.
@@ -669,6 +684,7 @@ pub(super) fn sandbox_dto(view: sandboxes::SandboxView) -> Sandbox {
         }),
         missing: view.missing.map(missing_dto),
         checkpoints_keep: sandbox.checkpoints_keep,
+        openings_in_force: view.openings_in_force,
         openings: sandbox.openings.iter().map(ToString::to_string).collect(),
         power: view.power.into(),
         busy: view.busy.map(str::to_owned),
@@ -1061,7 +1077,7 @@ async fn stop_unrecorded_sandbox(
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem, description = "`not_found`: none, or one zendiloOS has a record of"),
-        (status = CONFLICT, body = Problem, description = "`sandbox_busy`; `sandboxes_not_set_up`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_busy`; `sandboxes_not_set_up`; `sandbox_storage_missing`: its pool (named) is not imported"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]
@@ -1073,7 +1089,10 @@ async fn remove_unrecorded_sandbox(
     ApiJson(request): ApiJson<RemoveSandboxRequest>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let job = state.sandboxes.remove_unrecorded(&id, &request.confirm, &auth.0.actor(), &client).await?;
+    let job = state
+        .sandboxes
+        .remove_unrecorded(&id, &request.confirm, request.pool_gone, &auth.0.actor(), &client)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(job.into())))
 }
 
@@ -1133,12 +1152,17 @@ async fn reset_sandbox(
 pub struct RemoveSandboxRequest {
     /// The sandbox's name, typed again (the id of one without a name).
     pub confirm: String,
+    /// The storage's pool, not imported and on no disk here, is gone for
+    /// good: its disks there are not looked for.
+    #[serde(default)]
+    pub pool_gone: bool,
 }
 
 /// Removes a sandbox as a job (`sandboxes.remove`): powered off, its
 /// domain, disks, kernel, account and units gone; its folder stays in its
 /// share, and so do its checkpoints, as the share's snapshots. Where its
-/// storage's pool is gone for good, its disks are not looked for. Needs
+/// storage's pool is gone for good and `pool_gone` says so, its disks are
+/// not looked for. Needs
 /// `sandboxes.manage`.
 #[utoipa::path(
     post,
@@ -1150,7 +1174,7 @@ pub struct RemoveSandboxRequest {
     responses(
         (status = ACCEPTED, body = Job),
         (status = NOT_FOUND, body = Problem, description = "`not_found`"),
-        (status = CONFLICT, body = Problem, description = "`sandbox_busy`"),
+        (status = CONFLICT, body = Problem, description = "`sandbox_busy`; `sandbox_storage_missing`: the storage's pool (named) is not imported"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]
@@ -1162,7 +1186,8 @@ async fn remove_sandbox(
     ApiJson(request): ApiJson<RemoveSandboxRequest>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     auth.require(Permission::SandboxesManage)?;
-    let job = state.sandboxes.remove(&id, &request.confirm, &auth.0.actor(), &client).await?;
+    let job =
+        state.sandboxes.remove(&id, &request.confirm, request.pool_gone, &auth.0.actor(), &client).await?;
     Ok((StatusCode::ACCEPTED, Json(job.into())))
 }
 

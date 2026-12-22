@@ -55,6 +55,7 @@ function sandbox(extra: Partial<Sandbox> = {}): Sandbox {
     missing: null,
     checkpoints_keep: 10,
     openings: [],
+    openings_in_force: true,
     base: 2,
     created_at: 1_790_000_000,
     started_at: null,

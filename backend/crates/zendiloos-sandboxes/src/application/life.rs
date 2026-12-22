@@ -362,6 +362,8 @@ pub struct SandboxView {
     /// restored: its disks are gone (it can only be removed), its storage's
     /// pool is not there, or libvirt refused.
     pub missing: Option<DomainMissing>,
+    /// The relay goes by its openings as they are (or it does not run).
+    pub openings_in_force: bool,
 }
 
 /// A sandbox the host has and no record here knows: made after the
@@ -420,6 +422,8 @@ pub(super) struct LifeState {
     /// One running set taken and told the relay at a time, so the relay
     /// never ends with an older one.
     told: tokio::sync::Mutex<()>,
+    /// Sandboxes whose openings changed without the relay being told yet.
+    untold: Mutex<BTreeSet<String>>,
     /// The starts waiting for their guest's `Ready`, each with what ends
     /// its wait.
     booting: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
@@ -595,6 +599,7 @@ impl Sandboxes {
             busy: self.busy_with(&sandbox.id),
             problem: lock(&self.life().problems).get(&sandbox.id).cloned(),
             missing: lock(&self.life().missing).get(&sandbox.id).cloned(),
+            openings_in_force: !lock(&self.life().untold).contains(&sandbox.id),
             sandbox,
             power,
             load,
@@ -628,7 +633,7 @@ impl Sandboxes {
     }
 
     /// What the host has that is none of `recorded`, by name.
-    fn unrecorded<'a>(
+    pub(super) fn unrecorded<'a>(
         &self,
         stats: &RuntimeStats,
         recorded: impl Iterator<Item = &'a Sandbox>,
@@ -698,11 +703,12 @@ impl Sandboxes {
 
     /// Removes a sandbox the host has and no record here knows, with its
     /// disks, in a job (`sandboxes.remove`); its name (its id where it has
-    /// none) is typed again.
+    /// none) is typed again. `pool_gone`: as for [`Self::remove`].
     pub async fn remove_unrecorded(
         &self,
         id: &str,
         confirm: &str,
+        pool_gone: bool,
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
@@ -711,7 +717,7 @@ impl Sandboxes {
             return Err(SandboxesError::ConfirmationMismatch);
         }
         let storage = self.storage_now(context).await?;
-        let gone = self.pool_gone(&storage, context).await?;
+        let gone = self.pool_gone(&storage, pool_gone, context).await?;
         let this = self.clone();
         let (who, context, name) = (actor.clone(), context.clone(), found.called().to_owned());
         let job = self
@@ -912,7 +918,9 @@ impl Sandboxes {
             })
             .collect();
         let services = self.ports.services.ports(&RequestContext::default()).await;
-        Ok(self.ports.relay.set_running(&set, &services).await?)
+        self.ports.relay.set_running(&set, &services).await?;
+        lock(&self.life().untold).clear();
+        Ok(())
     }
 
     /// Starts a sandbox in a job (`sandboxes.start`): its domain started,
@@ -1208,11 +1216,13 @@ impl Sandboxes {
     /// Removes a sandbox in a job (`sandboxes.remove`): powered off, its
     /// domain, disks, kernel, account and units gone, then its record; its
     /// name is typed again. A sandbox whose making was cut off goes too, and
-    /// one whose storage's pool is gone for good.
+    /// one whose storage's pool is gone for good, where `pool_gone` says it
+    /// is (its disks are not looked for).
     pub async fn remove(
         &self,
         id: &str,
         confirm: &str,
+        pool_gone: bool,
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<Job, SandboxesError> {
@@ -1225,7 +1235,7 @@ impl Sandboxes {
             None => self.storage_now(context).await?,
         };
         let busy = self.take(id, "removing")?;
-        let gone = self.pool_gone(&storage, context).await?;
+        let gone = self.pool_gone(&storage, pool_gone, context).await?;
         let this = self.clone();
         let (who, context) = (actor.clone(), context.clone());
         let job = self
@@ -1336,16 +1346,16 @@ impl Sandboxes {
     /// (`sandboxes.openings`): hosts and networks in the LAN, the NAS itself
     /// on a port named, at any time. The relay alone decides on them (the
     /// guest passes the LAN to it): while the sandbox runs, it takes them at
-    /// once. Whether they are in force: false where the relay did not take
-    /// them (one taken away still counts there), which is asked again every
-    /// [`FOLLOW_EVERY`].
+    /// once. Where it did not (one taken away still counts there), the view
+    /// says so ([`SandboxView::openings_in_force`]) until it did: it is told
+    /// again every [`FOLLOW_EVERY`].
     pub async fn set_openings(
         &self,
         id: &str,
         texts: &[String],
         actor: &Actor,
         context: &RequestContext,
-    ) -> Result<(SandboxView, bool), SandboxesError> {
+    ) -> Result<SandboxView, SandboxesError> {
         let openings = check_openings(texts).map_err(|e| SandboxesError::Invalid(e.0))?;
         let (before, busy) = self.take_ready(id, "changing").await?;
         self.not_missing(id)?;
@@ -1360,14 +1370,13 @@ impl Sandboxes {
         drop(busy);
         // Told also where they are as they were: they may not have reached
         // the relay the last time.
-        let mut in_force = true;
         if lock(&self.life().running).contains_key(id)
             && let Err(error) = self.tell_relay().await
         {
             tracing::warn!(%error, "sandboxes: the relay gets the sandbox's openings when it is back");
-            in_force = false;
+            lock(&self.life().untold).insert(id.to_owned());
         }
-        Ok((self.get(id, context).await?, in_force))
+        self.get(id, context).await
     }
 
     /// Keeps an edited sandbox's record, its domain already defined anew;

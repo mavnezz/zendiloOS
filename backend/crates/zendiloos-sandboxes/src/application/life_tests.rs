@@ -288,7 +288,7 @@ async fn a_cid_the_relay_may_still_hold_is_never_given_again() {
     assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Succeeded);
     // The relay is gone while the sandbox is removed: its set keeps 1000.
     fakes.relay.absent.store(true, std::sync::atomic::Ordering::SeqCst);
-    let job = use_cases.remove(&id, "website", &alice(), &context()).await.unwrap();
+    let job = use_cases.remove(&id, "website", false, &alice(), &context()).await.unwrap();
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     assert!(fakes.sandboxes.0.lock().unwrap().is_empty());
     let next = made(&fakes, &use_cases, "next").await;
@@ -307,15 +307,15 @@ async fn removing_wants_the_name_and_leaves_nothing() {
     let use_cases = sandboxes(&fakes);
     let id = made(&fakes, &use_cases, "website").await;
     assert!(matches!(
-        use_cases.remove(&id, "web", &alice(), &context()).await,
+        use_cases.remove(&id, "web", false, &alice(), &context()).await,
         Err(SandboxesError::ConfirmationMismatch)
     ));
     // The storage is not taken off its pool while a sandbox is there.
-    match use_cases.remove_storage(&alice(), &context()).await {
+    match use_cases.remove_storage(false, &alice(), &context()).await {
         Err(SandboxesError::StorageInUse(held)) => assert!(held.contains(&"website".to_owned()), "{held:?}"),
         other => panic!("{other:?}"),
     }
-    let job = use_cases.remove(&id, " website ", &alice(), &context()).await.unwrap();
+    let job = use_cases.remove(&id, " website ", false, &alice(), &context()).await.unwrap();
     assert_eq!(job.kind, "sandboxes.remove");
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     assert!(fakes.runtime.calls().contains(&format!("remove {id}")));
@@ -380,7 +380,7 @@ async fn openings_are_kept_defined_and_told_the_relay_at_once() {
     let use_cases = sandboxes(&fakes);
     let id = made(&fakes, &use_cases, "website").await;
     let texts = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect::<Vec<_>>();
-    let (view, in_force) = use_cases
+    let view = use_cases
         .set_openings(
             &id,
             &texts(&["192.168.1.20", "192.168.1.77/24", "192.168.1.20 "]),
@@ -391,12 +391,15 @@ async fn openings_are_kept_defined_and_told_the_relay_at_once() {
         .unwrap();
     let written: Vec<String> = view.sandbox.openings.iter().map(ToString::to_string).collect();
     assert_eq!(written, ["192.168.1.20", "192.168.1.0/24"]);
-    assert!(in_force && fakes.relay.told.lock().unwrap().is_empty(), "stopped: nothing to tell");
+    assert!(
+        view.openings_in_force && fakes.relay.told.lock().unwrap().is_empty(),
+        "stopped: nothing to tell"
+    );
     // Running: the relay takes them at once, the NAS's services with them.
     assert_eq!(started(&fakes, &use_cases, &id).await.state, JobState::Succeeded);
     let told = fakes.relay.last_told();
     assert_eq!(told[0].open, view.sandbox.openings);
-    let (view, _) =
+    let view =
         use_cases.set_openings(&id, &texts(&["10.20.30.79:5432"]), &alice(), &context()).await.unwrap();
     let told = fakes.relay.last_told();
     assert_eq!(told[0].open, view.sandbox.openings);
@@ -417,12 +420,17 @@ async fn openings_are_kept_defined_and_told_the_relay_at_once() {
     assert_eq!(fakes.sandboxes.0.lock().unwrap()[&id].openings, view.sandbox.openings);
     // None: closed again only once the relay took it, which is said.
     *fakes.relay.refuses.lock().unwrap() = Some("busy".into());
-    let (view, in_force) = use_cases.set_openings(&id, &[], &alice(), &context()).await.unwrap();
-    assert!(view.sandbox.openings.is_empty() && !in_force);
+    let view = use_cases.set_openings(&id, &[], &alice(), &context()).await.unwrap();
+    assert!(view.sandbox.openings.is_empty() && !view.openings_in_force);
+    // Looked at again (another page, a reload), it still says so.
+    assert!(!use_cases.get(&id, &context()).await.unwrap().openings_in_force);
     assert!(!fakes.relay.last_told()[0].open.is_empty(), "still open there");
     *fakes.relay.refuses.lock().unwrap() = None;
-    let (_, in_force) = use_cases.set_openings(&id, &[], &alice(), &context()).await.unwrap();
-    assert!(in_force && fakes.relay.last_told()[0].open.is_empty(), "asked again as it is, told again");
+    let view = use_cases.set_openings(&id, &[], &alice(), &context()).await.unwrap();
+    assert!(
+        view.openings_in_force && fakes.relay.last_told()[0].open.is_empty(),
+        "asked again as it is, told again"
+    );
     assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.openings").count(), 4);
     assert!(matches!(
         use_cases.set_openings("000000000000", &[], &alice(), &context()).await,
@@ -630,13 +638,16 @@ async fn sandboxes_no_record_knows_are_listed_and_can_be_stopped_and_removed() {
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     assert!(fakes.runtime.calls().contains(&"stop-unrecorded 0a1b2c3d4e5f".to_owned()));
     assert!(matches!(
-        use_cases.remove_unrecorded("0a1b2c3d4e5f", "website", &alice(), &context()).await,
+        use_cases.remove_unrecorded("0a1b2c3d4e5f", "website", false, &alice(), &context()).await,
         Err(SandboxesError::ConfirmationMismatch)
     ));
-    let job = use_cases.remove_unrecorded("0a1b2c3d4e5f", "later", &alice(), &context()).await.unwrap();
-    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     let job =
-        use_cases.remove_unrecorded("ffffffffffff", "ffffffffffff", &alice(), &context()).await.unwrap();
+        use_cases.remove_unrecorded("0a1b2c3d4e5f", "later", false, &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    let job = use_cases
+        .remove_unrecorded("ffffffffffff", "ffffffffffff", false, &alice(), &context())
+        .await
+        .unwrap();
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     assert!(use_cases.list(&context()).await.unwrap().unrecorded.is_empty());
     assert!(fakes.sandboxes.0.lock().unwrap().contains_key(&id));
@@ -657,24 +668,30 @@ async fn a_pool_gone_for_good_keeps_neither_its_sandboxes_nor_the_storage() {
         facts.bases.clear();
         facts.bases_known = false;
     }
-    assert!(matches!(
-        use_cases.remove_storage(&alice(), &context()).await,
-        Err(SandboxesError::StorageInUse(_))
-    ));
+    let missing = |found: &SandboxesError| matches!(found, SandboxesError::StorageMissing(Some(pool)) if pool == "tank");
+    let storage = use_cases.remove_storage(true, &alice(), &context()).await.unwrap_err();
+    assert!(missing(&storage), "{storage:?}");
+    let sandbox = use_cases.remove(&id, "website", true, &alice(), &context()).await.unwrap_err();
+    assert!(missing(&sandbox), "{sandbox:?}");
+    // On no disk here, which one unplugged is not either: gone once said so.
     fakes.lost.0.lock().unwrap().insert("tank".into());
-    match use_cases.remove_storage(&alice(), &context()).await {
+    let unsaid = use_cases.remove(&id, "website", false, &alice(), &context()).await.unwrap_err();
+    assert!(missing(&unsaid), "{unsaid:?}");
+    let unsaid = use_cases.remove_storage(false, &alice(), &context()).await.unwrap_err();
+    assert!(missing(&unsaid), "{unsaid:?}");
+    match use_cases.remove_storage(true, &alice(), &context()).await {
         Err(SandboxesError::StorageInUse(held)) => assert_eq!(held, ["website"], "a base is no reason"),
         other => panic!("{other:?}"),
     }
-    let job = use_cases.remove(&id, "website", &alice(), &context()).await.unwrap();
+    let job = use_cases.remove(&id, "website", true, &alice(), &context()).await.unwrap();
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     assert!(fakes.runtime.calls().contains(&format!("remove-gone {id}")));
-    use_cases.remove_storage(&alice(), &context()).await.unwrap();
+    use_cases.remove_storage(true, &alice(), &context()).await.unwrap();
     assert_eq!(*fakes.settings.0.lock().unwrap(), None);
     assert!(fakes.bases.0.lock().unwrap().is_empty());
     // On a NAS installed afresh the host never had it: the setting goes.
     *fakes.settings.0.lock().unwrap() = Some(Storage { pool: "tank".into(), volume: 1 });
-    use_cases.remove_storage(&alice(), &context()).await.unwrap();
+    use_cases.remove_storage(true, &alice(), &context()).await.unwrap();
     assert_eq!(*fakes.settings.0.lock().unwrap(), None);
     assert_eq!(*fakes.host.storage_removed.lock().unwrap(), 1);
 }
@@ -888,6 +905,29 @@ async fn a_folder_is_not_copied_back_while_another_sandbox_writes_there() {
     assert_eq!(started(&fakes, &use_cases, &inner).await.state, JobState::Succeeded);
 }
 
+/// What folder a sandbox without a record writes in is not known: nothing
+/// is copied back while one runs.
+#[tokio::test]
+async fn a_folder_is_not_copied_back_while_a_sandbox_without_a_record_runs() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = with_checkpoint(&fakes, &use_cases).await;
+    let label = fakes.runtime.checkpoints.labels(&id)[0].clone();
+    fakes.runtime.kept.lock().unwrap().push(KeptOnHost {
+        id: "0a1b2c3d4e5f".into(),
+        cid: 1001,
+        name: Some("later".into()),
+    });
+    fakes.runtime.states.lock().unwrap().insert("0a1b2c3d4e5f".into(), "running".into());
+    match use_cases.undo(&id, &label, "website", &alice(), &context()).await {
+        Err(SandboxesError::FolderBusy(name)) => assert_eq!(name, "later"),
+        other => panic!("{other:?}"),
+    }
+    fakes.runtime.states.lock().unwrap().insert("0a1b2c3d4e5f".into(), "shut off".into());
+    let job = use_cases.undo(&id, &label, "website", &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+}
+
 /// Checkpoints that say a later time than now (the clock was ahead) go
 /// before those taken since.
 #[tokio::test]
@@ -970,7 +1010,7 @@ async fn sandboxes_are_defined_again_where_their_disks_are_and_otherwise_can_onl
     assert!(matches!(use_cases.start(&gone, &alice(), &context()).await, Err(SandboxesError::DisksMissing)));
     assert!(matches!(use_cases.reset(&gone, &alice(), &context()).await, Err(SandboxesError::DisksMissing)));
     // Only removed.
-    let job = use_cases.remove(&gone, "scripts", &alice(), &context()).await.unwrap();
+    let job = use_cases.remove(&gone, "scripts", false, &alice(), &context()).await.unwrap();
     assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
     // Again: what is there is left as it is.
     let done = use_cases.define_missing(&context()).await.unwrap();
@@ -1064,4 +1104,26 @@ async fn one_started_with_the_nas_has_its_old_checkpoints_let_go_once_seen_runni
     let again = sandboxes(&fakes);
     again.follow_once(&context()).await;
     assert_eq!(fakes.audit.actions().iter().filter(|action| **action == "sandboxes.checkpoint").count(), 1);
+}
+
+/// The NAS started with its clock behind: the checkpoint of that start says
+/// an older time than all others, and stays all the same.
+#[tokio::test]
+async fn the_checkpoint_of_a_start_with_the_clock_behind_stays() {
+    let fakes = ready();
+    let use_cases = sandboxes(&fakes);
+    let id = made(&fakes, &use_cases, "website").await;
+    for _ in 0..12 {
+        fakes.runtime.checkpoints.add(&id, Some(crate::domain::CheckpointWhy::Start));
+    }
+    let newest = {
+        let mut found = fakes.runtime.checkpoints.found.lock().unwrap();
+        let newest = found.last_mut().unwrap();
+        newest.taken_at = zendiloos_kernel::Timestamp::from_unix_seconds(1_000);
+        newest.label.clone()
+    };
+    fakes.runtime.states.lock().unwrap().insert(id.clone(), "running".into());
+    use_cases.follow_once(&context()).await;
+    let kept = fakes.runtime.checkpoints.labels(&id);
+    assert!(kept.len() == 10 && kept.contains(&newest), "{kept:?}");
 }

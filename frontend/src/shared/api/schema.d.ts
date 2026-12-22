@@ -3496,7 +3496,7 @@ export interface paths {
          *     the storage go on another: its dataset and mount unit go. Refused while
          *     a sandbox or a base image is there or one is being built. Off a pool
          *     that is gone for good (not imported and on no disk here) once no sandbox
-         *     is left: what was on it went with it. Needs `sandboxes.manage`.
+         *     is left, where `pool_gone` says so: what was on it went with it. Needs `sandboxes.manage`.
          */
         post: operations["remove_sandbox_storage"];
         delete?: never;
@@ -3671,7 +3671,8 @@ export interface paths {
          * Removes a sandbox as a job (`sandboxes.remove`): powered off, its
          *     domain, disks, kernel, account and units gone; its folder stays in its
          *     share, and so do its checkpoints, as the share's snapshots. Where its
-         *     storage's pool is gone for good, its disks are not looked for. Needs
+         *     storage's pool is gone for good and `pool_gone` says so, its disks are
+         *     not looked for. Needs
          *     `sandboxes.manage`.
          */
         post: operations["remove_sandbox"];
@@ -9296,6 +9297,11 @@ export interface components {
         RemoveSandboxRequest: {
             /** @description The sandbox's name, typed again (the id of one without a name). */
             confirm: string;
+            /**
+             * @description The storage's pool, not imported and on no disk here, is gone for
+             *     good: its disks there are not looked for.
+             */
+            pool_gone?: boolean;
         };
         RemoveVmLocationRequest: {
             /** @description The pool's name, typed again. */
@@ -9531,6 +9537,12 @@ export interface components {
              *     itself on a port named (`10.20.30.79:5432`).
              */
             openings: string[];
+            /**
+             * @description The relay goes by them (or the sandbox does not run). False where it
+             *     could not be told: until it is, asked again every half minute, it
+             *     goes by those of before.
+             */
+            openings_in_force: boolean;
             power: components["schemas"]["SandboxPower"];
             /**
              * @description Why its last start did not come to a ready guest: its serial log
@@ -9863,16 +9875,6 @@ export interface components {
              *     The same one once; empty: none.
              */
             openings: string[];
-        };
-        /** @description What is opened to a sandbox now. */
-        SandboxOpeningsSet: {
-            /**
-             * @description The relay goes by them (or the sandbox does not run). False where it
-             *     could not be told: until it is, asked again every half minute, it
-             *     goes by those of before.
-             */
-            in_force: boolean;
-            sandbox: components["schemas"]["Sandbox"];
         };
         /**
          * @description The plugin: the hardware check, its packages, where its storage is and
@@ -19922,7 +19924,10 @@ export interface operations {
     };
     remove_sandbox_storage: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Its pool, not imported and on no disk here, is gone for good. */
+                pool_gone?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -19935,7 +19940,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there */
+            /** @description `sandboxes_not_set_up`; `sandbox_storage_missing`: its pool (named) is not imported; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -19978,7 +19983,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `sandbox_busy`; `sandboxes_not_set_up` */
+            /** @description `sandbox_busy`; `sandboxes_not_set_up`; `sandbox_storage_missing`: its pool (named) is not imported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20383,7 +20388,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `sandbox_busy` */
+            /** @description `sandbox_busy`; `sandbox_storage_missing`: the storage's pool (named) is not imported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20423,7 +20428,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SandboxOpeningsSet"];
+                    "application/json": components["schemas"]["Sandbox"];
                 };
             };
             /** @description `not_found` */

@@ -744,17 +744,23 @@ impl Sandboxes {
         Ok(())
     }
 
-    /// Whether the storage's pool is gone for good: not imported, and on no
-    /// disk here. What was on it need not be looked for.
+    /// Whether the storage's pool is gone for good, so that what was on it
+    /// need not be looked for: not imported, on no disk here, and `said` so
+    /// by who asks, as disks that are only unplugged look the same. Not
+    /// imported otherwise, what is asked is refused.
     pub(crate) async fn pool_gone(
         &self,
         storage: &Storage,
+        said: bool,
         context: &RequestContext,
     ) -> Result<bool, SandboxesError> {
         if self.pool_here(storage, context).await? {
             return Ok(false);
         }
-        Ok(self.ports.lost.lost(&storage.pool, context).await?)
+        if said && self.ports.lost.lost(&storage.pool, context).await? {
+            return Ok(true);
+        }
+        Err(SandboxesError::StorageMissing(Some(storage.pool.clone())))
     }
 
     /// Whether the storage's pool is imported.
@@ -771,10 +777,11 @@ impl Sandboxes {
     /// image is on the host, or one is being built. Its dataset and mount
     /// unit go, and the setting with them, and what is still recorded of
     /// base images; the numbers given stay taken. Off a pool that is gone
-    /// for good too: what the setting names, where the host knows of no
-    /// storage. Audited as `sandboxes.storage_remove`.
+    /// for good too (`pool_gone`, [`Self::pool_gone`]): what the setting
+    /// names, where the host knows of no storage. Audited as `sandboxes.storage_remove`.
     pub async fn remove_storage(
         &self,
+        pool_gone: bool,
         actor: &Actor,
         context: &RequestContext,
     ) -> Result<(), SandboxesError> {
@@ -784,7 +791,7 @@ impl Sandboxes {
             Some(storage) => storage.clone(),
             None => self.ports.settings.storage().await?.ok_or(SandboxesError::NotSetUp)?,
         };
-        let gone = self.pool_gone(&storage, context).await?;
+        let gone = self.pool_gone(&storage, pool_gone, context).await?;
         if facts.storage.is_none() && !gone {
             return Err(SandboxesError::NotSetUp);
         }

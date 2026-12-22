@@ -52,7 +52,7 @@ async function save(): Promise<void> {
     // One allowed already is sent again: the relay may not know of it yet.
     const others = sandbox.openings.filter((other) => other !== opening)
     const set = await actions.setOpenings(sandbox.id, [...others, opening])
-    waiting.value = !set.in_force
+    waiting.value = !set.openings_in_force
     open.value = waiting.value
   } catch (failure) {
     error.value = problemMessage(failure)

@@ -355,6 +355,8 @@ const de: Messages = {
       storageRemoveTitle: 'Speicher von {pool} entfernen?',
       storageRemoveText:
         'Das Dataset zendiloos.sandboxes auf {pool} und seine Einhängung werden gelöscht; es liegt nichts darauf. Danach lässt sich der Pool löschen oder der Speicher auf einem anderen einrichten.',
+      storageRemoveGone:
+        '{pool} ist nicht importiert und auf keiner Platte zu finden. Der Pool ist endgültig fort: den Speicher ohne ihn entfernen.',
       about:
         'Eine Sandbox ist eine kleine virtuelle Maschine, in der ein Coding-Agent (Claude Code, Codex oder nur eine Shell) an einem Ordner einer Freigabe arbeitet. Sie hat ihren eigenen Kernel und ihr eigenes Docker, nie die des NAS, und keinen Weg zu den übrigen Dateien des NAS.',
       aboutNetwork:
@@ -4513,6 +4515,8 @@ const de: Messages = {
       title: '{name} entfernen?',
       description:
         'Die Sandbox wird ausgeschaltet, ihre System- und Home-Festplatte werden gelöscht. Der Ordner in der Freigabe bleibt, wie er ist; ihre Prüfpunkte bleiben ebenfalls, als gewöhnliche Snapshots der Freigabe.',
+      poolGone:
+        'Der Pool ist endgültig fort: die Sandbox ohne ihre Festplatten entfernen. Kommt der Pool zurück, liegen sie noch darauf, und nichts hier löscht sie.',
       confirm: 'Geben Sie zur Bestätigung {name} ein',
       submit: 'Entfernen',
     },

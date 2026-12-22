@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use zendiloos_kernel::PortError;
 use zendiloos_sandboxes::application::ConnectionLog;
 use zendiloos_sandboxes::domain::{
-    Connection, LogEntry, LogQuery, LogRetention, Logged, LostWhy, Outcome, Service,
+    Connection, LOG_LARGE_UP, LogEntry, LogQuery, LogRetention, Logged, LostWhy, Outcome, Service,
 };
 
 use super::Database;
@@ -220,7 +220,8 @@ impl ConnectionLog for SqliteSandboxConnections {
             tokio::task::yield_now().await;
         }
         // Each sandbox's beyond its shares, of what it carried and of all
-        // else: the oldest of each go.
+        // else: the oldest of each go, those with little sent first.
+        let large = i64::try_from(LOG_LARGE_UP).unwrap_or(i64::MAX);
         let shares = [(1_i64, i64::from(retention.keep_carried)), (0, i64::from(retention.keep_others))];
         let least = shares[0].1.min(shares[1].1);
         let over = sqlx::query_scalar!(
@@ -236,33 +237,39 @@ impl ConnectionLog for SqliteSandboxConnections {
             rows.extend(shares.map(|(carried, keep)| (sandbox.clone(), carried, keep)));
         }
         for (sandbox, carried, keep) in rows {
-            loop {
+            let has = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "count!: i64" FROM sandbox_connections
+                   WHERE sandbox = ?1 AND (outcome = 'ok' AND service <> 'dns') = ?2"#,
+                sandbox,
+                carried
+            )
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+            let mut over = has - keep;
+            while over > 0 {
+                let chunk = over.min(self.chunk);
                 let done = sqlx::query!(
                     "DELETE FROM sandbox_connections WHERE id IN
                          (SELECT id FROM sandbox_connections
                           WHERE sandbox = ?1 AND (outcome = 'ok' AND service <> 'dns') = ?2
-                            AND id <= (SELECT id FROM sandbox_connections
-                                       WHERE sandbox = ?1 AND (outcome = 'ok' AND service <> 'dns') = ?2
-                                       ORDER BY id DESC LIMIT 1 OFFSET ?3)
-                          ORDER BY id LIMIT ?4)",
+                          ORDER BY up >= ?3, id LIMIT ?4)",
                     sandbox,
                     carried,
-                    keep,
-                    self.chunk
+                    large,
+                    chunk
                 )
                 .execute(pool)
                 .await
                 .map_err(db_error)?
                 .rows_affected();
                 gone += done;
-                if done < self.chunk as u64 {
-                    break;
-                }
+                over -= chunk;
                 tokio::task::yield_now().await;
             }
         }
         // Beyond `keep` overall: queries and refusals first, then the
-        // oldest of what was carried.
+        // oldest of what was carried, those with little sent first.
         let all = sqlx::query_scalar!(r#"SELECT count(*) AS "count!: i64" FROM sandbox_connections"#)
             .fetch_one(pool)
             .await
@@ -273,8 +280,9 @@ impl ConnectionLog for SqliteSandboxConnections {
             let done = sqlx::query!(
                 "DELETE FROM sandbox_connections WHERE id IN
                      (SELECT id FROM sandbox_connections
-                      ORDER BY (outcome = 'ok' AND service <> 'dns'), id LIMIT ?1)",
-                chunk
+                      ORDER BY (outcome = 'ok' AND service <> 'dns'), up >= ?2, id LIMIT ?1)",
+                chunk,
+                large
             )
             .execute(pool)
             .await
@@ -477,6 +485,24 @@ mod tests {
         assert_eq!(log.prune(&keeping(0, 3, 5)).await.unwrap(), 3);
         let kept = log.list(&query(Some(a), false)).await.unwrap();
         assert_eq!((kept.len(), &kept[2].entry), (3, &upload));
+    }
+
+    /// An upload's entry stays however many small connections come after it,
+    /// in the sandbox's share and in the whole log.
+    #[tokio::test]
+    async fn small_connections_push_out_no_large_upload() {
+        let (_dir, db) = temporary_database().await;
+        let log = SqliteSandboxConnections::new(db);
+        let a = "0a1b2c3d4e5f";
+        let LogEntry::Connection(upload) = connection(Some(a), Outcome::Ok, 1) else { unreachable!() };
+        let upload = LogEntry::Connection(Connection { up: LOG_LARGE_UP, ..upload });
+        let mut entries = vec![upload.clone()];
+        entries.extend((2..32).map(|at| connection(Some(a), Outcome::Ok, at)));
+        log.append(&entries).await.unwrap();
+        assert_eq!(log.prune(&keeping(0, 1000, 5)).await.unwrap(), 26);
+        assert_eq!(log.prune(&keeping(0, 2, 5)).await.unwrap(), 3);
+        let kept = log.list(&query(Some(a), false)).await.unwrap();
+        assert_eq!((kept.len(), &kept[1].entry), (2, &upload));
     }
 
     /// A sandbox that floods the log (as many as the relay and zendiloosd

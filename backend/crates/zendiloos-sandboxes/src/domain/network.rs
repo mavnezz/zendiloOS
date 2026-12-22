@@ -9,9 +9,13 @@ pub const LOG_KEEP_DAYS: i64 = 14;
 /// of what was carried ([`LogEntry::carried`]).
 pub const LOG_KEEP_ENTRIES: u32 = 100_000;
 /// The most entries of one sandbox the connection log keeps of what it
-/// carried, its oldest going first: one that makes many cannot push every
+/// carried, its oldest going first, those with little sent before
+/// those with much ([`LOG_LARGE_UP`]): one that makes many cannot push every
 /// other's out.
 pub const LOG_KEEP_CARRIED: u32 = 15_000;
+/// What a sandbox sent at least with an entry that goes only after those of
+/// less: many small connections push out none of these.
+pub const LOG_LARGE_UP: u64 = 1 << 20;
 /// The same for its queries, refusals and failures, counted for themselves:
 /// no flood of them pushes out what the sandbox sent.
 pub const LOG_KEEP_OTHERS: u32 = 10_000;

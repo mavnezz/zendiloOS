@@ -12,7 +12,6 @@ import type {
   Job,
   Sandbox,
   SandboxKey,
-  SandboxOpeningsSet,
 } from '@/shared/api/types'
 import { useJobsStore } from '@/shared/jobs/store'
 
@@ -189,22 +188,29 @@ export function useSandboxActions() {
     restart: (sandbox: string) =>
       job(unwrap(api.POST('/api/v1/sandboxes/{id}/restart', id(sandbox)))),
     reset: (sandbox: string) => job(unwrap(api.POST('/api/v1/sandboxes/{id}/reset', id(sandbox)))),
-    remove: (sandbox: string, confirm: string) =>
-      job(unwrap(api.POST('/api/v1/sandboxes/{id}/delete', { ...id(sandbox), body: { confirm } }))),
+    remove: (sandbox: string, confirm: string, poolGone = false) =>
+      job(
+        unwrap(
+          api.POST('/api/v1/sandboxes/{id}/delete', {
+            ...id(sandbox),
+            body: { confirm, pool_gone: poolGone },
+          }),
+        ),
+      ),
     resume: (sandbox: string): Promise<unknown> =>
       refreshing(unwrap(api.POST('/api/v1/sandboxes/{id}/resume', id(sandbox)))),
     stopUnrecorded: (sandbox: string) =>
       job(unwrap(api.POST('/api/v1/sandboxes/unrecorded/{id}/stop', id(sandbox)))),
-    removeUnrecorded: (sandbox: string, confirm: string) =>
+    removeUnrecorded: (sandbox: string, confirm: string, poolGone = false) =>
       job(
         unwrap(
           api.POST('/api/v1/sandboxes/unrecorded/{id}/delete', {
             ...id(sandbox),
-            body: { confirm },
+            body: { confirm, pool_gone: poolGone },
           }),
         ),
       ),
-    setOpenings: (sandbox: string, openings: string[]): Promise<SandboxOpeningsSet> =>
+    setOpenings: (sandbox: string, openings: string[]): Promise<Sandbox> =>
       refreshing(
         unwrap(api.PUT('/api/v1/sandboxes/{id}/openings', { ...id(sandbox), body: { openings } })),
       ),

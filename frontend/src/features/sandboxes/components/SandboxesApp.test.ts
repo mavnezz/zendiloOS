@@ -289,7 +289,10 @@ describe('the Sandboxes app', () => {
     await type('#sandbox-remove-confirm', 'api')
     expect(submitButton.disabled).toBe(false)
     await submit('#sandbox-remove')
-    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({ confirm: 'api' })
+    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({
+      confirm: 'api',
+      pool_gone: false,
+    })
     expect(document.querySelector('#sandbox-remove')).toBeNull()
   })
 
@@ -338,6 +341,7 @@ describe('the Sandboxes app', () => {
     await submit('#sandbox-remove')
     expect(called('POST', '/api/v1/sandboxes/unrecorded/sb-old/delete')[0]?.body).toEqual({
       confirm: 'sb-old',
+      pool_gone: false,
     })
   })
 

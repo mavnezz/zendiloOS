@@ -133,7 +133,8 @@ async fn answer(relay: &Relay, cid: u32, message: &[u8]) -> Answered {
     if !wait.is_zero() {
         tokio::time::sleep(wait).await;
     }
-    match ask(relay.resolver(), &query.upstream(), &query).await {
+    let again = || relay.dns_pace.charge(cid);
+    match ask(relay.resolver(), &query.upstream(), &query, &again).await {
         Ok(answer) => Answered { answer: Some(answer), name, outcome: Outcome::Ok, reason: None },
         Err(reason) => {
             Answered { answer: Some(query.servfail()), name, outcome: Outcome::Failed, reason: Some(reason) }
@@ -143,16 +144,28 @@ async fn answer(relay: &Relay, cid: u32, message: &[u8]) -> Answered {
 
 /// The resolver's answer: over UDP, and over TCP when that one is
 /// truncated (the guest tools truncate it again for a UDP client that
-/// cannot take it, which then asks over TCP).
-async fn ask(resolver: SocketAddr, message: &[u8], query: &Query<'_>) -> Result<Vec<u8>, Reason> {
-    let answer = ask_udp(resolver, message, query).await?;
+/// cannot take it, which then asks over TCP). `again` hears of every query
+/// after the first, as the resolver counts them all.
+async fn ask(
+    resolver: SocketAddr,
+    message: &[u8],
+    query: &Query<'_>,
+    again: &(dyn Fn() + Sync),
+) -> Result<Vec<u8>, Reason> {
+    let answer = ask_udp(resolver, message, query, again).await?;
     if !dns::is_truncated(&answer) {
         return Ok(answer);
     }
+    again();
     Ok(ask_tcp(resolver, message, query).await.unwrap_or(answer))
 }
 
-async fn ask_udp(resolver: SocketAddr, message: &[u8], query: &Query<'_>) -> Result<Vec<u8>, Reason> {
+async fn ask_udp(
+    resolver: SocketAddr,
+    message: &[u8],
+    query: &Query<'_>,
+    again: &(dyn Fn() + Sync),
+) -> Result<Vec<u8>, Reason> {
     let local = match resolver.ip() {
         IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
@@ -160,7 +173,10 @@ async fn ask_udp(resolver: SocketAddr, message: &[u8], query: &Query<'_>) -> Res
     let socket = UdpSocket::bind(local).await.map_err(|_| Reason::Unreachable)?;
     socket.connect(resolver).await.map_err(|_| Reason::Unreachable)?;
     let mut buffer = vec![0u8; dns::MAX_MESSAGE];
-    for _ in 0..2 {
+    for attempt in 0..2 {
+        if attempt > 0 {
+            again();
+        }
         socket.send(message).await.map_err(|_| Reason::Unreachable)?;
         let deadline = Instant::now() + UDP_TRY;
         loop {

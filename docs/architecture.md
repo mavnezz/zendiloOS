@@ -4967,7 +4967,10 @@ forget) the same requests work without it: a sandbox is removed without a
 look for its disks, and the storage is taken off once no sandbox is left,
 its mount unit alone removed, or, where the host never had it (a
 configuration restored onto a NAS installed afresh), only the setting. The
-agent checks for itself that the pool is not imported (`pool_gone`). Then
+request has to say that the pool is gone for good (`pool_gone`), as one on a
+disk unplugged for the moment looks the same from here; without it both are
+refused (`sandbox_storage_missing`) and the page asks. The agent checks for
+itself that the pool is not imported. Then
 the pool can be forgotten (4.15) and the storage set up on another. While
 the pool is only not imported, neither happens: ZFS then says of every
 dataset that it does not exist, so the agent takes that word only where the
@@ -5313,8 +5316,8 @@ and reads the log as root; it has no supplementary group.
   so.
 - *Opened* (`sandboxes.openings`, `PUT /sandboxes/{id}/openings`, the
   whole list): what is opened to it in the LAN (4.18, *Openings*), at any
-  time; the relay takes it at once while it runs. The answer says whether
-  it did (`in_force`): where the relay could not be told, one taken away
+  time; the relay takes it at once while it runs. The sandbox says whether
+  it did (`openings_in_force`): where the relay could not be told, one taken away
   still counts there until it is told again, within half a minute of its
   being back, and the page says so.
 - *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
@@ -5344,7 +5347,8 @@ lists those no record names, and domains without either, as `unrecorded`.
 They can be stopped (`POST /sandboxes/unrecorded/{id}/stop`, which also
 takes away their start with the NAS) and removed (`…/delete`, the name
 typed again, the id where there is none), audited as any stop and removal;
-the relay never knows them, so they reach nothing. Disks left without a
+the relay never knows them, so they reach nothing. Which folder one writes
+in is not known either, so nothing is copied back while one runs. Disks left without a
 spec or a domain are not looked for.
 
 **Checkpoints.** A ZFS snapshot can only be of a whole dataset, so a
@@ -5386,7 +5390,9 @@ alone: after each checkpoint, when its settings keep fewer, and once
 zendiloosd sees it run that no job started (with the NAS). Those that say
 a time still to come (taken while the clock was ahead) count as older than
 all others, else they would take the places of every one taken since; the
-one just taken never goes at once. Those on the share a folder was in
+one just taken never goes at once, nor does the one of the last start
+(by the order they were taken in), as the clock may be behind when the NAS
+starts. Those on the share a folder was in
 before it changed stay there as that share's snapshots. The agent
 destroys a snapshot for a sandbox (`ReleaseSandboxCheckpoint`) only where
 `zendiloos:sandbox`, set on the snapshot itself (not inherited), names
@@ -5589,8 +5595,9 @@ that went through) and all else (queries, refusals, failures) are bounded
 apart, here and in the relay, so no flood of queries hides where its data
 went. The log keeps 14 days, 100 000 entries at most, and of one sandbox's
 15 000 carried and 10 000 others, so one that makes many cannot push every
-other's out, and what was carried goes last: the oldest go once 2000 entries were kept since they last did, and every
-ten minutes, in short transactions of 2000 rows each, so whatever else
+other's out. What was carried goes last, and of that what sent 1 MiB or
+more, so an upload is not pushed out by many small connections. The oldest
+go once 2000 entries were kept since they last did, and every ten minutes, in short transactions of 2000 rows each, so whatever else
 writes to the database waits a moment at most. `GET
 /sandboxes/connections` reads it newest first, across the sandboxes or one
 sandbox's (with its `too_fast` entries and those lost while the log was
@@ -5669,7 +5676,8 @@ as CID 1 (also when it dials 2) and gets no answer at all, only an entry in
 the log (`unknown_peer`): once a minute per CID and service, the next one
 saying how many were left out (`suppressed`), so a peer that keeps trying
 floods neither the journal nor the clients. Each sandbox may have 1024 TCP
-connections, 128 DNS streams and 64 gateway connections open at once
+connections (those beyond the first 64 with socket buffers of 128 KiB
+towards the network), 128 DNS streams and 64 gateway connections open at once
 (`too_many` beyond), so one sandbox never takes every descriptor, and 1472
 of all three with those just being refused: what comes beyond is closed
 without an answer, and a guest that does not read an answer holds it for
@@ -5683,7 +5691,8 @@ a closed address or requests that are none, again and again) is counted
 and said as one `dropped` message per CID every ten seconds at most, so a
 sandbox floods neither the clients nor what they keep. What was carried
 has a bucket of its own, and beyond it no entry is dropped: they are
-gathered by destination (64 of them, then as one without), and each is said
+gathered by destination (the 64 most was sent to, the others as one
+without), and each is said
 every ten seconds with the bytes of all and how many more it stands for
 (`suppressed`). A connection that stays open is in the log before it ends:
 after 30 seconds, then every five minutes in which it carried something,
@@ -5811,7 +5820,8 @@ query's id and question (the name's case aside, type and class exactly); a
 truncated answer is asked again over TCP. No answer is
 SERVFAIL. The resolver sees every sandbox's queries as the NAS's own, and
 one that limits its clients would refuse the NAS with them: each sandbox
-has 300 queries at once, then 10 a second, and one that would wait longer
+has 300 queries at once, then 10 a second (those asked again and over TCP
+count too), and one that would wait longer
 than two seconds for its turn is answered SERVFAIL. A message that is no
 standard query (or has more than one
 question) FORMERR or NOTIMP. Names that resolve only to closed addresses

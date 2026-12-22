@@ -74,6 +74,11 @@ impl Limit {
         Arc::new(Self { per_sandbox, open: Mutex::default() })
     }
 
+    /// How many the sandbox has open.
+    pub fn open(&self, cid: u32) -> usize {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner).get(&cid).copied().unwrap_or_default()
+    }
+
     /// A permit, or `None` if the sandbox has as many open as it may.
     pub fn take(self: &Arc<Self>, cid: u32) -> Option<Permit> {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -136,6 +141,14 @@ impl Pace {
         paces.insert(cid, (after, now));
         Some(wait)
     }
+
+    /// Counts one more of `cid` that was made without waiting.
+    pub fn charge(&self, cid: u32) {
+        let mut paces = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((left, _)) = paces.get_mut(&cid) {
+            *left -= 1.0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +172,10 @@ mod tests {
         let later = now + Duration::from_millis(300);
         assert_eq!(pace.take(42, later), Some(Duration::ZERO));
         assert_eq!(pace.take(42, later), Some(Duration::from_millis(100)));
+        // One made without waiting counts too.
+        pace.charge(43);
+        pace.charge(43);
+        assert_eq!(pace.take(43, now), Some(Duration::from_millis(100)));
         // What is remembered is bounded: the rested go.
         let rested = later + Duration::from_secs(60);
         for cid in 0..2 * PACED as u32 {

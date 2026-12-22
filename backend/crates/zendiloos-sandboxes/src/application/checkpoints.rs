@@ -63,7 +63,7 @@ pub trait CheckpointHost: Send + Sync {
         why: CheckpointWhy,
         context: &RequestContext,
     ) -> Result<String, HostError>;
-    /// Every sandbox's on the share.
+    /// Every sandbox's on the share, in the order they were taken.
     async fn list(
         &self,
         place: &FolderPlace,
@@ -171,6 +171,15 @@ impl Sandboxes {
         sandbox: &Sandbox,
         context: &RequestContext,
     ) -> Result<(), SandboxesError> {
+        // One without a record may have any folder: its own is not known.
+        // The host first, so one recorded meanwhile is not taken for it.
+        let stats: RuntimeStats = self.ports.runtime.stats(context).await?;
+        let recorded = self.ports.sandboxes.list().await?;
+        if let Some(unknown) =
+            self.unrecorded(&stats, recorded.iter()).into_iter().find(|found| found.power.on())
+        {
+            return Err(SandboxesError::FolderBusy(unknown.called().to_owned()));
+        }
         let others = self.on_its_folder(sandbox).await?;
         let writes = |other: &Sandbox| other.folder.as_ref().is_some_and(|folder| !folder.read_only);
         // What jobs do first, then what runs: a start that ends in between
@@ -352,7 +361,19 @@ impl Sandboxes {
     /// its older ones beyond what it keeps go.
     pub(super) async fn joined(&self, sandbox: &Sandbox, context: &RequestContext) {
         self.audit_start_with_nas(sandbox, context).await;
-        self.prune(sandbox, None, context).await;
+        let taken = self.last_start(sandbox, context).await;
+        self.prune(sandbox, taken.as_deref(), context).await;
+    }
+
+    /// The checkpoint taken last at a start of the sandbox's, by the order
+    /// they were taken in: the clock may have been wrong as the NAS started,
+    /// before it asked for the time.
+    async fn last_start(&self, sandbox: &Sandbox, context: &RequestContext) -> Option<String> {
+        let (place, _) = self.place(sandbox).await.ok()??;
+        let listed = self.ports.checkpoints.list(&place, context).await.ok()?;
+        let of_a_start =
+            |found: &&CheckpointFound| found.sandbox == sandbox.id && found.why == Some(CheckpointWhy::Start);
+        listed.iter().rfind(of_a_start).map(|found| found.label.clone())
     }
 
     async fn audit_start_with_nas(&self, sandbox: &Sandbox, context: &RequestContext) {

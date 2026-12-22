@@ -348,9 +348,9 @@ async fn openings_are_set_shown_and_told_the_relay() {
     )
     .await;
     assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
-    let openings = &set.body["sandbox"]["openings"];
+    let openings = &set.body["openings"];
     assert_eq!(openings, &json!(["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]));
-    assert_eq!(set.body["in_force"], true);
+    assert_eq!(set.body["openings_in_force"], true);
     let told: Vec<String> = h.sandboxes.relay.last_told()[0].open.iter().map(ToString::to_string).collect();
     assert_eq!(told, ["192.168.1.20", "192.168.1.0/24", "10.20.30.79:5432"]);
     let shown = look(&h, &admin, &format!("/api/v1/sandboxes/{id}")).await;
@@ -371,11 +371,11 @@ async fn openings_are_set_shown_and_told_the_relay() {
     // The relay does not take it: kept, and said not to be in force yet.
     *h.sandboxes.relay.refuses.lock().unwrap() = Some("busy".into());
     let waiting = send(&h, &admin, Method::PUT, &path, json!({ "openings": [] })).await;
-    assert_eq!((waiting.status, &waiting.body["in_force"]), (StatusCode::OK, &json!(false)));
+    assert_eq!((waiting.status, &waiting.body["openings_in_force"]), (StatusCode::OK, &json!(false)));
     *h.sandboxes.relay.refuses.lock().unwrap() = None;
     let cleared = send(&h, &admin, Method::PUT, &path, json!({ "openings": [] })).await;
-    assert_eq!(cleared.body["sandbox"]["openings"], json!([]));
-    assert_eq!(cleared.body["in_force"], true);
+    assert_eq!(cleared.body["openings"], json!([]));
+    assert_eq!(cleared.body["openings_in_force"], true);
     assert!(h.sandboxes.relay.last_told()[0].open.is_empty());
 }
 

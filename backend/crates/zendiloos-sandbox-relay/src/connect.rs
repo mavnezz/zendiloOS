@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use zendiloos_sandbox_proto::connect::{self, MAX_REQUEST, Reason, Reply};
@@ -27,6 +27,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// TCP keepalive towards the destination, so a connection whose far end
 /// vanished does not hold its descriptors for ever.
 const KEEPALIVE: Duration = Duration::from_secs(60);
+/// Connections of one sandbox whose socket buffers the kernel may grow as
+/// it likes (several MiB each); those beyond have [`BUFFER`] each way. A
+/// guest that opens all it may and reads none of what it asked for would
+/// fill the relay's memory limit otherwise, which ends every sandbox's.
+const UNBOUNDED: usize = 64;
+const BUFFER: usize = 128 << 10;
 /// A connection open for so long is logged though it goes on, and again
 /// every [`LOGGED_EVERY`] if it carried something since; each entry says
 /// what went since the one before it.
@@ -74,7 +80,8 @@ where
             return;
         }
     };
-    let upstream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(target)).await {
+    let bounded = relay.tcp_limit.open(cid) > UNBOUNDED;
+    let upstream = match timeout(CONNECT_TIMEOUT, connect_to(target, bounded)).await {
         Ok(Ok(upstream)) => upstream,
         failed => {
             let reason = if failed.is_err() { Reason::Timeout } else { Reason::Unreachable };
@@ -92,6 +99,17 @@ where
     }
     let carried = Carried { sandbox: &sandbox, cid, began, target };
     carried.carry(&relay, sets, guest, upstream).await;
+}
+
+/// Connects; the buffers are `bounded` before, which the window offered to
+/// the far end goes by.
+async fn connect_to(target: SocketAddr, bounded: bool) -> io::Result<TcpStream> {
+    let socket = if target.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+    if bounded {
+        socket.set_recv_buffer_size(BUFFER as u32)?;
+        socket.set_send_buffer_size(BUFFER as u32)?;
+    }
+    socket.connect(target).await
 }
 
 /// A connection as it is carried.

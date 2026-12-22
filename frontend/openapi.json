@@ -11405,12 +11405,23 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Takes the sandboxes' storage off its pool, so the pool can be deleted or\nthe storage go on another: its dataset and mount unit go. Refused while\na sandbox or a base image is there or one is being built. Off a pool\nthat is gone for good (not imported and on no disk here) once no sandbox\nis left: what was on it went with it. Needs `sandboxes.manage`.",
+        "summary": "Takes the sandboxes' storage off its pool, so the pool can be deleted or\nthe storage go on another: its dataset and mount unit go. Refused while\na sandbox or a base image is there or one is being built. Off a pool\nthat is gone for good (not imported and on no disk here) once no sandbox\nis left, where `pool_gone` says so: what was on it went with it. Needs `sandboxes.manage`.",
         "operationId": "remove_sandbox_storage",
+        "parameters": [
+          {
+            "name": "pool_gone",
+            "in": "query",
+            "description": "Its pool, not imported and on no disk here, is gone for good.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "204": {},
           "409": {
-            "description": "`sandboxes_not_set_up`; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there",
+            "description": "`sandboxes_not_set_up`; `sandbox_storage_missing`: its pool (named) is not imported; `sandboxes_storage_in_use`: base images are on it (the detail names them); `sandbox_base_building`; `refused`: the host keeps a disk there",
             "content": {
               "application/json": {
                 "schema": {
@@ -11475,7 +11486,7 @@
             }
           },
           "409": {
-            "description": "`sandbox_busy`; `sandboxes_not_set_up`",
+            "description": "`sandbox_busy`; `sandboxes_not_set_up`; `sandbox_storage_missing`: its pool (named) is not imported",
             "content": {
               "application/json": {
                 "schema": {
@@ -12012,7 +12023,7 @@
         "tags": [
           "sandboxes"
         ],
-        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare, and so do its checkpoints, as the share's snapshots. Where its\nstorage's pool is gone for good, its disks are not looked for. Needs\n`sandboxes.manage`.",
+        "summary": "Removes a sandbox as a job (`sandboxes.remove`): powered off, its\ndomain, disks, kernel, account and units gone; its folder stays in its\nshare, and so do its checkpoints, as the share's snapshots. Where its\nstorage's pool is gone for good and `pool_gone` says so, its disks are\nnot looked for. Needs\n`sandboxes.manage`.",
         "operationId": "remove_sandbox",
         "parameters": [
           {
@@ -12055,7 +12066,7 @@
             }
           },
           "409": {
-            "description": "`sandbox_busy`",
+            "description": "`sandbox_busy`; `sandbox_storage_missing`: the storage's pool (named) is not imported",
             "content": {
               "application/json": {
                 "schema": {
@@ -12114,7 +12125,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SandboxOpeningsSet"
+                  "$ref": "#/components/schemas/Sandbox"
                 }
               }
             }
@@ -28390,6 +28401,10 @@
           "confirm": {
             "type": "string",
             "description": "The sandbox's name, typed again (the id of one without a name)."
+          },
+          "pool_gone": {
+            "type": "boolean",
+            "description": "The storage's pool, not imported and on no disk here, is gone for\ngood: its disks there are not looked for."
           }
         },
         "additionalProperties": false
@@ -28944,6 +28959,7 @@
           "keys",
           "checkpoints_keep",
           "openings",
+          "openings_in_force",
           "base",
           "created_at"
         ],
@@ -29042,6 +29058,10 @@
               "type": "string"
             },
             "description": "What is opened to it although the relay's rules close it: hosts and\nnetworks in the LAN (`192.168.1.20`, `192.168.1.0/24`), the NAS\nitself on a port named (`10.20.30.79:5432`)."
+          },
+          "openings_in_force": {
+            "type": "boolean",
+            "description": "The relay goes by them (or the sandbox does not run). False where it\ncould not be told: until it is, asked again every half minute, it\ngoes by those of before."
           },
           "power": {
             "$ref": "#/components/schemas/SandboxPower"
@@ -29753,23 +29773,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "SandboxOpeningsSet": {
-        "type": "object",
-        "description": "What is opened to a sandbox now.",
-        "required": [
-          "sandbox",
-          "in_force"
-        ],
-        "properties": {
-          "in_force": {
-            "type": "boolean",
-            "description": "The relay goes by them (or the sandbox does not run). False where it\ncould not be told: until it is, asked again every half minute, it\ngoes by those of before."
-          },
-          "sandbox": {
-            "$ref": "#/components/schemas/Sandbox"
-          }
-        }
       },
       "SandboxPlugin": {
         "type": "object",

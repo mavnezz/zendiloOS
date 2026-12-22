@@ -108,6 +108,12 @@ pub(crate) fn folder_unit_args(unit: &FolderUnit<'_>) -> Vec<String> {
         format!("SocketUser={}", unit.qemu_account),
         "SocketGroup=root".to_owned(),
         "SocketMode=0600".to_owned(),
+        // A socket is before sockets.target by itself, which the run unit
+        // comes after: a cycle, which systemd would break at a shutdown by
+        // not stopping one of them in its turn.
+        "DefaultDependencies=no".to_owned(),
+        "Conflicts=shutdown.target".to_owned(),
+        "Before=shutdown.target".to_owned(),
         format!("BindsTo={run}"),
         format!("After={run}"),
         UNTIL_THE_GUESTS_ARE_OFF.to_owned(),

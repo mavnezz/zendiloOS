@@ -25,8 +25,6 @@ const actions = useSandboxActions()
 const typed = ref('')
 const pending = ref(false)
 const error = ref<string | null>(null)
-/** The relay could not be told of the last change yet. */
-const waiting = ref(false)
 
 const openings = computed(() => props.sandbox.openings)
 /** Why what is typed cannot be allowed, said before it is sent. */
@@ -44,7 +42,7 @@ async function save(next: string[]): Promise<boolean> {
   pending.value = true
   error.value = null
   try {
-    waiting.value = !(await actions.setOpenings(props.sandbox.id, next)).in_force
+    await actions.setOpenings(props.sandbox.id, next)
     return true
   } catch (failure) {
     error.value = problemMessage(failure)
@@ -125,7 +123,7 @@ async function remove(opening: string): Promise<void> {
       </Button>
     </form>
     <Alert
-      v-if="waiting"
+      v-if="!sandbox.openings_in_force"
       class="border-warning/40 bg-warning/5"
       data-testid="sandbox-openings-waiting"
       >{{ t('sandboxes.openings.notInForce') }}</Alert

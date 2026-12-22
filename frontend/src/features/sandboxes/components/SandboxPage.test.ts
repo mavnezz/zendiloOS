@@ -296,8 +296,28 @@ describe('a sandbox’s page', () => {
     await click(t('sandboxes.remove'))
     await type('#sandbox-remove-confirm', 'api')
     await submit('#sandbox-remove')
-    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({ confirm: 'api' })
+    expect(called('POST', '/api/v1/sandboxes/sb-api/delete')[0]?.body).toEqual({
+      confirm: 'api',
+      pool_gone: false,
+    })
     expect(wrapper.emitted('removed')).toHaveLength(1)
+  })
+
+  it('asks whether the pool is gone for good before it goes without its disks', async () => {
+    on('POST', '/api/v1/sandboxes/sb-api/delete', problem(409, 'sandbox_storage_missing', 'tank'))
+    await mountPage(STOPPED, 'settings')
+    await click(t('sandboxes.remove'))
+    expect(page()).not.toContain(t('sandboxes.removeDialog.poolGone'))
+    await type('#sandbox-remove-confirm', 'api')
+    await submit('#sandbox-remove')
+    expect(page()).toContain(t('sandboxes.removeDialog.poolGone'))
+    on('POST', '/api/v1/sandboxes/sb-api/delete', job(55, 'sandboxes.remove'))
+    document.querySelector<HTMLInputElement>('#sandbox-remove input[type="checkbox"]')!.click()
+    await submit('#sandbox-remove')
+    expect(called('POST', '/api/v1/sandboxes/sb-api/delete').at(-1)?.body).toEqual({
+      confirm: 'api',
+      pool_gone: true,
+    })
   })
 
   it('switches between its overview and its settings', async () => {
