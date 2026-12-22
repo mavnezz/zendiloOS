@@ -227,7 +227,19 @@ pub(crate) struct VmTools {
 struct Started {
     boot: String,
     pending: Vec<VmId>,
+    /// Those that did not start, until zendiloosd took them to tell of
+    /// ([`Vms::take_start_failures`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failed: Vec<VmId>,
 }
+
+/// How long a VM that did not start with the machine is tried again: a
+/// pool imported late, a USB device or a bridge not there yet, libvirt
+/// still starting.
+const START_AGAIN_FOR: Duration = Duration::from_secs(10 * 60);
+/// The pause before the first other try; each next one is twice as long,
+/// up to a minute.
+const START_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// How an upload's unit ended.
 #[derive(Debug, Clone)]
@@ -930,16 +942,117 @@ impl Vms {
     }
 
     /// The zvols of the VM's disk in `slot` on every location there is,
-    /// those that are there.
+    /// those that are there. A location whose pool is not imported is
+    /// passed over if the VM has no disk of that slot there, by its
+    /// definition; if it has, or none is kept, ZFS not knowing the pool is
+    /// no answer. A zvol left there from a disk removed before is not seen
+    /// then, and is while a later change or the VM's deletion looks again.
     async fn zvols_in(&self, id: &VmId, slot: VmDiskSlot) -> Result<Vec<String>, OperationError> {
+        self.zvols_but(id, slot, &[]).await
+    }
+
+    /// [`Vms::zvols_in`], leaving out the locations on the pools `gone`.
+    async fn zvols_but(
+        &self,
+        id: &VmId,
+        slot: VmDiskSlot,
+        gone: &[PoolName],
+    ) -> Result<Vec<String>, OperationError> {
         let mut found = Vec::new();
         for location in vms_locations(&self.host) {
+            if gone.contains(&location.pool) {
+                continue;
+            }
             let zvol = Self::zvol(&location.pool, id, slot);
-            if self.exists(&zvol).await? {
-                found.push(zvol);
+            match self.exists(&zvol).await {
+                Ok(true) => found.push(zvol),
+                Ok(false) => {}
+                Err(error) => {
+                    if self.imported(&location.pool).await? || self.names(id, &zvol) != Some(false) {
+                        return Err(error);
+                    }
+                }
             }
         }
         Ok(found)
+    }
+
+    /// Whether the VM's definition, as the agent keeps it, has the disk
+    /// `zvol`, or any below the dataset `zvol`; none without a definition.
+    fn names(&self, id: &VmId, zvol: &str) -> Option<bool> {
+        let xml = fs::read_to_string(self.domain_file(id)).ok()?;
+        let device = self.paths.zvols.join(zvol);
+        let device = device.display();
+        Some(xml.contains(&format!("dev='{device}'")) || xml.contains(&format!("dev='{device}/")))
+    }
+
+    /// Whether ZFS has the pool imported; anything but that it is there or
+    /// is not is no answer.
+    async fn imported(&self, pool: &PoolName) -> Result<bool, OperationError> {
+        self.there_to_define(pool.as_str()).await
+    }
+
+    /// The locations whose pool is not imported.
+    pub(crate) async fn absent_locations(&self) -> Result<Vec<VmStorage>, OperationError> {
+        let mut absent = Vec::new();
+        for location in vms_locations(&self.host) {
+            if !self.imported(&location.pool).await? {
+                absent.push(location);
+            }
+        }
+        Ok(absent)
+    }
+
+    /// `zfs list` with `args` of every location's dataset; where one's pool
+    /// is not imported, which fails the whole of it, of the others'.
+    async fn list_locations(&self, args: &[&str]) -> Result<String, OperationError> {
+        let list = async |locations: Vec<VmStorage>| {
+            if locations.is_empty() {
+                return Ok(String::new());
+            }
+            let datasets: Vec<String> =
+                locations.iter().map(|location| Self::dataset(&location.pool)).collect();
+            let args = args.iter().copied().chain(datasets.iter().map(String::as_str));
+            let output = zendiloos_exec::run(&self.tools.zfs, args, QUICK).await?.success(&self.tools.zfs)?;
+            String::from_utf8(output.stdout).map_err(|_| OperationError::NotUtf8)
+        };
+        let mut locations = vms_locations(&self.host);
+        match list(locations.clone()).await {
+            Ok(listed) => Ok(listed),
+            Err(error) => {
+                let absent = self.absent_locations().await?;
+                if absent.is_empty() {
+                    return Err(error);
+                }
+                locations.retain(|location| !absent.contains(location));
+                list(locations).await
+            }
+        }
+    }
+
+    /// A VM starts only with the pools of its disks imported and the images
+    /// in its drives there: libvirt itself waits for no pool, so that one
+    /// missing keeps only the VMs on it off.
+    async fn storage_there(&self, id: &VmId) -> Result<(), OperationError> {
+        let Ok(xml) = fs::read_to_string(self.domain_file(id)) else { return Ok(()) };
+        for location in vms_locations(&self.host) {
+            if self.names(id, &Self::dataset(&location.pool)) == Some(true)
+                && !self.imported(&location.pool).await?
+            {
+                return Err(refused(format!(
+                    "the pool {}, which its disks are on, is not imported",
+                    location.pool.as_str()
+                )));
+            }
+        }
+        for file in xml.split("<source file='").skip(1).filter_map(|rest| rest.split('\'').next()) {
+            if !Path::new(file).exists() {
+                return Err(refused(format!(
+                    "the image {file} in one of its drives is not there: import the pool it is on, or eject it"
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn domain_file(&self, id: &VmId) -> PathBuf {
@@ -1537,6 +1650,15 @@ impl Vms {
                 }
             }
         }
+        if !remove.is_empty() {
+            for location in self.absent_locations().await.unwrap_or_default() {
+                tracing::warn!(
+                    vm = id.as_str(),
+                    pool = location.pool.as_str(),
+                    "vms: a removed disk may stay on a pool that is not imported"
+                );
+            }
+        }
     }
 
     /// Puts the image `spec` has in drive `slot` into it, or ejects it: the
@@ -1800,10 +1922,13 @@ impl Vms {
     /// Once a boot, as the agent first starts in it: every VM marked to
     /// start with the machine then is started as any start is, so the
     /// host's devices it is given are checked first (and a restore cut off
-    /// is undone). One that is refused is said in the journal.
+    /// is undone). One that does not start is tried again for some minutes
+    /// ([`START_AGAIN_FOR`]), unless it was started otherwise, deleted, or
+    /// is not to start with the machine any more; one that stays off is said
+    /// in the journal and kept for zendiloosd to tell of.
     ///
     /// The boot is recorded with the VMs still to start, each taken off
-    /// once tried: a restart of the agent within the boot goes on with the
+    /// once started or given up: a restart of the agent within the boot goes on with the
     /// rest and starts none twice, nor one marked only since. It is
     /// recorded also where the plugin is not installed, so VMs made later
     /// start from the next boot on. Only right after libvirt's own
@@ -1827,24 +1952,77 @@ impl Vms {
                 } else {
                     self.marked_to_start()
                 };
-                Started { boot, pending }
+                Started { boot, pending, failed: Vec::new() }
             }
         };
         if !self.record_started(&started) {
             return;
         }
-        while let Some(id) = started.pending.first().cloned() {
-            match self.control(&id, VmAction::Start).await {
-                Ok(_) => tracing::info!(vm = id.as_str(), "vms: the VM started with the machine"),
-                Err(error) => {
-                    tracing::error!(%error, vm = id.as_str(), "vms: a VM that starts with the machine did not start")
+        let until = tokio::time::Instant::now() + START_AGAIN_FOR;
+        let mut pause = START_AGAIN_AFTER;
+        let mut again = false;
+        while !started.pending.is_empty() {
+            let last = tokio::time::Instant::now() + pause > until;
+            for id in started.pending.clone() {
+                if again && !self.still_to_start(&id).await {
+                    started.pending.retain(|pending| pending != &id);
+                } else {
+                    match self.control(&id, VmAction::Start).await {
+                        Ok(_) => {
+                            tracing::info!(vm = id.as_str(), "vms: the VM started with the machine");
+                            started.pending.retain(|pending| pending != &id);
+                        }
+                        Err(error) if last => {
+                            tracing::error!(
+                                %error,
+                                vm = id.as_str(),
+                                "vms: a VM that starts with the machine did not start"
+                            );
+                            started.pending.retain(|pending| pending != &id);
+                            started.failed.push(id);
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            vm = id.as_str(),
+                            "vms: a VM that starts with the machine did not start yet; tried again"
+                        ),
+                    }
+                }
+                if !self.record_started(&started) {
+                    return;
                 }
             }
-            started.pending.remove(0);
-            if !self.record_started(&started) {
-                return;
+            if !started.pending.is_empty() {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(60));
+                again = true;
             }
         }
+    }
+
+    /// Whether a VM tried before is still to start with the machine: marked
+    /// so, and off. libvirt not answering changes nothing.
+    async fn still_to_start(&self, id: &VmId) -> bool {
+        self.autostart_marker(id).exists()
+            && match self.domain_state(id).await {
+                Ok(state) => state.is_some_and(|state| state == "shut off"),
+                Err(_) => true,
+            }
+    }
+
+    /// The VMs that stayed off though they start with the machine, told
+    /// once: zendiloosd notifies of them.
+    pub(crate) fn take_start_failures(&self) -> Response {
+        let started: Option<Started> =
+            fs::read(&self.paths.started).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        let Some(mut started) = started.filter(|started| !started.failed.is_empty()) else {
+            return Response::VmStartFailures { vms: Vec::new() };
+        };
+        let vms = std::mem::take(&mut started.failed);
+        if !self.record_started(&started) {
+            return Response::VmStartFailures { vms: Vec::new() };
+        }
+        Response::VmStartFailures { vms }
     }
 
     /// While the agent runs, every half minute: the rules of what passt
@@ -1923,6 +2101,7 @@ impl Vms {
         let args: Vec<&str> = match action {
             VmAction::Start => {
                 self.settled(id).await?;
+                self.storage_there(id).await?;
                 self.check_handed_over(id).await?;
                 self.user_network_in_force(id).await?;
                 // Gone after a restart until systemd-tmpfiles made it again.
@@ -1948,14 +2127,26 @@ impl Vms {
     /// Powers the VM off, undefines it, destroys its disks on every location
     /// and removes its XML; the library's images stay. What is gone already
     /// is no failure, so a VM whose creation failed halfway goes too, and
-    /// one whose restore was cut off.
-    pub(crate) async fn delete(&self, id: &VmId) -> Result<Response, OperationError> {
+    /// one whose restore was cut off. `gone`: pools neither imported nor on
+    /// any disk here; what the VM had on them went with them. One that only
+    /// needs importing refuses the deletion before anything goes, or its
+    /// disks there would stay behind.
+    pub(crate) async fn delete(&self, id: &VmId, gone: &[PoolName]) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         self.not_busy(id).await?;
         if vms_locations(&self.host).is_empty() {
             return Err(refused("the virtual machines' storage is not set up"));
         }
-        self.remove_vm(id).await?;
+        for location in self.absent_locations().await? {
+            if !gone.contains(&location.pool) && self.names(id, &Self::dataset(&location.pool)) != Some(false)
+            {
+                return Err(refused(format!(
+                    "the pool {}, which its disks may be on, is not imported: import it first",
+                    location.pool.as_str()
+                )));
+            }
+        }
+        self.remove_vm(id, gone).await?;
         // A restore cut off is not undone any more: the VM is gone. Should
         // the removal fail, it still is, before the VM is next used.
         self.forget_restore(id)?;
@@ -1967,7 +2158,7 @@ impl Vms {
     /// should the deletion be cut off or fail with its disks still there,
     /// it is not defined again from the records (and so not started with
     /// the machine) until it is deleted again.
-    pub(super) async fn remove_vm(&self, id: &VmId) -> Result<(), OperationError> {
+    pub(super) async fn remove_vm(&self, id: &VmId, gone: &[PoolName]) -> Result<(), OperationError> {
         let domain = id.domain();
         let deleting = self.deleting_marker(id);
         fs::create_dir_all(&self.paths.domains)
@@ -2001,7 +2192,7 @@ impl Vms {
             return Err(error);
         }
         for slot in (0..).map_while(|slot| VmDiskSlot::new(slot).ok()) {
-            for zvol in self.zvols_in(id, slot).await? {
+            for zvol in self.zvols_but(id, slot, gone).await? {
                 // Its snapshots with it.
                 run(&self.tools.zfs, &["destroy", "-r", &zvol], SLOW).await?;
             }
@@ -2074,26 +2265,12 @@ impl Vms {
     }
 
     /// What every location's dataset and the zvols on it hold, for
-    /// zendiloosd to read: `zfs list` of the locations' datasets alone.
+    /// zendiloosd to read: `zfs list` of the locations' datasets alone,
+    /// those of pools imported.
     pub(crate) async fn storage_usage(&self) -> Result<Response, OperationError> {
-        let datasets: Vec<String> =
-            vms_locations(&self.host).iter().map(|location| Self::dataset(&location.pool)).collect();
-        if datasets.is_empty() {
-            return Ok(Response::VmStorageUsage { zfs_list: String::new() });
-        }
-        let mut args = vec![
-            "list",
-            "-H",
-            "-p",
-            "-r",
-            "-t",
-            "filesystem,volume",
-            "-o",
-            "name,type,used,usedbydataset,referenced,available,volsize",
-        ];
-        args.extend(datasets.iter().map(String::as_str));
-        let output = zendiloos_exec::run(&self.tools.zfs, args, QUICK).await?.success(&self.tools.zfs)?;
-        let zfs_list = String::from_utf8(output.stdout).map_err(|_| OperationError::NotUtf8)?;
+        let columns = "name,type,used,usedbydataset,referenced,available,volsize";
+        let args = ["list", "-H", "-p", "-r", "-t", "filesystem,volume", "-o", columns];
+        let zfs_list = self.list_locations(&args).await?;
         Ok(Response::VmStorageUsage { zfs_list })
     }
 

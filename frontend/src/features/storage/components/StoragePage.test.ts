@@ -553,7 +553,15 @@ describe('pools to import', () => {
   it('forgets a pool on no disk here, with its shares, once confirmed', async () => {
     on('GET', '/api/v1/storage/pools/absent', {
       known: [],
-      missing: [{ name: 'cold', volume: 3, mount_point: '/volume3', shares: ['old', 'scans'] }],
+      missing: [
+        {
+          name: 'cold',
+          volume: 3,
+          mount_point: '/volume3',
+          shares: ['old', 'scans'],
+          docker: false,
+        },
+      ],
       foreign: [],
       free_volume: 2,
       not_the_configurations: [],
@@ -571,6 +579,31 @@ describe('pools to import', () => {
     expect(called('POST', '/api/v1/storage/pools/forget')[0]?.body).toEqual({
       name: 'cold',
       confirm: 'cold',
+      docker: false,
+    })
+  })
+
+  it('says that Docker’s data goes with the pool it was on, and asks for that', async () => {
+    on('GET', '/api/v1/storage/pools/absent', {
+      known: [],
+      missing: [{ name: 'cold', volume: 3, mount_point: '/volume3', shares: [], docker: true }],
+      foreign: [],
+      free_volume: 2,
+      not_the_configurations: [],
+    })
+    on('POST', '/api/v1/storage/pools/forget', null)
+    await open('pools')
+    await click(new RegExp(t('storage.imports.forget')))
+    expect(page()).toContain(t('storage.imports.forgetDescriptionDocker', { name: 'cold' }))
+    const confirm = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === t('storage.imports.forget'))!
+    confirm.click()
+    await settle()
+    expect(called('POST', '/api/v1/storage/pools/forget')[0]?.body).toEqual({
+      name: 'cold',
+      confirm: 'cold',
+      docker: true,
     })
   })
 

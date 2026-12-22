@@ -211,10 +211,11 @@ export async function claimPool(name: string): Promise<void> {
 
 /**
  * Forgets a pool gone for good, with the shares on it: on no disk here and
- * not imported. Nothing is deleted on any disk.
+ * not imported. Nothing is deleted on any disk. `docker`: Docker’s data, which
+ * was there, is given up with it.
  */
-export async function forgetPool(name: string): Promise<void> {
-  await unwrap(api.POST('/api/v1/storage/pools/forget', { body: { name, confirm: name } }))
+export async function forgetPool(name: string, docker: boolean): Promise<void> {
+  await unwrap(api.POST('/api/v1/storage/pools/forget', { body: { name, confirm: name, docker } }))
 }
 
 /** Reads everything again, SMART included. */

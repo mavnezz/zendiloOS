@@ -69,8 +69,8 @@ use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
 use zendiloos_kernel::{AllWork, AnyHold, AuditLog, Clock, RequestContext};
 use zendiloos_network::application::{ConfigureNetwork, Looked, NetworkPorts, NetworkUseCases};
-use zendiloos_notify::Notifier;
 use zendiloos_notify::channels::{ChannelPorts, Channels};
+use zendiloos_notify::{Level, NewNotification, Notifier};
 use zendiloos_recovery::application::{Recovery, RecoveryPorts, Restoring};
 use zendiloos_sandboxes::application::{NothingWithIt, RelayControl, Sandboxes, SandboxesPorts};
 use zendiloos_sharing::application::{FilesUseCases, SharingPorts, SharingUseCases};
@@ -136,9 +136,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // for the machine's own database, after which the machine restarts.
     let recovery_mode = kernel_asks_for_recovery();
     let live_state = config.state_dir.clone();
-    let config = if recovery_mode { recovery_config(config)? } else { forget_recovery(config) };
     // In the recovery mode too: its restore is staged there as well.
     zendiloos_infra::recovery::forget_cut_off_restores(&live_state);
+    let config = if recovery_mode { recovery_config(config)? } else { forget_recovery(config) };
     let background = !recovery_mode;
     let database = open_database(&config).await?;
     follow_up_restore(&config, &database).await?;
@@ -649,6 +649,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     let snapshots = if background { spawn_snapshot_schedules(sharing.clone()) } else { left_out() };
     let vm_snapshots = if background { spawn_vm_snapshot_schedules(vms.clone()) } else { left_out() };
+    let vm_start_failures =
+        if background { spawn_vm_start_failures(vms.clone(), notifier.clone()) } else { left_out() };
     let migrations = if background { spawn_permission_migrations(sharing.clone()) } else { left_out() };
     let self_tests =
         if background { spawn_self_test_schedule(storage.self_test_schedule.clone()) } else { left_out() };
@@ -718,6 +720,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     monitor.abort();
     snapshots.abort();
     vm_snapshots.abort();
+    vm_start_failures.abort();
     backup_schedule.abort();
     ups_watch.abort();
     configuration_backups.abort();
@@ -1136,6 +1139,28 @@ fn spawn_vm_snapshot_schedules(vms: Vms) -> JoinHandle<()> {
     })
 }
 
+/// Tells of VMs that start with the NAS but stayed off: the agent tries
+/// them for some minutes after the boot.
+fn spawn_vm_start_failures(vms: Vms, notifier: Notifier) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(60));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            match vms.start_failures(&RequestContext::default()).await {
+                Ok(names) if !names.is_empty() => {
+                    let told = NewNotification::new(Level::Warning, "vms_not_started")
+                        .with("count", names.len().to_string())
+                        .with("names", names.join(", "));
+                    notifier.notify(told).await;
+                }
+                Ok(_) => {}
+                Err(error) => tracing::debug!(%error, "vms: cannot ask which stayed off"),
+            }
+        }
+    })
+}
+
 /// Walks the shares made before share-level access, once each, one after
 /// another (docs/architecture.md, 4.4): at the start and every five
 /// minutes, so a walk cut off or failed, or a share whose volume was not
@@ -1507,32 +1532,6 @@ mod tests {
         assert!(!normal.recovery_dir().exists(), "what it left goes");
     }
 
-    /// Each transport waits for its long work as long as the agent may
-    /// take: a share's walk until it ends, a VM's backup as long as its
-    /// unit works and its turn may be waited for.
-    #[test]
-    fn long_work_is_waited_for_as_long_as_the_agent_may_take() {
-        let transports = unix_transports(&AgentConfig::default());
-        let walk = Request::MigrateShare {
-            volume: VolumeNumber::new(1).unwrap(),
-            name: ShareName::parse("photos").unwrap(),
-        };
-        assert_eq!(transports.walks.limit(&walk), None);
-        assert_eq!(transports.walks.limit(&Request::Hello {}), Some(Duration::from_secs(600)));
-
-        let backup = Request::BackUpVm {
-            id: VmId::parse("0a1b2c3d4e5f").unwrap(),
-            root: BackupRoot::Drive { drive: RemovableId::parse("1A2B-3C4D").unwrap() },
-            folder: SharePath::parse("vms").unwrap(),
-            stem: BackupStem::parse("20261201-020000").unwrap(),
-            label: SnapshotLabel::parse("zdl-2026-12-01_02.00.00").unwrap(),
-            settings: VmBackupSettings::parse("{}").unwrap(),
-            disks: Vec::new(),
-        };
-        assert_eq!(transports.vm_backups.limit(&backup), Some(VM_BACKUP_PATIENCE));
-        assert_eq!(transports.system.limit(&backup), Some(Duration::from_secs(2 * 3600)));
-    }
-}
     /// systemd's generator, which masks the pools' and services' units,
     /// reads the kernel's command line as zendiloosd does.
     #[test]
@@ -1562,3 +1561,29 @@ mod tests {
         }
     }
 
+    /// Each transport waits for its long work as long as the agent may
+    /// take: a share's walk until it ends, a VM's backup as long as its
+    /// unit works and its turn may be waited for.
+    #[test]
+    fn long_work_is_waited_for_as_long_as_the_agent_may_take() {
+        let transports = unix_transports(&AgentConfig::default());
+        let walk = Request::MigrateShare {
+            volume: VolumeNumber::new(1).unwrap(),
+            name: ShareName::parse("photos").unwrap(),
+        };
+        assert_eq!(transports.walks.limit(&walk), None);
+        assert_eq!(transports.walks.limit(&Request::Hello {}), Some(Duration::from_secs(600)));
+
+        let backup = Request::BackUpVm {
+            id: VmId::parse("0a1b2c3d4e5f").unwrap(),
+            root: BackupRoot::Drive { drive: RemovableId::parse("1A2B-3C4D").unwrap() },
+            folder: SharePath::parse("vms").unwrap(),
+            stem: BackupStem::parse("20261201-020000").unwrap(),
+            label: SnapshotLabel::parse("zdl-2026-12-01_02.00.00").unwrap(),
+            settings: VmBackupSettings::parse("{}").unwrap(),
+            disks: Vec::new(),
+        };
+        assert_eq!(transports.vm_backups.limit(&backup), Some(VM_BACKUP_PATIENCE));
+        assert_eq!(transports.system.limit(&backup), Some(Duration::from_secs(2 * 3600)));
+    }
+}

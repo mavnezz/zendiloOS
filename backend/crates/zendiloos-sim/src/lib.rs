@@ -963,6 +963,7 @@ impl AgentTransport for SimulatedAgent {
             | Request::ControlVm { .. }
             | Request::DeleteVm { .. }
             | Request::VmStates {}
+            | Request::TakeVmStartFailures {}
             | Request::VmStats {}
             | Request::VmHostDevices {}
             | Request::ChangeVmUsb { .. }
@@ -1486,8 +1487,13 @@ impl AgentTransport for SimulatedAgent {
             Request::DestroyPool { name, volume } => {
                 changed(self.host().destroy(name.as_str(), volume.get()))
             }
-            Request::ForgetVolume { name, volume } => {
+            Request::ForgetVolume { name, volume, .. } => {
                 changed(self.host().forget_volume(name.as_str(), volume.get()))
+            }
+            // The mounts the simulated pools have, without unit files.
+            Request::VolumeUnits {} => {
+                let docker = self.docker.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                self.host().volume_units(docker.as_deref())
             }
             Request::ImportablePools {} => {
                 Response::ImportablePools { zpool_import: self.host().zpool_import() }

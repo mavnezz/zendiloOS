@@ -99,6 +99,8 @@ pub struct FakeStorage {
     pub pools_forgotten: Mutex<Vec<String>>,
     /// Why what follows the volumes refuses to let a pool be forgotten.
     pub forget_refusal: Mutex<Option<String>>,
+    /// Why the host does not forget a pool's units, while set.
+    pub forget_volume_refusal: Mutex<Option<String>>,
     /// The pools' GUIDs kept and forgotten, in order: `(name, Some(guid))`
     /// or `(name, None)`; kept ones go to [`FakeStorage::known`] too.
     pub guids: Mutex<Vec<(String, Option<u64>)>>,
@@ -259,9 +261,9 @@ impl FakeStorage {
             locator: fake.clone(),
             inventory: fake.clone(),
             ejected: fake.clone(),
+            errors_told: fake.clone(),
             drive_users: fake.clone(),
         };
-            errors_told: fake.clone(),
         (ports, fake)
     }
 
@@ -418,9 +420,14 @@ impl PoolAdmin for FakeStorage {
         &self,
         pool: &crate::domain::PoolName,
         volume: VolumeNumber,
+        docker: bool,
         _: &RequestContext,
     ) -> Result<(), AdminError> {
-        self.record(format!("forget {pool} {}", volume.get()));
+        if let Some(why) = self.forget_volume_refusal.lock().unwrap().clone() {
+            return Err(AdminError::Refused(why));
+        }
+        let with = if docker { " with Docker's data" } else { "" };
+        self.record(format!("forget {pool} {}{with}", volume.get()));
         Ok(())
     }
 
@@ -469,10 +476,12 @@ impl VolumeObserver for FakeStorage {
         self.pools_imported.lock().unwrap().push(pool.to_owned());
     }
 
-    async fn pool_forgotten(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
-        if let Some(why) = self.forget_refusal.lock().unwrap().clone() {
-            return Err(AdminError::Refused(why));
-        }
+    async fn pool_forgettable(&self, _: &str, _: &RequestContext) -> Result<(), AdminError> {
+        self.forget_refusal.lock().unwrap().clone().map_or(Ok(()), |why| Err(AdminError::Refused(why)))
+    }
+
+    async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        self.pool_forgettable(pool, context).await?;
         self.pools_forgotten.lock().unwrap().push(pool.to_owned());
         Ok(())
     }
@@ -551,6 +560,15 @@ impl VolumeOccupants for FakeStorage {
     async fn on_volume(&self, volume: VolumeNumber, _: &RequestContext) -> Result<Vec<Occupant>, PortError> {
         let occupants = self.occupants.lock().unwrap();
         Ok(occupants.iter().filter(|(v, _)| *v == volume.get()).map(|(_, o)| o.clone()).collect())
+    }
+
+    async fn of_pool(
+        &self,
+        _: &str,
+        volume: VolumeNumber,
+        context: &RequestContext,
+    ) -> Result<Vec<Occupant>, PortError> {
+        self.on_volume(volume, context).await
     }
 }
 
@@ -856,6 +874,18 @@ impl DriveUsers for FakeStorage {
 }
 
 #[async_trait]
+impl PoolErrorsTold for FakeStorage {
+    async fn told(&self) -> Result<std::collections::BTreeMap<String, ErrorsTold>, PortError> {
+        Ok(self.errors_told.lock().unwrap().clone())
+    }
+
+    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError> {
+        self.errors_told.lock().unwrap().insert(guid.to_owned(), told);
+        Ok(())
+    }
+}
+
+#[async_trait]
 impl EjectedDrives for FakeStorage {
     async fn ejected(&self) -> Result<std::collections::BTreeMap<String, Option<String>>, PortError> {
         if *self.ejected_fails.lock().unwrap() {
@@ -873,18 +903,6 @@ impl EjectedDrives for FakeStorage {
     }
 
     async fn forget(&self, id: &str) -> Result<(), PortError> {
-#[async_trait]
-impl PoolErrorsTold for FakeStorage {
-    async fn told(&self) -> Result<std::collections::BTreeMap<String, ErrorsTold>, PortError> {
-        Ok(self.errors_told.lock().unwrap().clone())
-    }
-
-    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError> {
-        self.errors_told.lock().unwrap().insert(guid.to_owned(), told);
-        Ok(())
-    }
-}
-
         self.ejected.lock().unwrap().remove(id);
         Ok(())
     }

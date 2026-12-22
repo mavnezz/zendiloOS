@@ -6,7 +6,7 @@
 //! an NVMe in the first M.2 slot underneath and a USB stick at the front.
 
 use serde_json::{Value, json};
-use zendiloos_agent_proto::REMOVABLE_PLACE;
+use zendiloos_agent_proto::{DockerPlace, PoolName, REMOVABLE_PLACE, Response, VolumeNumber, VolumeUnit};
 
 /// The UUID of the simulated USB stick's file system.
 pub(crate) const STICK_ID: &str = "1A2B-3C4D";
@@ -733,6 +733,26 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    /// The pools imported that are volumes, and where Docker's data is.
+    pub fn volume_units(&self, docker_root: Option<&str>) -> Response {
+        let volumes: Vec<VolumeUnit> = self
+            .pools
+            .iter()
+            .filter_map(|pool| {
+                let volume = VolumeNumber::new(pool.volume?).ok()?;
+                Some(VolumeUnit { pool: PoolName::parse(&pool.name).ok()?, volume })
+            })
+            .collect();
+        let docker = docker_root
+            .and_then(|root| root.strip_prefix("/volume")?.strip_suffix("/@docker")?.parse().ok())
+            .and_then(|number| VolumeNumber::new(number).ok())
+            .map(|volume| {
+                let pool = volumes.iter().find(|unit| unit.volume == volume).map(|unit| unit.pool.clone());
+                DockerPlace { volume, pool }
+            });
+        Response::VolumeUnits { volumes, docker }
     }
 
     /// The volume of a pool gone for good: refused while a pool of the name,

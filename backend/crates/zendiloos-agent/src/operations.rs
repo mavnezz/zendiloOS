@@ -6,7 +6,7 @@ use tokio::io::AsyncReadExt;
 
 use zendiloos_agent_proto::{
     DiskName, ErrorCode, LSBLK_COLUMNS, PROTOCOL_VERSION, ProjectAction, Request, Response, Role,
-    SelfTestKind, ZFS_DATASET_COLUMNS,
+    SelfTestKind, VmId, ZFS_DATASET_COLUMNS,
 };
 use zendiloos_exec::{ExecError, Limits, Output, Program};
 use zendiloos_fileops::FileError;
@@ -339,7 +339,10 @@ impl Operations {
                 self.pools.create(name, *layout, disks, *volume).await
             }
             Request::DestroyPool { name, volume } => self.pools.destroy(name, *volume).await,
-            Request::ForgetVolume { name, volume } => self.pools.forget_volume(name, *volume).await,
+            Request::ForgetVolume { name, volume, docker } => {
+                self.pools.forget_volume(name, *volume, *docker).await
+            }
+            Request::VolumeUnits {} => self.pools.volume_units(),
             Request::ReplaceDisk { pool, device, disk } => self.pools.replace(pool, *device, disk).await,
             Request::ImportablePools {} => self.pools.importable().await,
             Request::ImportPool { name, id, volume, adopt, force, rename } => {
@@ -428,7 +431,8 @@ impl Operations {
             Request::ChangeVmMedia { spec, drive } => self.vms.change_media(spec, *drive).await,
             Request::SetVmAutostart { id, autostart } => self.vms.set_autostart(id, *autostart).await,
             Request::ControlVm { id, action } => self.vms.control(id, *action).await,
-            Request::DeleteVm { id } => self.vms.delete(id).await,
+            Request::DeleteVm { id } => self.delete_vm(id).await,
+            Request::TakeVmStartFailures {} => Ok(self.vms.take_start_failures()),
             Request::VmStates {} => self.vms.states().await,
             Request::VmStats {} => self.vms.stats().await,
             Request::VmHostDevices {} => self.vms.host_devices().await,
@@ -652,6 +656,14 @@ impl Operations {
             }
         };
         (result.unwrap_or_else(|error| failure(&error)), None)
+    }
+
+    /// Deletes a VM; its disks on a pool no disk here has any more are not
+    /// asked for.
+    async fn delete_vm(&self, id: &VmId) -> Result<Response, OperationError> {
+        let absent = self.vms.absent_locations().await?;
+        let gone = self.pools.on_no_disk(absent.into_iter().map(|location| location.pool)).await?;
+        self.vms.delete(id, &gone).await
     }
 
     async fn systemctl(&self, verb: &'static str) -> Result<Response, OperationError> {

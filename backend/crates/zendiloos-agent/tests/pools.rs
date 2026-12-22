@@ -10,10 +10,10 @@ use tempfile::TempDir;
 use zendiloos_agent::config::Tools;
 use zendiloos_agent::{AccountFiles, Erasable, ErasePolicy, HostPaths, Operations, Paths};
 use zendiloos_agent_proto::{
-    AppName, DiskId, ErrorCode, FileServices, GroupName, Layout, NfsClient, NfsExport, NfsHost, PoolName,
-    Principal, Request, Response, Role, ShareAccess, ShareCompression, ShareName, SharePermission,
+    AppName, DiskId, DockerPlace, ErrorCode, FileServices, GroupName, Layout, NfsClient, NfsExport, NfsHost,
+    PoolName, Principal, Request, Response, Role, ShareAccess, ShareCompression, ShareName, SharePermission,
     ShareRecordSize, SmbProtocol, SmbShare, SnapshotFrequency, SnapshotLabel, SnapshotNote, VolumeNumber,
-    Workgroup,
+    VolumeUnit, Workgroup,
 };
 
 /// 8 GiB in 512-byte sectors.
@@ -429,13 +429,23 @@ async fn destroys_only_its_own_pools_and_erases_their_disks() {
     assert!(!host.path("units/volume1.mount").exists());
 }
 
+/// A mount unit of a volume, as zendiloOS writes them.
+fn unit(host: &Host, name: &str, what: &str) {
+    let place = name.strip_suffix(".mount").unwrap().replacen('-', "/", 1).replace("\\x40", "@");
+    let text = format!("[Mount]\nWhat={what}\nWhere=/{}\n", place.replace("\\x2d", "-"));
+    fs::write(host.path("units").join(name), text).unwrap();
+}
+
 #[tokio::test]
 async fn forgets_the_units_of_a_pool_gone_for_good_without_zfs() {
     let host = host(Erasable::Policy(ErasePolicy::Unused));
     let forget = |name: &str| Request::ForgetVolume {
         name: PoolName::parse(name).unwrap(),
         volume: VolumeNumber::new(1).unwrap(),
+        docker: false,
     };
+    unit(&host, "volume1.mount", "gone");
+    unit(&host, "volume1-old\\x2dshare.mount", "gone/old-share");
     assert_refused(host.run(forget("tank")).await, ErrorCode::Forbidden, "tank is imported");
     let mounted = format!("30 1 0:40 / {} rw - zfs gone rw\n", host.path("volume1").display());
     let before = fs::read_to_string(host.path("mountinfo")).unwrap();
@@ -464,6 +474,117 @@ async fn forgets_the_units_of_a_pool_gone_for_good_without_zfs() {
     );
     assert!(!host.path("units/volume1.mount").exists());
     assert!(!host.path("units/volume1-old\\x2dshare.mount").exists());
+}
+
+/// Another pool became the volume the pool gone was: its units stay, and
+/// that it is mounted is no reason to refuse.
+#[tokio::test]
+async fn a_pool_gone_is_forgotten_by_what_its_units_mount() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    unit(&host, "volume1.mount", "tank");
+    fs::remove_file(host.path("units/volume1-old\\x2dshare.mount")).unwrap();
+    unit(&host, "volume1-films.mount", "gone/films");
+    unit(&host, "volume1-photos.mount", "tank/photos");
+    unit(&host, "volume3.mount", "gone");
+    unit(&host, "volume3-\\x40vms.mount", "gone/zendiloos.vms");
+    let before = fs::read_to_string(host.path("mountinfo")).unwrap();
+    let mounted = |line: String| fs::write(host.path("mountinfo"), format!("{before}{line}")).unwrap();
+    let tank = format!("30 1 0:40 / {} rw - zfs tank rw\n", host.path("volume1").display());
+    let forget = || Request::ForgetVolume {
+        name: PoolName::parse("gone").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+        docker: false,
+    };
+
+    // A dataset of it mounted anywhere: it is not gone.
+    mounted(format!("{tank}31 1 0:41 / /mnt/look rw shared:1 - zfs gone/films rw\n"));
+    assert_refused(host.run(forget()).await, ErrorCode::Forbidden, "/mnt/look is mounted");
+    mounted(tank);
+    unit(&host, "volume3-\\x40sandboxes.mount", "gone/zendiloos.sandboxes");
+    assert_refused(host.run(forget()).await, ErrorCode::Forbidden, "the sandboxes' storage");
+    assert!(host.path("units/volume3.mount").exists(), "nothing done");
+    fs::remove_file(host.path("units/volume3-\\x40sandboxes.mount")).unwrap();
+
+    assert_eq!(host.run(forget()).await, Response::Done);
+
+    let mut left: Vec<String> = fs::read_dir(host.path("units"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".mount"))
+        .collect();
+    left.sort();
+    assert_eq!(left, ["volume1-photos.mount", "volume1.mount"], "tank's");
+    let removed: Vec<String> =
+        host.calls().into_iter().filter(|call| call.starts_with("systemctl disable")).collect();
+    assert_eq!(
+        removed.last().unwrap(),
+        "systemctl disable --no-reload --now volume3.mount",
+        "the volume's last"
+    );
+    assert_eq!(host.run(forget()).await, Response::Done, "nothing left is no failure");
+}
+
+/// The pool Docker's data was on is gone: taken off it when asked for,
+/// Docker stays off until its data is on another pool, and never starts on
+/// the system disk.
+#[tokio::test]
+async fn dockers_data_is_taken_off_a_pool_gone_only_when_asked_for() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    fs::remove_file(host.path("units/volume1-old\\x2dshare.mount")).unwrap();
+    unit(&host, "volume1.mount", "tank");
+    unit(&host, "volume2.mount", "gone");
+    unit(&host, "volume2-\\x40docker.mount", "gone/zendiloos.docker");
+    fs::create_dir_all(host.path("etc-docker")).unwrap();
+    fs::write(
+        host.path("etc-docker/daemon.json"),
+        r#"{"data-root": "/volume2/@docker", "log-driver": "local"}"#,
+    )
+    .unwrap();
+    let pool = |name: &str| PoolName::parse(name).unwrap();
+    let number = |volume: u16| VolumeNumber::new(volume).unwrap();
+    let forget = |docker: bool| Request::ForgetVolume { name: pool("gone"), volume: number(2), docker };
+    assert_eq!(
+        host.run(Request::VolumeUnits {}).await,
+        Response::VolumeUnits {
+            volumes: vec![
+                VolumeUnit { pool: pool("tank"), volume: number(1) },
+                VolumeUnit { pool: pool("gone"), volume: number(2) },
+            ],
+            docker: Some(DockerPlace { volume: number(2), pool: Some(pool("gone")) }),
+        }
+    );
+    assert_refused(host.run(forget(false)).await, ErrorCode::Forbidden, "Docker's data");
+    assert!(host.path("units/volume2.mount").exists());
+
+    assert_eq!(host.run(forget(true)).await, Response::Done);
+
+    let calls = host.calls();
+    let at =
+        |wanted: &str| calls.iter().position(|call| call == wanted).unwrap_or_else(|| panic!("{calls:#?}"));
+    assert!(at("systemctl daemon-reload") < at("systemctl stop docker.service"));
+    assert!(
+        at("systemctl stop docker.service")
+            < at("systemctl disable --no-reload --now volume2-\\x40docker.mount")
+    );
+    assert!(!calls.iter().any(|call| call.starts_with("zfs ")), "{calls:#?}");
+    let drop_in = || fs::read_to_string(host.path("units/docker.service.d/zendiloos.conf")).unwrap();
+    assert!(drop_in().contains("ConditionPathExists=!/\n"), "{}", drop_in());
+    let config = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(host.path("etc-docker/daemon.json")).unwrap()).unwrap()
+    };
+    assert_eq!(config(), serde_json::json!({ "log-driver": "local" }));
+    let Response::VolumeUnits { volumes, docker } = host.run(Request::VolumeUnits {}).await else {
+        panic!("no units")
+    };
+    assert_eq!((volumes.len(), docker), (1, None));
+
+    // On another pool, it starts again.
+    assert_eq!(
+        host.run(Request::EnableDocker { pool: pool("tank"), volume: number(1) }).await,
+        Response::Done
+    );
+    assert!(drop_in().contains("RequiresMountsFor=/volume1/@docker\n") && !drop_in().contains("Condition"));
+    assert_eq!(config()["data-root"], "/volume1/@docker");
 }
 
 #[tokio::test]
@@ -1389,6 +1510,39 @@ async fn imports_a_pool_by_its_identifier_unmounted_as_the_volume_it_says() {
     assert!(!host.path("units/volume2.mount").exists(), "mounted by its own request");
 }
 
+/// Given up on after hours, or failed for another reason of its own, the
+/// kernel may have imported the pool all the same: it is then checked and
+/// kept like any other, not left imported and unknown.
+#[tokio::test]
+async fn a_pool_imported_though_the_command_failed_is_checked_and_kept() {
+    let host = host(Erasable::Policy(ErasePolicy::None));
+    let imported = host.path("imported");
+    program(
+        &host,
+        "zpool",
+        &format!(
+            "case \"$1\" in\n\
+             list) echo tank; [ -f {imported} ] && echo media; true ;;\n\
+             import) if [ \"$#\" -eq 3 ]; then printf '   pool: media\\n     id: 42\\n  state: ONLINE\\n'; \
+                     else touch {imported}; head -c 2000000 /dev/zero; fi ;;\n\
+             esac",
+            imported = imported.display()
+        ),
+    );
+    media_says(&host, "2");
+    assert_eq!(host.run(import("media", 42, 2, false, false)).await, Response::Done);
+    let calls = host.calls();
+    assert!(calls.contains(&CHECKED.to_owned()), "{calls:?}");
+    assert_eq!(calls.last().unwrap(), "zpool set cachefile= media");
+    assert!(!calls.iter().any(|call| call.starts_with("zpool export")), "{calls:?}");
+
+    // Checked as any: another volume's is exported again.
+    fs::remove_file(&imported).unwrap();
+    media_says(&host, "3");
+    assert_refused(host.run(import("media", 42, 2, false, false)).await, ErrorCode::Forbidden, "volume 3");
+    assert_eq!(host.calls().last().unwrap(), "zpool export media");
+}
+
 /// Whoever made a pool may have set any property on its datasets: ZFS's
 /// own units would then mount them where they say at the next boot (an
 /// `authorized_keys` of theirs in `/root/.ssh`), export them over NFS to
@@ -1610,6 +1764,10 @@ async fn a_volumes_mounts_are_made_as_creating_them_writes_them_and_once() {
     tank_with_everything(&host);
     fs::create_dir_all(host.path("etc-docker")).unwrap();
     fs::write(host.path("etc-docker/daemon.json"), "{\"data-root\": \"/volume1/@docker\"}\n").unwrap();
+    // libvirt bound to the VMs' storage, as earlier versions had it.
+    fs::create_dir_all(host.path("units/libvirtd.service.d")).unwrap();
+    fs::write(host.path("units/libvirtd.service.d/zendiloos.conf"), "RequiresMountsFor=/volume1/@vms\n")
+        .unwrap();
     // A project restored with its pins on this volume, another's elsewhere.
     fs::create_dir_all(host.path("etc-projects")).unwrap();
     fs::create_dir_all(host.path("units")).unwrap();
@@ -1660,8 +1818,7 @@ async fn a_volumes_mounts_are_made_as_creating_them_writes_them_and_once() {
     assert!(read("volume1-\\x40docker.mount").contains("Before=docker.service\n"));
     assert!(read("volume1-\\x40vms.mount").contains("What=tank/zendiloos.vms\nWhere=/volume1/@vms\n"));
     assert!(!host.path("units/volume1-gone.mount").exists());
-    let libvirt = fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap();
-    assert!(libvirt.contains("RequiresMountsFor=/volume1/@vms\n"), "{libvirt}");
+    assert!(!host.path("units/libvirtd.service.d/zendiloos.conf").exists(), "libvirt waits for no pool");
     let docker = fs::read_to_string(host.path("units/docker.service.d/zendiloos.conf")).unwrap();
     assert!(docker.contains("RequiresMountsFor=/volume1/@docker\n"), "{docker}");
 

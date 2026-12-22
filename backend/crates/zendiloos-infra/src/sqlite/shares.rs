@@ -404,6 +404,14 @@ impl ShareRepository for SqliteShares {
         Ok(())
     }
 
+    async fn delete_on_pool(&self, pool: &str) -> Result<(), PortError> {
+        sqlx::query!("DELETE FROM shares WHERE pool = ?", pool)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     async fn migrations_owed(&self) -> Result<Vec<ShareId>, PortError> {
         let rows = sqlx::query_scalar!(
             r#"SELECT id AS "id!" FROM shares
@@ -982,6 +990,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shares.pool_guids().await.unwrap(), HashMap::from([("tank".to_owned(), u64::MAX)]));
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_pool_gone_takes_all_its_shares_those_being_deleted_too() {
+        let (_dir, db) = temporary_database().await;
+        let shares = SqliteShares::new(db.clone());
+        shares.create(share_named("photos")).await.unwrap().unwrap();
+        let media = shares.create(share_named("media")).await.unwrap().unwrap().id;
+        shares.set_deleting(media, true).await.unwrap();
+        let other = NewShare { pool: "cold".into(), volume: 2, ..share_named("scans") };
+        shares.create(other).await.unwrap().unwrap();
+
+        shares.delete_on_pool("tank").await.unwrap();
+
+        let left: Vec<String> =
+            shares.list().await.unwrap().iter().map(|share| share.name.as_str().to_owned()).collect();
+        assert_eq!(left, ["scans"], "another pool's stay");
+        assert!(shares.deleting().await.unwrap().is_empty());
         db.close().await;
     }
 

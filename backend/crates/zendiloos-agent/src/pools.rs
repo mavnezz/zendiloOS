@@ -25,9 +25,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use zendiloos_agent_proto::{
     AppFolder, AppName, CHECKPOINT_SANDBOX_PROPERTY, CHECKPOINT_WHY_PROPERTY, CheckpointWhy, DiskId,
-    DiskName, HOMES_DIRECTORY, Layout, MAX_SANDBOX_CHANGES, PoolName, Response, SandboxCheckpointFacts,
-    SandboxId, SandboxShare, ShareCompression, ShareName, ShareRecordSize, SnapshotFrequency, SnapshotLabel,
-    SnapshotNote, UserName, VolumeNumber,
+    DiskName, DockerPlace, HOMES_DIRECTORY, Layout, MAX_SANDBOX_CHANGES, PoolName, Response,
+    SandboxCheckpointFacts, SandboxId, SandboxShare, ShareCompression, ShareName, ShareRecordSize,
+    SnapshotFrequency, SnapshotLabel, SnapshotNote, UserName, VolumeNumber, VolumeUnit,
 };
 use zendiloos_exec::{Limits, Program};
 
@@ -189,6 +189,14 @@ impl Default for HostPaths {
     }
 }
 
+/// A mount unit of a volume, as it says itself.
+struct MountUnit {
+    name: String,
+    volume: VolumeNumber,
+    pool: PoolName,
+    mount_point: PathBuf,
+}
+
 #[derive(Debug)]
 pub(crate) struct Pools {
     erasable: Erasable,
@@ -227,6 +235,9 @@ fn read(path: &Path) -> Result<String, OperationError> {
 }
 
 const LIMITS: Limits = Limits { timeout: Duration::from_secs(120), max_stdout: 1024 * 1024 };
+/// `zpool import` of a large pool after a crash: its log replayed, every
+/// disk of it read, hours for many and slow ones.
+const IMPORT_LIMITS: Limits = Limits { timeout: Duration::from_secs(6 * 60 * 60), max_stdout: 1024 * 1024 };
 /// `zfs diff` of a share: proportional to what changed since, in the whole
 /// share; read line by line, so no limit on its output.
 const DIFF_LIMITS: Limits = Limits { timeout: Duration::from_secs(15 * 60), max_stdout: 0 };
@@ -887,44 +898,140 @@ impl Pools {
         run(&self.systemctl, &["start", unit]).await
     }
 
-    /// Removes the mount units of `volume`, whose pool `name` is gone for
-    /// good (zendiloosd found it neither imported nor on any disk). No ZFS
-    /// command touches it; `zpool list` only makes sure it is not imported.
+    /// Removes the mount units of `name`, volume `volume`, which is gone for
+    /// good (zendiloosd found it neither imported nor on any disk): those
+    /// that mount the pool or a dataset of it, by what they say, so another
+    /// pool that became the volume keeps its own. With `docker`, Docker's
+    /// data is taken off it first ([`Self::docker_loses_its_data`]). No ZFS
+    /// command touches the pool; `zpool list` only makes sure it is not
+    /// imported. Each step can be done again: cut off in between, the
+    /// pool's units left, the volume's the last, still name it.
     pub(crate) async fn forget_volume(
         &self,
         name: &PoolName,
         volume: VolumeNumber,
+        docker: bool,
     ) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
-        let imported = output(&self.zpool, &["list", "-H", "-o", "name"]).await?;
-        if imported.lines().any(|line| line.trim() == name.as_str()) {
+        if self.pool_names().await?.iter().any(|imported| imported.trim() == name.as_str()) {
             return Err(refused(format!("{name} is imported", name = name.as_str())));
         }
-        let mount_point = self.paths.volumes.join(format!("volume{}", volume.get()));
+        let mut units: Vec<MountUnit> =
+            self.mount_units()?.into_iter().filter(|unit| &unit.pool == name).collect();
+        let below = format!("{}/", name.as_str());
         for line in read(&self.paths.mountinfo)?.lines() {
-            let point = std::path::Path::new(line.split_whitespace().nth(4).unwrap_or(""));
-            if point.starts_with(&mount_point) {
+            let mut fields = line.split_whitespace();
+            let point = Path::new(fields.nth(4).unwrap_or(""));
+            // After the lone dash: the type, then the source.
+            let source = fields.skip_while(|field| *field != "-").nth(2).unwrap_or("");
+            if source == name.as_str()
+                || source.starts_with(&below)
+                || units.iter().any(|unit| point.starts_with(&unit.mount_point))
+            {
                 return Err(refused(format!("{} is mounted", point.display())));
             }
         }
-        if self.paths.units.join(crate::vms::vms_unit_name(volume)).exists() {
-            return Err(refused("the virtual machines' storage lies on this pool".to_owned()));
-        }
-        if self.paths.units.join(crate::sandboxes::sandboxes_unit_name(volume)).exists() {
+        if units.iter().any(|unit| unit.name == crate::sandboxes::sandboxes_unit_name(unit.volume)) {
             return Err(refused("the sandboxes' storage lies on this pool".to_owned()));
         }
-        let mut units: Vec<String> = fs::read_dir(&self.paths.units)
-            .map_err(|e| OperationError::Read(self.paths.units.clone(), e))?
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|unit| unit.starts_with(&format!("volume{}-", volume.get())) && unit.ends_with(".mount"))
-            .collect();
-        units.sort_unstable();
-        units.push(unit_name(volume));
+        if self.docker_place()?.is_some_and(|place| place.is_on(name, volume)) {
+            if !docker {
+                return Err(refused("Docker's data lies on this pool".to_owned()));
+            }
+            self.docker_loses_its_data().await?;
+        }
+        units.sort_by_key(|unit| (unit.name == unit_name(unit.volume), unit.name.clone()));
         for unit in &units {
-            self.remove_unit(unit).await?;
+            self.remove_unit(&unit.name).await?;
         }
         Ok(Response::Done)
+    }
+
+    /// The mount units of volumes, by name: which pool each mounts from.
+    fn mount_units(&self) -> Result<Vec<MountUnit>, OperationError> {
+        let mut units = Vec::new();
+        let entries = fs::read_dir(&self.paths.units)
+            .map_err(|e| OperationError::Read(self.paths.units.clone(), e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| OperationError::Read(self.paths.units.clone(), e))?;
+        for entry in entries {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Some(place) = name.strip_prefix("volume").and_then(|rest| rest.strip_suffix(".mount")) else {
+                continue;
+            };
+            let number = place.split_once('-').map_or(place, |(number, _)| number);
+            let Some(volume) = number.parse().ok().and_then(|number| VolumeNumber::new(number).ok()) else {
+                continue;
+            };
+            let text = read(&entry.path())?;
+            let said = |key: &str| text.lines().find_map(|line| line.strip_prefix(key));
+            let what = said("What=").unwrap_or("");
+            let Ok(pool) = PoolName::parse(what.split('/').next().unwrap_or("")) else { continue };
+            let place = said("Where=").unwrap_or("").trim_start_matches('/');
+            let mount_point = if place.is_empty() {
+                self.paths.volumes.join(format!("volume{}", volume.get()))
+            } else {
+                self.paths.volumes.join(place)
+            };
+            units.push(MountUnit { name, volume, pool, mount_point });
+        }
+        units.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(units)
+    }
+
+    /// The pools this machine has volumes' mount units for, imported or
+    /// not, each with its volume number, and where Docker's data is.
+    pub(crate) fn volume_units(&self) -> Result<Response, OperationError> {
+        let mut volumes: Vec<VolumeUnit> = Vec::new();
+        let mut units = self.mount_units()?;
+        // The volume's own unit says its pool's number first.
+        units.sort_by_key(|unit| unit.name != unit_name(unit.volume));
+        for unit in units {
+            if !volumes.iter().any(|known| known.pool == unit.pool) {
+                volumes.push(VolumeUnit { pool: unit.pool, volume: unit.volume });
+            }
+        }
+        volumes.sort_by_key(|unit| unit.volume.get());
+        Ok(Response::VolumeUnits { volumes, docker: self.docker_place()? })
+    }
+
+    /// The volume Docker's `data-root` is on, if zendiloOS put it there,
+    /// and its pool: the one its mount unit names or, without that unit,
+    /// the volume's; none with neither.
+    fn docker_place(&self) -> Result<Option<DockerPlace>, OperationError> {
+        let config = docker_config(&self.paths.docker_config)?;
+        let volume = config
+            .get("data-root")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|root| root.strip_prefix("/volume")?.strip_suffix(&format!("/{DOCKER_DIRECTORY}")))
+            .and_then(|number| VolumeNumber::new(number.parse().ok()?).ok());
+        let Some(volume) = volume else { return Ok(None) };
+        let units = self.mount_units()?;
+        let of = |name: String| units.iter().find(|unit| unit.name == name);
+        let unit = of(docker_unit_name(volume)).or_else(|| of(unit_name(volume)));
+        Ok(Some(DockerPlace { volume, pool: unit.map(|unit| unit.pool.clone()) }))
+    }
+
+    /// Takes Docker's data off a pool that is gone: Docker stays off, never
+    /// started on the system disk by the way, until its data is put on
+    /// another pool ([`Self::enable_docker`]). Its unit is left to the
+    /// caller.
+    async fn docker_loses_its_data(&self) -> Result<(), OperationError> {
+        let changed = self.docker_drop_in(
+            "# Written by zendiloOS: the pool Docker's data was on is gone; Docker stays off until its data is \
+             put on another.\n[Unit]\nConditionPathExists=!/\n",
+        )?;
+        if changed {
+            run(&self.systemctl, &["daemon-reload"]).await?;
+        }
+        if self.docker.path().exists() {
+            let _ = run(&self.systemctl, &["stop", "docker.socket"]).await;
+            run(&self.systemctl, &["stop", "docker.service"]).await?;
+        }
+        let mut config = docker_config(&self.paths.docker_config)?;
+        config.remove("data-root");
+        let text = serde_json::to_string_pretty(&config).unwrap_or_default();
+        write_file(&self.paths.docker_config, &format!("{text}\n"))
     }
 
     /// Starts `units` again, the volume's before its shares', after a
@@ -1033,9 +1140,11 @@ impl Pools {
 
     /// Puts a location of the virtual machines' storage on the pool: the
     /// dataset `<pool>/zendiloos.vms` (its zvols are VMs' disks, its folder
-    /// holds the image library on the first location), its mount unit, and
-    /// libvirt's drop-in, so libvirt starts only with every location
-    /// mounted. Several pools may hold one each.
+    /// holds the image library on the first location) and its mount unit,
+    /// ordered before libvirt, which is not bound to it: a missing pool
+    /// would keep the VMs on every other from running. A VM's start looks at
+    /// the locations of its own disks instead. Several pools may hold one
+    /// each.
     pub(crate) async fn enable_vms(
         &self,
         pool: &PoolName,
@@ -1063,8 +1172,7 @@ impl Pools {
             run(&self.zfs, &[&options[..], &[dataset.as_str()]].concat()).await?;
         }
         self.install_unit(&unit, &vms_unit(pool, volume)).await?;
-        // One reload, and only when libvirt's drop-in changed.
-        if self.libvirt_waits_for(&crate::vms::vms_locations(&self.paths))? {
+        if self.libvirt_waits_for_none()? {
             run(&self.systemctl, &["daemon-reload"]).await?;
         }
         Ok(())
@@ -1116,7 +1224,7 @@ impl Pools {
             run(&self.zfs, &["set", "volmode=dev", &dataset]).await?;
         }
         self.install_unit(&unit, &sandboxes_unit(pool, volume)).await?;
-        if self.libvirt_forgets_sandboxes()? {
+        if self.libvirt_waits_for_none()? {
             run(&self.systemctl, &["daemon-reload"]).await?;
         }
         Ok(())
@@ -1147,59 +1255,34 @@ impl Pools {
             return Err(error);
         }
         self.remove_unit(&unit).await?;
-        if self.libvirt_forgets_sandboxes()? {
+        if self.libvirt_waits_for_none()? {
             run(&self.systemctl, &["daemon-reload"]).await?;
         }
         Ok(())
     }
 
-    /// Removes the drop-in an earlier build of the sandboxes' plugin gave
-    /// libvirt (`RequiresMountsFor=` the storage): with the pool missing,
-    /// libvirt and every VM would not start. `true` when it was there.
-    fn libvirt_forgets_sandboxes(&self) -> Result<bool, OperationError> {
-        let file = self.paths.units.join("libvirtd.service.d").join("zendiloos-sandboxes.conf");
-        match fs::remove_file(&file) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(OperationError::Write(file, error)),
+    /// Removes the drop-ins earlier versions gave libvirt
+    /// (`RequiresMountsFor=` the VMs' locations, the sandboxes' storage):
+    /// with one pool missing, libvirt and every VM would not start. `true`
+    /// when one was there, so systemd needs to read its unit again.
+    fn libvirt_waits_for_none(&self) -> Result<bool, OperationError> {
+        let mut removed = false;
+        for name in ["zendiloos.conf", "zendiloos-sandboxes.conf"] {
+            let file = self.paths.units.join("libvirtd.service.d").join(name);
+            match fs::remove_file(&file) {
+                Ok(()) => removed = true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(OperationError::Write(file, error)),
+            }
         }
-    }
-
-    /// libvirt's drop-in: it starts only with every location mounted
-    /// (`RequiresMountsFor=`, one line each); without a location it goes.
-    /// `true` when the file changed, so systemd needs to read it again.
-    fn libvirt_waits_for(
-        &self,
-        locations: &[zendiloos_agent_proto::VmStorage],
-    ) -> Result<bool, OperationError> {
-        use zendiloos_agent_proto::VMS_DIRECTORY;
-
-        let drop_in = self.paths.units.join("libvirtd.service.d");
-        let file = drop_in.join("zendiloos.conf");
-        if locations.is_empty() {
-            return match fs::remove_file(&file) {
-                Ok(()) => Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(OperationError::Write(file, error)),
-            };
-        }
-        fs::create_dir_all(&drop_in).map_err(|e| OperationError::Write(drop_in.clone(), e))?;
-        let mut requires =
-            "# Written by zendiloOS: the virtual machines' storage is on pools; without them, \
-                            libvirt waits.\n[Unit]\n"
-                .to_owned();
-        for location in locations {
-            requires
-                .push_str(&format!("RequiresMountsFor=/volume{}/{VMS_DIRECTORY}\n", location.volume.get()));
-        }
-        crate::durable::replace_if_changed(&file, requires.as_bytes())
+        Ok(removed)
     }
 
     /// Removes a location of the virtual machines' storage, refused while
     /// its dataset holds a zvol (a VM's disk) or its library an image.
-    /// libvirt stops waiting for it first, so stopping its mount never
-    /// stops libvirt; then it is unmounted (a mount in use stays, and so
-    /// does everything), its dataset destroyed, and its unit removed. A
+    /// A drop-in that bound libvirt to it goes first, so stopping its mount
+    /// never stops libvirt; then it is unmounted (a mount in use stays, and
+    /// so does everything), its dataset destroyed, and its unit removed. A
     /// step that fails puts back what was done before it.
     pub(crate) async fn disable_vms(
         &self,
@@ -1238,22 +1321,13 @@ impl Pools {
             }
         }
         let unit = crate::vms::vms_unit_name(volume);
-        let others: Vec<_> = locations.iter().filter(|location| location.volume != volume).cloned().collect();
-        self.libvirt_waits_for(&others)?;
-        run(&self.systemctl, &["daemon-reload"]).await?;
-        let back = |error: OperationError| async {
-            if let Err(again) = self.libvirt_waits_for(&locations) {
-                tracing::error!(%again, "vms: libvirt does not wait for every location again");
-            }
-            let _ = run(&self.systemctl, &["daemon-reload"]).await;
-            error
-        };
-        if let Err(error) = run(&self.systemctl, &["stop", &unit]).await {
-            return Err(back(error).await);
+        if self.libvirt_waits_for_none()? {
+            run(&self.systemctl, &["daemon-reload"]).await?;
         }
+        run(&self.systemctl, &["stop", &unit]).await?;
         if let Err(error) = run(&self.zfs, &["destroy", &dataset]).await {
             self.mount_again(&[unit.as_str()]).await;
-            return Err(back(error).await);
+            return Err(error);
         }
         self.remove_unit(&unit).await?;
         Ok(Response::Done)
@@ -1465,6 +1539,23 @@ impl Pools {
         Err(found.success(&self.zpool).err().map_or(OperationError::NotUtf8, OperationError::from))
     }
 
+    /// Those of `pools`, none of them imported, that `zpool import` finds on
+    /// no disk either: gone, or their disks not plugged in.
+    pub(crate) async fn on_no_disk(
+        &self,
+        pools: impl Iterator<Item = PoolName>,
+    ) -> Result<Vec<PoolName>, OperationError> {
+        let mut pools: Vec<PoolName> = pools.collect();
+        if !pools.is_empty() {
+            let Response::ImportablePools { zpool_import } = self.importable().await? else {
+                return Err(OperationError::Failed("zpool import lists nothing".into()));
+            };
+            let listed = listed_pools(&zpool_import);
+            pools.retain(|pool| !listed.iter().any(|(name, _)| name == pool.as_str()));
+        }
+        Ok(pools)
+    }
+
     /// Imports a pool zendiloos made, as [`Request::ImportPool`] says: by
     /// its identifier, unmounted, its devices by by-id link, out of ZFS's
     /// cache file; checked to be `volume` (with `adopt` made so) and its
@@ -1520,12 +1611,17 @@ impl Pools {
             args.push(rename.as_str());
         }
         crate::progress::step("importing_pool", None);
-        match zendiloos_exec::run(&self.zpool, &args, LIMITS).await?.success(&self.zpool) {
-            Ok(_) => {}
-            Err(zendiloos_exec::ExecError::Failed { stderr, .. }) => {
+        let done = zendiloos_exec::run(&self.zpool, &args, IMPORT_LIMITS).await;
+        if let Err(error) = done.and_then(|done| done.success(&self.zpool)) {
+            // Given up on, the kernel may have imported it all the same:
+            // then it is checked, and kept or exported, like any other.
+            if self.pool_names().await?.iter().any(|imported| imported == name.as_str()) {
+                tracing::warn!(pool = name.as_str(), %error, "imported, though zpool did not end well");
+            } else if let zendiloos_exec::ExecError::Failed { stderr, .. } = error {
                 return Err(refused(format!("ZFS does not import {}: {}", name.as_str(), stderr.trim())));
+            } else {
+                return Err(error.into());
             }
-            Err(error) => return Err(error.into()),
         }
         let value = output(&self.zfs, &["get", "-H", "-o", "value", VOLUME_PROPERTY, name.as_str()]).await;
         let found: Option<u16> = value.as_deref().ok().and_then(|value| value.trim().parse().ok());
@@ -1653,12 +1749,8 @@ impl Pools {
         let docker_here = docker
             && docker_config(&self.paths.docker_config)?.get("data-root").and_then(serde_json::Value::as_str)
                 == Some(root.as_str());
-        let mut drop_ins = false;
-        if docker_here {
-            drop_ins |= self.docker_waits_for(volume)?;
-        }
-        drop_ins |= self.libvirt_waits_for(&crate::vms::vms_locations(&self.paths))?;
-        drop_ins |= self.libvirt_forgets_sandboxes()?;
+        let docker_waits = docker_here && self.docker_waits_for(volume)?;
+        let drop_ins = docker_waits | self.libvirt_waits_for_none()?;
         if !written.is_empty() || drop_ins {
             run(&self.systemctl, &["daemon-reload"]).await?;
         } else {
@@ -1681,7 +1773,7 @@ impl Pools {
             }
         }
         if docker_here
-            && written.contains(&docker_unit_name(volume))
+            && (docker_waits || written.contains(&docker_unit_name(volume)))
             && self.docker.path().exists()
             && let Err(error) = run(&self.systemctl, &["start", "docker.service"]).await
         {
@@ -1697,12 +1789,16 @@ impl Pools {
     /// `true` when the file changed, so systemd needs to read it again.
     fn docker_waits_for(&self, volume: VolumeNumber) -> Result<bool, OperationError> {
         let root = format!("/volume{}/{DOCKER_DIRECTORY}", volume.get());
+        self.docker_drop_in(&format!(
+            "# Written by zendiloOS: Docker's data is on a pool; without it, Docker waits.\n[Unit]\nRequiresMountsFor={root}\n"
+        ))
+    }
+
+    /// Writes Docker's drop-in; `true` when it changed.
+    fn docker_drop_in(&self, content: &str) -> Result<bool, OperationError> {
         let drop_in = self.paths.units.join("docker.service.d");
         fs::create_dir_all(&drop_in).map_err(|e| OperationError::Write(drop_in.clone(), e))?;
-        let requires = format!(
-            "# Written by zendiloOS: Docker's data is on a pool; without it, Docker waits.\n[Unit]\nRequiresMountsFor={root}\n"
-        );
-        crate::durable::replace_if_changed(&drop_in.join("zendiloos.conf"), requires.as_bytes())
+        crate::durable::replace_if_changed(&drop_in.join("zendiloos.conf"), content.as_bytes())
     }
 
     /// The checks of the module documentation.

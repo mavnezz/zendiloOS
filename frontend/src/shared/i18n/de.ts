@@ -2395,6 +2395,8 @@ const de: Messages = {
       forgetTitle: '{name} vergessen?',
       forgetDescription:
         'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. zendiloOS vergisst den Pool, sein Volume und die Freigaben darauf, sodass ihre Namen wieder frei sind. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
+      forgetDescriptionDocker:
+        'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. Die Daten von Docker lagen darauf: Seine Container, Images und Volumes werden aufgegeben, und Docker bleibt aus, bis Sie seine Daten auf einen anderen Pool legen. Außerdem vergisst zendiloOS den Pool, sein Volume und die Freigaben darauf. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
       foreignTitle: 'Weitere Pools auf den Platten',
       foreignIntro:
         'Die Konfiguration nennt sie nicht. Ein Pool, den zendiloOS auf einer anderen Installation angelegt hat, wird als Volume dieser übernommen; keine Freigabe dieser Konfiguration zeigt auf seine Ordner.',
@@ -4850,8 +4852,6 @@ const de: Messages = {
     pool_recovered: {
       title: 'Pool {pool} ist wieder intakt',
     },
-    resilver_finished: {
-      title: 'Pool {pool} ist wiederhergestellt',
     pool_data_errors: {
       title: 'Pool {pool} hat beschädigte Dateien',
       body: 'Dateien haben Fehler, die ZFS nicht reparieren kann. | Eine Datei hat Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die gute Kopie verdrängen. | {files} Dateien haben Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die guten Kopien verdrängen.',
@@ -4860,6 +4860,8 @@ const de: Messages = {
       title: 'Virtuelle Maschinen nicht gestartet',
       body: 'Sie starten mit dem NAS, blieben aber aus: {names}. Starten Sie sie von Hand; schlägt das fehl, steht dort, woran es liegt.',
     },
+    resilver_finished: {
+      title: 'Pool {pool} ist wiederhergestellt',
       body: 'Keine Fehler. | Ein Fehler wurde gefunden. | {errors} Fehler wurden gefunden.',
     },
     scrub_finished: {

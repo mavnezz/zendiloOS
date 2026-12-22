@@ -14590,7 +14590,7 @@
             "description": "Taken as the configuration's."
           },
           "403": {
-            "description": "`forbidden`; `refused`: it is another volume",
+            "description": "`forbidden`",
             "content": {
               "application/json": {
                 "schema": {
@@ -14601,6 +14601,16 @@
           },
           "404": {
             "description": "`not_found`: no such pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`refused`: it is another volume",
             "content": {
               "application/json": {
                 "schema": {
@@ -14632,7 +14642,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Forgets a pool gone for good: one the configuration names that is not\nimported and that no disk here holds (`missing` in the absent pools).\nThe records of its shares go, then its mount units and its GUID; no ZFS\ncommand touches it, and nothing is deleted on any disk. Its name, its\nvolume number and its shares' names are free again. Refused while apps,\nthe personal folders, the virtual machines' or the sandboxes' storage or\nDocker's data are on it, or something uses one of its shares. Audited as\n`storage.forget_pool`. Needs `storage.manage`.",
+        "summary": "Forgets a pool gone for good: one the configuration names that is not\nimported and that no disk here holds (`missing` in the absent pools).\nIts mount units go, then the records of its shares and of the virtual\nmachines' storage on it, and its GUID; no ZFS command touches it, and\nnothing is deleted on any disk. Its name, its volume number and its\nshares' names are free again. Refused while apps, the personal folders\nor the sandboxes' storage are on it, Docker's data without `docker`, a\nvirtual machine with a disk or an image of their library, or something\nuses one of its shares. Audited as `storage.forget_pool`. Needs\n`storage.manage`.",
         "operationId": "forget_pool",
         "requestBody": {
           "content": {
@@ -14649,7 +14659,7 @@
             "description": "Forgotten."
           },
           "403": {
-            "description": "`forbidden`; `refused`: something uses one of its shares",
+            "description": "`forbidden`",
             "content": {
               "application/json": {
                 "schema": {
@@ -14669,7 +14679,7 @@
             }
           },
           "409": {
-            "description": "`pool_in_use`: the detail names what else is on it",
+            "description": "`pool_in_use`: the detail names what else is on it; `refused`: something uses one of its shares, or a virtual machine or an image is on it",
             "content": {
               "application/json": {
                 "schema": {
@@ -24210,6 +24220,10 @@
             "type": "string",
             "description": "The pool's name, typed again."
           },
+          "docker": {
+            "type": "boolean",
+            "description": "Docker's data was on it and goes with it (`docker` in the absent\npools): the containers, images and volumes kept there. Docker stays\noff until its data is put on another pool."
+          },
           "name": {
             "type": "string"
           }
@@ -26043,9 +26057,14 @@
           "name",
           "volume",
           "mount_point",
-          "shares"
+          "shares",
+          "docker"
         ],
         "properties": {
+          "docker": {
+            "type": "boolean",
+            "description": "Docker's data is on it."
+          },
           "mount_point": {
             "type": "string"
           },

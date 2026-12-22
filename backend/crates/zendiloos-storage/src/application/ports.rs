@@ -88,11 +88,21 @@ pub trait VolumeOccupants: Send + Sync {
         volume: VolumeNumber,
         context: &RequestContext,
     ) -> Result<Vec<Occupant>, PortError>;
+
+    /// What is recorded on the pool `pool`, volume `volume`, imported or
+    /// not: by its name, for another pool may be that volume by now.
+    async fn of_pool(
+        &self,
+        pool: &str,
+        volume: VolumeNumber,
+        context: &RequestContext,
+    ) -> Result<Vec<Occupant>, PortError>;
 }
 
 /// The pools the configuration names: those the shares, apps, the
-/// personal folders and the virtual machines' storage are on, each with
-/// its volume number and its shares. Storage knows none of them itself.
+/// personal folders and the virtual machines' storage are on, and those
+/// this machine has mount units for, each with its volume number and its
+/// shares. Storage knows none of them itself.
 #[async_trait]
 pub trait KnownPools: Send + Sync {
     /// By name.
@@ -120,9 +130,18 @@ pub trait VolumeObserver: Send + Sync {
     /// GUIDs of the shares' datasets) is noted anew.
     async fn pool_imported(&self, pool: &str, context: &RequestContext);
 
-    /// The pool `pool`, gone for good, is being forgotten: what is kept of
-    /// it goes (the shares' records). [`AdminError::Refused`] if something
-    /// still needs it; then the pool is not forgotten.
+    /// Whether what is kept of the pool `pool`, gone for good, may go:
+    /// [`AdminError::Refused`] if something still needs it. Asked of every
+    /// observer before anything is done; changes nothing.
+    async fn pool_forgettable(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        let _ = (pool, context);
+        Ok(())
+    }
+
+    /// The pool `pool`, gone for good, is being forgotten, its mount units
+    /// are gone: what is kept of it goes (the shares' records, the VMs'
+    /// location). [`AdminError::Refused`] as [`Self::pool_forgettable`]
+    /// says; done again after a failure, it goes on with what is left.
     async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
         let _ = (pool, context);
         Ok(())
@@ -144,6 +163,13 @@ impl VolumeObserver for VolumeObservers {
         for observer in &self.0 {
             observer.pool_imported(pool, context).await;
         }
+    }
+
+    async fn pool_forgettable(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        for observer in &self.0 {
+            observer.pool_forgettable(pool, context).await?;
+        }
+        Ok(())
     }
 
     async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
@@ -230,12 +256,14 @@ pub trait PoolAdmin: Send + Sync {
         context: &RequestContext,
     ) -> Result<(), AdminError>;
 
-    /// Removes the mount units of `volume`, whose pool `pool` is gone for
-    /// good; runs no ZFS command on it.
+    /// Removes the mount units of `pool`, volume `volume`, which is gone for
+    /// good; with `docker`, Docker's data is taken off it too. Runs no ZFS
+    /// command on it, and can be done again.
     async fn forget_volume(
         &self,
         pool: &PoolName,
         volume: VolumeNumber,
+        docker: bool,
         context: &RequestContext,
     ) -> Result<(), AdminError>;
 
@@ -352,6 +380,16 @@ pub trait EjectedDrives: Send + Sync {
     async fn forget(&self, id: &str) -> Result<(), PortError>;
 }
 
+/// What administrators were last told of the pools' damage, in the
+/// database, so that a restart neither repeats nor misses any.
+#[async_trait]
+pub trait PoolErrorsTold: Send + Sync {
+    /// By the pool's GUID, as [`crate::domain::Pool::guid`] has it.
+    async fn told(&self) -> Result<BTreeMap<String, ErrorsTold>, PortError>;
+
+    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError>;
+}
+
 /// A disk present now, as the inventory notes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenDisk {
@@ -380,16 +418,6 @@ pub trait DiskInventoryStore: Send + Sync {
     /// The serial numbers two disks were seen reporting at once, as the
     /// disks of some USB docks report their bridge's: their disks are kept
     /// by serial number and port ([`crate::domain::serial_key`]).
-/// What administrators were last told of the pools' damage, in the
-/// database, so that a restart neither repeats nor misses any.
-#[async_trait]
-pub trait PoolErrorsTold: Send + Sync {
-    /// By the pool's GUID, as [`crate::domain::Pool::guid`] has it.
-    async fn told(&self) -> Result<BTreeMap<String, ErrorsTold>, PortError>;
-
-    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError>;
-}
-
     async fn shared_serials(&self) -> Result<BTreeSet<String>, PortError>;
 
     /// Notes `serials` as shared, for good: forgetting a disk does not
@@ -414,6 +442,14 @@ mod tests {
         async fn pool_imported(&self, pool: &str, _: &RequestContext) {
             self.1.lock().unwrap().push(format!("{} {pool}", self.0));
         }
+
+        async fn pool_forgettable(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
+            self.1.lock().unwrap().push(format!("{} asked {pool}", self.0));
+            match (self.0, pool) {
+                ("vms", "held") => Err(AdminError::Refused("a VM is on it".into())),
+                _ => Ok(()),
+            }
+        }
     }
 
     #[tokio::test]
@@ -426,5 +462,15 @@ mod tests {
         observers.pool_imported("tank", &RequestContext::default()).await;
         observers.volume_back(VolumeNumber::new(2).unwrap(), &RequestContext::default()).await;
         assert_eq!(*told.lock().unwrap(), ["sharing tank", "vms tank", "sharing 2", "vms 2"]);
+
+        told.lock().unwrap().clear();
+        let context = RequestContext::default();
+        observers.pool_forgettable("tank", &context).await.unwrap();
+        let held = observers.pool_forgettable("held", &context).await;
+        assert!(matches!(held, Err(AdminError::Refused(_))), "one of them is enough: {held:?}");
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["sharing asked tank", "vms asked tank", "sharing asked held", "vms asked held"]
+        );
     }
 }

@@ -53,7 +53,7 @@ async function claim(other: OtherPool): Promise<void> {
 async function forget(pool: NamedPool): Promise<void> {
   forgetError.value = null
   try {
-    await forgetPool(pool.name)
+    await forgetPool(pool.name, pool.docker)
     await refresh()
   } catch (failure) {
     forgetError.value = problemMessage(failure)
@@ -204,7 +204,14 @@ async function forget(pool: NamedPool): Promise<void> {
       :open="true"
       destructive
       :title="t('storage.imports.forgetTitle', { name: forgetting.name })"
-      :description="t('storage.imports.forgetDescription', { name: forgetting.name })"
+      :description="
+        t(
+          forgetting.docker
+            ? 'storage.imports.forgetDescriptionDocker'
+            : 'storage.imports.forgetDescription',
+          { name: forgetting.name },
+        )
+      "
       :confirm-label="t('storage.imports.forget')"
       :cancel-label="t('desktop.cancel')"
       @confirm="forgetting && forget(forgetting)"

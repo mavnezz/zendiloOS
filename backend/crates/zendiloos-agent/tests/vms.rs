@@ -142,6 +142,10 @@ fn host(installed: bool) -> Host {
              'list -H -o name -t volume -r '*) for f in \"$state/zvols/${{last%%/*}}+\"*; do [ -e \"$f\" ] && basename \"$f\" | tr + /; done; true ;;\n\
              'list -H -o name '*/zendiloos.vms) test -f \"$state/vms.${{last%%/*}}\" || missing ;;\n\
              'list -H -o name '*/zendiloos.vms/*) [ -f \"$state/exported.${{last%%/*}}\" ] && missing; test -f \"$zv\" || missing ;;\n\
+             'list -H -p -r -t '*) for d in \"$@\"; do last=${{d%%/*}}; [ -f \"$state/exported.$last\" ] && missing; done ;;\n\
+             esac\n\
+             case \"$*\" in\n\
+             'list -H -p -r -t snapshot '*) for d in \"$@\"; do case \"$d\" in */zendiloos.vms) echo \"snapshots of $d\" ;; esac; done ;;\n\
              'list -H -p -r -t filesystem,volume '*) for d in \"$@\"; do case \"$d\" in */zendiloos.vms) \
                  printf '%s\\tfilesystem\\t4096\\t1024\\t1024\\t1000000\\t-\\n' \"$d\"; \
                  for f in \"$state/zvols/${{d%%/*}}+\"*; do [ -e \"$f\" ] && printf '%s\\tvolume\\t2048\\t2048\\t2048\\t1000000\\t%s\\n' \"$(basename \"$f\" | tr + /)\" \"$(cat \"$f\")\"; done ;; esac; done ;;\n\
@@ -449,8 +453,9 @@ async fn the_storage_goes_on_a_pool_and_libvirt_follows_it() {
     let unit = fs::read_to_string(host.path("units/volume1-\\x40vms.mount")).unwrap();
     assert!(unit.contains("What=tank/zendiloos.vms\nWhere=/volume1/@vms\nType=zfs\n"), "{unit}");
     assert!(unit.contains("Before=libvirtd.service"), "{unit}");
-    let drop_in = fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap();
-    assert!(drop_in.contains("RequiresMountsFor=/volume1/@vms"), "{drop_in}");
+    // libvirt is not bound to it: without this pool, the VMs on others run.
+    let drop_in = host.path("units/libvirtd.service.d/zendiloos.conf");
+    assert!(!drop_in.exists());
     let tmpfiles = fs::read_to_string(host.path("tmpfiles.d/zendiloos-vms.conf")).unwrap();
     assert!(tmpfiles.contains("consoles 2770 libvirt-qemu root -"), "{tmpfiles}");
     let apparmor =
@@ -470,14 +475,12 @@ async fn the_storage_goes_on_a_pool_and_libvirt_follows_it() {
     let destroy = host.run(Request::DestroyPool { name: pool(), volume: volume() }).await;
     refused(destroy, ErrorCode::Forbidden, "virtual machines' storage lies on this pool");
 
-    // A second location, on another pool: libvirt waits for both, and
-    // neither pool is destroyed.
+    // A second location, on another pool: neither pool is destroyed. The
+    // drop-in earlier versions wrote goes.
+    fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
+    fs::write(&drop_in, "[Unit]\nRequiresMountsFor=/volume1/@vms\n").unwrap();
     add_cold(&host).await;
-    let drop_in = fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap();
-    assert!(
-        drop_in.contains("RequiresMountsFor=/volume1/@vms\nRequiresMountsFor=/volume2/@vms\n"),
-        "{drop_in}"
-    );
+    assert!(!drop_in.exists());
     let unit = fs::read_to_string(host.path("units/volume2-\\x40vms.mount")).unwrap();
     assert!(unit.contains("What=cold/zendiloos.vms\nWhere=/volume2/@vms\n"), "{unit}");
     for location in [tank(), cold()] {
@@ -519,6 +522,10 @@ async fn a_location_goes_only_once_empty_and_libvirt_stops_waiting_for_it_first(
     // A file the library left half written is none.
     fs::write(host.path(&format!("volume2/@vms/isos/.{IMAGE}.iso.part")), "is").unwrap();
 
+    // Bound to it by an earlier version, libvirt would stop with its mount.
+    let drop_in = host.path("units/libvirtd.service.d/zendiloos.conf");
+    fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
+    fs::write(&drop_in, "[Unit]\nRequiresMountsFor=/volume2/@vms\n").unwrap();
     let from = host.calls().len();
     assert_eq!(host.run(remove(cold())).await, Response::Done);
     let calls = host.calls_since(from);
@@ -531,22 +538,17 @@ async fn a_location_goes_only_once_empty_and_libvirt_stops_waiting_for_it_first(
     let disabled = at("systemctl disable --no-reload --now volume2-\\x40vms.mount");
     assert!(reloaded < stopped && stopped < destroyed && destroyed < disabled, "{calls:?}");
     assert!(!host.path("units/volume2-\\x40vms.mount").exists());
-    let drop_in = fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap();
-    assert!(
-        drop_in.contains("RequiresMountsFor=/volume1/@vms\n") && !drop_in.contains("volume2"),
-        "{drop_in}"
-    );
+    assert!(!drop_in.exists());
     refused(host.run(remove(cold())).await, ErrorCode::Forbidden, "no location");
 
-    // The last one too, and libvirt waits for none.
+    // The last one too.
     assert_eq!(host.run(remove(tank())).await, Response::Done);
-    assert!(!host.path("units/libvirtd.service.d/zendiloos.conf").exists());
     let Response::VmHost { locations, .. } = host.run(Request::VmHost {}).await else { panic!("no facts") };
     assert!(locations.is_empty());
 }
 
 #[tokio::test]
-async fn a_busy_location_stays_with_libvirt_waiting_for_it() {
+async fn a_busy_location_stays() {
     let host = host(true);
     set_up(&host).await;
     add_cold(&host).await;
@@ -559,8 +561,6 @@ async fn a_busy_location_stays_with_libvirt_waiting_for_it() {
     assert!(matches!(refusal, Response::Error { .. }), "{refusal:?}");
     assert!(host.path("units/volume2-\\x40vms.mount").exists());
     assert!(host.zvols().is_empty() && host.path("state/vms.cold").exists(), "nothing destroyed");
-    let drop_in = fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap();
-    assert!(drop_in.contains("RequiresMountsFor=/volume2/@vms"), "waits for it again: {drop_in}");
 }
 
 #[tokio::test]
@@ -1251,6 +1251,111 @@ async fn vms_start_with_the_machine_through_the_agent_once_a_boot() {
     assert_eq!(host.run(Request::SetVmAutostart { id: id(), autostart: true }).await, Response::Done);
     assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
     assert!(!host.path(&format!("domains/zendiloos-{ID}.autostart")).exists());
+}
+
+/// What a start with the machine needs may come a little later (a pool, a
+/// USB device, libvirt itself): a VM that did not start is tried again,
+/// unless it is not to start any more.
+#[tokio::test]
+async fn a_vm_that_did_not_start_with_the_machine_is_tried_again() {
+    let host = host(true);
+    set_up(&host).await;
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(devices(), true) }).await, Response::Done);
+    fs::write(host.path("boot_id"), "a-boot\n").unwrap();
+    fs::write(host.path("state/exported.tank"), "").unwrap();
+    let agent = operations_at(&host.root, true);
+    agent.recover().await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(host.state(), "shut off", "its pool is not imported");
+    assert_eq!(started(&host), Some(("a-boot".to_owned(), vec![ID.to_owned()])), "still to start");
+
+    fs::remove_file(host.path("state/exported.tank")).unwrap();
+    assert!(eventually(|| host.state() == "running").await || eventually(|| host.state() == "running").await);
+    assert!(eventually(|| started(&host) == Some(("a-boot".to_owned(), vec![]))).await);
+    assert_eq!(
+        agent.execute(&Request::TakeVmStartFailures {}).await,
+        Response::VmStartFailures { vms: vec![] }
+    );
+}
+
+/// Those that stayed off are kept until zendiloosd asked for them, once.
+#[tokio::test]
+async fn the_vms_that_stayed_off_are_told_once() {
+    let host = host(true);
+    let none = Response::VmStartFailures { vms: vec![] };
+    assert_eq!(host.run(Request::TakeVmStartFailures {}).await, none, "none recorded");
+    fs::write(host.path("started"), format!("{{\"boot\":\"a-boot\",\"pending\":[],\"failed\":[\"{ID}\"]}}"))
+        .unwrap();
+    assert_eq!(
+        host.run(Request::TakeVmStartFailures {}).await,
+        Response::VmStartFailures { vms: vec![id()] }
+    );
+    assert_eq!(host.run(Request::TakeVmStartFailures {}).await, none);
+    assert_eq!(started(&host), Some(("a-boot".to_owned(), vec![])), "the boot stays recorded");
+}
+
+/// A pool missing keeps off only the VMs on it: those on other pools are
+/// listed, changed, started and deleted as ever.
+#[tokio::test]
+async fn a_pool_missing_leaves_the_vms_on_others_alone() {
+    let host = host(true);
+    set_up(&host).await;
+    add_cold(&host).await;
+    let two = VmDevices { disks: vec![disk(0, 1), disk(1, 1)], ..devices() };
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(two, false) }).await, Response::Done);
+    fs::write(host.path("state/exported.cold"), "").unwrap();
+
+    let Response::VmStorageUsage { zfs_list } = host.run(Request::VmStorageUsage {}).await else {
+        panic!("no usage")
+    };
+    assert!(zfs_list.contains("tank/zendiloos.vms\t") && !zfs_list.contains("cold/"), "{zfs_list}");
+    assert_eq!(
+        host.run(Request::VmSnapshots {}).await,
+        Response::VmSnapshots { zfs_list: "snapshots of tank/zendiloos.vms\n".to_owned() }
+    );
+    let start = |action| Request::ControlVm { id: id(), action };
+    assert_eq!(host.run(start(VmAction::Start)).await, Response::Done);
+    assert_eq!(host.run(start(VmAction::ForceOff)).await, Response::Done);
+    let update =
+        Request::UpdateVm { spec: spec_with(devices(), false), remove: vec![VmDiskSlot::new(1).unwrap()] };
+    assert_eq!(host.run(update).await, Response::Done);
+    assert_eq!(host.zvols(), [format!("tank/zendiloos.vms/{ID}-disk0")]);
+    assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
+    assert!(host.zvols().is_empty());
+}
+
+/// A VM on a pool that is not imported does not start, whatever libvirt
+/// would do. It is deleted only where the pool is on no disk any more: with
+/// the pool only to be imported, its disks would stay behind there.
+#[tokio::test]
+async fn a_vm_on_a_missing_pool_stays_off_and_goes_only_with_the_pool_gone() {
+    let host = host(true);
+    set_up(&host).await;
+    add_cold(&host).await;
+    let there = VmDevices { disks: vec![disk(0, 1), disk_on(1, 1, cold())], ..devices() };
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(there, false) }).await, Response::Done);
+    fs::write(host.path("state/exported.cold"), "").unwrap();
+    let from = host.calls().len();
+    refused(
+        host.run(Request::ControlVm { id: id(), action: VmAction::Start }).await,
+        ErrorCode::Forbidden,
+        "the pool cold",
+    );
+    assert!(!host.calls_since(from).iter().any(|call| call.contains(" start zendiloos-")));
+
+    script(
+        &host.root,
+        "zpool",
+        "[ \"$1\" = import ] && printf '   pool: cold\\n     id: 42\\n  state: ONLINE\\n'; true",
+    );
+    refused(host.run(Request::DeleteVm { id: id() }).await, ErrorCode::Forbidden, "import it first");
+    assert_eq!(host.state(), "shut off", "still there");
+    assert_eq!(host.zvols().len(), 2);
+
+    script(&host.root, "zpool", "");
+    assert_eq!(host.run(Request::DeleteVm { id: id() }).await, Response::Done);
+    assert_eq!(host.state(), "", "its domain is gone");
+    assert_eq!(host.zvols(), [format!("cold/zendiloos.vms/{ID}-disk1")], "what is on tank is gone");
 }
 
 /// The boot is recorded also before the plugin is installed: a VM made
