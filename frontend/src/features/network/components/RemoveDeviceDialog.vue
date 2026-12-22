@@ -25,19 +25,23 @@ const failure = ref<string | null>(null)
 const planning = ref(false)
 const removing = ref(false)
 
-// What becomes of its members and parent, or why it stays.
+// What becomes of its members and parent, or why it stays. An answer about
+// a device asked for before does not stand under this one.
+let asked = 0
 watch(open, async (isOpen) => {
+  const mine = ++asked
   const device = props.device
   if (!isOpen || !device) return
   plan.value = null
   failure.value = null
   planning.value = true
   try {
-    plan.value = await actions.plan({ action: 'remove', name: device.name })
+    const answer = await actions.plan({ action: 'remove', name: device.name })
+    if (mine === asked) plan.value = answer
   } catch (problem) {
-    failure.value = problemMessage(problem)
+    if (mine === asked) failure.value = problemMessage(problem)
   } finally {
-    planning.value = false
+    if (mine === asked) planning.value = false
   }
 })
 

@@ -13,7 +13,7 @@ import { useI18n } from 'vue-i18n'
 import type { NetworkDevice, NetworkInterface, PlannedInterface } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { formatDateTime } from '@/shared/lib/format'
-import { useJobsStore } from '@/shared/jobs/store'
+import { jobFailure, useJobsStore } from '@/shared/jobs/store'
 import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
@@ -117,7 +117,7 @@ watch(
     if (before !== 'running' || state === 'running') return
     void refetchSetup()
     const job = takeoverJob.value
-    if (state === 'failed' && job) failure.value = job.error_detail ?? job.error_code ?? null
+    if (state === 'failed' && job) failure.value = jobFailure(job, true) || null
   },
 )
 
@@ -470,6 +470,7 @@ const linkLocal = (item: NetworkInterface) => item.addresses.filter((a) => a.sco
       v-model:open="dialogOpen"
       :item="editing"
       :network="network ?? null"
+      :setup="setup ?? null"
       @applied="(address) => (newAddress = address)"
     />
   </div>

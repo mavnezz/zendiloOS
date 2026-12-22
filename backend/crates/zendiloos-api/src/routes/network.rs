@@ -100,6 +100,9 @@ pub struct NetworkSetup {
     /// Of its bridges, the internal networks for VMs: without members or
     /// an address of the NAS's, which the NAS keeps itself off.
     pub internal: Vec<String>,
+    /// The settings of the interfaces zendiloOS set up, as they were given:
+    /// what a change starts from. Ports of a bridge or bond have none.
+    pub interfaces: Vec<PlannedInterface>,
     /// zendiloOS's files differ from its settings as last confirmed:
     /// changed or lost outside zendiloOS. Until they are written back
     /// (`POST /network/restore`) or kept (`POST /network/keep-files`), no
@@ -324,6 +327,11 @@ pub struct NotCarriedOver {
     pub reason: String,
 }
 
+fn planned_interface(settings: net::InterfaceSettings) -> PlannedInterface {
+    let PlannedSettings { ipv4, ipv6, dns } = planned(&settings);
+    PlannedInterface { name: settings.interface, ipv4, ipv6, dns }
+}
+
 fn setup_dto(setup: app::NetworkSetup) -> NetworkSetup {
     NetworkSetup {
         managed: setup.managed,
@@ -359,6 +367,7 @@ fn setup_dto(setup: app::NetworkSetup) -> NetworkSetup {
         }),
         devices: setup.devices.into_iter().map(device_dto).collect(),
         internal: setup.internal,
+        interfaces: setup.interfaces.into_iter().map(planned_interface).collect(),
         drift: setup.drift.map(|drift| NetworkDrift {
             differences: drift
                 .differences
@@ -379,15 +388,7 @@ fn setup_dto(setup: app::NetworkSetup) -> NetworkSetup {
             kept_at: drift.kept_at.unix_seconds(),
         }),
         takeover: setup.takeover.map(|takeover| NetworkTakeover {
-            interfaces: takeover
-                .plan
-                .interfaces
-                .into_iter()
-                .map(|settings| {
-                    let PlannedSettings { ipv4, ipv6, dns } = planned(&settings);
-                    PlannedInterface { name: settings.interface, ipv4, ipv6, dns }
-                })
-                .collect(),
+            interfaces: takeover.plan.interfaces.into_iter().map(planned_interface).collect(),
             refused: takeover
                 .plan
                 .refused

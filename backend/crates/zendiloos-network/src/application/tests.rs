@@ -196,6 +196,33 @@ async fn dhcp_asks_for_the_address_the_card_has() {
     assert_eq!(audit[1], ("network.confirm", Outcome::Success, Some("enp1s0".into())));
 }
 
+#[tokio::test]
+async fn an_interfaces_settings_are_told_as_they_were_given() {
+    let s = setup(FakeConfigurator::default());
+    let request = RequestContext::default();
+    assert!(s.network.configure.setup(&request).await.unwrap().interfaces.is_empty());
+    // Name servers of its own beside DHCP: what the network shows does not say whose they are.
+    let settings = InterfaceSettings {
+        interface: "enp1s0".into(),
+        ipv4: Ipv4Setting::Dhcp { keep: None },
+        ipv6: Ipv6Setting::Automatic,
+        dns: vec!["9.9.9.9".parse().unwrap()],
+    };
+    s.network.configure.apply(settings.clone(), &alice(), &request).await.unwrap();
+    s.network.configure.confirm(&alice(), &request).await.unwrap();
+    let told = s.network.configure.setup(&request).await.unwrap().interfaces;
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        (&told[0].interface, told[0].ipv6, &told[0].dns),
+        (&settings.interface, settings.ipv6, &settings.dns)
+    );
+
+    // A port of a bridge has none of its own.
+    s.network.configure.device(bridge(&["enp1s0"]), &alice(), &request).await.unwrap();
+    let told = s.network.configure.setup(&request).await.unwrap().interfaces;
+    assert!(told.iter().all(|i| i.interface != "enp1s0"), "{told:?}");
+}
+
 fn bridge(members: &[&str]) -> DeviceRequest {
     DeviceRequest::Make(NewDevice {
         name: "br0".into(),
