@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { Switch } from '@/shared/ui/switch'
 
@@ -17,7 +18,7 @@ const { t } = useI18n()
 const live = ref(true)
 const lines = ref(500)
 const filter = ref('')
-const { data, isPending } = useContainerLog(toRef(props, 'id'), lines, live)
+const { data, error, refetch } = useContainerLog(toRef(props, 'id'), lines, live)
 
 /** The lines that contain what is searched, case aside; all without a search. */
 const shown = computed(() => {
@@ -67,6 +68,14 @@ function download(): void {
         {{ t('docker.logs.download') }}
       </Button>
     </div>
-    <LogView :text="shown" :loading="isPending" />
+    <LoadState
+      :loaded="data !== undefined"
+      :error="error"
+      :retry="refetch"
+      :no-match="Boolean(data?.text.trim() && filter.trim() && !shown)"
+      class="h-48"
+    >
+      <LogView :text="shown" />
+    </LoadState>
   </div>
 </template>

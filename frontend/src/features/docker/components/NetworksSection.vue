@@ -12,12 +12,13 @@ import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { ModalDialog } from '@/shared/ui/dialog'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
 import { useCreateNetwork, useNetworks, useRemoveNetwork } from '../api'
 
 const { t } = useI18n()
-const { data: networks, isPending } = useNetworks()
+const { data: networks, error, refetch } = useNetworks()
 const create = useCreateNetwork()
 const remove = useRemoveNetwork()
 const adding = ref(false)
@@ -57,53 +58,54 @@ function confirmRemove(): void {
     <Alert v-if="remove.error.value" variant="destructive">{{
       problemMessage(remove.error.value)
     }}</Alert>
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
-    <div v-else class="overflow-hidden rounded-xl border bg-card">
-      <Table>
-        <TableHeader class="bg-muted/50">
-          <TableRow class="hover:bg-transparent">
-            <TableHead>{{ t('docker.networks.name') }}</TableHead>
-            <TableHead>{{ t('docker.networks.driver') }}</TableHead>
-            <TableHead>{{ t('docker.networks.subnet') }}</TableHead>
-            <TableHead>{{ t('docker.networks.containers') }}</TableHead>
-            <TableHead class="w-12"
-              ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
-            >
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="network in networks" :key="network.id">
-            <TableCell>
-              <span class="flex items-center gap-2">
-                <span class="font-medium">{{ network.name }}</span>
-                <Badge v-if="network.built_in" variant="outline">{{
-                  t('docker.networks.builtIn')
-                }}</Badge>
-              </span>
-            </TableCell>
-            <TableCell class="text-muted-foreground">{{ network.driver }}</TableCell>
-            <TableCell class="font-mono text-dense text-muted-foreground">{{
-              network.subnets.join(', ') || '–'
-            }}</TableCell>
-            <TableCell class="max-w-72 truncate" :title="network.containers.join(', ')">{{
-              network.containers.join(', ') || '–'
-            }}</TableCell>
-            <TableCell>
-              <Button
-                variant="ghost"
-                size="icon"
-                :disabled="network.built_in || network.containers.length > 0"
-                :title="t('docker.actions.delete')"
-                :aria-label="t('docker.actions.delete')"
-                @click="removing = network"
+    <LoadState :loaded="networks !== undefined" :error="error" :retry="refetch">
+      <div class="overflow-hidden rounded-xl border bg-card">
+        <Table>
+          <TableHeader class="bg-muted/50">
+            <TableRow class="hover:bg-transparent">
+              <TableHead>{{ t('docker.networks.name') }}</TableHead>
+              <TableHead>{{ t('docker.networks.driver') }}</TableHead>
+              <TableHead>{{ t('docker.networks.subnet') }}</TableHead>
+              <TableHead>{{ t('docker.networks.containers') }}</TableHead>
+              <TableHead class="w-12"
+                ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
               >
-                <Trash2 />
-              </Button>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="network in networks" :key="network.id">
+              <TableCell>
+                <span class="flex items-center gap-2">
+                  <span class="font-medium">{{ network.name }}</span>
+                  <Badge v-if="network.built_in" variant="outline">{{
+                    t('docker.networks.builtIn')
+                  }}</Badge>
+                </span>
+              </TableCell>
+              <TableCell class="text-muted-foreground">{{ network.driver }}</TableCell>
+              <TableCell class="font-mono text-dense text-muted-foreground">{{
+                network.subnets.join(', ') || '–'
+              }}</TableCell>
+              <TableCell class="max-w-72 truncate" :title="network.containers.join(', ')">{{
+                network.containers.join(', ') || '–'
+              }}</TableCell>
+              <TableCell>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  :disabled="network.built_in || network.containers.length > 0"
+                  :title="t('docker.actions.delete')"
+                  :aria-label="t('docker.actions.delete')"
+                  @click="removing = network"
+                >
+                  <Trash2 />
+                </Button>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+    </LoadState>
     <ModalDialog
       v-model:open="adding"
       :title="t('docker.networks.add')"

@@ -22,6 +22,7 @@ import { Badge } from '@/shared/ui/badge'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
 import {
@@ -42,7 +43,7 @@ const i18n = useI18n()
 const { t } = i18n
 const notifications = useNotifications()
 const jobs = useJobsStore()
-const { data: volumes, isPending } = useVolumes()
+const { data: volumes, error: unread, refetch } = useVolumes()
 const { data: sizes } = useVolumeSizes()
 const remove = useRemoveVolume()
 const prune = usePruneVolumes()
@@ -189,86 +190,93 @@ function confirmRemove(): void {
     <Alert v-if="error || failure" variant="destructive">{{
       failure ?? problemMessage(error)
     }}</Alert>
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
-    <p v-else-if="!shown.length" class="py-16 text-center text-sm text-muted-foreground">
-      {{ t('docker.volumes.none') }}
-    </p>
-    <div v-else class="overflow-hidden rounded-xl border bg-card">
-      <Table>
-        <TableHeader class="bg-muted/50">
-          <TableRow class="hover:bg-transparent">
-            <TableHead>{{ t('docker.volumes.name') }}</TableHead>
-            <TableHead class="hidden @3xl:table-cell">{{ t('docker.volumes.driver') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.size') }}</TableHead>
-            <TableHead class="hidden @3xl:table-cell">{{ t('docker.volumes.created') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.usedBy') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.backup') }}</TableHead>
-            <TableHead class="w-12"
-              ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
-            >
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="volume in shown" :key="volume.name">
-            <TableCell>
-              <span class="grid gap-0.5">
-                <span class="font-medium break-all">{{ volume.name }}</span>
-                <span v-if="volume.project" class="text-xs text-muted-foreground">{{
-                  volume.project
-                }}</span>
-              </span>
-            </TableCell>
-            <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
-              volume.driver
-            }}</TableCell>
-            <TableCell class="whitespace-nowrap tabular-nums">{{ size(volume) }}</TableCell>
-            <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
-              volume.created_at ? formatDateTime(volume.created_at * 1000) : '–'
-            }}</TableCell>
-            <TableCell>
-              <span v-if="volume.used_by.length" class="flex flex-wrap gap-x-2 gap-y-0.5 text-sm">
-                <button
-                  v-for="user in volume.used_by"
-                  :key="user.name"
-                  type="button"
-                  class="text-left text-primary hover:underline"
-                  @click="openContainer(user.name)"
-                >
-                  {{ user.name
-                  }}<span v-if="!user.running" class="text-muted-foreground">
-                    ({{ t('docker.volumes.stopped') }})</span
-                  >
-                </button>
-              </span>
-              <Badge v-else variant="outline">{{ t('docker.volumes.unused') }}</Badge>
-            </TableCell>
-            <TableCell>
-              <span
-                class="grid gap-0.5 text-sm"
-                :title="volume.backed_up_here ? undefined : t('docker.volumes.elsewhereHint')"
+    <LoadState
+      :loaded="volumes !== undefined"
+      :error="unread"
+      :retry="refetch"
+      :empty="!volumes?.length"
+      :empty-text="t('docker.volumes.none')"
+      :no-match="!shown.length"
+    >
+      <div class="overflow-hidden rounded-xl border bg-card">
+        <Table>
+          <TableHeader class="bg-muted/50">
+            <TableRow class="hover:bg-transparent">
+              <TableHead>{{ t('docker.volumes.name') }}</TableHead>
+              <TableHead class="hidden @3xl:table-cell">{{ t('docker.volumes.driver') }}</TableHead>
+              <TableHead>{{ t('docker.volumes.size') }}</TableHead>
+              <TableHead class="hidden @3xl:table-cell">{{
+                t('docker.volumes.created')
+              }}</TableHead>
+              <TableHead>{{ t('docker.volumes.usedBy') }}</TableHead>
+              <TableHead>{{ t('docker.volumes.backup') }}</TableHead>
+              <TableHead class="w-12"
+                ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
               >
-                <span :class="!volume.backed_up_here && 'text-muted-foreground'">{{
-                  backup(volume).text
-                }}</span>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="volume in shown" :key="volume.name">
+              <TableCell>
+                <span class="grid gap-0.5">
+                  <span class="font-medium break-all">{{ volume.name }}</span>
+                  <span v-if="volume.project" class="text-xs text-muted-foreground">{{
+                    volume.project
+                  }}</span>
+                </span>
+              </TableCell>
+              <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
+                volume.driver
+              }}</TableCell>
+              <TableCell class="whitespace-nowrap tabular-nums">{{ size(volume) }}</TableCell>
+              <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
+                volume.created_at ? formatDateTime(volume.created_at * 1000) : '–'
+              }}</TableCell>
+              <TableCell>
+                <span v-if="volume.used_by.length" class="flex flex-wrap gap-x-2 gap-y-0.5 text-sm">
+                  <button
+                    v-for="user in volume.used_by"
+                    :key="user.name"
+                    type="button"
+                    class="text-left text-primary hover:underline"
+                    @click="openContainer(user.name)"
+                  >
+                    {{ user.name
+                    }}<span v-if="!user.running" class="text-muted-foreground">
+                      ({{ t('docker.volumes.stopped') }})</span
+                    >
+                  </button>
+                </span>
+                <Badge v-else variant="outline">{{ t('docker.volumes.unused') }}</Badge>
+              </TableCell>
+              <TableCell>
                 <span
-                  v-if="backup(volume).detail"
-                  class="text-xs"
-                  :class="backup(volume).failed ? 'text-destructive' : 'text-muted-foreground'"
-                  >{{ backup(volume).detail }}</span
+                  class="grid gap-0.5 text-sm"
+                  :title="volume.backed_up_here ? undefined : t('docker.volumes.elsewhereHint')"
                 >
-              </span>
-            </TableCell>
-            <TableCell>
-              <ActionMenu
-                :actions="actions(volume)"
-                :label="t('docker.actions.more')"
-                @select="run(volume, $event)"
-              />
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
+                  <span :class="!volume.backed_up_here && 'text-muted-foreground'">{{
+                    backup(volume).text
+                  }}</span>
+                  <span
+                    v-if="backup(volume).detail"
+                    class="text-xs"
+                    :class="backup(volume).failed ? 'text-destructive' : 'text-muted-foreground'"
+                    >{{ backup(volume).detail }}</span
+                  >
+                </span>
+              </TableCell>
+              <TableCell>
+                <ActionMenu
+                  :actions="actions(volume)"
+                  :label="t('docker.actions.more')"
+                  @select="run(volume, $event)"
+                />
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+    </LoadState>
     <BackupPlanDialog
       :open="planning !== null"
       :volume="planning"

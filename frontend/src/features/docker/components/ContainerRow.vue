@@ -4,7 +4,7 @@ import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { DockerContainer } from '@/shared/api/types'
-import { formatBytes, formatRate } from '@/shared/lib/format'
+import { formatBytes, formatPercent, formatRate } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
 
 import { OPEN_CONTAINER } from '../lib/navigation'
@@ -104,7 +104,7 @@ const state = computed(() => (isUp(props.container) ? 'running' : 'stopped'))
       <div class="grid gap-1">
         <span class="flex justify-between"
           ><span>CPU</span
-          ><span class="tabular-nums">{{ usage.cpu_percent.toFixed(1) }} %</span></span
+          ><span class="tabular-nums">{{ formatPercent(usage.cpu_percent, 1) }}</span></span
         >
         <span class="h-1 overflow-hidden rounded-full bg-muted">
           <span

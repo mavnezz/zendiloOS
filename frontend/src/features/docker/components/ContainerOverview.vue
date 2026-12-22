@@ -4,7 +4,7 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { DockerContainerDetails } from '@/shared/api/types'
-import { formatBytes, formatDateTime, formatDuration } from '@/shared/lib/format'
+import { formatBytes, formatDateTime, formatDuration, formatPercent } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
 import { InfoList } from '@/shared/ui/info-list'
 import { PageTabs } from '@/shared/ui/page'
@@ -40,7 +40,7 @@ const summary = computed(() => {
   else if (c.exit_code !== null && c.exit_code !== undefined)
     items.push({ label: t('docker.details.exitCode'), value: String(c.exit_code) })
   if (usage) {
-    items.push({ label: 'CPU', value: `${usage.cpu_percent.toFixed(1)} %` })
+    items.push({ label: 'CPU', value: formatPercent(usage.cpu_percent, 1) })
     items.push({
       label: t('docker.usage.memory'),
       value: `${formatBytes(usage.memory_bytes)} / ${formatBytes(usage.memory_limit_bytes)}`,
