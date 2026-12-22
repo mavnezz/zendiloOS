@@ -4949,15 +4949,29 @@ and that pool can be deleted.
 
 Taken off its pool (`POST /sandboxes/plugin/storage/delete`, audited as
 `sandboxes.storage_remove`), the storage goes once nothing is on it:
-refused while a base image is recorded or ready on the host
+refused while a sandbox is recorded or a base image is on the host
 (`sandboxes_storage_in_use`, naming them) or one is built
 (`sandbox_base_building`), and by the agent (`RemoveSandboxStorage`) while
-any zvol is below the dataset. The agent clears what a cut-off build left,
+any zvol is below the dataset. A base image only recorded, which the
+storage does not have, holds nothing and is forgotten with it; while the
+storage cannot be read (its pool not imported) those recorded count. The agent clears what a cut-off build left,
 stops the mount (one in use leaves everything as it was), destroys
 `<pool>/zendiloos.sandboxes` with what is below it (`zfs destroy -r`, never
 `-R`), and removes the unit; zendiloosd forgets the setting, so the pool
 can be deleted or the storage set up on another. The numbers given stay
 taken.
+
+Off a pool that is gone for good (not imported, and on no disk
+`zpool import` finds, as the storage context says: the pools it offers to
+forget) the same requests work without it: a sandbox is removed without a
+look for its disks, and the storage is taken off once no sandbox is left,
+its mount unit alone removed, or, where the host never had it (a
+configuration restored onto a NAS installed afresh), only the setting. The
+agent checks for itself that the pool is not imported (`pool_gone`). Then
+the pool can be forgotten (4.15) and the storage set up on another. While
+the pool is only not imported, neither happens: ZFS then says of every
+dataset that it does not exist, so the agent takes that word only where the
+pool itself is there, and removes or gives up nothing otherwise.
 
 **The base image.** `POST /sandboxes/bases` builds the next one in a job
 (`sandboxes.image`, audited, a few minutes on a NAS), its number one more
@@ -5131,7 +5145,9 @@ two), and when it was made, last started and stopped. Each has on the host:
   by the agent from the checked spec alone, every value escaped, and kept
   in `/etc/zendiloos/sandboxes/` with the spec: `kvm`; `q35` with qboot
   (`<loader type='rom'>`) on amd64, `virt` with no firmware on arm64;
-  `host-passthrough`; the kernel started directly (`root=/dev/vda`, the
+  `host-passthrough` without the CPU's own virtualisation (`vmx` or `svm`
+  taken out: no guest hypervisor in a sandbox, so none of KVM's nested
+  code is reachable from it); the kernel started directly (`root=/dev/vda`, the
   serial console); memory backed by `memfd`, shared (virtiofs needs it);
   the system, home and tools disks; the folder (`<filesystem>` of the
   virtiofs driver with `<source socket=…/folder.sock>`, tag `workspace`)
@@ -5155,8 +5171,8 @@ two), and when it was made, last started and stopped. Each has on the host:
   `io.weight` (100 by default), where 50 belongs.
 - *its vsock address*, given by zendiloosd from 1000 up (libvirt counts its
   automatic ones from 3) and kept for the sandbox's life: never one another
-  sandbox has, nor one the relay may still hold, which is any CID of the
-  last set the relay took or was asked to take (4.18), so a CID leaves the
+  sandbox has (one on the host that no record names counts too), nor one
+  the relay may still hold, which is any CID of the last set the relay took or was asked to take (4.18), so a CID leaves the
   relay's set before another sandbox can get it.
 
 **The folder** is a folder of a share, never the share's root (the
@@ -5194,7 +5210,17 @@ the host's, and what the agent writes belongs to the account and
 `zendiloos-files`, 0660/2770 with the guest's umask of 0007. Small files
 are slower there than on the sandbox's own disks (`npm install` about four
 times as long, nested); the page says so. The socket unit is bound to the
-sandbox's run unit and stops with it.
+sandbox's run unit and stops with it. What a guest can make virtiofsd take
+of the NAS has an end: 524288 descriptors (it holds one for every file the
+guest knows of), 4 GiB of memory (slowed from 2 on) and 256 tasks; beyond,
+the folder fails in that guest. How much it writes into the share is not
+limited: that is the share's quota's to say.
+
+At a shutdown of the NAS the guests go first: the run unit, the folder's
+socket and service, and the relay are ordered before
+`virt-guest-shutdown.target` and `libvirt-guests.service`, so each stops
+only once the guests are off, and the run unit after the mount unit of the
+folder's share, which so stays until the pin is gone.
 
 **Its run directory**, `/run/zendiloos-sandboxes/<id>/`
 (`/run/zendiloos-sandboxes` root's, 0711), is made at every start by a
@@ -5237,6 +5263,8 @@ and reads the log as root; it has no supplementary group.
   as being made until the agent (`CreateSandbox`) made its account,
   disks, kernel and domain; what a step that failed left goes again, and
   the record with it.
+  Every job takes the sandbox first and reads its record then, so what its
+  checks saw still holds when it acts on it; edits and openings do the same.
 - *Started* (`sandboxes.start`), refused while it runs, without the relay
   (`sandbox_relay_absent`: zendiloosd is not connected to its control
   socket, and a sandbox without its only way out is of no use), and when
@@ -5261,6 +5289,14 @@ and reads the log as root; it has no supplementary group.
   (`booting`), the sandbox may be stopped: the stop ends the wait, the
   start job fails as `sandbox_stopped`, and the stop job takes the
   sandbox down as any stop does.
+- *Paused*, by QEMU alone: where a disk's write finds no space left (the
+  zvols are thin), QEMU holds the guest until it is let go on, rather than
+  hand it an error its file system would not survive. It shows as `paused`,
+  counts as running (its memory, its folder and its CID are held), and goes
+  on by *Resume* (`sandboxes.resume`, `POST /sandboxes/{id}/resume`,
+  refused as `sandbox_not_paused` otherwise) once there is space; without
+  any, its next write pauses it again. It can be stopped too, a minute
+  later, as it does not hear of the shutdown.
 - *Stopped* (`sandboxes.stop`): an ACPI shutdown, the domain destroyed a
   minute later (at once with `force`), then virtiofsd, the pin and the run
   directory go; its terminal's connection closes and the relay is told the
@@ -5277,7 +5313,10 @@ and reads the log as root; it has no supplementary group.
   so.
 - *Opened* (`sandboxes.openings`, `PUT /sandboxes/{id}/openings`, the
   whole list): what is opened to it in the LAN (4.18, *Openings*), at any
-  time; the relay takes it at once while it runs.
+  time; the relay takes it at once while it runs. The answer says whether
+  it did (`in_force`): where the relay could not be told, one taken away
+  still counts there until it is told again, within half a minute of its
+  being back, and the page says so.
 - *Edited* (`sandboxes.edit`, `PUT /sandboxes/{id}`): its name, agent,
   account and start with the NAS at any time, for its next start; its
   resources and folder only while it is stopped (`sandbox_running`);
@@ -5288,13 +5327,25 @@ and reads the log as root; it has no supplementary group.
 - *Started with the NAS*: by the agent once a boot, as VMs are, never by
   libvirt's autostart: those marked (`.autostart` beside their kept spec)
   start as any start does, the memory reckoned and a read-write folder's
-  checkpoint taken; the boot is recorded with those still to start, so a
+  checkpoint taken, with the guest's time zone as the NAS's is then; the boot is recorded with those still to start, so a
   restart of the agent starts none twice.
   zendiloosd follows the sandboxes every half minute (`virsh list` through
   the agent): one that runs and is no job's joins the relay's set, and
   one that stopped by itself (its guest powered off) leaves it, its
   terminal's connection closes, and its virtiofsd, pin and run directory
-  are taken away.
+  are taken away: under its seat, and only where libvirt still says so
+  then, so one started again meanwhile is never taken down.
+
+**Without a record.** A configuration restored from before a sandbox was
+made leaves that sandbox on the host with nothing in the app that names it,
+and it may run, or start with the NAS. The agent says what it keeps of each
+(`SandboxStats`: id, CID and name of its kept spec), and `GET /sandboxes`
+lists those no record names, and domains without either, as `unrecorded`.
+They can be stopped (`POST /sandboxes/unrecorded/{id}/stop`, which also
+takes away their start with the NAS) and removed (`…/delete`, the name
+typed again, the id where there is none), audited as any stop and removal;
+the relay never knows them, so they reach nothing. Disks left without a
+spec or a domain are not looked for.
 
 **Checkpoints.** A ZFS snapshot can only be of a whole dataset, so a
 checkpoint is a snapshot of the folder's share: a share's snapshot like
@@ -5332,7 +5383,11 @@ again does not audit it twice.
 Each sandbox keeps its newest checkpoints (`checkpoints_keep`, 10 unless
 its settings say otherwise, 1 to 100) and lets go of older ones of its own
 alone: after each checkpoint, when its settings keep fewer, and once
-zendiloosd sees it run that no job started (with the NAS). The agent
+zendiloosd sees it run that no job started (with the NAS). Those that say
+a time still to come (taken while the clock was ahead) count as older than
+all others, else they would take the places of every one taken since; the
+one just taken never goes at once. Those on the share a folder was in
+before it changed stay there as that share's snapshots. The agent
 destroys a snapshot for a sandbox (`ReleaseSandboxCheckpoint`) only where
 `zendiloos:sandbox`, set on the snapshot itself (not inherited), names
 that sandbox: never another sandbox's, never the share's own. The share's
@@ -5365,9 +5420,11 @@ long requests share with starts, stops, deployments and pools.
 *Undo to a checkpoint* (`POST /sandboxes/{id}/checkpoints/{label}/undo`,
 a job `sandboxes.undo`, audited): only while the sandbox is stopped and no
 job works on it, its name typed again, only to one of its own
-checkpoints. A checkpoint of the folder as it is now is taken first, so
-the undo can be undone too; should the agent refuse the undo (it refuses
-before it changes anything), that checkpoint is destroyed again and not
+checkpoints, and only while no other sandbox works read and write on the
+same folder, one around it or one in it (`sandbox_folder_busy`, naming it;
+such a sandbox does not start while the undo runs). A checkpoint of the folder as it is now is taken first, so
+the undo can be undone too; should the agent refuse the undo, or its unit
+end before it changed anything (its exit code says which), that checkpoint is destroyed again and not
 audited. Then the agent (`UndoSandboxFolder`, refused while its domain
 runs, anything of its run is left or a copy back of its folder still
 runs) copies the folder back in a unit of its own,
@@ -5394,13 +5451,17 @@ and waits until it is gone before it answers, so no copy back goes on
 once the sandbox's lock is let go. A stop or removal of the sandbox stops
 one still running, a start is refused while one runs,
 and as the agent starts it stops those nobody waits for any more (under
-each sandbox's lock, so one a request just started is left alone).
+each sandbox's lock, so one a request just started is left alone). A run
+directory a power loss or a crash left is cleared by the next undo, as by
+the next start.
 
 It walks to the folder in the checkpoint and in the share name by name
 from descriptors, never through a link nor onto another file system, and
 first looks over both trees, their folders alone (by the type their
-entries say): one nested more than 256 deep, or another file system
-mounted in the folder, is refused before anything changes. Then per
+entries say): a checkpoint nested more than 256 deep, or another file system
+mounted in the folder, is refused before anything changes. What the folder
+holds now may be nested as deep as the agent in it liked: such a tree goes
+piece by piece, its deep parts renamed up beside it first. Then per
 folder it plans what goes, both sides looked up by name: what the
 checkpoint lacks is removed (a tree name by name, never following a
 link), an entry that is still the very one of the checkpoint stays (the
@@ -5435,16 +5496,19 @@ the storage again as at a start (its QEMU account `zdl-sbx-<id>` made
 again, its own kernel copied from its base where missing, the tools disk
 of this release made, its domain written and kept with its spec, audited
 as `sandboxes.define_again`); and defines nothing where a disk is
-missing. Such a sandbox says on its card and page that its disks are gone
+missing. Whether they are missing it says only with the pool imported.
+Such a sandbox says on its card and page that its disks are gone
 (`missing`), and can only be removed (`sandbox_disks_missing` for
 anything else); one whose storage is not there (its pool not imported)
-says so too. A base image the records had that the storage lacks (the
-storage set up anew on another pool) is built again by its job, with the
+says that, waits for it (`sandbox_storage_missing`), and is offered for
+removal only as any other. A base image the records had that the storage
+lacks (the storage set up anew on another pool; never while the storage
+cannot be read) is built again by its job, with the
 next number, so sandboxes can be made again. The checkpoints are on the
 pool and come back with it.
 
 **What they use.** `GET /sandboxes` lists them with what libvirt says
-each does (`running`, `stopped`, `missing` where libvirt has no domain,
+each does (`running`, `paused`, `stopped`, `missing` where libvirt has no domain,
 `creating`) and, for those that run, their CPU's busy share (from two looks
 at `virsh domstats`' CPU time) and the memory they use (through the
 balloon, as for VMs: in all less what the guest can use without swapping;
@@ -5520,9 +5584,12 @@ the relay passes each sandbox's at a bounded rate (4.18), and zendiloosd,
 as a second line, keeps each sandbox's 2000 at once and then 40 a second;
 what goes beyond either is counted and kept as one entry a minute (ten
 seconds for the relay's) saying how many of that sandbox's were left out
-(`too_fast`). The log keeps 14 days, 100 000 entries at most and 25 000
-of one sandbox's, so one that makes many cannot push every other's out:
-the oldest go once 2000 entries were kept since they last did, and every
+(`too_fast`). What a sandbox carried (TCP connections and gateway requests
+that went through) and all else (queries, refusals, failures) are bounded
+apart, here and in the relay, so no flood of queries hides where its data
+went. The log keeps 14 days, 100 000 entries at most, and of one sandbox's
+15 000 carried and 10 000 others, so one that makes many cannot push every
+other's out, and what was carried goes last: the oldest go once 2000 entries were kept since they last did, and every
 ten minutes, in short transactions of 2000 rows each, so whatever else
 writes to the database waits a moment at most. `GET
 /sandboxes/connections` reads it newest first, across the sandboxes or one
@@ -5553,7 +5620,7 @@ each a tmux client (4.18).
 
 **Not there yet.** GitHub tokens through the gateway; usage per key. The
 base is built again by hand, not on a schedule (or by its job after a
-restore lacks it). The storage is taken off its pool only once empty (no
+restore lacks it). A notification when a sandbox is paused. The storage is taken off its pool only once empty (no
 base and no sandbox on it); it is not moved to another pool.
 ### 4.18 The sandboxes' network and terminal
 
@@ -5603,14 +5670,25 @@ the log (`unknown_peer`): once a minute per CID and service, the next one
 saying how many were left out (`suppressed`), so a peer that keeps trying
 floods neither the journal nor the clients. Each sandbox may have 1024 TCP
 connections, 128 DNS streams and 64 gateway connections open at once
-(`too_many` beyond), so one sandbox never takes every descriptor. A
+(`too_many` beyond), so one sandbox never takes every descriptor, and 1472
+of all three with those just being refused: what comes beyond is closed
+without an answer, and a guest that does not read an answer holds it for
+five seconds at most. The unit's own limits (262144 descriptors, 2 GiB of
+memory, 1024 tasks) end the relay before the NAS suffers. A
 sandbox's `too_many` and the gateway's refused methods and paths
 (`no_route`) are logged the same way, once a minute per CID, service and
 reason. Every CID's entries besides pass a token bucket: 1000 at once,
 then 20 a second; what goes beyond (DNS queries in a loop, connections to
 a closed address or requests that are none, again and again) is counted
 and said as one `dropped` message per CID every ten seconds at most, so a
-sandbox floods neither the journal nor the clients nor what they keep.
+sandbox floods neither the clients nor what they keep. What was carried
+has a bucket of its own, and beyond it no entry is dropped: they are
+gathered by destination (64 of them, then as one without), and each is said
+every ten seconds with the bytes of all and how many more it stands for
+(`suppressed`). A connection that stays open is in the log before it ends:
+after 30 seconds, then every five minutes in which it carried something,
+each entry with what went since the last. The journal hears of what was
+not carried once a minute per CID, service and reason, with how many.
 
 The CID is the sandbox's identity here, so the mapping is only as safe as
 the order in which zendiloosd changes it. **A requirement for the part
@@ -5696,7 +5774,8 @@ never its web interface; a container published on the loopback only
 never. The relay alone decides (the guest passes the LAN to it), so an
 opening counts at once, for a running sandbox too: zendiloosd tells the
 relay the set again as the list is saved; one taken away is refused from
-the next connection on.
+the next connection on, and the connections it held open end with the set
+(`host_address`, or what closes the destination now, in their last entry).
 
 What the relay cannot see: a connection to the router's own public IPv4
 address can come back into the LAN, even to the NAS, through the router's
@@ -5730,7 +5809,11 @@ the resolver, while a client that validates DNSSEC itself still gets its
 records. Over UDP, twice for two seconds, an answer counted only with the
 query's id and question (the name's case aside, type and class exactly); a
 truncated answer is asked again over TCP. No answer is
-SERVFAIL; a message that is no standard query (or has more than one
+SERVFAIL. The resolver sees every sandbox's queries as the NAS's own, and
+one that limits its clients would refuse the NAS with them: each sandbox
+has 300 queries at once, then 10 a second, and one that would wait longer
+than two seconds for its turn is answered SERVFAIL. A message that is no
+standard query (or has more than one
 question) FORMERR or NOTIMP. Names that resolve only to closed addresses
 still resolve (the prototype's `10.0.2.2.nip.io`): the connection is what
 is refused, so a tool says "connection refused" rather than "unknown host".
@@ -5801,10 +5884,11 @@ JSON object per line, each with the protocol's version `"v"` and a
 | `lost` | relay → | entries a client missed by reading too slowly (4096 are kept for it) |
 | `dropped` | relay → | entries of one CID left out since it last said so, as the CID made them faster than its bucket passes them: sandbox (none for a peer that is no running sandbox), CID, how many |
 
-Every client gets every entry (refused ones go to the journal too).
-`set_sandboxes` replaces the set: a sandbox not named is no running one
-any more; its new connections and its next gateway request are refused,
-while open connections end with its VM. A restarted relay knows no
+Every client gets every entry (refused ones go to the journal too, once a
+minute as above). `set_sandboxes` replaces the set: a sandbox not named is
+no running one any more; its new connections and its next gateway request
+are refused, while open connections end with its VM. One still named loses
+the open connections to what the set closed to it. A restarted relay knows no
 sandbox until zendiloosd names them again as it reconnects.
 
 **zendiloosd's side of the control socket** (`RelayClient` in
@@ -6031,6 +6115,8 @@ multiplexed in the frames above: `Open` with the window's size and its tmux
 session, `Data` both ways (in pieces of 64 KiB at most), `Resize`, and
 `Close` either way. Reading and writing the channel go apart; a window
 whose browser takes nothing while more comes is closed, never the others.
+A guest that sends more than 4096 frames in a row for windows nobody opened
+loses the connection, which is made again as the sandboxes are followed.
 Each window is a WebSocket of its own, `GET
 /api/v1/sandboxes/{id}/terminal?columns=&rows=&session=` (the Docker
 terminal's messages: binary frames for what is typed and written, a JSON

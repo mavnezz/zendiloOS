@@ -481,6 +481,13 @@ virtiofsd=$(awk -v r="--shared-dir=$run/folder" 'index($0, r) { print $1 ":" $2 
 [[ $virtiofsd == "$user:zendiloos-files" ]] || fail "virtiofsd runs as $virtiofsd"
 hidden=$(vm "systemctl show -p InaccessiblePaths --value zendiloos-sandbox-$id-folder.service")
 [[ " $hidden " == *" -/volume$volume "* ]] || fail "virtiofsd sees the pools' folders: $hidden"
+limits=$(vm "systemctl show -p LimitNOFILE -p MemoryMax zendiloos-sandbox-$id-folder.service" | sort | tr '\n' ' ')
+[[ $limits == 'LimitNOFILE=524288 MemoryMax=4294967296 ' ]] || fail "virtiofsd's limits: $limits"
+# At a shutdown the guests go first (libvirt-guests), then what they need.
+for unit in "zendiloos-sandbox-$id-folder" "zendiloos-sandbox-$id" zendiloos-sandbox-relay; do
+    order=$(vm "systemctl show -p Before --value $unit.service")
+    [[ " $order " == *' libvirt-guests.service '* ]] || fail "$unit stops before the guests: $order"
+done
 [[ -n $(vm "findmnt -n $run/folder" || true) ]] || fail "the folder is not pinned"
 # virtlogd writes the log as root, the agent reads it (the guest's getty
 # says its greeting there at the latest).
@@ -513,6 +520,9 @@ in_sandbox "$id" 'echo "ZDLLANG=$LANG"; echo "ZDLUTF8=$(tmux display -p "#{clien
     || fail "the window's locale: $(cat "$work/probe")"
 grep -Eq 'ZDLLANG=C\.UTF-8([^A-Za-z0-9.-]|$)' "$work/probe" || fail "the window has no UTF-8 locale: $(cat "$work/probe")"
 grep -Eq 'ZDLUTF8=1([^0-9]|$)' "$work/probe" || fail "tmux takes the window for one without UTF-8: $(cat "$work/probe")"
+# No virtual machines of its own: the CPU's virtualization is not offered.
+in_sandbox "$id" 'echo "ZDLVIRT=$(grep -cwE "vmx|svm" /proc/cpuinfo)"' || fail "the guest's CPU: $(cat "$work/probe")"
+grep -Eq 'ZDLVIRT=0([^0-9]|$)' "$work/probe" || fail "the guest's CPU offers virtualization: $(cat "$work/probe")"
 # systemd broke no ordering cycle at the guest's boot: it does so by
 # dropping a job, which left disks, names or Docker missing now and then.
 in_sandbox "$id" 'echo "ZDLCYCLES=$(sudo journalctl -b --no-pager | grep -ci "ordering cycle")"' \
@@ -552,6 +562,18 @@ for closed in "$nas" 192.168.1.1; do
     grep -Eq 'ZDLCURL=(7|52|56)([^0-9]|$)' "$work/probe" || fail "$closed was not refused: $(cat "$work/probe")"
 done
 note "the share's file is $owner; a public host answered, $nas and 192.168.1.1 were refused"
+
+# Held, as QEMU holds it when its storage has no space left: said so, and
+# it goes on when asked to.
+vm "sudo virsh --connect qemu:///system suspend zendiloos-sandbox-$id >/dev/null"
+[[ $(call GET "/sandboxes/$id" | jq -r .power) == paused ]] || fail "not paused: $(call GET "/sandboxes/$id")"
+code=$(status POST "/sandboxes/$id/resume")
+[[ $code == 204 ]] || fail "the paused sandbox: $code $(cat "$work/last")"
+[[ $(call GET "/sandboxes/$id" | jq -r .power) == running ]] || fail "it does not go on: $(call GET "/sandboxes/$id")"
+code=$(status POST "/sandboxes/$id/resume")
+[[ $code == 409 && $(jq -r .code "$work/last") == sandbox_not_paused ]] || fail "resumed while it runs: $code"
+in_sandbox "$id" 'echo "ZDLAGAIN=$(id -un)"' || fail "the terminal after it went on: $(cat "$work/probe")"
+note "held and let go on"
 
 say "4b. Keys through the gateway, the connection log and the agent"
 # Deliberately invalid keys: the provider refuses them, and how it refuses
@@ -707,7 +729,7 @@ log_has 'select(.outcome == "refused" and .destination == "192.168.77.2:8080" an
 # Opened while it runs: at once. The device's network, and the NAS on one
 # port and on SSH's.
 open_to 192.168.77.0/24 "$nas:18080" "$nas:22"
-[[ $(jq -c .openings "$work/last") == "[\"192.168.77.0/24\",\"$nas:18080\",\"$nas:22\"]" ]] \
+[[ $(jq -c .sandbox.openings "$work/last") == "[\"192.168.77.0/24\",\"$nas:18080\",\"$nas:22\"]" ]] \
     || fail "the openings kept: $(cat "$work/last")"
 reached 192.168.77.2:8080 || fail "the device opened was not reached: $(cat "$work/probe")"
 reached "$nas:18080" || fail "the NAS's port opened was not reached: $(cat "$work/probe")"
