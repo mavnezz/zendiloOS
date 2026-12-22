@@ -23,6 +23,8 @@ use crate::storage::{emmc, lsblk, mdstat, smartctl, udev, zfs, zpool_import};
 /// this side parses their output.
 pub struct AgentStorage {
     transport: Arc<dyn AgentTransport>,
+    /// One that waits as long as an import may take.
+    imports: Arc<dyn AgentTransport>,
 }
 
 impl AgentStorage {
@@ -31,7 +33,12 @@ impl AgentStorage {
     }
 
     pub fn new(transport: Arc<dyn AgentTransport>) -> Self {
-        Self { transport }
+        Self { imports: transport.clone(), transport }
+    }
+
+    /// Imports pools through `imports`, which waits longer.
+    pub fn importing(self, imports: Arc<dyn AgentTransport>) -> Self {
+        Self { imports, ..self }
     }
 }
 
@@ -399,7 +406,8 @@ impl PoolAdmin for AgentStorage {
             force: pool.force,
             rename: pool.rename.as_ref().map(pool_name).transpose()?,
         };
-        self.reporting(request, steps, context).await
+        let importing = Self::new(self.imports.clone());
+        importing.reporting(request, steps, context).await
     }
 
     async fn forget_volume(

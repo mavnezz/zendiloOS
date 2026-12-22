@@ -2347,7 +2347,7 @@ const en = {
       forgetDescription:
         'Only if {name} is gone for good, with its disks dead or erased elsewhere. zendiloOS forgets the pool, its volume and the shares on it, so that their names are free again. Nothing is deleted on any disk; should the disks come back, the pool can be adopted again, without its shares’ settings.',
       forgetDescriptionDocker:
-        'Only if {name} is gone for good, with its disks dead or erased elsewhere. Docker’s data was on it: its containers, images and volumes are given up, and Docker stays off until you put its data on another pool. zendiloOS also forgets the pool, its volume and the shares on it. Nothing is deleted on any disk; should the disks come back, the pool can be adopted again, without its shares’ settings.',
+        'Only if {name} is gone for good, with its disks dead or erased elsewhere. Docker’s data was on it: its containers, images and volumes are given up, and Docker stays off until you put its data on another pool. If Docker projects still use a share on it, put Docker’s data on another pool first and delete them. zendiloOS also forgets the pool, its volume and the shares on it. Nothing is deleted on any disk; should the disks come back, the pool can be adopted again, without its shares’ settings.',
       foreignTitle: 'Other pools on the disks',
       foreignIntro:
         'The configuration does not name them. A pool zendiloOS made on another installation is adopted as a volume of this one; no share of this configuration points to its folders.',

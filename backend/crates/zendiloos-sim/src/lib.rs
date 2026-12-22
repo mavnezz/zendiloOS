@@ -678,8 +678,7 @@ impl SimulatedAgent {
             return error(ErrorCode::Conflict, "the name is already taken");
         }
         // One made before is taken over.
-        created.insert((kind, name.to_owned()));
-        Response::Done
+        if created.insert((kind, name.to_owned())) { Response::Done } else { Response::TakenOver }
     }
 
     fn change(&self, kind: Kind, name: &str, delete: bool) -> Response {
@@ -2232,7 +2231,8 @@ mod tests {
         let agent = SimulatedAgent::new();
         let (anna, family) = (|| UserName::parse("anna").unwrap(), || GroupName::parse("family").unwrap());
         done(agent.call(Request::CreateUser { name: anna() }, None).await.unwrap());
-        done(agent.call(Request::CreateUser { name: anna() }, None).await.unwrap());
+        let again = agent.call(Request::CreateUser { name: anna() }, None).await.unwrap();
+        assert_eq!(again, Response::TakenOver);
         let password = Password::new("correct horse battery").unwrap();
         done(agent.call(Request::SetSmbPassword { name: anna(), password }, None).await.unwrap());
         done(agent.call(Request::SetUserEnabled { name: anna(), enabled: false }, None).await.unwrap());

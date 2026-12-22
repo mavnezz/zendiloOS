@@ -112,7 +112,9 @@ pub struct ErrorsTold {
 /// then. Permanent data errors are told when there are any for the first
 /// time and each time they doubled, not with every damaged file read; as
 /// they fall (files deleted, a scrub since), so does what was told, and new
-/// ones are told again. A finished scan with errors is told on the first
+/// ones are told again. While a scan runs, ZFS counts what it finds again on
+/// top of what was known, so only a pool told of nothing yet is told of
+/// then; the rest waits for its end. A finished scan with errors is told on the first
 /// look (`first`) too, unless it was: it may have ended while zendiloosd
 /// was not running; later looks have [`pool_events`] for that.
 pub fn error_events(pool: &Pool, told: ErrorsTold, first: bool) -> (Vec<StorageEvent>, ErrorsTold) {
@@ -129,6 +131,10 @@ pub fn error_events(pool: &Pool, told: ErrorsTold, first: bool) -> (Vec<StorageE
         now.scan_started_at = Some(scan.started_at);
     }
     let files = pool.data_errors;
+    let scanning = pool.scan.as_ref().is_some_and(|scan| scan.state == ScanState::Running);
+    if scanning && told.data_errors > 0 {
+        return (events, now);
+    }
     if files > 0 && files >= told.data_errors.saturating_mul(2) {
         events.push(StorageEvent::DataErrors { pool: pool.name.clone(), files });
         now.data_errors = files;
@@ -262,6 +268,26 @@ mod tests {
         assert_eq!(look(4, VdevState::Online), [], "a pool that did not work counted none");
         assert_eq!(look(0, VdevState::Online), []);
         assert_eq!(look(1, VdevState::Online), found(1), "new ones after they were gone");
+    }
+
+    /// A scan that runs finds the same damage again, which ZFS adds to what
+    /// it knew.
+    #[test]
+    fn a_running_scan_counts_known_damage_twice_which_is_not_told() {
+        let known = ErrorsTold { data_errors: 3, scan_started_at: None };
+        let look = |files: u64, state: ScanState, told: ErrorsTold| {
+            error_events(
+                &Pool { data_errors: files, ..pool(VdevState::Online, Some(state), 10) },
+                told,
+                false,
+            )
+        };
+        let found = |files| [StorageEvent::DataErrors { pool: "tank".into(), files }];
+        assert_eq!(look(6, ScanState::Running, known), (vec![], known));
+        let (events, after) = look(3, ScanState::Finished, known);
+        assert_eq!((events, after.data_errors), (vec![], 3));
+        assert_eq!(look(6, ScanState::Finished, known).0, found(6), "more in the end");
+        assert_eq!(look(1, ScanState::Running, ErrorsTold::default()).0, found(1), "the first at once");
     }
 
     #[test]

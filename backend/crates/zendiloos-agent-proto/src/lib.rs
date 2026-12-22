@@ -1344,7 +1344,7 @@ pub enum Request {
     /// Creates a Linux user in group `zendiloos-users`: UID from 2000, no
     /// login shell, no home directory, locked Linux password. A user made so
     /// before that is still there is taken over with its UID, its Samba
-    /// entry removed. `conflict` if the name is another's.
+    /// entry removed (`taken_over`). `conflict` if the name is another's.
     CreateUser {
         name: UserName,
     },
@@ -1364,7 +1364,8 @@ pub enum Request {
         enabled: bool,
     },
     /// Creates a Linux group with a GID from 2000. A group made so before
-    /// that is still there is taken over with its GID, without its members.
+    /// that is still there is taken over with its GID, without its members
+    /// (`taken_over`).
     /// `conflict` if the name is another's.
     CreateGroup {
         name: GroupName,
@@ -1716,6 +1717,9 @@ pub enum Response {
     },
     /// The operation was carried out; it has no output.
     Done,
+    /// To [`Request::CreateUser`] and [`Request::CreateGroup`]: the name's
+    /// user or group, made before, was taken over.
+    TakenOver,
     /// Before the answer of a long operation: the step it is at now (a
     /// word for the interface to name, such as `creating_pool`), and how
     /// far in percent where that can be told. Any number may come; the

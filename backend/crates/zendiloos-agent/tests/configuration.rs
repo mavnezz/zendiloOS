@@ -923,9 +923,9 @@ async fn accounts_made_after_the_backup_are_said_and_can_be_made_again() {
     assert!(host.calls().is_empty(), "nothing made or removed");
 
     let carol = Request::CreateUser { name: UserName::parse("carol").unwrap() };
-    assert_eq!(host.agent.execute(&carol).await, Response::Done);
+    assert_eq!(host.agent.execute(&carol).await, Response::TakenOver);
     let kids = Request::CreateGroup { name: GroupName::parse("kids").unwrap() };
-    assert_eq!(host.agent.execute(&kids).await, Response::Done);
+    assert_eq!(host.agent.execute(&kids).await, Response::TakenOver);
     let calls: Vec<String> =
         host.calls().into_iter().filter(|call| !call.starts_with("systemd-run")).collect();
     assert_eq!(calls, ["smbpasswd -x carol", "gpasswd --members  -- kids"]);

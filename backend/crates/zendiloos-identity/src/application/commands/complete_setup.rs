@@ -68,7 +68,7 @@ impl CompleteSetup {
         let name = AccountName::parse(input.name.trim())?;
         let policy = c.ports.accounts.password_policy().await?;
         let password = NewPassword::parse(input.password, &name, &policy)?;
-        c.provision_user(&name, password.secret(), request).await?;
+        let creation = c.provision_user(&name, password.secret(), request).await?;
         let created = async {
             let password_hash = c.ports.hasher.hash(password.secret()).await?;
             let new_account = NewAccount {
@@ -89,7 +89,7 @@ impl CompleteSetup {
         let account = match created {
             Ok(account) => account,
             Err(error) => {
-                c.unprovision_user(&name, request).await;
+                c.unprovision_user(&name, creation, request).await;
                 return Err(error);
             }
         };

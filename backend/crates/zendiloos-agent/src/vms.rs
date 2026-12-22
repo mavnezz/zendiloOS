@@ -271,6 +271,9 @@ pub(crate) struct Vms {
     /// waiting for their turn, do not start.
     ends: crate::waiting::Ends<VmId>,
     uploads: Mutex<BTreeMap<VmImageId, Upload>>,
+    /// One change at a time of what is left to start with the machine
+    /// ([`Started`]).
+    starting: std::sync::Mutex<()>,
     /// libvirt's own autostart of a VM was taken over as the agent started:
     /// libvirt started them in this boot already.
     took_over: std::sync::atomic::AtomicBool,
@@ -395,6 +398,7 @@ impl Vms {
             restoring: Mutex::default(),
             ends: crate::waiting::Ends::default(),
             uploads: Mutex::default(),
+            starting: std::sync::Mutex::new(()),
             took_over: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -1937,11 +1941,14 @@ impl Vms {
     pub(crate) async fn start_with_machine(&self) {
         let Ok(boot) = fs::read_to_string(&self.paths.boot_id) else { return };
         let boot = boot.trim().to_owned();
-        let last: Option<Started> =
-            fs::read(&self.paths.started).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        let mut started = match last {
-            Some(started) if started.boot == boot => started,
-            _ => {
+        // The rest from before the agent was started anew: what became of
+        // those VMs meanwhile is looked at first.
+        let mut again = false;
+        {
+            let _one = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut started = self.read_started().filter(|started| started.boot == boot);
+            again |= started.is_some();
+            let started = started.get_or_insert_with(|| {
                 let pending = if !self.installed() {
                     Vec::new()
                 } else if self.took_over.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1953,51 +1960,78 @@ impl Vms {
                     self.marked_to_start()
                 };
                 Started { boot, pending, failed: Vec::new() }
+            });
+            if !self.record_started(started) {
+                return;
             }
-        };
-        if !self.record_started(&started) {
-            return;
         }
         let until = tokio::time::Instant::now() + START_AGAIN_FOR;
         let mut pause = START_AGAIN_AFTER;
-        let mut again = false;
-        while !started.pending.is_empty() {
+        loop {
             let last = tokio::time::Instant::now() + pause > until;
-            for id in started.pending.clone() {
-                if again && !self.still_to_start(&id).await {
-                    started.pending.retain(|pending| pending != &id);
-                } else {
+            for id in self.still_pending() {
+                // Started or stopped by someone while others were.
+                if !self.still_pending().contains(&id) {
+                    continue;
+                }
+                let mut failed = false;
+                if !again || self.still_to_start(&id).await {
                     match self.control(&id, VmAction::Start).await {
-                        Ok(_) => {
-                            tracing::info!(vm = id.as_str(), "vms: the VM started with the machine");
-                            started.pending.retain(|pending| pending != &id);
-                        }
+                        Ok(_) => tracing::info!(vm = id.as_str(), "vms: the VM started with the machine"),
                         Err(error) if last => {
                             tracing::error!(
                                 %error,
                                 vm = id.as_str(),
                                 "vms: a VM that starts with the machine did not start"
                             );
-                            started.pending.retain(|pending| pending != &id);
-                            started.failed.push(id);
+                            failed = true;
                         }
-                        Err(error) => tracing::warn!(
-                            %error,
-                            vm = id.as_str(),
-                            "vms: a VM that starts with the machine did not start yet; tried again"
-                        ),
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                vm = id.as_str(),
+                                "vms: a VM that starts with the machine did not start yet; tried again"
+                            );
+                            continue;
+                        }
                     }
                 }
-                if !self.record_started(&started) {
+                if !self.no_more_to_start(&id, failed) {
                     return;
                 }
             }
-            if !started.pending.is_empty() {
-                tokio::time::sleep(pause).await;
-                pause = (pause * 2).min(Duration::from_secs(60));
-                again = true;
+            if self.still_pending().is_empty() {
+                return;
             }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60));
+            again = true;
         }
+    }
+
+    fn read_started(&self) -> Option<Started> {
+        fs::read(&self.paths.started).ok().and_then(|text| serde_json::from_slice(&text).ok())
+    }
+
+    /// The VMs still to start with the machine in this boot.
+    fn still_pending(&self) -> Vec<VmId> {
+        self.read_started().map(|started| started.pending).unwrap_or_default()
+    }
+
+    /// The VM is not started with the machine any more in this boot: it was,
+    /// someone decided otherwise, or (`failed`) it did not start. Whether
+    /// that could be recorded.
+    fn no_more_to_start(&self, id: &VmId, failed: bool) -> bool {
+        let _one = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut started) = self.read_started() else { return true };
+        if !started.pending.contains(id) {
+            return true;
+        }
+        started.pending.retain(|pending| pending != id);
+        if failed {
+            started.failed.push(id.clone());
+        }
+        self.record_started(&started)
     }
 
     /// Whether a VM tried before is still to start with the machine: marked
@@ -2013,9 +2047,8 @@ impl Vms {
     /// The VMs that stayed off though they start with the machine, told
     /// once: zendiloosd notifies of them.
     pub(crate) fn take_start_failures(&self) -> Response {
-        let started: Option<Started> =
-            fs::read(&self.paths.started).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        let Some(mut started) = started.filter(|started| !started.failed.is_empty()) else {
+        let _one = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut started) = self.read_started().filter(|started| !started.failed.is_empty()) else {
             return Response::VmStartFailures { vms: Vec::new() };
         };
         let vms = std::mem::take(&mut started.failed);
@@ -2086,6 +2119,18 @@ impl Vms {
         }
     }
 
+    /// What someone asked for ([`Vms::control`]); from then on the VM is
+    /// theirs, not started with the machine any more in this boot. One they
+    /// could not start is tried on.
+    pub(crate) async fn power(&self, id: &VmId, action: VmAction) -> Result<Response, OperationError> {
+        if action != VmAction::Start {
+            self.no_more_to_start(id, false);
+        }
+        let done = self.control(id, action).await?;
+        self.no_more_to_start(id, false);
+        Ok(done)
+    }
+
     /// Starts, shuts down, restarts or powers off the VM. A start is one of
     /// the VM's changes: it waits for one under way (a rollback, a change
     /// of its hardware) and is refused while its disks are being restored
@@ -2127,17 +2172,25 @@ impl Vms {
     /// Powers the VM off, undefines it, destroys its disks on every location
     /// and removes its XML; the library's images stay. What is gone already
     /// is no failure, so a VM whose creation failed halfway goes too, and
-    /// one whose restore was cut off. `gone`: pools neither imported nor on
-    /// any disk here; what the VM had on them went with them. One that only
-    /// needs importing refuses the deletion before anything goes, or its
-    /// disks there would stay behind.
-    pub(crate) async fn delete(&self, id: &VmId, gone: &[PoolName]) -> Result<Response, OperationError> {
+    /// one whose restore was cut off. `on_no_disk` says which of the pools
+    /// not imported are on no disk here either: what the VM had on those
+    /// went with them. One that only needs importing refuses the deletion
+    /// before anything goes, or its disks there would stay behind.
+    pub(crate) async fn delete(
+        &self,
+        id: &VmId,
+        on_no_disk: impl AsyncFnOnce(Vec<PoolName>) -> Result<Vec<PoolName>, OperationError>,
+    ) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         self.not_busy(id).await?;
         if vms_locations(&self.host).is_empty() {
             return Err(refused("the virtual machines' storage is not set up"));
         }
-        for location in self.absent_locations().await? {
+        // Looked at with the lock held: a pool may have been imported while
+        // the deletion waited for it.
+        let absent = self.absent_locations().await?;
+        let gone = on_no_disk(absent.iter().map(|location| location.pool.clone()).collect()).await?;
+        for location in absent {
             if !gone.contains(&location.pool) && self.names(id, &Self::dataset(&location.pool)) != Some(false)
             {
                 return Err(refused(format!(
@@ -2146,7 +2199,7 @@ impl Vms {
                 )));
             }
         }
-        self.remove_vm(id, gone).await?;
+        self.remove_vm(id, &gone).await?;
         // A restore cut off is not undone any more: the VM is gone. Should
         // the removal fail, it still is, before the VM is next used.
         self.forget_restore(id)?;

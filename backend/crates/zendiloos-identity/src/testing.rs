@@ -241,11 +241,13 @@ impl GroupRepository for InMemoryGroups {
 }
 
 /// Records what would happen on the host. Names in `taken` exist there
-/// already; `fail_passwords` makes setting a password fail.
+/// already, those in `left` were made before and have no account;
+/// `fail_passwords` makes setting a password fail.
 #[derive(Default)]
 pub struct FakeSystemAccounts {
     calls: Mutex<Vec<String>>,
     pub taken: Mutex<Vec<String>>,
+    pub left: Mutex<Vec<String>>,
     pub fail_passwords: std::sync::atomic::AtomicBool,
 }
 
@@ -260,6 +262,9 @@ impl FakeSystemAccounts {
     }
 
     fn take(&self, name: &str) -> Creation {
+        if self.left.lock().unwrap().iter().any(|n| n == name) {
+            return Creation::TakenOver;
+        }
         let mut taken = self.taken.lock().unwrap();
         if taken.iter().any(|n| n == name) {
             return Creation::NameTaken;

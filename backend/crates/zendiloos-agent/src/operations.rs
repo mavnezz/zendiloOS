@@ -279,6 +279,7 @@ impl Operations {
             self.firewall.restore_unconfirmed().await;
             self.volumes.recover().await;
             self.backups.recover().await;
+            self.pools.recover().await;
             self.vms.recover().await;
             // In the background: the VMs that start with the machine, once
             // a boot, each checked as any start (they wait for the lock of
@@ -430,7 +431,7 @@ impl Operations {
             Request::UpdateVm { spec, remove } => self.vms.update(spec, remove).await,
             Request::ChangeVmMedia { spec, drive } => self.vms.change_media(spec, *drive).await,
             Request::SetVmAutostart { id, autostart } => self.vms.set_autostart(id, *autostart).await,
-            Request::ControlVm { id, action } => self.vms.control(id, *action).await,
+            Request::ControlVm { id, action } => self.vms.power(id, *action).await,
             Request::DeleteVm { id } => self.delete_vm(id).await,
             Request::TakeVmStartFailures {} => Ok(self.vms.take_start_failures()),
             Request::VmStates {} => self.vms.states().await,
@@ -661,9 +662,7 @@ impl Operations {
     /// Deletes a VM; its disks on a pool no disk here has any more are not
     /// asked for.
     async fn delete_vm(&self, id: &VmId) -> Result<Response, OperationError> {
-        let absent = self.vms.absent_locations().await?;
-        let gone = self.pools.on_no_disk(absent.into_iter().map(|location| location.pool)).await?;
-        self.vms.delete(id, &gone).await
+        self.vms.delete(id, async |absent| self.pools.on_no_disk(absent.into_iter()).await).await
     }
 
     async fn systemctl(&self, verb: &'static str) -> Result<Response, OperationError> {

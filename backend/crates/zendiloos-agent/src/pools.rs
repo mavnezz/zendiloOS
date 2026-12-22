@@ -1083,7 +1083,8 @@ impl Pools {
     /// Puts Docker's data on the pool: dataset, mount unit, a drop-in so
     /// Docker starts only with it mounted, and `data-root` with `overlay2`
     /// in `daemon.json` (other settings there stay). Docker's data from
-    /// before stays where it was, unused.
+    /// before stays where it was, unused; refused while that is a pool of
+    /// zendiloOS's here ([`Self::docker_pool_gone`]).
     pub(crate) async fn enable_docker(
         &self,
         pool: &PoolName,
@@ -1099,6 +1100,7 @@ impl Pools {
         if let Some(other) = config.get("data-root").and_then(serde_json::Value::as_str)
             && other != root
             && other.ends_with(&format!("/{DOCKER_DIRECTORY}"))
+            && !self.docker_pool_gone().await?
         {
             return Err(refused(format!("Docker's data is on another pool already ({other})")));
         }
@@ -1110,6 +1112,17 @@ impl Pools {
         self.point_docker(pool, volume, config).await?;
         run(&self.systemctl, &["restart", "docker"]).await?;
         Ok(Response::Done)
+    }
+
+    /// Whether Docker's data was on a pool that is neither imported nor on
+    /// any disk here: then it may start afresh on another. Should the pool
+    /// come back, the data is still on it, unused.
+    async fn docker_pool_gone(&self) -> Result<bool, OperationError> {
+        let Some(DockerPlace { pool: Some(pool), .. }) = self.docker_place()? else { return Ok(false) };
+        if self.pool_names().await?.iter().any(|imported| imported.trim() == pool.as_str()) {
+            return Ok(false);
+        }
+        Ok(!self.on_no_disk(std::iter::once(pool)).await?.is_empty())
     }
 
     /// Docker's data on `pool`: its mount unit, a drop-in so Docker starts
@@ -1259,6 +1272,18 @@ impl Pools {
             run(&self.systemctl, &["daemon-reload"]).await?;
         }
         Ok(())
+    }
+
+    /// As the agent starts, whatever pools there are: libvirt waits for none.
+    pub(crate) async fn recover(&self) {
+        let reloaded = match self.libvirt_waits_for_none() {
+            Ok(true) => run(&self.systemctl, &["daemon-reload"]).await.map(|_| ()),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = reloaded {
+            tracing::error!(%error, "libvirt may still wait for a pool that is missing");
+        }
     }
 
     /// Removes the drop-ins earlier versions gave libvirt

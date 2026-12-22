@@ -239,7 +239,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let agent_for_sharing = agent.clone();
     let console_agent = agent.clone();
     let network_agent = agent.clone();
-    let agent_storage = Arc::new(AgentStorage::new(agent.clone()));
+    // A pool's import may take hours, as moving Docker's data does.
+    let agent_storage = Arc::new(AgentStorage::new(agent.clone()).importing(moving_agent.clone()));
     let agent_storage_for_sharing = agent_storage.clone();
     let docker = Docker::new(agent_storage.clone(), audit.clone(), Arc::new(SystemClock), jobs.clone());
     // Samba and NFS follow a volume whose mounts came back, and the VMs on
@@ -890,8 +891,8 @@ fn unix_transports(config: &AgentConfig) -> UnixTransports {
         // deploy with its pull. The agent waits for a turn half of this at
         // most and works within the other half.
         patient: UnixTransport::new(&config.socket, DOCKER_PATIENCE),
-        // Copying Docker's data to another pool; the agent gives up after
-        // six hours.
+        // Copying Docker's data to another pool, importing one; the agent
+        // gives up after six hours.
         moving: UnixTransport::new(&config.socket, Duration::from_secs(6 * 3600 + 600)),
         // Backup tasks: a listing of a server's folder within minutes; a
         // run or restore within a day, the agent's unit ten minutes sooner.

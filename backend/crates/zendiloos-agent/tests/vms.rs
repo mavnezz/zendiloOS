@@ -1278,6 +1278,54 @@ async fn a_vm_that_did_not_start_with_the_machine_is_tried_again() {
     );
 }
 
+/// The agent restarted while a VM was still to start: what someone did with
+/// it since is theirs.
+#[tokio::test]
+async fn a_vm_someone_decided_about_is_not_started_with_the_machine() {
+    let host = host(true);
+    set_up(&host).await;
+    assert_eq!(host.run(Request::DefineVm { spec: spec_with(devices(), true) }).await, Response::Done);
+    fs::write(host.path("boot_id"), "a-boot\n").unwrap();
+    let pending = || {
+        fs::write(host.path("started"), format!("{{\"boot\":\"a-boot\",\"pending\":[\"{ID}\"]}}")).unwrap();
+    };
+    let control = |action| Request::ControlVm { id: id(), action };
+    let stays_off = async || {
+        let from = host.calls().len();
+        operations_at(&host.root, true).recover().await;
+        assert!(eventually(|| started(&host) == Some(("a-boot".to_owned(), vec![]))).await);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let calls = host.calls_since(from);
+        assert!(!calls.iter().any(|call| call.ends_with(&format!(" start zendiloos-{ID}"))), "{calls:#?}");
+    };
+
+    // Started and powered off again.
+    pending();
+    assert_eq!(host.run(control(VmAction::Start)).await, Response::Done);
+    assert_eq!(started(&host), Some(("a-boot".to_owned(), vec![])));
+    pending();
+    assert_eq!(host.run(control(VmAction::ForceOff)).await, Response::Done);
+    stays_off().await;
+
+    // Not to start with the machine any more.
+    pending();
+    assert_eq!(host.run(Request::SetVmAutostart { id: id(), autostart: false }).await, Response::Done);
+    stays_off().await;
+}
+
+/// libvirt waited for every pool of the VMs before: with the only one gone,
+/// it would never run again.
+#[tokio::test]
+async fn libvirt_waits_for_no_pool_once_the_agent_starts() {
+    let host = host(true);
+    let drop_in = host.path("units/libvirtd.service.d/zendiloos.conf");
+    fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
+    fs::write(&drop_in, "[Unit]\nRequiresMountsFor=/volume1/@vms\n").unwrap();
+    host.operations.recover().await;
+    assert!(!drop_in.exists());
+    assert!(host.calls().iter().any(|call| call == "systemctl daemon-reload"));
+}
+
 /// Those that stayed off are kept until zendiloosd asked for them, once.
 #[tokio::test]
 async fn the_vms_that_stayed_off_are_told_once() {

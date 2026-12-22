@@ -587,6 +587,36 @@ async fn dockers_data_is_taken_off_a_pool_gone_only_when_asked_for() {
     assert_eq!(config()["data-root"], "/volume1/@docker");
 }
 
+/// Projects and apps go only with Docker running: its data may start afresh
+/// on another pool once the one it was on is on no disk, not before.
+#[tokio::test]
+async fn docker_starts_afresh_on_another_pool_once_its_own_is_gone() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    fs::remove_file(host.path("units/volume1-old\\x2dshare.mount")).unwrap();
+    unit(&host, "volume1.mount", "tank");
+    unit(&host, "volume2.mount", "media");
+    unit(&host, "volume2-\\x40docker.mount", "media/zendiloos.docker");
+    fs::create_dir_all(host.path("etc-docker")).unwrap();
+    fs::write(host.path("etc-docker/daemon.json"), r#"{"data-root": "/volume2/@docker"}"#).unwrap();
+    let enable = || Request::EnableDocker {
+        pool: PoolName::parse("tank").unwrap(),
+        volume: VolumeNumber::new(1).unwrap(),
+    };
+
+    importing(&host, 0, "");
+    assert_refused(host.run(enable()).await, ErrorCode::Forbidden, "on another pool already");
+
+    program(
+        &host,
+        "zpool",
+        "case \"$1\" in list) echo tank ;; import) echo 'no pools available to import' >&2; exit 1 ;; esac",
+    );
+    assert_eq!(host.run(enable()).await, Response::Done);
+    let config = fs::read_to_string(host.path("etc-docker/daemon.json")).unwrap();
+    assert!(config.contains("/volume1/@docker"), "{config}");
+    assert!(host.path("units/volume2-\\x40docker.mount").exists(), "the old data stays the pool's");
+}
+
 #[tokio::test]
 async fn a_busy_mount_leaves_the_pool_and_its_mounts_as_they_were() {
     let host = host(Erasable::Policy(ErasePolicy::Unused));

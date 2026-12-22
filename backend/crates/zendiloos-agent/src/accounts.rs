@@ -216,7 +216,7 @@ impl Accounts {
             not_a_package_account(name.as_str())?;
             self.remove_samba_entry(name).await;
             tracing::info!(user = name.as_str(), "the user zendiloOS made before is taken over");
-            return Ok(Response::Done);
+            return Ok(Response::TakenOver);
         }
         not_a_package_account(name.as_str())?;
         if passwd::group_id(&group, USERS_GROUP).is_none() {
@@ -307,7 +307,7 @@ impl Accounts {
             not_a_package_account(name.as_str())?;
             self.etc.shadow_tool(&self.gpasswd, &["--members", "", "--", name.as_str()]).await?;
             tracing::info!(group = name.as_str(), "the group zendiloOS made before is taken over");
-            return Ok(Response::Done);
+            return Ok(Response::TakenOver);
         }
         not_a_package_account(name.as_str())?;
         let marks = self.read_high_water()?;
