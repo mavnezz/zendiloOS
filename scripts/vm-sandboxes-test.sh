@@ -729,7 +729,7 @@ log_has 'select(.outcome == "refused" and .destination == "192.168.77.2:8080" an
 # Opened while it runs: at once. The device's network, and the NAS on one
 # port and on SSH's.
 open_to 192.168.77.0/24 "$nas:18080" "$nas:22"
-[[ $(jq -c .sandbox.openings "$work/last") == "[\"192.168.77.0/24\",\"$nas:18080\",\"$nas:22\"]" ]] \
+[[ $(jq -c .openings "$work/last") == "[\"192.168.77.0/24\",\"$nas:18080\",\"$nas:22\"]" ]] \
     || fail "the openings kept: $(cat "$work/last")"
 reached 192.168.77.2:8080 || fail "the device opened was not reached: $(cat "$work/probe")"
 reached "$nas:18080" || fail "the NAS's port opened was not reached: $(cat "$work/probe")"
