@@ -203,11 +203,20 @@ impl Accounts {
         })
     }
 
+    /// Makes `name`'s user. One zendiloOS made and has no account for (a
+    /// restored backup does not know it, or a creation was cut off) is taken
+    /// over with its UID, which its files have; never a deleted account's,
+    /// whose user went first. Its Samba password goes: the account gets one
+    /// of its own.
     pub(crate) async fn create_user(&self, name: &UserName) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
         let (passwd, group) = self.read_files().await?;
         if passwd::lookup(&passwd, name.as_str()).is_some() {
-            return Err(OperationError::Conflict);
+            require_managed(&passwd, &group, name).map_err(|_| OperationError::Conflict)?;
+            not_a_package_account(name.as_str())?;
+            self.remove_samba_entry(name).await;
+            tracing::info!(user = name.as_str(), "the user zendiloOS made before is taken over");
+            return Ok(Response::Done);
         }
         not_a_package_account(name.as_str())?;
         if passwd::group_id(&group, USERS_GROUP).is_none() {
@@ -245,12 +254,16 @@ impl Accounts {
             return Ok(Response::Done);
         }
         require_managed(&passwd, &group, name)?;
-        // The Samba entry may be missing, e.g. after a failed creation.
+        self.remove_samba_entry(name).await;
+        self.etc.shadow_tool(&self.userdel, &["--", name.as_str()]).await?;
+        Ok(Response::Done)
+    }
+
+    /// The Samba entry may be missing, e.g. after a failed creation.
+    async fn remove_samba_entry(&self, name: &UserName) {
         if let Err(error) = run(&self.smbpasswd, &["-x", name.as_str()]).await {
             tracing::info!(user = name.as_str(), %error, "no Samba entry removed");
         }
-        self.etc.shadow_tool(&self.userdel, &["--", name.as_str()]).await?;
-        Ok(Response::Done)
     }
 
     pub(crate) async fn set_smb_password(
@@ -284,11 +297,17 @@ impl Accounts {
         Ok(Response::Done)
     }
 
+    /// Makes the group `name`; one zendiloOS made and does not know any more
+    /// is taken over as [`Accounts::create_user`] does, without its members.
     pub(crate) async fn create_group(&self, name: &GroupName) -> Result<Response, OperationError> {
         let _serial = crate::waiting::lock(&self.serial).await?;
-        let (_, group) = self.read_files().await?;
+        let (passwd, group) = self.read_files().await?;
         if passwd::group_id(&group, name.as_str()).is_some() {
-            return Err(OperationError::Conflict);
+            require_managed_group(&passwd, &group, name).map_err(|_| OperationError::Conflict)?;
+            not_a_package_account(name.as_str())?;
+            self.etc.shadow_tool(&self.gpasswd, &["--members", "", "--", name.as_str()]).await?;
+            tracing::info!(group = name.as_str(), "the group zendiloOS made before is taken over");
+            return Ok(Response::Done);
         }
         not_a_package_account(name.as_str())?;
         let marks = self.read_high_water()?;
@@ -350,8 +369,10 @@ impl Accounts {
     /// and group made with the ID it had, where it is missing, and each
     /// group given its members. Checked first as a whole: a name that is
     /// another ID's here, or an ID another name has, refuses it before
-    /// anything changes. The IDs handed out rise to the highest restored,
-    /// so none is handed out again.
+    /// anything changes, saying how to remove one zendiloOS made: the
+    /// recovery mode has no page for it. Users and groups zendiloOS made
+    /// here that the backup lacks stay, and are said. The IDs handed out
+    /// rise to the highest restored, so none is handed out again.
     pub(crate) async fn restore(
         &self,
         users: &[RestoredUser],
@@ -406,17 +427,19 @@ impl Accounts {
                 .find(|(name, uid, _)| *uid == user.uid && *name != user.name.as_str());
             if let Some((other, ..)) = taken {
                 return Err(OperationError::Refused(format!(
-                    "UID {} of {} is {other}'s here",
+                    "UID {} of {} is {other}'s here{}",
                     user.uid,
-                    user.name.as_str()
+                    user.name.as_str(),
+                    remove_user(&passwd, &group, other)
                 )));
             }
             match passwd::lookup(&passwd, user.name.as_str()) {
                 Some((uid, gid)) if uid == user.uid && gid == users_gid => {}
                 Some(_) => {
                     return Err(OperationError::Refused(format!(
-                        "user {} has another UID or group here",
-                        user.name.as_str()
+                        "user {} has another UID or group here{}",
+                        user.name.as_str(),
+                        remove_user(&passwd, &group, user.name.as_str())
                     )));
                 }
                 None => make_users.push(user),
@@ -440,21 +463,45 @@ impl Accounts {
             });
             if let Some(other) = taken {
                 return Err(OperationError::Refused(format!(
-                    "GID {} of {} is {other}'s here",
+                    "GID {} of {} is {other}'s here{}",
                     restored.gid,
-                    restored.name.as_str()
+                    restored.name.as_str(),
+                    remove_group(&passwd, &group, &other)
                 )));
             }
             match passwd::group_id(&group, restored.name.as_str()) {
                 Some(gid) if gid == restored.gid => {}
                 Some(_) => {
                     return Err(OperationError::Refused(format!(
-                        "group {} has another GID here",
-                        restored.name.as_str()
+                        "group {} has another GID here{}",
+                        restored.name.as_str(),
+                        remove_group(&passwd, &group, restored.name.as_str())
                     )));
                 }
                 None => make_groups.push(restored),
             }
+        }
+        let (users_here, groups_here) = managed_in(&passwd, &group);
+        let package = |name: &str| PACKAGE_ACCOUNTS.contains(&name);
+        for here in &users_here {
+            if restored_names.contains(&here.name.as_str()) || package(here.name.as_str()) {
+                continue;
+            }
+            left_out.push(format!(
+                "user {} was made here after the backup and has no account now: it stays, and an account \
+                 made with this name takes it over",
+                here.name.as_str()
+            ));
+        }
+        for here in &groups_here {
+            if groups.iter().any(|known| known.name == here.name) || package(here.name.as_str()) {
+                continue;
+            }
+            left_out.push(format!(
+                "group {} was made here after the backup and is not known now: it stays, and a group made \
+                 with this name takes it over",
+                here.name.as_str()
+            ));
         }
         let mut marks = self.read_high_water()?;
         let highest = [
@@ -506,29 +553,7 @@ impl Accounts {
     /// members, for a configuration backup.
     pub(crate) async fn managed(&self) -> Result<(Vec<RestoredUser>, Vec<RestoredGroup>), OperationError> {
         let (passwd, group) = self.read_files().await?;
-        let users: Vec<RestoredUser> = passwd::accounts(&passwd)
-            .filter_map(|(name, uid, _)| {
-                let name = UserName::parse(name).ok()?;
-                require_managed(&passwd, &group, &name).ok()?;
-                Some(RestoredUser { name, uid })
-            })
-            .collect();
-        let groups = group
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split(':');
-                let (name, _, gid) = (fields.next()?, fields.next()?, fields.next()?.parse::<u32>().ok()?);
-                let name = GroupName::parse(name).ok()?;
-                require_managed_group(&passwd, &group, &name).ok()?;
-                let members = passwd::members(&group, name.as_str())
-                    .into_iter()
-                    .filter(|member| users.iter().any(|user| user.name.as_str() == *member))
-                    .filter_map(|member| UserName::parse(member).ok())
-                    .collect();
-                Some(RestoredGroup { name, gid, members })
-            })
-            .collect();
-        Ok((users, groups))
+        Ok(managed_in(&passwd, &group))
     }
 
     /// Missing until the first account is created.
@@ -583,6 +608,54 @@ fn require_managed_group(passwd: &str, group: &str, name: &GroupName) -> Result<
             Ok(())
         }
         _ => Err(OperationError::NotManaged(format!("group {}", name.as_str()))),
+    }
+}
+
+/// The people's users and groups zendiloOS made, as the account files say.
+fn managed_in(passwd: &str, group: &str) -> (Vec<RestoredUser>, Vec<RestoredGroup>) {
+    let users: Vec<RestoredUser> = passwd::accounts(passwd)
+        .filter_map(|(name, uid, _)| {
+            let name = UserName::parse(name).ok()?;
+            require_managed(passwd, group, &name).ok()?;
+            Some(RestoredUser { name, uid })
+        })
+        .collect();
+    let groups = group
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let (name, _, gid) = (fields.next()?, fields.next()?, fields.next()?.parse::<u32>().ok()?);
+            let name = GroupName::parse(name).ok()?;
+            require_managed_group(passwd, group, &name).ok()?;
+            let members = passwd::members(group, name.as_str())
+                .into_iter()
+                .filter(|member| users.iter().any(|user| user.name.as_str() == *member))
+                .filter_map(|member| UserName::parse(member).ok())
+                .collect();
+            Some(RestoredGroup { name, gid, members })
+        })
+        .collect();
+    (users, groups)
+}
+
+/// How to remove `name`'s user in a shell where a restore is refused for
+/// it: said only of one zendiloOS made.
+fn remove_user(passwd: &str, group: &str, name: &str) -> String {
+    match UserName::parse(name) {
+        Ok(user) if require_managed(passwd, group, &user).is_ok() => {
+            format!("; if it is not needed as it is, `userdel {name}` as root lets the restore go on")
+        }
+        _ => String::new(),
+    }
+}
+
+/// [`remove_user`] for a group.
+fn remove_group(passwd: &str, group: &str, name: &str) -> String {
+    match GroupName::parse(name) {
+        Ok(known) if require_managed_group(passwd, group, &known).is_ok() => {
+            format!("; if it is not needed as it is, `groupdel {name}` as root lets the restore go on")
+        }
+        _ => String::new(),
     }
 }
 

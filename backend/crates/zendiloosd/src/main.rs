@@ -133,9 +133,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // no Samba or NFS written, no firewall, certificates or network put in
     // force from that empty database); only the setup's restore, staged
     // for the machine's own database, after which the machine restarts.
-    let recovery_mode = config.recovery || kernel_asks_for_recovery();
+    let recovery_mode = kernel_asks_for_recovery();
     let live_state = config.state_dir.clone();
     let config = if recovery_mode { recovery_config(config)? } else { forget_recovery(config) };
+    // In the recovery mode too: its restore is staged there as well.
+    zendiloos_infra::recovery::forget_cut_off_restores(&live_state);
     let background = !recovery_mode;
     let database = open_database(&config).await?;
     follow_up_restore(&config, &database).await?;
@@ -1529,3 +1531,32 @@ mod tests {
         assert_eq!(transports.system.limit(&backup), Some(Duration::from_secs(2 * 3600)));
     }
 }
+    /// systemd's generator, which masks the pools' and services' units,
+    /// reads the kernel's command line as zendiloosd does.
+    #[test]
+    fn the_generator_takes_the_recovery_mode_for_the_word_alone_too() {
+        let script = include_str!("../../../../packaging/systemd/zendiloos-recovery-generator");
+        assert!(script.contains(" /proc/cmdline "));
+        for line in [
+            "quiet zendiloos.recovery systemd.unit=zendiloos-recovery.target",
+            "zendiloos.recovery",
+            "quiet zendiloos.recovery=0",
+            "systemd.unit=zendiloos-recovery.target",
+            "quiet * splash",
+            "",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (command_line, early) = (dir.path().join("cmdline"), dir.path().join("early"));
+            std::fs::write(&command_line, format!("{line}\n")).unwrap();
+            std::fs::create_dir(&early).unwrap();
+            let generator = dir.path().join("generator");
+            let here = format!(" {} ", command_line.display());
+            std::fs::write(&generator, script.replace(" /proc/cmdline ", &here)).unwrap();
+            let ran =
+                std::process::Command::new("sh").args([&generator, dir.path(), &early]).status().unwrap();
+            assert!(ran.success(), "{line:?}");
+            let masked = early.join("zfs-import-cache.service").is_symlink();
+            assert_eq!(masked, asks_for_recovery(line), "{line:?}");
+        }
+    }
+

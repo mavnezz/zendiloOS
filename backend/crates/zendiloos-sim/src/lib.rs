@@ -674,9 +674,11 @@ impl SimulatedAgent {
 
     fn create(&self, kind: Kind, name: &str) -> Response {
         let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
-        if system(kind, name) || !created.insert((kind, name.to_owned())) {
+        if system(kind, name) {
             return error(ErrorCode::Conflict, "the name is already taken");
         }
+        // One made before is taken over.
+        created.insert((kind, name.to_owned()));
         Response::Done
     }
 
@@ -2224,7 +2226,7 @@ mod tests {
         let agent = SimulatedAgent::new();
         let (anna, family) = (|| UserName::parse("anna").unwrap(), || GroupName::parse("family").unwrap());
         done(agent.call(Request::CreateUser { name: anna() }, None).await.unwrap());
-        refused(&agent.call(Request::CreateUser { name: anna() }, None).await.unwrap(), ErrorCode::Conflict);
+        done(agent.call(Request::CreateUser { name: anna() }, None).await.unwrap());
         let password = Password::new("correct horse battery").unwrap();
         done(agent.call(Request::SetSmbPassword { name: anna(), password }, None).await.unwrap());
         done(agent.call(Request::SetUserEnabled { name: anna(), enabled: false }, None).await.unwrap());

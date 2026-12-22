@@ -477,7 +477,7 @@ async fn creates_users_in_the_managed_range_only() {
          --gid zendiloos-users --uid 2002 -- carol\n"
     );
 
-    for taken in ["debian", "alice", "root"] {
+    for taken in ["debian", "root"] {
         let response = agent.client().call(Request::CreateUser { name: user(taken) }, None).await.unwrap();
         assert_error(response, ErrorCode::Conflict);
     }

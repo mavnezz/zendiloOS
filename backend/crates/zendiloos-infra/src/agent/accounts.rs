@@ -130,6 +130,7 @@ mod tests {
         let context = RequestContext::default();
         assert_eq!(system.create_user(&name("debian"), &context).await.unwrap(), Creation::NameTaken);
         assert_eq!(system.create_user(&name("alice"), &context).await.unwrap(), Creation::Created);
-        assert_eq!(system.create_user(&name("alice"), &context).await.unwrap(), Creation::NameTaken);
+        // Made before, without an account since: taken over.
+        assert_eq!(system.create_user(&name("alice"), &context).await.unwrap(), Creation::Created);
     }
 }

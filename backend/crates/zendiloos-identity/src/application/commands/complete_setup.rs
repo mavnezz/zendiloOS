@@ -38,6 +38,9 @@ impl CompleteSetup {
 
         let keys = c.throttle_keys(request, None).await;
         let attempt = c.begin_attempt(keys, request, now).await?;
+        // One setup at a time: another of the same name would take over the
+        // user this one makes, and remove it as it loses the race.
+        let _changes = c.changes.lock().await;
         if c.ports.accounts.any_admin().await? {
             return Err(IdentityError::SetupCompleted);
         }

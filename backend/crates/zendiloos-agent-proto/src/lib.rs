@@ -1330,8 +1330,9 @@ pub enum Request {
         name: ShareName,
     },
     /// Creates a Linux user in group `zendiloos-users`: UID from 2000, no
-    /// login shell, no home directory, locked Linux password. `conflict` if
-    /// the name is taken.
+    /// login shell, no home directory, locked Linux password. A user made so
+    /// before that is still there is taken over with its UID, its Samba
+    /// entry removed. `conflict` if the name is another's.
     CreateUser {
         name: UserName,
     },
@@ -1350,8 +1351,9 @@ pub enum Request {
         name: UserName,
         enabled: bool,
     },
-    /// Creates a Linux group with a GID from 2000. `conflict` if the name is
-    /// taken.
+    /// Creates a Linux group with a GID from 2000. A group made so before
+    /// that is still there is taken over with its GID, without its members.
+    /// `conflict` if the name is another's.
     CreateGroup {
         name: GroupName,
     },

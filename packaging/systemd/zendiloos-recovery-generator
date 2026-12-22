@@ -11,7 +11,15 @@ set -eu
 
 early=${2:-}
 [ -n "$early" ] || exit 0
-grep -qw zendiloos.recovery /proc/cmdline 2>/dev/null || exit 0
+# The word alone, as zendiloosd reads it: not zendiloos.recovery=0, nor the
+# name of the target.
+recovery=
+set -f
+for word in $(cat /proc/cmdline 2>/dev/null); do
+    [ "$word" != zendiloos.recovery ] || recovery=yes
+done
+set +f
+[ -n "$recovery" ] || exit 0
 
 mask() {
     [ -e "$early/$1" ] || [ -L "$early/$1" ] || ln -s /dev/null "$early/$1"

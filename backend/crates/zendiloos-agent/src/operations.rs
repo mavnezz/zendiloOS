@@ -130,6 +130,7 @@ impl Operations {
             time_servers: paths.time.servers.clone(),
             samba_passwords: paths.configuration.samba_passwords.clone(),
             host_id: paths.configuration.host_id.clone(),
+            pool_cache: paths.configuration.pool_cache.clone(),
             id_high_water: paths.accounts.high_water.clone(),
             volume_backup_keys: paths.host.volume_backup_keys.clone(),
             network: paths.network.directory.clone(),

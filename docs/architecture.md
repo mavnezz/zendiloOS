@@ -4524,7 +4524,9 @@ host id this one has now (or the pool was exported). The host id comes
 back only while no pool is imported here, or if it is this machine's
 already: a pool imported (made or imported before the restore) carries
 this machine's in its labels, and with the backup's ZFS's units would
-take it for another machine's at the next boot and leave it out. The
+take it for another machine's at the next boot and leave it out. In the
+recovery mode (below) none is imported, but the next boot imports those in
+`/etc/zfs/zpool.cache`: with one in it, the host id stays as well. The
 agent looks and writes under the lock changes to pools take, so no pool
 is imported in between. It then keeps it (its own request, so the other files come back), the
 restore says so among its warnings, and the backup's pools are imported
@@ -4618,7 +4620,7 @@ them, the units that touch the pools or serve their data are masked for
 that boot by `zendiloos-recovery-generator` (ZFS's imports, mounts and
 scrub timers, the volumes' mount units, Docker and its socket, libvirt,
 Samba, NFS, NUT, the sandboxes' relay), so no pool is imported or mounted. zendiloosd sees
-`zendiloos.recovery` (or `recovery = true` in its configuration) and runs
+`zendiloos.recovery` (the word alone, as the generator reads it) and runs
 in the recovery mode: its state directory is `/var/lib/zendiloos/recovery`,
 emptied at each of its starts (and removed at a normal start), so it has an
 empty database and a new setup code, which the console shows; nothing runs
@@ -4633,7 +4635,14 @@ against the machine's services. The restore is the setup's restore
 (`/var/lib/zendiloos/restore/zendiloos.db`), its host files put back; then
 zendiloosd asks the agent to restart the machine, which starts normally
 with the restored database in place. Leaving without a restore is a
-restart. For a machine that does not start at all, the ISO's menus have
+restart. A user or group of zendiloOS's with another ID here than in the
+backup (deleted and made again since) refuses the restore, which then
+names the command that removes it (`userdel`, `groupdel`), as this mode
+has no page for it. Those made here after the backup stay and are said:
+the restored database does not know them, and making one of the name
+again takes the one there over, with the ID its files have, without its
+old Samba password or members. A backup's database that a restore cut off
+left in `restore/` in the clear is removed at zendiloosd's next start. For a machine that does not start at all, the ISO's menus have
 *Rescue a zendiloOS system*: Debian's rescue mode (`rescue/enable=true`,
 none of zendiloOS's answers), a shell in the installed system, from which
 a configuration backup can be copied off (`/var/lib/zendiloos`), a
