@@ -61,7 +61,9 @@ impl SelfTestSchedule {
     }
 
     /// Starts the tests of the plans that are due; call every few minutes.
-    /// A disk that sleeps is woken: the plan asked for it. A failing test
+    /// A disk that sleeps is woken: the plan asked for it. A plan none of
+    /// whose disks could start, though one may later (it tests already, or
+    /// did not answer), stays due. A failing test
     /// shows in the disk's SMART, which the monitor reports.
     pub async fn run_due(&self) {
         let request = RequestContext::default();
@@ -85,16 +87,23 @@ impl SelfTestSchedule {
         let mut started: Vec<&str> = Vec::new();
         for ScheduledSelfTest { plan, .. } in &due {
             let kind = plan.kind.as_str();
+            let (mut tested, mut later) = (false, false);
             for disk in disks.iter().filter(|d| plan.covers(d.serial.as_deref())) {
                 if started.contains(&disk.name.as_str()) {
+                    tested = true;
                     continue;
                 }
                 match self.smart.smart_report(&disk.name, &request).await {
                     Ok(SmartReport::Available(data))
                         if data.self_tests_supported && data.running_self_test.is_none() => {}
                     Ok(SmartReport::Standby) => {}
-                    Ok(_) => continue,
+                    Ok(SmartReport::Available(data)) => {
+                        later |= data.running_self_test.is_some();
+                        continue;
+                    }
+                    Ok(SmartReport::Unsupported { .. }) => continue,
                     Err(error) => {
+                        later = true;
                         tracing::warn!(%error, disk = disk.name, "self-tests: cannot read SMART");
                         continue;
                     }
@@ -103,9 +112,17 @@ impl SelfTestSchedule {
                     Ok(()) => {
                         tracing::info!(disk = disk.name, kind, "self-tests: started on schedule");
                         started.push(&disk.name);
+                        tested = true;
                     }
-                    Err(error) => tracing::warn!(%error, disk = disk.name, kind, "self-tests: cannot start"),
+                    Err(error) => {
+                        later = true;
+                        tracing::warn!(%error, disk = disk.name, kind, "self-tests: cannot start");
+                    }
                 }
+            }
+            if later && !tested {
+                tracing::info!(kind, "self-tests: no disk could start its test; tried again");
+                continue;
             }
             // Recorded even if a disk failed: retrying every five minutes
             // would not make it work, and the next run comes.
@@ -231,6 +248,32 @@ mod tests {
         clock.set(26 * HOUR);
         schedule.run_due().await;
         assert_eq!(&fake.calls()[5..], ["self-test sdb Short", "self-test sdd Short"]);
+    }
+
+    /// A long test started by hand runs when the monthly one comes due: it
+    /// is not put off for a month.
+    #[tokio::test]
+    async fn a_plan_none_of_whose_disks_could_start_stays_due() {
+        let (storage, fake, clock, _) = setup();
+        let schedule = &storage.self_test_schedule;
+        let monthly = SelfTestPlan {
+            kind: SelfTestKind::Long,
+            frequency: SelfTestFrequency::Monthly,
+            hour: 3,
+            disks: vec!["T1".into()],
+        };
+        schedule.set_plans(vec![monthly], &alice(), &RequestContext::default()).await.unwrap();
+        fake.testing.lock().unwrap().push("sda".into());
+        clock.set(2 * HOUR);
+        schedule.run_due().await;
+        assert!(fake.calls().is_empty());
+        assert_eq!(schedule.plans().await.unwrap().plans[0].last_run, None, "it did not run");
+
+        fake.testing.lock().unwrap().clear();
+        clock.set(2 * HOUR + 300);
+        schedule.run_due().await;
+        assert_eq!(fake.calls(), ["self-test sda Long"]);
+        assert_eq!(schedule.plans().await.unwrap().plans[0].last_run, Some(clock.now()));
     }
 
     #[tokio::test]

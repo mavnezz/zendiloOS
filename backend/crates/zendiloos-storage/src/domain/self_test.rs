@@ -134,12 +134,13 @@ impl SelfTestPlan {
 
     /// Whether the plan should start its tests at `now`, given when it last
     /// did and the host's offset from UTC. A plan that never ran starts in
-    /// its next window.
+    /// its next window; so does one noted as run while the clock was ahead.
     pub fn is_due(&self, last_run: Option<Timestamp>, now: Timestamp, utc_offset: i32) -> bool {
         let local = Timestamp::from_unix_seconds(now.unix_seconds() + i64::from(utc_offset)).utc();
         let since_start = (24 + local.hour - self.hour) % 24;
         since_start < SELF_TEST_WINDOW_HOURS
-            && last_run.is_none_or(|last| now.duration_since(last) + EARLY >= self.frequency.period())
+            && last_run
+                .is_none_or(|last| last > now || now.duration_since(last) + EARLY >= self.frequency.period())
     }
 }
 
@@ -212,6 +213,8 @@ mod tests {
         // Off that night: due the next, not in the afternoon.
         assert!(!weekly.is_due(ran, at(7 * DAY + 14 * HOUR), 0));
         assert!(weekly.is_due(ran, at(8 * DAY + 3 * HOUR), 0));
+        // It ran while the clock was a year ahead: not put off for a year.
+        assert!(weekly.is_due(Some(at(365 * DAY)), at(2 * HOUR), 0));
     }
 
     #[test]
