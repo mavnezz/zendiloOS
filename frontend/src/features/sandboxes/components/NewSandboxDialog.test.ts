@@ -160,6 +160,31 @@ describe('making a sandbox', () => {
     expect(created()).toBeUndefined()
   })
 
+  it('starts with no more than a small machine has', async () => {
+    const small = sandboxPlugin()
+    small.hardware = { ...small.hardware, cores: 1, memory_bytes: 2 * 1024 ** 3 }
+    await mountApp(NewSandboxDialog, { props: { open: true, plugin: small, taken: [] } })
+    await type('#sandbox-new-name', 'web')
+    await type('#sandbox-new-folder', 'projects/web')
+    expect(button(t('sandboxes.form.submit')).disabled).toBe(false)
+    await submit('#sandbox-new')
+    expect(created()).toMatchObject({ resources: { vcpus: 1, memory_mib: 2048 } })
+  })
+
+  it('says beside the button what it waits for, first things first', async () => {
+    await mountDialog()
+    const reason = () =>
+      document.querySelector('[role="dialog"] p[role="status"]')?.textContent?.trim()
+    expect(reason()).toBe(t('sandboxes.form.missing.name'))
+    await type('#sandbox-new-name', 'web')
+    expect(reason()).toBe(t('sandboxes.form.missing.folder'))
+    await type('#sandbox-new-folder', 'projects/web')
+    expect(reason()).toBeUndefined()
+    await click(t('sandboxes.form.more'))
+    await type('#sandbox-new-vcpus', '9')
+    expect(reason()).toBe(t('sandboxes.form.missing.more'))
+  })
+
   it('picks the folder in the shares', async () => {
     on('GET', '/api/v1/files/shares/3/folder', {
       path: '',

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, ref } from 'vue'
 
 import { keepSessionSecrets } from '@/shared/api/session-secrets'
 import { i18n } from '@/shared/i18n'
+import { WINDOW_SECTION } from '@/shared/lib/window-section'
 import { button, click, mountApp, page, press, screen, settle } from '@/shared/test-support/mount'
 
 import { FILL, KEYSYM } from '../lib/touch-keyboard'
@@ -104,6 +106,33 @@ describe('a VM console', () => {
     await settle()
     await click(t('vms.consoleWindow.ctrlAltDel'))
     expect(client.sendCtrlAltDel).toHaveBeenCalledOnce()
+  })
+
+  it('opens nothing once it is closed, however late noVNC comes', async () => {
+    const { wrapper } = await mountApp(VmConsole, { props: { vm: '0a1b2c3d4e5f' } })
+    FakeSocket.opened = []
+    clients.length = 0
+    // Another VM, and the window closed before its connection is made.
+    void wrapper.setProps({ vm: 'ffffffffffff' })
+    await nextTick()
+    wrapper.unmount()
+    await settle()
+    expect(FakeSocket.opened).toHaveLength(0)
+    expect(clients).toHaveLength(0)
+  })
+
+  it('takes the keyboard only while its window is in front', async () => {
+    const front = ref(false)
+    await mountApp(VmConsole, {
+      props: { vm: '0a1b2c3d4e5f' },
+      global: {
+        provide: {
+          [WINDOW_SECTION as symbol]: { section: ref(undefined), navigate: () => undefined, front },
+        },
+      },
+    })
+    clients[0]!.dispatchEvent(new CustomEvent('connect'))
+    expect(clients[0]!.focus).not.toHaveBeenCalled()
   })
 
   it('says why the console closed and connects again', async () => {

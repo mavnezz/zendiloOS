@@ -21,6 +21,7 @@ const { terminals } = vi.hoisted(() => ({
     data?: (data: string) => void
     resized?: (size: { cols: number; rows: number }) => void
     disposed: boolean
+    focused: number
     modes: { applicationCursorKeysMode: boolean }
   }[],
 }))
@@ -31,6 +32,7 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24
     written: unknown[] = []
     disposed = false
+    focused = 0
     modes = { applicationCursorKeysMode: false }
     data?: (data: string) => void
     resized?: (size: { cols: number; rows: number }) => void
@@ -39,7 +41,9 @@ vi.mock('@xterm/xterm', () => ({
     }
     loadAddon(): void {}
     open(): void {}
-    focus(): void {}
+    focus(): void {
+      this.focused += 1
+    }
     dispose(): void {
       this.disposed = true
     }
@@ -249,6 +253,49 @@ describe('the sandbox terminal window', () => {
     expect(FakeSocket.made).toHaveLength(2)
     expect(first.closed).toBe(true)
     expect(sessionOf(FakeSocket.made[1]!)).toBe('main')
+  })
+
+  it('waits for a sandbox that is still starting, then connects', async () => {
+    const starting = sandbox('sb-web', 'web', { power: 'running', busy: 'booting' })
+    on('GET', '/api/v1/sandboxes', sandboxesOverview([starting]))
+    const { queryClient } = await mountWindow()
+    expect(FakeSocket.made).toHaveLength(0)
+    expect(page()).toContain(t('sandboxes.terminalWindow.booting', { name: 'web' }))
+
+    on('GET', '/api/v1/sandboxes', sandboxesOverview([WEB]))
+    await queryClient.invalidateQueries()
+    await settle()
+    expect(FakeSocket.made).toHaveLength(1)
+  })
+
+  it('tries again by itself when the first try is refused, but not for ever', async () => {
+    await mountWindow()
+    for (let tries = 1; tries <= 6; tries++) {
+      vi.useFakeTimers()
+      FakeSocket.made
+        .at(-1)!
+        .onmessage?.({ data: JSON.stringify({ type: 'error', message: 'not ready' }) })
+      vi.advanceTimersByTime(3000)
+      vi.useRealTimers()
+      await settle()
+    }
+    expect(FakeSocket.made).toHaveLength(4)
+    await click(new RegExp(t('sandboxes.terminalWindow.again')))
+    expect(FakeSocket.made).toHaveLength(5)
+  })
+
+  it('takes the keyboard only while its window is in front', async () => {
+    const front = ref(false)
+    section.value = 'sb-web'
+    await mountApp(SandboxTerminalWindow, {
+      global: {
+        provide: { [WINDOW_SECTION as symbol]: { section, navigate: () => undefined, front } },
+      },
+    })
+    expect(terminals[0]!.focused).toBe(0)
+    front.value = true
+    await settle()
+    expect(terminals[0]!.focused).toBe(1)
   })
 
   it('asks to open one from the app once the last window is closed', async () => {

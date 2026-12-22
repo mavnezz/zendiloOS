@@ -4,9 +4,8 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { SandboxConnection } from '@/shared/api/types'
-import { problemMessage } from '@/shared/i18n'
-import { Alert } from '@/shared/ui/alert'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 
 import { useConnections, useSandboxes } from '../api'
@@ -24,16 +23,23 @@ const { data: overview } = useSandboxes()
 const chosen = ref('')
 
 const sandboxes = computed(() => overview.value?.sandboxes ?? [])
-const { data: refused, error: refusedError } = useConnections(() => ({
+const {
+  data: refused,
+  error: refusedError,
+  refetch: readRefused,
+} = useConnections(() => ({
   sandbox: chosen.value || null,
   refused: true,
   limit: 50,
 }))
-const { data: all, error: allError } = useConnections(() => ({
+const {
+  data: all,
+  error: allError,
+  refetch: readAll,
+} = useConnections(() => ({
   sandbox: chosen.value || null,
   limit: 200,
 }))
-const error = computed(() => refusedError.value ?? allError.value)
 
 // A refused destination allowed for its sandbox, while it is there.
 const allowing = ref<{ sandbox: string; opening: string } | null>(null)
@@ -107,13 +113,13 @@ const reach = computed(() => [
       </NativeSelect>
     </div>
 
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-
     <section class="grid gap-2" aria-labelledby="sandbox-network-refused">
       <h3 id="sandbox-network-refused" class="text-base font-semibold">
         {{ t('sandboxes.network.refusedTitle') }}
       </h3>
+      <LoadState :loaded="!!refused" :error="refusedError" :retry="readRefused" />
       <ConnectionList
+        v-if="refused"
         :entries="refusedEntries"
         :across="!chosen"
         :empty="t('sandboxes.network.noneRefused')"
@@ -126,8 +132,10 @@ const reach = computed(() => [
       <h3 id="sandbox-network-all" class="text-base font-semibold">
         {{ t('sandboxes.network.allTitle') }}
       </h3>
+      <LoadState :loaded="!!all" :error="allError" :retry="readAll" />
       <ConnectionList
-        :entries="all?.entries ?? []"
+        v-if="all"
+        :entries="all.entries"
         :across="!chosen"
         :empty="t('sandboxes.network.none')"
         data-testid="sandbox-network-all"

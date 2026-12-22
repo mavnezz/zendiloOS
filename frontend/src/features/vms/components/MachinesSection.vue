@@ -10,6 +10,7 @@ import { useOpenApp } from '@/shared/lib/window-section'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
+import { LoadState } from '@/shared/ui/load-state'
 
 import { useBackupActions, useVmActions, useVmImages, useVms, useVmStats } from '../api'
 import { beingMade, workOf } from '../lib/backups'
@@ -31,7 +32,7 @@ const openApp = useOpenApp()
 const actions = useVmActions()
 const backups = useBackupActions()
 const jobs = useJobsStore()
-const { data: vms, error, isPending } = useVms()
+const { data: vms, error, refetch } = useVms()
 const { data: images } = useVmImages()
 const stats = useVmStats()
 
@@ -95,49 +96,56 @@ function forceOff(): void {
       </Button>
     </header>
 
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
     <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
 
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
-    <div
-      v-else-if="!vms?.length"
-      class="grid justify-items-center gap-3 rounded-xl border border-dashed p-10 text-center"
-      data-testid="vms-empty"
+    <LoadState
+      :loaded="vms !== undefined"
+      :error="error"
+      :retry="refetch"
+      :empty="!vms?.length"
+      class="h-40"
     >
-      <MonitorCog class="size-10 text-muted-foreground" />
-      <p class="font-medium">{{ t('vms.empty') }}</p>
-      <p class="max-w-md text-sm text-muted-foreground">{{ t('vms.emptyHint') }}</p>
-      <div class="flex flex-wrap justify-center gap-2">
-        <Button @click="creating = true">
-          <Plus />
-          {{ t('vms.create') }}
-        </Button>
-        <Button variant="outline" @click="emit('library')">
-          {{ t('vms.devices.toImages') }}
-        </Button>
-      </div>
-    </div>
-    <template v-else>
-      <VmsOverview :vms="vms" :plugin="plugin" :stats="stats" />
-      <ul class="grid gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
-        <li v-for="vm in vms" :key="vm.id">
-          <VmCard
-            :vm="vm"
-            :load="loadOf(vm)"
-            :busy="busy === vm.id"
-            :work="workOf(jobs.list, vm.name) ?? null"
-            :cut-off="vm.state === 'creating' && !beingMade(jobs.list, vm.name)"
-            @console="openApp?.('vm-console', vm.id)"
-            @start="act(vm, actions.start)"
-            @shut-down="act(vm, actions.shutDown)"
-            @cancel="act(vm, backups.cancel)"
-            @action="(id) => menu(vm, id)"
-            @storage="openApp?.('settings', 'storage-pools')"
-            @dismiss-note="act(vm, actions.dismissDefinedAgain)"
-          />
-        </li>
-      </ul>
-    </template>
+      <template #empty>
+        <div
+          class="grid justify-items-center gap-3 rounded-xl border border-dashed p-10 text-center"
+          data-testid="vms-empty"
+        >
+          <MonitorCog class="size-10 text-muted-foreground" />
+          <p class="font-medium">{{ t('vms.empty') }}</p>
+          <p class="max-w-md text-sm text-muted-foreground">{{ t('vms.emptyHint') }}</p>
+          <div class="flex flex-wrap justify-center gap-2">
+            <Button @click="creating = true">
+              <Plus />
+              {{ t('vms.create') }}
+            </Button>
+            <Button variant="outline" @click="emit('library')">
+              {{ t('vms.devices.toImages') }}
+            </Button>
+          </div>
+        </div>
+      </template>
+      <template v-if="vms">
+        <VmsOverview :vms="vms" :plugin="plugin" :stats="stats" />
+        <ul class="grid gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
+          <li v-for="vm in vms" :key="vm.id">
+            <VmCard
+              :vm="vm"
+              :load="loadOf(vm)"
+              :busy="busy === vm.id"
+              :work="workOf(jobs.list, vm.name) ?? null"
+              :cut-off="vm.state === 'creating' && !beingMade(jobs.list, vm.name)"
+              @console="openApp?.('vm-console', vm.id)"
+              @start="act(vm, actions.start)"
+              @shut-down="act(vm, actions.shutDown)"
+              @cancel="act(vm, backups.cancel)"
+              @action="(id) => menu(vm, id)"
+              @storage="openApp?.('settings', 'storage-pools')"
+              @dismiss-note="act(vm, actions.dismissDefinedAgain)"
+            />
+          </li>
+        </ul>
+      </template>
+    </LoadState>
 
     <CreateVmDialog
       v-model:open="creating"

@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 
 import { socketProtocols } from '@/shared/api/session-secrets'
 import { useTouchInput } from '@/shared/lib/media'
+import { useWindowFront } from '@/shared/lib/window-section'
 import { keySequence, type TerminalKey, withCtrl } from '@/shared/lib/terminal-keys'
 import { TerminalKeys } from '@/shared/ui/terminal-keys'
 import type { TerminalMessage } from '@/shared/api/types'
@@ -17,12 +18,14 @@ import { sandboxTerminalUrl } from '../api'
 /**
  * One terminal window in a sandbox: its own WebSocket, attached to the
  * tmux session `session`, which goes on when the window closes.
- * `active`: shown, so it takes the keyboard and its size.
+ * `active`: shown, so it takes its size, and the keyboard while its window
+ * is in front.
  */
 const props = defineProps<{ sandbox: string; session: string; active: boolean }>()
 const emit = defineEmits<{ state: [state: 'open' | 'ended' | 'failed', reason?: string] }>()
 
 const { t } = useI18n()
+const front = useWindowFront()
 const box = ref<HTMLElement | null>(null)
 let terminal: Terminal | null = null
 let fit: FitAddon | null = null
@@ -103,18 +106,15 @@ onMounted(() => {
   })
   observer = new ResizeObserver(resize)
   observer.observe(box.value!)
-  if (props.active) terminal.focus()
+  if (props.active && front.value) terminal.focus()
 })
 
-watch(
-  () => props.active,
-  async (active) => {
-    if (!active) return
-    await nextTick()
-    resize()
-    terminal?.focus()
-  },
-)
+watch([() => props.active, front], async ([active, inFront]) => {
+  if (!active) return
+  await nextTick()
+  resize()
+  if (inFront) terminal?.focus()
+})
 
 onBeforeUnmount(() => {
   observer?.disconnect()

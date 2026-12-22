@@ -209,6 +209,27 @@ describe('the Sandboxes app', () => {
     )
   })
 
+  it('reads them again once a job on one has ended', async () => {
+    await mountSandboxes()
+    const jobs = useJobsStore()
+    jobs.update(job(9, 'sandboxes.start', { target: 'api' }))
+    await settle()
+    const before = called('GET', '/api/v1/sandboxes').length
+    jobs.update(job(9, 'sandboxes.start', { target: 'api', state: 'succeeded', finished_at: 5 }))
+    await settle()
+    expect(called('GET', '/api/v1/sandboxes').length).toBeGreaterThan(before)
+  })
+
+  it('says that the sandboxes cannot be read, not that there are none', async () => {
+    on('GET', '/api/v1/sandboxes', problem(502, 'agent_failed', 'libvirt hung up'))
+    await mountSandboxes()
+    expect(page()).toContain('libvirt hung up')
+    on('GET', '/api/v1/sandboxes', sandboxesOverview([WEB]))
+    await click(t('common.tryAgain'))
+    expect(page()).not.toContain('libvirt hung up')
+    expect(card('sb-web')).toContain('web')
+  })
+
   it('warns that nothing can start without the relay', async () => {
     on('GET', '/api/v1/sandboxes', sandboxesOverview([WEB, API], { relay: false }))
     await mountSandboxes()

@@ -306,6 +306,16 @@ describe('a sandbox’s page', () => {
     expect(wrapper.emitted('update:tab')?.at(-1)).toEqual(['settings'])
   })
 
+  it('keeps what was typed in its settings while another tab is looked at', async () => {
+    const { wrapper } = await mountPage(STOPPED, 'settings')
+    await type('#sandbox-settings-keep', '25')
+    await wrapper.setProps({ tab: 'overview' })
+    await settle()
+    await wrapper.setProps({ tab: 'settings' })
+    await settle()
+    expect(input('sandbox-settings-keep').value).toBe('25')
+  })
+
   it('keeps as many checkpoints as its settings say', async () => {
     on('PUT', '/api/v1/sandboxes/sb-api', STOPPED)
     await mountPage(STOPPED, 'settings')

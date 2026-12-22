@@ -122,6 +122,7 @@ const tabs = computed(() => TABS.map((id) => ({ id, label: t(`vms.edit.tabs.${id
 <template>
   <ModalDialog
     v-model:open="open"
+    keeps-input
     :title="t('vms.edit.title', { name: vm.name })"
     :close-label="t('desktop.close')"
     wide
