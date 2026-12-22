@@ -1790,8 +1790,8 @@ pub enum Response {
         docker: Option<DockerPlace>,
     },
     /// The volume's mounts are in place; `missing`: shares named whose
-    /// datasets the pool does not have; `changed`: a unit was written or
-    /// enabled anew.
+    /// datasets the pool does not have; `changed`: a unit was written, or
+    /// one was there but not mounted, as after a boot without the pool.
     VolumeMounted {
         #[serde(default)]
         missing: Vec<ShareName>,

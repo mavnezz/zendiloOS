@@ -1713,7 +1713,7 @@ impl Pools {
     /// [`Request::MountVolume`] says: the units written as creating them
     /// writes them, only where they differ, enabled, systemd reloaded once,
     /// then started, the volume's first. Docker, whose data it holds,
-    /// starts once its mount is new.
+    /// starts once its mount is new: its unit written, or not mounted before.
     ///
     /// [`Request::MountVolume`]: zendiloos_agent_proto::Request::MountVolume
     pub(crate) async fn mount_volume(
@@ -1781,6 +1781,9 @@ impl Pools {
         } else {
             reload_if_behind(&self.systemctl, &unit_name(volume)).await?;
         }
+        // Mounts made anew: their units written, or there but not mounted,
+        // as after a boot without the pool.
+        let anew = !written.is_empty() || self.any_down(&names).await?;
         let mut failed = Vec::new();
         for unit in &names {
             if let Err(error) = run(&self.systemctl, &["start", unit]).await {
@@ -1789,7 +1792,7 @@ impl Pools {
         }
         // The folders apps and projects mount from it, pinned again once its
         // mounts are back, before Docker starts their containers.
-        if !written.is_empty() && failed.is_empty() {
+        if anew && failed.is_empty() {
             let root = self.paths.volumes.join(format!("volume{}", volume.get()));
             for unit in crate::app_shares::units_pinning_on(&self.paths, &root) {
                 if let Err(error) = run(&self.systemctl, &["start", &unit]).await {
@@ -1798,7 +1801,8 @@ impl Pools {
             }
         }
         if docker_here
-            && (docker_waits || written.contains(&docker_unit_name(volume)))
+            && (docker_waits || anew)
+            && failed.is_empty()
             && self.docker.path().exists()
             && let Err(error) = run(&self.systemctl, &["start", "docker.service"]).await
         {
@@ -1807,7 +1811,16 @@ impl Pools {
         if !failed.is_empty() {
             return Err(OperationError::Failed(format!("cannot mount {}", failed.join(", "))));
         }
-        Ok(Response::VolumeMounted { missing, changed: !written.is_empty() })
+        Ok(Response::VolumeMounted { missing, changed: anew })
+    }
+
+    /// Whether one of `units` is not active, as `systemctl is-active` says
+    /// of each on a line; its non-zero status then is an answer.
+    async fn any_down(&self, units: &[&str]) -> Result<bool, OperationError> {
+        let args = [&["is-active"][..], units].concat();
+        let said = zendiloos_exec::run(&self.systemctl, &args, LIMITS).await?;
+        let said = String::from_utf8(said.stdout).map_err(|_| OperationError::NotUtf8)?;
+        Ok(said.lines().any(|state| state.trim() != "active"))
     }
 
     /// Docker's drop-in: it starts only with its data on `volume` mounted.

@@ -1862,6 +1862,20 @@ async fn a_volumes_mounts_are_made_as_creating_them_writes_them_and_once() {
         "{calls:#?}"
     );
     assert!(calls.contains(&"systemctl show --property=NeedDaemonReload --value volume1.mount".to_owned()));
+
+    // The units there, but nothing mounted: started without the pool, which
+    // is imported now. What waited for it starts.
+    fs::remove_file(host.path("calls.log")).unwrap();
+    program(&host, "systemctl", "case \"$1\" in is-active) printf 'failed\\ninactive\\n'; exit 3 ;; esac");
+    let returned = host.run(mount_volume(1, &["photos"])).await;
+    assert_eq!(returned, Response::VolumeMounted { missing: Vec::new(), changed: true });
+    let calls = host.calls();
+    let started = &calls[calls.len() - 2..];
+    assert_eq!(
+        started,
+        ["systemctl start zendiloos-project-immich-shares.service", "systemctl start docker.service"],
+        "{calls:#?}"
+    );
 }
 
 #[tokio::test]
