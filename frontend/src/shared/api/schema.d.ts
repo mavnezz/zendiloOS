@@ -4498,12 +4498,14 @@ export interface paths {
         /**
          * Forgets a pool gone for good: one the configuration names that is not
          *     imported and that no disk here holds (`missing` in the absent pools).
-         *     The records of its shares go, then its mount units and its GUID; no ZFS
-         *     command touches it, and nothing is deleted on any disk. Its name, its
-         *     volume number and its shares' names are free again. Refused while apps,
-         *     the personal folders, the virtual machines' or the sandboxes' storage or
-         *     Docker's data are on it, or something uses one of its shares. Audited as
-         *     `storage.forget_pool`. Needs `storage.manage`.
+         *     Its mount units go, then the records of its shares and of the virtual
+         *     machines' storage on it, and its GUID; no ZFS command touches it, and
+         *     nothing is deleted on any disk. Its name, its volume number and its
+         *     shares' names are free again. Refused while apps, the personal folders
+         *     or the sandboxes' storage are on it, Docker's data without `docker`, a
+         *     virtual machine with a disk or an image of their library, or something
+         *     uses one of its shares. Audited as `storage.forget_pool`. Needs
+         *     `storage.manage`.
          */
         post: operations["forget_pool"];
         delete?: never;
@@ -7835,6 +7837,12 @@ export interface components {
         ForgetPoolRequest: {
             /** @description The pool's name, typed again. */
             confirm: string;
+            /**
+             * @description Docker's data was on it and goes with it (`docker` in the absent
+             *     pools): the containers, images and volumes kept there. Docker stays
+             *     off until its data is put on another pool.
+             */
+            docker?: boolean;
             name: string;
         };
         FoundDevice: {
@@ -8473,6 +8481,8 @@ export interface components {
          *     the virtual machines' storage are on it.
          */
         NamedPool: {
+            /** @description Docker's data is on it. */
+            docker: boolean;
             mount_point: string;
             name: string;
             shares: string[];
@@ -22151,7 +22161,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `forbidden`; `refused`: it is another volume */
+            /** @description `forbidden` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22162,6 +22172,15 @@ export interface operations {
             };
             /** @description `not_found`: no such pool */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `refused`: it is another volume */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22200,7 +22219,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `forbidden`; `refused`: something uses one of its shares */
+            /** @description `forbidden` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22218,7 +22237,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `pool_in_use`: the detail names what else is on it */
+            /** @description `pool_in_use`: the detail names what else is on it; `refused`: something uses one of its shares, or a virtual machine or an image is on it */
             409: {
                 headers: {
                     [name: string]: unknown;

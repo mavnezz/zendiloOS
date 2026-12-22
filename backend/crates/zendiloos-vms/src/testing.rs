@@ -291,6 +291,8 @@ pub struct FakeVmHost {
     pub calls: Mutex<Vec<String>>,
     /// Listing the snapshots fails.
     pub fail_list: AtomicBool,
+    /// The VMs that start with the machine but stayed off, until asked for.
+    pub start_failures: Mutex<Vec<String>>,
     /// The next definition fails with this.
     pub fail_define: Mutex<Option<String>>,
     /// The next definition waits for this to be notified first.
@@ -379,6 +381,7 @@ impl Default for FakeVmHost {
             looks: AtomicU64::new(0),
             calls: Mutex::default(),
             fail_list: AtomicBool::new(false),
+            start_failures: Mutex::default(),
             fail_define: Mutex::default(),
             hold_define: Mutex::default(),
             zvols: Mutex::default(),
@@ -689,6 +692,11 @@ impl VmHost for FakeVmHost {
 
     async fn states(&self, _: &RequestContext) -> Result<BTreeMap<String, PowerState>, PortError> {
         Ok(lock(&self.domains).clone())
+    }
+
+    async fn take_start_failures(&self, _: &RequestContext) -> Result<Vec<String>, PortError> {
+        self.call("start failures".to_owned());
+        Ok(std::mem::take(&mut *lock(&self.start_failures)))
     }
 
     async fn counters(&self, _: &RequestContext) -> Result<BTreeMap<String, VmCounters>, PortError> {

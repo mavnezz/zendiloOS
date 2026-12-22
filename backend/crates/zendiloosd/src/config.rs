@@ -32,11 +32,6 @@ pub struct Config {
     pub network: NetworkConfig,
     pub log: LogConfig,
     pub updates: UpdatesConfig,
-    /// Run in the recovery mode (docs/architecture.md, 4.15), as the kernel
-    /// does when started with `zendiloos.recovery` (GRUB's entry
-    /// "zendiloOS (recovery)"): an empty database of its own, nothing
-    /// done to the machine but the restore of a configuration backup.
-    pub recovery: bool,
 }
 
 /// Where zendiloOS's releases come from, and what changed in the one that
@@ -121,7 +116,6 @@ impl Default for Config {
             network: NetworkConfig::default(),
             log: LogConfig::default(),
             updates: UpdatesConfig::default(),
-            recovery: false,
         }
     }
 }

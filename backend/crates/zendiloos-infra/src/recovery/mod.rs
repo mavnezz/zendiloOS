@@ -44,6 +44,9 @@ const STAGED: &str = "zendiloos.db";
 /// until what follows a restore at the start is done
 /// ([`restore_to_follow_up`], [`restore_followed_up`]).
 const FOLLOW_UP: &str = "follow-up";
+/// The database of a backup being restored, until it is staged: its name's
+/// beginning.
+const INCOMING: &str = "incoming";
 /// A restore's request carries at most this much of the files at once: a
 /// request may have 2 MiB, base64 takes a third more.
 const BATCH: usize = 1024 * 1024;
@@ -471,7 +474,7 @@ impl Restorer for ConfigurationRestorer {
         context: &RequestContext,
     ) -> Result<Restored, RestoreError> {
         let staging = folder(&self.state, RESTORE)?;
-        let incoming = staging.join(unique("incoming"));
+        let incoming = staging.join(unique(INCOMING));
         let phrase = passphrase.expose().to_owned();
         let target = incoming.clone();
         let read = tokio::task::spawn_blocking(move || archive::read(&archive, &phrase, &target))
@@ -534,6 +537,30 @@ impl Restorer for ConfigurationRestorer {
         let mut manifest = domain_manifest(&opened.manifest);
         manifest.schema = schema;
         Ok(Restored { manifest, warnings, https_port, network })
+    }
+}
+
+/// At startup, before anything is restored: the databases of restores cut
+/// off (a power cut, zendiloosd killed) before they were staged go. They are
+/// a backup's in the clear, and nothing else looks at them.
+pub fn forget_cut_off_restores(state: &Path) {
+    let entries = match fs::read_dir(state.join(RESTORE)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(%error, "restore: cannot look for what one cut off left");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        // With what SQLite writes beside it.
+        let left = entry.file_name().to_str().is_some_and(|name| name.starts_with(&format!("{INCOMING}-")));
+        if left {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => tracing::info!("restore: the database one cut off left is removed"),
+                Err(error) => tracing::warn!(%error, "restore: cannot remove what one cut off left"),
+            }
+        }
     }
 }
 

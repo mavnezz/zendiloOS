@@ -83,6 +83,43 @@ pub fn message(notification: &Notification, host: &str, language: Language) -> M
                 "errors were found and repaired.",
             ),
         ),
+        "pool_data_errors" if german => (
+            format!("Pool {} hat beschädigte Dateien", param("pool")),
+            format!(
+                "{} ZFS kann sie nicht reparieren. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten \
+                 Sicherungen die guten Kopien verdrängen.",
+                match param("files") {
+                    "1" => "Eine Datei hat Fehler.".to_owned(),
+                    files => format!("{files} Dateien haben Fehler."),
+                }
+            ),
+        ),
+        "pool_data_errors" => (
+            format!("Pool {} has damaged files", param("pool")),
+            format!(
+                "{} ZFS cannot repair them. Restore them from a backup before the next backups replace the good \
+                 copies.",
+                match param("files") {
+                    "1" => "One file has errors.".to_owned(),
+                    files => format!("{files} files have errors."),
+                }
+            ),
+        ),
+        "vms_not_started" if german => (
+            "Virtuelle Maschinen nicht gestartet".to_owned(),
+            format!(
+                "Sie starten mit dem NAS, blieben aber aus: {}. Starten Sie sie von Hand; schlägt das fehl, steht \
+                 dort, woran es liegt.",
+                param("names")
+            ),
+        ),
+        "vms_not_started" => (
+            "Virtual machines did not start".to_owned(),
+            format!(
+                "They start with the NAS but stayed off: {}. Start them by hand; should that fail, it says why.",
+                param("names")
+            ),
+        ),
         "volume_filling" if german => (
             format!("Pool {} ist zu {} % voll", param("pool"), param("percent")),
             "Geben Sie Platz frei oder erweitern Sie, bevor er voll ist.".to_owned(),
@@ -585,6 +622,18 @@ mod tests {
                 vec![("pool", "tank")],
                 "Data check of tank finished",
                 "Datenprüfung von tank abgeschlossen",
+            ),
+            (
+                "pool_data_errors",
+                vec![("pool", "tank"), ("files", "3")],
+                "Pool tank has damaged files",
+                "Pool tank hat beschädigte Dateien",
+            ),
+            (
+                "vms_not_started",
+                vec![("names", "web")],
+                "Virtual machines did not start",
+                "Virtuelle Maschinen nicht gestartet",
             ),
             (
                 "volume_filling",

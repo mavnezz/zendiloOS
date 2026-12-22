@@ -58,18 +58,19 @@ use zendiloos_infra::sqlite::{
     SqliteBackupAccounts, SqliteBackupRuns, SqliteBackupSettings, SqliteBackupTasks, SqliteCertificates,
     SqliteChannels, SqliteConfigurationPlans, SqliteDiskInventory, SqliteEjectedDrives, SqliteEnclosure,
     SqliteFirewall, SqliteGroups, SqliteInstalledApps, SqliteJobs, SqliteNetworkSettings,
-    SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSandboxBases,
-    SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces, SqliteSandboxSettings, SqliteSandboxes,
-    SqliteSecurity, SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects, SqliteShares,
-    SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups,
-    SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
+    SqliteNotifications, SqliteOperators, SqlitePoolErrorsTold, SqlitePreferences, SqliteProjects,
+    SqliteSandboxBases, SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces,
+    SqliteSandboxSettings, SqliteSandboxes, SqliteSecurity, SqliteSelfTestPlans, SqliteSessions,
+    SqliteShareProjects, SqliteShares, SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings,
+    SqliteUpsSettings, SqliteVmBackups, SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms,
+    SqliteVolumeBackups,
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
 use zendiloos_kernel::{AllWork, AnyHold, AuditLog, Clock, RequestContext};
 use zendiloos_network::application::{ConfigureNetwork, Looked, NetworkPorts, NetworkUseCases};
-use zendiloos_notify::Notifier;
 use zendiloos_notify::channels::{ChannelPorts, Channels};
+use zendiloos_notify::{Level, NewNotification, Notifier};
 use zendiloos_recovery::application::{Recovery, RecoveryPorts, Restoring};
 use zendiloos_sandboxes::application::{NothingWithIt, RelayControl, Sandboxes, SandboxesPorts};
 use zendiloos_sharing::application::{FilesUseCases, SharingPorts, SharingUseCases};
@@ -133,8 +134,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // no Samba or NFS written, no firewall, certificates or network put in
     // force from that empty database); only the setup's restore, staged
     // for the machine's own database, after which the machine restarts.
-    let recovery_mode = config.recovery || kernel_asks_for_recovery();
+    let recovery_mode = kernel_asks_for_recovery();
     let live_state = config.state_dir.clone();
+    // In the recovery mode too: its restore is staged there as well.
+    zendiloos_infra::recovery::forget_cut_off_restores(&live_state);
     let config = if recovery_mode { recovery_config(config)? } else { forget_recovery(config) };
     let background = !recovery_mode;
     let database = open_database(&config).await?;
@@ -236,7 +239,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let agent_for_sharing = agent.clone();
     let console_agent = agent.clone();
     let network_agent = agent.clone();
-    let agent_storage = Arc::new(AgentStorage::new(agent.clone()));
+    // A pool's import may take hours, as moving Docker's data does.
+    let agent_storage = Arc::new(AgentStorage::new(agent.clone()).importing(moving_agent.clone()));
     let agent_storage_for_sharing = agent_storage.clone();
     let docker = Docker::new(agent_storage.clone(), audit.clone(), Arc::new(SystemClock), jobs.clone());
     // Samba and NFS follow a volume whose mounts came back, and the VMs on
@@ -267,6 +271,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         enclosure: Arc::new(SqliteEnclosure::new(database.clone())),
         inventory: Arc::new(SqliteDiskInventory::new(database.clone())),
         ejected: Arc::new(SqliteEjectedDrives::new(database.clone())),
+        errors_told: Arc::new(SqlitePoolErrorsTold::new(database.clone())),
         drive_users: Arc::new(drive_users.clone()),
         admin: agent_storage,
         jobs: jobs.clone(),
@@ -646,6 +651,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     let snapshots = if background { spawn_snapshot_schedules(sharing.clone()) } else { left_out() };
     let vm_snapshots = if background { spawn_vm_snapshot_schedules(vms.clone()) } else { left_out() };
+    let vm_start_failures =
+        if background { spawn_vm_start_failures(vms.clone(), notifier.clone()) } else { left_out() };
     let migrations = if background { spawn_permission_migrations(sharing.clone()) } else { left_out() };
     let self_tests =
         if background { spawn_self_test_schedule(storage.self_test_schedule.clone()) } else { left_out() };
@@ -715,6 +722,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     monitor.abort();
     snapshots.abort();
     vm_snapshots.abort();
+    vm_start_failures.abort();
     backup_schedule.abort();
     ups_watch.abort();
     configuration_backups.abort();
@@ -898,8 +906,8 @@ fn unix_transports(config: &AgentConfig) -> UnixTransports {
         // deploy with its pull. The agent waits for a turn half of this at
         // most and works within the other half.
         patient: UnixTransport::new(&config.socket, DOCKER_PATIENCE),
-        // Copying Docker's data to another pool; the agent gives up after
-        // six hours.
+        // Copying Docker's data to another pool, importing one; the agent
+        // gives up after six hours.
         moving: UnixTransport::new(&config.socket, Duration::from_secs(6 * 3600 + 600)),
         // Backup tasks: a listing of a server's folder within minutes; a
         // run or restore within a day, the agent's unit ten minutes sooner.
@@ -1144,6 +1152,28 @@ fn spawn_vm_snapshot_schedules(vms: Vms) -> JoinHandle<()> {
         loop {
             every.tick().await;
             vms.take_due_snapshots().await;
+        }
+    })
+}
+
+/// Tells of VMs that start with the NAS but stayed off: the agent tries
+/// them for some minutes after the boot.
+fn spawn_vm_start_failures(vms: Vms, notifier: Notifier) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(60));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            match vms.start_failures(&RequestContext::default()).await {
+                Ok(names) if !names.is_empty() => {
+                    let told = NewNotification::new(Level::Warning, "vms_not_started")
+                        .with("count", names.len().to_string())
+                        .with("names", names.join(", "));
+                    notifier.notify(told).await;
+                }
+                Ok(_) => {}
+                Err(error) => tracing::debug!(%error, "vms: cannot ask which stayed off"),
+            }
         }
     })
 }
@@ -1521,6 +1551,35 @@ mod tests {
         let normal = forget_recovery(config);
         assert_eq!(normal.state_dir, dir.path());
         assert!(!normal.recovery_dir().exists(), "what it left goes");
+    }
+
+    /// systemd's generator, which masks the pools' and services' units,
+    /// reads the kernel's command line as zendiloosd does.
+    #[test]
+    fn the_generator_takes_the_recovery_mode_for_the_word_alone_too() {
+        let script = include_str!("../../../../packaging/systemd/zendiloos-recovery-generator");
+        assert!(script.contains(" /proc/cmdline "));
+        for line in [
+            "quiet zendiloos.recovery systemd.unit=zendiloos-recovery.target",
+            "zendiloos.recovery",
+            "quiet zendiloos.recovery=0",
+            "systemd.unit=zendiloos-recovery.target",
+            "quiet * splash",
+            "",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (command_line, early) = (dir.path().join("cmdline"), dir.path().join("early"));
+            std::fs::write(&command_line, format!("{line}\n")).unwrap();
+            std::fs::create_dir(&early).unwrap();
+            let generator = dir.path().join("generator");
+            let here = format!(" {} ", command_line.display());
+            std::fs::write(&generator, script.replace(" /proc/cmdline ", &here)).unwrap();
+            let ran =
+                std::process::Command::new("sh").args([&generator, dir.path(), &early]).status().unwrap();
+            assert!(ran.success(), "{line:?}");
+            let masked = early.join("zfs-import-cache.service").is_symlink();
+            assert_eq!(masked, asks_for_recovery(line), "{line:?}");
+        }
     }
 
     /// Each transport waits for its long work as long as the agent may

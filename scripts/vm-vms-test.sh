@@ -371,8 +371,8 @@ note "on $pool (volume $volume)"
 grep -qx "$pool/zendiloos.vms" <<<"$(vm "findmnt -n -o SOURCE /volume$volume/@vms")" || fail "/volume$volume/@vms is not mounted"
 grep -q '^off off off' <<<"$(vm "sudo zfs get -H -o value setuid,devices,exec $pool/zendiloos.vms" | tr '\n' ' ')" \
     || fail "the dataset allows setuid, devices or exec"
-grep -q "RequiresMountsFor=/volume$volume/@vms" <<<"$(vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf')" \
-    || fail "libvirt does not wait for the storage"
+vm '! test -e /etc/systemd/system/libvirtd.service.d/zendiloos.conf' \
+    || fail "libvirt waits for the storage: a pool missing would keep every VM off"
 vm 'systemctl is-active --quiet libvirtd.service' || fail "libvirtd does not run"
 vm 'test -d /run/zendiloos-vms' || fail "the consoles' folder is missing"
 [[ $(vm 'stat -c %U:%G:%a /run/zendiloos-vms') == libvirt-qemu:root:2770 ]] \
@@ -700,9 +700,7 @@ volume2=$(jq -r --arg s "$second" '.locations[] | select(.pool == $s) | .volume'
 grep -qx "$second/zendiloos.vms" <<<"$(vm "findmnt -n -o SOURCE /volume$volume2/@vms")" || fail "/volume$volume2/@vms is not mounted"
 grep -q '^off off off' <<<"$(vm "sudo zfs get -H -o value setuid,devices,exec $second/zendiloos.vms" | tr '\n' ' ')" \
     || fail "the second dataset allows setuid, devices or exec"
-drop_in=$(vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf')
-grep -q "RequiresMountsFor=/volume$volume/@vms" <<<"$drop_in" && grep -q "RequiresMountsFor=/volume$volume2/@vms" <<<"$drop_in" \
-    || fail "libvirt does not wait for both locations: $drop_in"
+vm '! test -e /etc/systemd/system/libvirtd.service.d/zendiloos.conf' || fail "libvirt waits for the locations"
 for held in "$first" "$second"; do
     code=$(status POST "/storage/pools/$held/destroy" "$(jq -n --arg p "$held" '{confirm: $p}')")
     [[ $code == 409 ]] && jq -e '.code == "pool_in_use" and (.detail | contains("virtual machines"))' "$work/last" >/dev/null \
@@ -827,9 +825,6 @@ if [[ -n $location_added ]]; then
     location_added=""
     if vm "sudo zfs list -H -o name $second/zendiloos.vms" >/dev/null 2>&1; then fail "$second/zendiloos.vms stayed"; fi
     vm "sudo test ! -e '/etc/systemd/system/volume$volume2-\\x40vms.mount'" || fail "the location's mount unit stayed"
-    if grep -q "/volume$volume2/@vms" <<<"$(vm 'sudo cat /etc/systemd/system/libvirtd.service.d/zendiloos.conf')"; then
-        fail "libvirt still waits for the removed location"
-    fi
     vm 'systemctl is-active --quiet libvirtd.service' || fail "libvirtd stopped with the location"
     call GET /vms/plugin | jq -e --arg s "$second" '.locations | all(.pool != $s)' >/dev/null || fail "the location is still listed"
 fi

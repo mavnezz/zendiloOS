@@ -25,7 +25,7 @@ pub use enclosure::{
     Orientation, Override, PanelSide, PlacedSlot, Placement, Slot, SlotForm, SlotGroup, SlotState, detect,
     place, same_port,
 };
-pub use events::{FILL_THRESHOLDS, StorageEvent, disk_event, pool_events};
+pub use events::{ErrorsTold, FILL_THRESHOLDS, StorageEvent, disk_event, error_events, pool_events};
 pub use import::{
     AbsentPools, ImportablePool, KnownImportable, KnownPool, Mismatch, OtherPool, absent_pools, mismatch,
     used_volumes,

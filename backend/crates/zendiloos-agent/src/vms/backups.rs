@@ -296,7 +296,7 @@ impl Vms {
             )));
         }
         if !marker.over {
-            self.remove_vm(id).await?;
+            self.remove_vm(id, &[]).await?;
             return self.forget_restore(id);
         }
         let mut failed: Vec<String> = Vec::new();

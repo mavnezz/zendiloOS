@@ -22,6 +22,7 @@ impl AgentSystemAccounts {
     async fn create(&self, request: Request, context: &RequestContext) -> Result<Creation, PortError> {
         match call_raw(self.transport.as_ref(), request, context).await? {
             Response::Done => Ok(Creation::Created),
+            Response::TakenOver => Ok(Creation::TakenOver),
             Response::Error { code: ErrorCode::Conflict, .. } => Ok(Creation::NameTaken),
             Response::Error { code, message } => Err(agent_error(code, &message)),
             other => Err(unexpected(other)),
@@ -130,6 +131,7 @@ mod tests {
         let context = RequestContext::default();
         assert_eq!(system.create_user(&name("debian"), &context).await.unwrap(), Creation::NameTaken);
         assert_eq!(system.create_user(&name("alice"), &context).await.unwrap(), Creation::Created);
-        assert_eq!(system.create_user(&name("alice"), &context).await.unwrap(), Creation::NameTaken);
+        // Made before, without an account since: taken over.
+        assert_eq!(system.create_user(&name("alice"), &context).await.unwrap(), Creation::TakenOver);
     }
 }

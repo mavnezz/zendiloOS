@@ -93,6 +93,8 @@ pub struct Shares(
     /// The pools' GUIDs the configuration records, by name: none at first,
     /// as for a configuration from before they were kept.
     pub Mutex<std::collections::HashMap<String, u64>>,
+    /// The shares of a pool cannot be deleted.
+    pub std::sync::atomic::AtomicBool,
 );
 
 impl Shares {
@@ -218,6 +220,18 @@ impl ShareRepository for Shares {
         Ok(())
     }
 
+    async fn delete_on_pool(&self, pool: &str) -> Result<(), PortError> {
+        if self.11.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(PortError::new("shares", "the disk is full"));
+        }
+        let on_pool: Vec<ShareId> =
+            self.0.lock().unwrap().iter().filter(|share| share.pool == pool).map(|share| share.id).collect();
+        for id in on_pool {
+            self.delete(id).await?;
+        }
+        Ok(())
+    }
+
     async fn migrations_owed(&self) -> Result<Vec<ShareId>, PortError> {
         let shares = self.list().await?;
         let migrated = self.8.lock().unwrap();
@@ -338,6 +352,8 @@ pub struct Host {
     pub refuse_all_off: std::sync::atomic::AtomicBool,
     /// Every apply is refused, as when smbd does not restart.
     pub refuse_apply: std::sync::atomic::AtomicBool,
+    /// Applying never ends, as when zendiloosd stops meanwhile.
+    pub hang_apply: std::sync::atomic::AtomicBool,
     /// Destroying a dataset fails, as when it is busy; the agent mounts it
     /// again.
     pub refuse_destroy: std::sync::atomic::AtomicBool,
@@ -479,6 +495,9 @@ impl ShareHost for Host {
     ) -> Result<(), HostError> {
         if self.refuse_apply.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(HostError::Refused("smbd did not restart".into()));
+        }
+        if self.hang_apply.load(std::sync::atomic::Ordering::Relaxed) {
+            std::future::pending::<()>().await;
         }
         if self.refuse_all_off.load(std::sync::atomic::Ordering::Relaxed)
             && !config.services.smb

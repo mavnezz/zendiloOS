@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT guid, data_errors, scan_started_at FROM pool_errors_told",
+  "describe": {
+    "columns": [
+      {
+        "name": "guid",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pool_errors_told",
+            "name": "guid"
+          }
+        }
+      },
+      {
+        "name": "data_errors",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pool_errors_told",
+            "name": "data_errors"
+          }
+        }
+      },
+      {
+        "name": "scan_started_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pool_errors_told",
+            "name": "scan_started_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "adf83fa9559adf22be93ac13de51f71638301d0774a439035b2c8a836fbcab94"
+}

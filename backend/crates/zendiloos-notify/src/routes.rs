@@ -67,12 +67,14 @@ const fn kind(key: &'static str, group: Group, level: Level) -> Kind {
 }
 
 /// Every kind zendiloOS raises, in the order the table shows them.
-pub const KINDS: [Kind; 31] = [
+pub const KINDS: [Kind; 33] = [
     // Degraded a warning; faulted, removed or unavailable an error.
     kind("pool_trouble", Group::Storage, Level::Error),
     kind("pool_recovered", Group::Storage, Level::Success),
     // SMART getting worse a warning, failing an error.
     kind("disk_health", Group::Storage, Level::Error),
+    // Files ZFS cannot repair.
+    kind("pool_data_errors", Group::Storage, Level::Error),
     // 80 % a warning, 90 % an error.
     kind("volume_filling", Group::Storage, Level::Error),
     kind("scrub_errors", Group::Storage, Level::Warning),
@@ -88,6 +90,8 @@ pub const KINDS: [Kind; 31] = [
     kind("snapshot_failed", Group::Folders, Level::Warning),
     // Look after look: once until one works.
     kind("vm_snapshot_failed", Group::System, Level::Warning),
+    // Virtual machines that start with the NAS stayed off.
+    kind("vms_not_started", Group::System, Level::Warning),
     kind("updates_available", Group::System, Level::Info),
     // Done a success; the ZFS module missing for the new kernel an error.
     kind("updates_installed", Group::System, Level::Error),
