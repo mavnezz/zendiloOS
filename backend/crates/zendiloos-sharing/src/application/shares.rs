@@ -5,7 +5,7 @@
 //! what Samba and the file manager allow, and a change that takes access
 //! away from anyone also ends the share's open SMB connections.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use zendiloos_jobs::{Job, JobError};
@@ -210,23 +210,64 @@ pub(super) fn groups_of(names: &Names, account: i64) -> Vec<i64> {
     groups
 }
 
+/// What `account` may do where `rules` apply, with its groups and its role
+/// as `names` say: as [`effective`], but reading at most for an account
+/// whose role only reads.
+pub(super) fn allowed(rules: &[AccessRule], names: &Names, account: i64) -> Option<Access> {
+    let access = effective(rules, account, &groups_of(names, account))?;
+    Some(if names.read_only.contains(&account) { Access::Read } else { access })
+}
+
 /// The rules as Samba enforces them, by name, groups as groups: Samba
 /// follows their members itself. A disabled account may do nothing: its
 /// own rule becomes a denial, and where a group's rule would let it in, it
 /// is denied by name (`invalid users` wins over the group in `valid
 /// users`). Rules of accounts or groups deleted since are left out.
+///
+/// Where a group may write but one of its members only reads (its role, or
+/// its own rule, says so), the group is given reading alone and the
+/// members who write are named one by one: Samba lets whoever is in `write
+/// list` write, by name or through a group, and `read list` does not take
+/// that away. Members who come or go are followed too, as this is written
+/// again whenever a group's members change.
 pub(super) fn smb_access(rules: &[AccessRule], names: &Names) -> Vec<(Principal, Permission)> {
+    let enabled_members = |group: i64| {
+        let members = names.members.get(&group).map(Vec::as_slice).unwrap_or_default();
+        members.iter().copied().filter(|id| !names.disabled.contains(id))
+    };
+    let only_reads = |id: i64| allowed(rules, names, id) == Some(Access::Read);
+    let mut writers: BTreeSet<i64> = BTreeSet::new();
     let mut access: Vec<(Principal, Permission)> = rules
         .iter()
         .filter_map(|rule| match rule.subject {
             Subject::Account(id) => {
-                let permission =
-                    if names.disabled.contains(&id) { Permission::Deny } else { rule.permission };
+                let permission = match rule.permission {
+                    _ if names.disabled.contains(&id) => Permission::Deny,
+                    Permission::ReadWrite if names.read_only.contains(&id) => Permission::Read,
+                    permission => permission,
+                };
                 Some((Principal::User(names.accounts.get(&id)?.clone()), permission))
             }
-            Subject::Group(id) => Some((Principal::Group(names.groups.get(&id)?.clone()), rule.permission)),
+            Subject::Group(id) => {
+                let mut permission = rule.permission;
+                if permission == Permission::ReadWrite && enabled_members(id).any(only_reads) {
+                    permission = Permission::Read;
+                    writers.extend(
+                        enabled_members(id)
+                            .filter(|id| allowed(rules, names, *id) == Some(Access::ReadWrite))
+                            // Named by its own rule already.
+                            .filter(|id| !rules.iter().any(|r| r.subject == Subject::Account(*id))),
+                    );
+                }
+                Some((Principal::Group(names.groups.get(&id)?.clone()), permission))
+            }
         })
         .collect();
+    access.extend(
+        writers
+            .iter()
+            .filter_map(|id| Some((Principal::User(names.accounts.get(id)?.clone()), Permission::ReadWrite))),
+    );
     let mut disabled: Vec<i64> = names.disabled.iter().copied().collect();
     disabled.sort_unstable();
     for id in disabled {
@@ -256,7 +297,7 @@ pub(super) fn reach(share: &Share, names: &Names) -> BTreeMap<i64, Access> {
         .accounts
         .keys()
         .filter(|id| !names.disabled.contains(id))
-        .filter_map(|id| Some((*id, effective(&share.access, *id, &groups_of(names, *id))?)))
+        .filter_map(|id| Some((*id, allowed(&share.access, names, *id)?)))
         .collect()
 }
 
@@ -411,16 +452,17 @@ impl SharingUseCases {
         let services = self.ports.shares.file_services().await?;
         let homes = match self.ports.shares.homes_location().await? {
             Some(location) => {
-                let mut users: Vec<String> = self
-                    .ports
-                    .shares
-                    .homes()
-                    .await?
-                    .iter()
-                    .filter_map(|home| names.accounts.get(&home.account).cloned())
-                    .collect();
-                users.sort();
-                Some(HomesSpec { volume: location.volume, users })
+                let homes = self.ports.shares.homes().await?;
+                let named = |only_reading: bool| {
+                    let mut users: Vec<String> = homes
+                        .iter()
+                        .filter(|home| !only_reading || names.read_only.contains(&home.account))
+                        .filter_map(|home| names.accounts.get(&home.account).cloned())
+                        .collect();
+                    users.sort();
+                    users
+                };
+                Some(HomesSpec { volume: location.volume, users: named(false), read_only: named(true) })
             }
             None => None,
         };

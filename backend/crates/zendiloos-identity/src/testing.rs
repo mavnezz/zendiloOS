@@ -11,9 +11,10 @@ use zendiloos_kernel::{AuditEntry, AuditLog, Clock, PortError, Secret, Timestamp
 use zendiloos_kernel::RequestContext;
 
 use crate::application::ports::{
-    AccessChange, AccountObserver, AccountRepository, AccountSandboxes, Creation, GroupObserver,
-    GroupRepository, IssuedToken, LocalNetworks, OneTimeCodes, PasswordHasher, PreferenceRepository,
-    SecurityRepository, SessionRepository, SessionTokens, SetupCodes, SystemAccounts, TwoFactorRepository,
+    AccessChange, AccountObserver, AccountRepository, AccountSandboxes, BlockObserver, Creation,
+    GroupObserver, GroupRepository, IssuedToken, LocalNetworks, OneTimeCodes, PasswordHasher,
+    PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens, SetupCodes, SmbFailure,
+    SmbFailures, SmbRefusal, SmbSignIns, SystemAccounts, TwoFactorRepository,
 };
 use crate::application::{IdentityConfig, IdentityPorts, IdentityUseCases};
 use crate::domain::{
@@ -430,6 +431,7 @@ impl SessionRepository for InMemorySessions {
 pub struct InMemorySecurity {
     settings: Mutex<Option<SecuritySettings>>,
     blocked: Mutex<Vec<BlockedAddress>>,
+    smb_position: Mutex<Option<String>>,
 }
 
 impl InMemorySecurity {
@@ -472,6 +474,86 @@ impl SecurityRepository for InMemorySecurity {
         let before = blocked.len();
         blocked.retain(|b| !b.is_over(now));
         Ok(u64::try_from(before - blocked.len()).unwrap())
+    }
+
+    async fn smb_position(&self) -> Result<Option<String>, PortError> {
+        Ok(self.smb_position.lock().unwrap().clone())
+    }
+
+    async fn save_smb_position(&self, position: &str) -> Result<(), PortError> {
+        *self.smb_position.lock().unwrap() = Some(position.to_owned());
+        Ok(())
+    }
+}
+
+/// SMB as a list of failures, the position being how many were read, and
+/// a record of whom it was told to refuse.
+#[derive(Default)]
+pub struct FakeSmb {
+    failures: Mutex<Vec<SmbFailure>>,
+    /// Each as `refuse <ranges>[ except <ranges>][ close <ranges>]`.
+    calls: Mutex<Vec<String>>,
+    /// While set, SMB cannot be reached.
+    pub down: std::sync::atomic::AtomicBool,
+}
+
+impl FakeSmb {
+    /// `count` wrong passwords for `account` from `address`, at `at`.
+    pub fn fail(&self, address: &str, account: &str, at: Timestamp, count: u32) {
+        self.failures.lock().unwrap().push(SmbFailure {
+            address: address.parse().unwrap(),
+            account: AccountName::parse(account).unwrap(),
+            at,
+            count,
+        });
+    }
+
+    /// What it was told since the last time.
+    pub fn take_calls(&self) -> Vec<String> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    fn reached(&self) -> Result<(), PortError> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PortError::new("smb", "down"));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SmbSignIns for FakeSmb {
+    async fn refuse(&self, refusal: &SmbRefusal, close: &[AddressRange]) -> Result<(), PortError> {
+        self.reached()?;
+        let mut call = String::from("refuse");
+        for (word, ranges) in [("", &refusal.refused[..]), (" except", &refusal.allowed), (" close", close)] {
+            if !ranges.is_empty() {
+                call.push_str(word);
+                for range in ranges {
+                    call.push_str(&format!(" {range}"));
+                }
+            }
+        }
+        self.calls.lock().unwrap().push(call);
+        Ok(())
+    }
+
+    async fn failures(&self, after: Option<&str>) -> Result<SmbFailures, PortError> {
+        self.reached()?;
+        let failures = self.failures.lock().unwrap();
+        let read = after.map_or(failures.len(), |after| after.parse().unwrap());
+        Ok(SmbFailures { failures: failures[read..].to_vec(), position: failures.len().to_string() })
+    }
+}
+
+/// Records the blocks it is told of, as `<address> <reason>`.
+#[derive(Default)]
+pub struct RecordingBlockObserver(pub Mutex<Vec<String>>);
+
+#[async_trait]
+impl BlockObserver for RecordingBlockObserver {
+    async fn blocked(&self, block: &BlockedAddress) {
+        self.0.lock().unwrap().push(format!("{} {}", block.range, block.reason.as_str()));
     }
 }
 
@@ -819,6 +901,8 @@ fn change_words(change: AccessChange) -> (&'static str, &'static str) {
         AccessChange::Disabled => ("disabling", "disabled"),
         AccessChange::Enabled => ("enabling", "enabled"),
         AccessChange::Deleted => ("deleting", "deleted"),
+        AccessChange::OnlyReads => ("holding to reading", "held to reading"),
+        AccessChange::MayWrite => ("letting write", "let write"),
     }
 }
 
@@ -870,6 +954,8 @@ impl AccountSandboxes for FakeAccountSandboxes {
 /// The use cases wired to in-memory ports, with handles to inspect them.
 pub struct TestIdentity {
     pub use_cases: IdentityUseCases,
+    ports: IdentityPorts,
+    config: IdentityConfig,
     pub accounts: Arc<InMemoryAccounts>,
     pub groups: Arc<InMemoryGroups>,
     pub group_observer: Arc<RecordingGroupObserver>,
@@ -881,6 +967,8 @@ pub struct TestIdentity {
     pub hasher: Arc<FakeHasher>,
     pub setup_codes: Arc<MemorySetupCodes>,
     pub networks: Arc<FixedNetworks>,
+    pub smb: Arc<FakeSmb>,
+    pub block_observer: Arc<RecordingBlockObserver>,
     pub two_factor: Arc<InMemoryTwoFactor>,
     pub audit: Arc<MemoryAudit>,
     pub clock: Arc<ManualClock>,
@@ -907,6 +995,8 @@ impl TestIdentity {
         let hasher = Arc::new(FakeHasher::default());
         let two_factor = Arc::new(InMemoryTwoFactor::default());
         let networks = Arc::new(FixedNetworks::default());
+        let smb = Arc::new(FakeSmb::default());
+        let block_observer = Arc::new(RecordingBlockObserver::default());
         let ports = IdentityPorts {
             accounts: accounts.clone(),
             groups: groups.clone(),
@@ -921,13 +1011,17 @@ impl TestIdentity {
             tokens: Arc::new(FakeTokens::default()),
             setup_codes: setup_codes.clone(),
             networks: networks.clone(),
+            smb: smb.clone(),
+            block_observer: block_observer.clone(),
             two_factor: two_factor.clone(),
             codes: Arc::new(FakeCodes::default()),
             audit: audit.clone(),
             clock: clock.clone(),
         };
         Self {
-            use_cases: IdentityUseCases::new(ports, config),
+            use_cases: IdentityUseCases::new(ports.clone(), config),
+            ports,
+            config,
             accounts,
             groups,
             group_observer,
@@ -939,10 +1033,17 @@ impl TestIdentity {
             hasher,
             setup_codes,
             networks,
+            smb,
+            block_observer,
             two_factor,
             audit,
             clock,
         }
+    }
+
+    /// zendiloosd starts again: what was only in memory is gone.
+    pub fn restart(&mut self) {
+        self.use_cases = IdentityUseCases::new(self.ports.clone(), self.config);
     }
 
     /// The code the account's authenticator app shows now (`steps` time

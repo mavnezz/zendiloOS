@@ -11,6 +11,11 @@
 #   5. an administrator ends another session
 #   6. the session cookie alone opens nothing, reads included: browsers
 #      send it to every port of the host name
+#   7. wrong passwords over SMB, from a client of its own (a network
+#      namespace in the VM), block its address as failed logins do, unknown
+#      names do not; a blocked address is refused over SMB whatever it was
+#      blocked for, also after a restart, and let in again once lifted,
+#      without an attempt counted twice
 #
 # The host's requests reach the VM from QEMU's gateway (10.0.2.2); that is
 # the address that gets blocked. Requests from inside the VM come from this
@@ -29,6 +34,10 @@ password=${ZENDILOOS_PASSWORD:-correct horse battery}
 defaults='{"idle_minutes":30,"account_lock":{"failures":5,"window_minutes":15},
            "auto_block":{"failures":10,"window_minutes":5,"release_after_days":1},"allowed":[]}'
 work=$(mktemp -d)
+# The SMB client of step 7 and the VM's side of its cable.
+netns=zsmb
+smb_client=192.168.177.2
+smb_server=192.168.177.1
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 fail() { printf '\033[31mFAILED: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -95,6 +104,10 @@ restore() {
     inside PUT /security/settings "$(jq -c . <<<"$defaults")" >/dev/null
     inside PUT /system/tls '{"minimum":"tls1_2"}' >/dev/null
     inside POST /security/unblock '{"address":"10.0.2.2"}' >/dev/null
+    inside POST /security/unblock "{\"address\":\"$smb_client\"}" >/dev/null
+    id=$(body admin GET /accounts 2>/dev/null | jq -r '.[] | select(.name == "smbguess") | .id')
+    [[ -n $id ]] && status admin DELETE "/accounts/$id" >/dev/null
+    vm "sudo ip netns del $netns; sudo ip link del ${netns}h" >/dev/null 2>&1
     vm 'rm -f /tmp/security-test.jar /tmp/security-test.csrf' >/dev/null 2>&1
     rm -rf "$work"
 }
@@ -175,5 +188,90 @@ alone() { curl -sk -o "$work/alone" -w '%{http_code}' -b "$work/admin.jar" "$api
 [[ $(status admin GET /auth/session) == 200 ]] || fail "the session with its token"
 body admin GET /auth/session | jq -e 'has("csrf_token") or has("link_token") | not' >/dev/null \
     || fail "the session route told its secrets"
+
+say "7. Wrong passwords over SMB block their address"
+vm "command -v smbclient >/dev/null \
+    || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq smbclient >/dev/null"
+vm "command -v smbclient" >/dev/null || fail "smbclient is missing in the VM"
+vm 'systemctl is-active --quiet smbd' || fail "smbd does not run"
+vm "sudo bash -s" <<EOF || fail "no network namespace for the client"
+set -e
+ip netns del $netns 2>/dev/null || true
+ip link del ${netns}h 2>/dev/null || true
+ip netns add $netns
+ip link add ${netns}h type veth peer name ${netns}g
+ip link set ${netns}g netns $netns
+ip addr add $smb_server/24 dev ${netns}h
+ip link set ${netns}h up
+ip netns exec $netns ip link set lo up
+ip netns exec $netns ip addr add $smb_client/24 dev ${netns}g
+ip netns exec $netns ip link set ${netns}g up
+EOF
+smb_secret='a password only smbguess has'
+# ACCOUNT PASSWORD [TIMES]: signs in over SMB from the client, each time
+# over a new connection; prints what smbclient says.
+smb_from_client() {
+    vm "for _ in \$(seq 1 ${3:-1}); do sudo ip netns exec $netns timeout 20 \
+        smbclient -L //$smb_server -U '$1%$2' 2>&1 || true; done"
+}
+smb_lets_in() { local out; out=$(smb_from_client smbguess "$smb_secret"); grep -q 'IPC\$' <<<"$out"; }
+smb_refuses() { ! smb_lets_in; }
+smb_blocked() { body admin GET /security/blocked | jq -e --arg ip "$smb_client" 'any(.[]; .address == $ip)' >/dev/null; }
+smb_not_blocked() { ! smb_blocked; }
+
+[[ $(status admin POST /accounts \
+    "{\"name\":\"smbguess\",\"role\":\"user\",\"password\":\"$smb_secret\",\"password_locked\":true}") == 201 ]] \
+    || fail "account"
+[[ $(status admin PUT /security/settings \
+    '{"idle_minutes":30,"account_lock":null,"auto_block":{"failures":3,"window_minutes":5,"release_after_days":1}}') == 200 ]] \
+    || fail "settings"
+eventually smb_lets_in || fail "the right password is refused: $(smb_from_client smbguess "$smb_secret")"
+# Names nobody has, as clients try them by themselves.
+smb_from_client nobodyhere wrong 40 >/dev/null
+sleep 7
+smb_not_blocked || fail "unknown names blocked the address"
+# One old password tried a few times is one attempt of the three.
+smb_from_client smbguess wrong 5 >/dev/null
+sleep 7
+smb_not_blocked || fail "five repeats blocked the address"
+# Ten of a minute are one attempt, so this many reach the third.
+smb_from_client smbguess wrong 35 >/dev/null
+eventually smb_blocked || fail "wrong passwords over SMB did not block: $(vm 'sudo tail -n 2 /var/log/samba/zendiloos-auth.log')"
+body admin GET /security/blocked \
+    | jq -e --arg ip "$smb_client" 'any(.[]; .address == $ip and .reason == "smb_sign_ins")' >/dev/null \
+    || fail "the list does not name SMB: $(body admin GET /security/blocked)"
+body admin GET '/logs/audit?action=identity.address_block&limit=1' \
+    | jq -e --arg ip "$smb_client" '.entries[0] | .target == $ip and .reason == "automatic_smb"' >/dev/null \
+    || fail "the audit log does not name SMB"
+body admin GET /notifications \
+    | jq -e --arg ip "$smb_client" '[.. | objects | select(.code? == "address_blocked")][0].params
+        | .address == $ip and .service == "smb"' >/dev/null || fail "no notification names SMB"
+eventually smb_refuses || fail "the blocked address still signs in"
+[[ $(vm "smbclient -L //127.0.0.1 -U 'smbguess%$smb_secret' 2>&1 || true") == *'IPC$'* ]] \
+    || fail "the VM itself is refused over SMB"
+vm 'sudo systemctl restart smbd zendiloosd'
+eventually eval '[[ $(status admin GET /system/info) == 200 ]]' || fail "zendiloosd is not back"
+smb_refuses || fail "a restart let the blocked address in"
+[[ $(inside POST /security/unblock "{\"address\":\"$smb_client\"}") == 204 ]] || fail "cannot lift the block"
+eventually smb_lets_in || fail "still refused after lifting"
+vm 'sudo systemctl restart zendiloosd'
+eventually eval '[[ $(status admin GET /system/info) == 200 ]]' || fail "zendiloosd is not back"
+sleep 7
+smb_not_blocked || fail "attempts were counted twice after a restart"
+# By hand, with a connection open: it ends, and no other is let in.
+vm "(sleep 15; echo ls; sleep 1) | sudo ip netns exec $netns timeout 40 \
+    smbclient '//$smb_server/IPC\$' -U 'smbguess%$smb_secret' >/tmp/security-smb.txt 2>&1 || true" &
+held=$!
+sleep 5
+[[ $(status admin POST /security/blocked "{\"address\":\"$smb_client\"}") == 201 ]] || fail "cannot block by hand"
+smb_refuses || fail "an address blocked by hand signs in over SMB"
+[[ -z $(vm "sudo smbstatus -b 2>/dev/null" | grep -F "$smb_client" || true) ]] \
+    || fail "the connection of the address blocked by hand is still open"
+wait "$held" || true
+vm 'rm -f /tmp/security-smb.txt'
+[[ $(status admin POST /security/unblock "{\"address\":\"$smb_client\"}") == 204 ]] || fail "cannot lift the block"
+eventually smb_lets_in || fail "still refused after lifting the block by hand"
+id=$(body admin GET /accounts | jq -r '.[] | select(.name == "smbguess") | .id')
+[[ $(status admin DELETE "/accounts/$id") == 204 ]] || fail "cleanup"
 
 say "All security tests passed"

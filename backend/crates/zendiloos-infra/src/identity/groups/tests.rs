@@ -44,6 +44,9 @@ impl Directory for FromIdentity {
             if account.disabled {
                 names.disabled.insert(account.id.get());
             }
+            if account.role == Role::ReadOnly {
+                names.read_only.insert(account.id.get());
+            }
         }
         for group in self.groups.all() {
             names.groups.insert(group.id.get(), group.name.to_string());
@@ -116,6 +119,8 @@ fn world() -> World {
             tokens: Arc::new(FakeTokens::default()),
             setup_codes: Arc::new(MemorySetupCodes::default()),
             networks: Arc::new(FixedNetworks::default()),
+            smb: Arc::new(zendiloos_identity::testing::FakeSmb::default()),
+            block_observer: Arc::new(zendiloos_identity::testing::RecordingBlockObserver::default()),
             two_factor: Arc::new(InMemoryTwoFactor::default()),
             codes: Arc::new(FakeCodes::default()),
             audit: Arc::new(MemoryAudit::default()),
@@ -287,6 +292,43 @@ async fn a_disabled_account_is_denied_on_the_shares_it_could_use() {
     let photos = section(&w.host, "photos").unwrap();
     assert!(photos.access.contains(&(Principal::User("bob".into()), Permission::ReadWrite)));
     assert!(w.jobs.running().is_empty(), "no walk");
+}
+
+/// bob's role comes to only read: the group that writes no longer covers
+/// him, his connections end where he could write, and go on where he only
+/// read before. His role back, he writes as before.
+#[tokio::test]
+async fn an_account_made_read_only_loses_writing_everywhere() {
+    let w = world();
+    let request = RequestContext::default();
+    let bob = AccountId::new(BOB);
+    let members = vec![AccountId::new(ALICE), bob];
+    let family = w.identity.create_group.execute(&w.admin, group("family", members), &request).await.unwrap();
+    let rules = vec![rule(Subject::Group(family.id.get()), Permission::ReadWrite)];
+    w.sharing.create(share("photos", rules), &w.admin.actor(), &request).await.unwrap();
+    let media = vec![rule(Subject::Account(BOB), Permission::Read)];
+    w.sharing.create(share("media", media), &w.admin.actor(), &request).await.unwrap();
+    let before = w.host.calls().len();
+
+    let reads = AccountChanges { role: Some(Role::ReadOnly), ..AccountChanges::default() };
+    w.identity.update_account.execute(&w.admin, bob, reads, &request).await.unwrap();
+
+    assert_eq!(told(&w.host, before), ["apply 2", "close photos"]);
+    let photos = section(&w.host, "photos").unwrap();
+    assert_eq!(
+        photos.access,
+        [
+            (Principal::Group("family".into()), Permission::Read),
+            (Principal::User("alice".into()), Permission::ReadWrite)
+        ]
+    );
+
+    let before = w.host.calls().len();
+    let writes = AccountChanges { role: Some(Role::User), ..AccountChanges::default() };
+    w.identity.update_account.execute(&w.admin, bob, writes, &request).await.unwrap();
+    assert_eq!(told(&w.host, before), ["apply 2"]);
+    let photos = section(&w.host, "photos").unwrap();
+    assert_eq!(photos.access, [(Principal::Group("family".into()), Permission::ReadWrite)]);
 }
 
 /// bob is deleted: the shares he could use end his connections, and Samba

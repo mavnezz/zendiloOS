@@ -19,7 +19,9 @@
 #      recycle bin's place; the file manager deletes into the share's bin,
 #      a folder for each person who deleted, which everyone with access
 #      sees; turned to read only again, ben reads what he wrote but changes
-#      nothing
+#      nothing; with the role "Read only" he only reads over SMB, in the
+#      share his group may write to as in his personal folder, and a
+#      connection he has open ends
 #   7. the share and the pool are deleted again
 #   8. Windows (WS-Discovery) and macOS (Bonjour) can find the NAS
 #
@@ -138,9 +140,13 @@ say "Cleaning up an earlier run"
 for id in $(call GET /shares | jq -r '.[] | select(.name == "photos") | .id'); do
     job_succeeded "$(call POST "/shares/$id/delete" '{"confirm":"photos"}' | jq -r .id)"
 done
+if [[ $(call GET /homes | jq -r '.location.pool // ""') == "$pool" ]]; then call PUT /homes '{"pool":null}' >/dev/null; fi
 if call GET /storage/pools | jq -e --arg pool "$pool" '.[] | select(.name == $pool)' >/dev/null; then
     job_succeeded "$(call POST "/storage/pools/$pool/destroy" "{\"confirm\":\"$pool\"}" | jq -r .id)"
 fi
+for id in $(call GET /groups | jq -r '.[] | select(.name == "photographers") | .id'); do
+    call DELETE "/groups/$id" >/dev/null
+done
 for name in anna ben; do
     id=$(call GET /accounts | jq -r --arg name "$name" '.[] | select(.name == $name) | .id')
     [[ -n $id ]] && call DELETE "/accounts/$id" >/dev/null
@@ -496,10 +502,47 @@ vm "sudo rm -f $path/zdl-node"
 [[ $(status_as admin POST "/shares/$share_id/snapshots/$snapshot/delete") == 204 ]] || fail "cannot delete the snapshot"
 printf '   ✓ %s\n' "smbd's device policy closed and in force; the device file refused live and in the snapshot"
 
+say "6c. The role Read only reads at most over SMB"
+# Both write through their group alone; ben has a personal folder as well.
+group=$(call POST /groups "{\"name\":\"photographers\",\"members\":[$anna,$ben]}" | jq -er .id) || fail "group"
+[[ $(status_as admin PATCH "/shares/$share_id" -H 'Content-Type: application/json' \
+    -d "{\"access\":[{\"kind\":\"group\",\"id\":$group,\"access\":\"read_write\"}]}") == 200 ]] || fail "rule: $(cat "$work/body")"
+[[ $(call GET /homes | jq -r '.location.pool // ""') == '' ]] || fail "personal folders are on already"
+call PUT /homes "{\"pool\":\"$pool\"}" | jq -e --arg pool "$pool" '.location.pool == $pool' >/dev/null || fail "personal folders not on"
+[[ $(status_as admin PUT "/homes/$ben" -H 'Content-Type: application/json' -d '{"enabled":true}') == 200 ]] \
+    || fail "ben got no personal folder: $(cat "$work/body")"
+smb_home() { vm "cd /tmp && smbclient //localhost/home -U 'ben%$ben_pw' -c '$*' 2>&1" || true; }
+smb_ok ben "$ben_pw" 'put hello.txt ben-wrote.txt'
+out=$(smb_home 'put hello.txt mine.txt')
+! grep -q NT_STATUS <<<"$out" || fail "ben cannot write to his personal folder: $out"
+# A connection from before the change must not go on writing.
+vm "cd /tmp && (sleep 12; echo 'put hello.txt held.txt'; sleep 1) \
+    | timeout 60 smbclient //localhost/photos -U 'ben%$ben_pw' >/dev/null 2>&1 || true" &
+held=$!
+sleep 4
+[[ $(status_as admin PATCH "/accounts/$ben" -H 'Content-Type: application/json' -d '{"role":"readonly"}') == 200 ]] \
+    || fail "role: $(cat "$work/body")"
+smb_ok ben "$ben_pw" 'get ben-wrote.txt ben-copy.txt'
+smb_denied ben "$ben_pw" 'put hello.txt ben-again.txt'
+smb_fails ben "$ben_pw" 'del ben-wrote.txt'
+vm "sudo test -f $path/ben-wrote.txt" || fail "a read-only account deleted a file"
+out=$(smb_home 'get mine.txt ben-copy.txt')
+! grep -q NT_STATUS <<<"$out" || fail "ben cannot read his personal folder: $out"
+out=$(smb_home 'put hello.txt more.txt')
+grep -q NT_STATUS_ACCESS_DENIED <<<"$out" || fail "ben still writes to his personal folder: $out"
+smb_ok anna "$anna_pw" 'put hello.txt anna-still.txt'
+wait "$held" || true
+vm "sudo test ! -e $path/held.txt" || fail "the connection open before the change still wrote"
+[[ $(status_as admin PATCH "/accounts/$ben" -H 'Content-Type: application/json' -d '{"role":"user"}') == 200 ]] \
+    || fail "role: $(cat "$work/body")"
+smb_ok ben "$ben_pw" 'put hello.txt ben-again.txt'
+call PUT /homes '{"pool":null}' >/dev/null
+
 say "7. Deleting the share and the pool"
 job_succeeded "$(call POST "/shares/$share_id/delete" '{"confirm":"photos"}' | jq -r .id)"
 vm "! findmnt -n $path" || fail "$path is still mounted"
 job_succeeded "$(call POST "/storage/pools/$pool/destroy" "{\"confirm\":\"$pool\"}" | jq -r .id)"
+call DELETE "/groups/$group" >/dev/null
 for id in $anna $ben; do call DELETE "/accounts/$id" >/dev/null; done
 say "8. Windows and macOS find the NAS"
 vm "systemctl is-active --quiet wsdd2" || fail "wsdd2 (WS-Discovery for Windows) does not run"
@@ -509,4 +552,4 @@ vm "systemctl is-active --quiet avahi-daemon" || fail "avahi-daemon (Bonjour for
 # the match, and pipefail would count that as failure.
 wait_for "Samba's Bonjour announcement" "vm 'avahi-browse -tpr _smb._tcp' | grep -c '^=.*;445;'" 30
 
-say "Passed: SMB, NFS, file manager, the shares' folders and owners, permission changes, final SMB deletes and the file manager's bin, discovery"
+say "Passed: SMB, NFS, file manager, the shares' folders and owners, permission changes, the role Read only, final SMB deletes and the file manager's bin, discovery"

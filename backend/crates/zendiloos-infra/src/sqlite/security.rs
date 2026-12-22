@@ -1,12 +1,14 @@
 use async_trait::async_trait;
 use zendiloos_identity::application::ports::SecurityRepository;
-use zendiloos_identity::domain::{AddressRange, AutoBlock, BlockedAddress, FailureLimit, SecuritySettings};
+use zendiloos_identity::domain::{
+    AddressRange, AutoBlock, BlockReason, BlockedAddress, FailureLimit, SecuritySettings,
+};
 use zendiloos_kernel::{PortError, Timestamp};
 
 use super::Database;
 
-/// [`SecurityRepository`] on `security_settings`, `allowed_addresses` and
-/// `blocked_addresses`.
+/// [`SecurityRepository`] on `security_settings`, `allowed_addresses`,
+/// `blocked_addresses` and `smb_sign_ins`.
 #[derive(Debug, Clone)]
 pub struct SqliteSecurity {
     db: Database,
@@ -121,7 +123,7 @@ impl SecurityRepository for SqliteSecurity {
 
     async fn blocked(&self) -> Result<Vec<BlockedAddress>, PortError> {
         let rows = sqlx::query!(
-            r#"SELECT address, blocked_at, until, automatic AS "automatic: bool"
+            r#"SELECT address, blocked_at, until, automatic AS "automatic: bool", over_smb AS "over_smb: bool"
                FROM blocked_addresses ORDER BY blocked_at DESC, address"#
         )
         .fetch_all(self.db.pool())
@@ -133,7 +135,11 @@ impl SecurityRepository for SqliteSecurity {
                     range: range(&row.address)?,
                     blocked_at: Timestamp::from_unix_seconds(row.blocked_at),
                     until: row.until.map(Timestamp::from_unix_seconds),
-                    automatic: row.automatic,
+                    reason: match (row.automatic, row.over_smb) {
+                        (false, _) => BlockReason::ByHand,
+                        (true, false) => BlockReason::WebSignIns,
+                        (true, true) => BlockReason::SmbSignIns,
+                    },
                 })
             })
             .collect()
@@ -142,14 +148,17 @@ impl SecurityRepository for SqliteSecurity {
     async fn block(&self, block: &BlockedAddress) -> Result<(), PortError> {
         let address = block.range.to_string();
         let (blocked_at, until) = (block.blocked_at.unix_seconds(), block.until.map(Timestamp::unix_seconds));
+        let (automatic, over_smb) = (block.reason.is_automatic(), block.reason == BlockReason::SmbSignIns);
         sqlx::query!(
-            "INSERT INTO blocked_addresses (address, blocked_at, until, automatic) VALUES (?, ?, ?, ?)
+            "INSERT INTO blocked_addresses (address, blocked_at, until, automatic, over_smb)
+             VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (address) DO UPDATE SET blocked_at = excluded.blocked_at, until = excluded.until,
-                 automatic = excluded.automatic",
+                 automatic = excluded.automatic, over_smb = excluded.over_smb",
             address,
             blocked_at,
             until,
-            block.automatic
+            automatic,
+            over_smb
         )
         .execute(self.db.pool())
         .await
@@ -174,6 +183,25 @@ impl SecurityRepository for SqliteSecurity {
                 .await
                 .map_err(db_error)?;
         Ok(result.rows_affected())
+    }
+
+    async fn smb_position(&self) -> Result<Option<String>, PortError> {
+        sqlx::query_scalar!("SELECT position FROM smb_sign_ins WHERE id = 1")
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(db_error)
+    }
+
+    async fn save_smb_position(&self, position: &str) -> Result<(), PortError> {
+        sqlx::query!(
+            "INSERT INTO smb_sign_ins (id, position) VALUES (1, ?)
+             ON CONFLICT (id) DO UPDATE SET position = excluded.position",
+            position
+        )
+        .execute(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        Ok(())
     }
 }
 
@@ -219,7 +247,11 @@ mod tests {
             range: AddressRange::parse(text).unwrap(),
             blocked_at: at(blocked_at),
             until: until.map(at),
-            automatic: until.is_some(),
+            reason: match until {
+                None => BlockReason::ByHand,
+                Some(100) => BlockReason::WebSignIns,
+                Some(_) => BlockReason::SmbSignIns,
+            },
         };
         security.block(&block("192.0.2.7", 10, Some(100))).await.unwrap();
         security.block(&block("198.51.100.0/24", 20, None)).await.unwrap();
@@ -231,5 +263,15 @@ mod tests {
         assert!(security.unblock(&AddressRange::parse("198.51.100.0/24").unwrap()).await.unwrap());
         assert!(!security.unblock(&AddressRange::parse("198.51.100.0/24").unwrap()).await.unwrap());
         assert!(security.blocked().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn remembers_up_to_where_smb_was_read() {
+        let (_dir, db) = temporary_database().await;
+        let security = SqliteSecurity::new(db);
+        assert_eq!(security.smb_position().await.unwrap(), None);
+        security.save_smb_position("first").await.unwrap();
+        security.save_smb_position("second").await.unwrap();
+        assert_eq!(security.smb_position().await.unwrap().as_deref(), Some("second"));
     }
 }

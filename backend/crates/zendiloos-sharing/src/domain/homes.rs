@@ -29,4 +29,7 @@ pub struct HomesSpec {
     pub volume: u16,
     /// The accounts with a personal folder, by name.
     pub users: Vec<String>,
+    /// Those of them whose role only reads: they read their folder and
+    /// change nothing in it.
+    pub read_only: Vec<String>,
 }

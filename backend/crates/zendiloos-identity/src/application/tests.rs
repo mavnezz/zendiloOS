@@ -11,9 +11,10 @@ use super::{Credentials, IdentityError, LoginOutcome, SessionProof, SignedIn};
 use zendiloos_kernel::Outcome;
 
 use crate::application::ports::SecurityRepository;
-use crate::domain::{AddressRange, AuditAction, FailureLimit, Role, SecuritySettings};
+use crate::domain::{AddressRange, AuditAction, BlockReason, FailureLimit, Role, SecuritySettings};
 use crate::testing::{FakeHasher, SETUP_CODE, TestIdentity};
 
+mod smb;
 mod two_factor;
 
 const PASSWORD: &str = "correct horse battery";
@@ -944,6 +945,36 @@ async fn disabling_an_account_ends_its_sessions_and_smb_access() {
 }
 
 #[tokio::test]
+async fn others_hear_of_a_role_that_comes_to_only_read_and_of_one_that_writes_again() {
+    let t = TestIdentity::new();
+    let admin = signed_in(&t, "alice", Role::Admin).await;
+    let bob = signed_in(&t, "bob", Role::User).await.account.id;
+    *t.account_observer.noted.lock().unwrap() = vec!["photos".to_owned()];
+    let id = bob.get();
+    let role = |role| AccountChanges { role: Some(role), ..AccountChanges::default() };
+    let events = || std::mem::take(&mut *t.account_observer.events.lock().unwrap());
+
+    t.use_cases.update_account.execute(&admin, bob, role(Role::Admin), &from(1)).await.unwrap();
+    assert!(events().is_empty(), "both write");
+
+    t.use_cases.update_account.execute(&admin, bob, role(Role::ReadOnly), &from(1)).await.unwrap();
+    assert_eq!(events(), [format!("holding to reading {id}"), format!("held to reading {id} [photos]")]);
+
+    // Both at once: each is told, and all is noted before anything changes.
+    let both = AccountChanges { disabled: Some(true), ..role(Role::User) };
+    t.use_cases.update_account.execute(&admin, bob, both, &from(1)).await.unwrap();
+    assert_eq!(
+        events(),
+        [
+            format!("disabling {id}"),
+            format!("letting write {id}"),
+            format!("disabled {id} [photos]"),
+            format!("let write {id} [photos]")
+        ]
+    );
+}
+
+#[tokio::test]
 async fn an_account_stays_enabled_while_others_cannot_note_what_follows() {
     let t = TestIdentity::new();
     let admin = signed_in(&t, "alice", Role::Admin).await;
@@ -1509,8 +1540,8 @@ async fn admins_block_and_lift_by_hand_but_never_their_own_address() {
     assert!(matches!(block("127.0.0.1").await, Err(IdentityError::AddressAllowed)));
     let blocked = block("198.51.100.7/24").await.unwrap();
     assert_eq!(
-        (blocked.range.to_string(), blocked.until, blocked.automatic),
-        ("198.51.100.0/24".into(), None, false)
+        (blocked.range.to_string(), blocked.until, blocked.reason),
+        ("198.51.100.0/24".into(), None, BlockReason::ByHand)
     );
     let list = t.use_cases.blocked_addresses.execute(&admin).await.unwrap();
     assert_eq!(list.len(), 1);

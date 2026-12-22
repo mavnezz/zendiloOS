@@ -25,6 +25,7 @@ mod packages;
 mod removable;
 mod sandboxes;
 mod services;
+mod smb;
 mod ssh;
 mod time;
 mod ups;
@@ -109,6 +110,10 @@ pub use sandboxes::{
 pub use services::{
     FileServices, InvalidVetoFiles, InvalidWorkgroup, SmbEncryption, SmbProtocol, SmbSigning, VetoFiles,
     Workgroup,
+};
+pub use smb::{
+    InvalidSmbClientRange, MAX_SMB_CLIENT_RANGES, SmbClientRange, SmbClientRanges, SmbSignInFile,
+    SmbSignInPosition, SmbWrongPasswords, TooManySmbClientRanges,
 };
 pub use ssh::{InvalidOffAfter, InvalidSshPort, OffAfter, RootLogin, SshConfig, SshPort};
 pub use time::{
@@ -1289,6 +1294,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         close: Vec<ShareName>,
     },
+    /// Has Samba refuse connections from `refused`, and from nobody else,
+    /// in place of whom it refused before; clients of `except` among them
+    /// are let in, as the NAS itself always is. Then the connections open
+    /// from `close` end.
+    RefuseSmbClients {
+        refused: SmbClientRanges,
+        #[serde(default)]
+        except: SmbClientRanges,
+        #[serde(default)]
+        close: SmbClientRanges,
+    },
+    /// The wrong passwords given over SMB since `after`, an earlier answer's
+    /// position; without one, none, and the position to go on from.
+    SmbSignInFailures {
+        after: Option<SmbSignInPosition>,
+    },
     /// Makes the dataset of the personal folders, `<pool>/zendiloos.homes`,
     /// mounted at `/volume<N>/@homes`. What exists stays.
     PrepareHomes {
@@ -1638,6 +1659,8 @@ impl Request {
             Request::CreateShare { .. } => "create_share",
             Request::DestroyShare { .. } => "destroy_share",
             Request::ApplySharing { .. } => "apply_sharing",
+            Request::RefuseSmbClients { .. } => "refuse_smb_clients",
+            Request::SmbSignInFailures { .. } => "smb_sign_in_failures",
             Request::PrepareHomes { .. } => "prepare_homes",
             Request::SetHomeQuota { .. } => "set_home_quota",
             Request::MakeHome { .. } => "make_home",
@@ -2235,6 +2258,13 @@ pub enum Response {
         /// `zpool list -H -p -o name,guid`.
         zpool_list: String,
     },
+    /// The answer of [`Request::SmbSignInFailures`]: wrong passwords, those
+    /// of one client for one account in the same second together, and the
+    /// position to go on from.
+    SmbSignInFailures {
+        failures: Vec<SmbWrongPasswords>,
+        position: SmbSignInPosition,
+    },
     /// A share's dataset could not be destroyed ([`Request::DestroyShare`],
     /// for `reason`), and its mount, stopped before, did not start again:
     /// the dataset stays, and the share's folder is the one beneath it.
@@ -2647,6 +2677,7 @@ impl Request {
                 | Request::ListSnapshots { .. }
                 | Request::ShareUsage { .. }
                 | Request::ShareGuids { .. }
+                | Request::SmbSignInFailures { .. }
                 | Request::ListDirectory { .. }
                 | Request::SearchFiles { .. }
                 | Request::EntryFacts { .. }
@@ -2792,6 +2823,9 @@ pub enum SharePermission {
 pub struct HomesShare {
     pub volume: VolumeNumber,
     pub users: Vec<UserName>,
+    /// Those of `users` who may read their folder but change nothing in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only: Vec<UserName>,
 }
 
 /// A Samba share at `/volume<volume>/<name>`.
@@ -3309,7 +3343,7 @@ fn is_linux_name(name: &str) -> bool {
 macro_rules! linux_name {
     ($(#[$doc:meta])* $name:ident, $error:ident, $message:literal) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
 

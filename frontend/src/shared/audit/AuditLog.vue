@@ -12,7 +12,7 @@ import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
-import { actionWords, AUDIT_PAGE, allAuditRecords, useAuditPages } from './audit'
+import { actionWords, AUDIT_PAGE, allAuditRecords, reasonWords, useAuditPages } from './audit'
 import { auditCsv } from './csv'
 
 /**
@@ -90,7 +90,12 @@ async function exportCsv(): Promise<void> {
         outcome: t('logs.outcome'),
         address: t('logs.address'),
       },
-      { action: actionText, outcome, time: (record) => formatDateTime(record.at * 1000) },
+      {
+        action: actionText,
+        reason: reasonWords,
+        outcome,
+        time: (record) => formatDateTime(record.at * 1000),
+      },
     )
     // A byte order mark first, so spreadsheets read the umlauts as such.
     const url = URL.createObjectURL(new Blob(['﻿', text], { type: 'text/csv;charset=utf-8' }))
@@ -181,7 +186,7 @@ async function exportCsv(): Promise<void> {
               {{ actionText(record) }}
               <span v-if="record.target" class="font-medium">· {{ record.target }}</span>
               <span v-if="record.reason" class="block text-xs text-muted-foreground">
-                {{ record.reason }}
+                {{ reasonWords(record) }}
               </span>
             </TableCell>
             <TableCell>

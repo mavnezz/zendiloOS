@@ -58,6 +58,14 @@ case "$1" in
         rm -f /etc/qemu/firmware/30-zendiloos-x86_64-secure-enrolled.json
         rmdir /etc/qemu/firmware 2>/dev/null || true
         rmdir /etc/qemu 2>/dev/null || true
+        # The addresses Samba refuses: nothing would let one in again when
+        # its block is over. The shares stay as they are.
+        if [ -f /etc/samba/zendiloos-sign-ins.conf ]; then
+            rm -f /etc/samba/zendiloos-sign-ins.conf
+            if [ -d /run/systemd/system ]; then
+                systemctl try-reload-or-restart smbd.service >/dev/null 2>&1 || true
+            fi
+        fi
         ;;
     purge)
         # The firewall's rules and the VMs', if a remove left them in force.

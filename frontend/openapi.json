@@ -20260,13 +20260,23 @@
           "serial"
         ]
       },
+      "BlockReason": {
+        "type": "string",
+        "description": "What an address was blocked for.",
+        "enum": [
+          "by_hand",
+          "web_sign_ins",
+          "smb_sign_ins"
+        ]
+      },
       "BlockedAddress": {
         "type": "object",
-        "description": "An address or network the web interface refuses.",
+        "description": "An address or network whose sign-ins are refused, at the web interface\nand over SMB.",
         "required": [
           "address",
           "blocked_at",
-          "automatic"
+          "automatic",
+          "reason"
         ],
         "properties": {
           "address": {
@@ -20281,6 +20291,9 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix seconds."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/BlockReason"
           },
           "until": {
             "type": [

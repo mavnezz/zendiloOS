@@ -32,6 +32,7 @@ use crate::put_files::PutFiles;
 use crate::removable::Removable;
 use crate::sandboxes::{SandboxPaths, SandboxTools, Sandboxes};
 use crate::sharing::Sharing;
+use crate::sign_ins::SignIns;
 use crate::ssh::{Ssh, SshPaths};
 use crate::time::{Time, TimePaths};
 use crate::ups::{Ups, UpsPaths};
@@ -85,6 +86,7 @@ pub struct Operations {
     packages: Packages,
     pools: std::sync::Arc<Pools>,
     sharing: Sharing,
+    sign_ins: SignIns,
     files: Files,
     network: std::sync::Arc<Network>,
     time: Time,
@@ -248,6 +250,7 @@ impl Operations {
                 paths.host.clone(),
             ),
             console_issue: paths.host.console_issue.clone(),
+            sign_ins: SignIns::new(tools, &paths.host)?,
             sharing: Sharing::new(tools, paths.host.clone(), paths.accounts.clone())?,
             apps: Apps::new(
                 Program::new(&tools.docker)?,
@@ -617,6 +620,10 @@ impl Operations {
             Request::ApplySharing { smb, nfs, services, homes, close } => {
                 self.sharing.apply(smb, nfs, services, homes.as_ref(), close).await
             }
+            Request::RefuseSmbClients { refused, except, close } => {
+                self.sign_ins.refuse(refused, except, close).await
+            }
+            Request::SmbSignInFailures { after } => self.sign_ins.failures(after.as_ref()),
             Request::PrepareHomes { pool, volume } => self.pools.prepare_homes(pool, *volume).await,
             Request::SetHomeQuota { pool, volume, user, quota_bytes } => {
                 self.pools.set_home_quota(pool, *volume, user, *quota_bytes).await

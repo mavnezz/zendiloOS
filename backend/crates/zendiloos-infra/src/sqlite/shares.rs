@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
+use zendiloos_identity::domain::Role;
 use zendiloos_kernel::{PortError, Timestamp};
 use zendiloos_sharing::application::ports::{Directory, Names, PendingUpload, ShareRepository};
 use zendiloos_sharing::domain::{
@@ -740,7 +741,7 @@ impl ShareRepository for SqliteShares {
 impl Directory for SqliteShares {
     async fn names(&self) -> Result<Names, PortError> {
         let accounts =
-            sqlx::query!(r#"SELECT id AS "id!", name, disabled AS "disabled: bool" FROM accounts"#)
+            sqlx::query!(r#"SELECT id AS "id!", name, role, disabled AS "disabled: bool" FROM accounts"#)
                 .fetch_all(self.db.pool())
                 .await
                 .map_err(db_error)?;
@@ -761,6 +762,11 @@ impl Directory for SqliteShares {
         }
         Ok(Names {
             disabled: accounts.iter().filter(|a| a.disabled).map(|a| a.id).collect(),
+            read_only: accounts
+                .iter()
+                .filter(|a| Role::parse(&a.role) == Some(Role::ReadOnly))
+                .map(|a| a.id)
+                .collect(),
             accounts: accounts.into_iter().map(|a| (a.id, a.name)).collect(),
             groups: groups.into_iter().map(|g| (g.id, g.name)).collect(),
             members,
@@ -781,7 +787,7 @@ impl Directory for SqliteShares {
 #[cfg(test)]
 mod tests {
     use zendiloos_identity::application::ports::{AccountRepository, GroupRepository};
-    use zendiloos_identity::domain::{AccountName, GroupName, NewAccount, NewGroup, PasswordHash, Role};
+    use zendiloos_identity::domain::{AccountName, GroupName, NewAccount, NewGroup, PasswordHash};
 
     use super::*;
     use crate::sqlite::tests::temporary_database;
@@ -1053,7 +1059,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_accounts_are_named_as_such() {
+    async fn disabled_and_read_only_accounts_are_named_as_such() {
         let (_dir, db) = temporary_database().await;
         let accounts = SqliteAccounts::new(db.clone());
         let new = |name: &str| NewAccount {
@@ -1071,9 +1077,12 @@ mod tests {
         let mut bob = accounts.create(new("bob")).await.unwrap().unwrap();
         bob.disabled = true;
         accounts.update(&bob).await.unwrap();
+        let carol = accounts.create(NewAccount { role: Role::ReadOnly, ..new("carol") }).await;
+        let carol = carol.unwrap().unwrap();
 
         let names = SqliteShares::new(db.clone()).names().await.unwrap();
-        assert_eq!(names.accounts.len(), 2);
+        assert_eq!(names.accounts.len(), 3);
+        assert_eq!(names.read_only, [carol.id.get()].into_iter().collect());
         assert_eq!(names.disabled, [bob.id.get()].into_iter().collect());
         assert!(!names.disabled.contains(&alice.id.get()));
         db.close().await;

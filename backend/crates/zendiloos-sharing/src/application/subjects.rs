@@ -6,14 +6,14 @@
 //! the share's open SMB connections ended, so the next connection holds
 //! the new rules.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use zendiloos_kernel::{Actor, RequestContext};
 
 use super::SharingUseCases;
 use super::ports::Names;
-use super::shares::{ShareChanges, SharingError, narrowed, reach};
-use crate::domain::{Access, AccessRule, Permission, Share, ShareId, ShareName, Subject, effective};
+use super::shares::{ShareChanges, SharingError, allowed, narrowed, reach};
+use crate::domain::{Access, AccessRule, Permission, Share, ShareId, ShareName, Subject};
 
 /// What happens to an account's access everywhere, as the Identity context
 /// tells it.
@@ -23,6 +23,10 @@ pub enum AccountChange {
     /// Enabled again.
     Enabled,
     Deleted,
+    /// Its role only reads from now on.
+    OnlyReads,
+    /// Its role no longer only reads: its rules and groups count again.
+    MayWrite,
 }
 
 /// One share as an account or group sees it.
@@ -33,7 +37,8 @@ pub struct SubjectAccess {
     /// The subject's own rule.
     pub rule: Option<Permission>,
     /// What it may do in the end: for an account with its groups' rules
-    /// (see [`effective`]), for a group what its own rule grants.
+    /// and its role (one that only reads never writes), for a group what
+    /// its own rule grants.
     pub effective: Option<Access>,
 }
 
@@ -51,20 +56,20 @@ impl SharingUseCases {
     /// Every share, with `subject`'s rule and what it may do.
     pub async fn subject_access(&self, subject: Subject) -> Result<Vec<SubjectAccess>, SharingError> {
         let names = self.ports.directory.names().await?;
-        let groups = match subject {
-            Subject::Account(id) if names.accounts.contains_key(&id) => {
-                self.ports.directory.memberships(id).await?
-            }
-            Subject::Group(id) if names.groups.contains_key(&id) => Vec::new(),
-            _ => return Err(SharingError::UnknownSubject),
+        let known = match subject {
+            Subject::Account(id) => names.accounts.contains_key(&id),
+            Subject::Group(id) => names.groups.contains_key(&id),
         };
+        if !known {
+            return Err(SharingError::UnknownSubject);
+        }
         let shares = self.ports.shares.list().await?;
         Ok(shares
             .iter()
             .map(|share| {
                 let rule = share.rule_of(subject);
                 let effective = match subject {
-                    Subject::Account(id) => effective(&share.access, id, &groups),
+                    Subject::Account(id) => allowed(&share.access, &names, id),
                     Subject::Group(_) => rule.and_then(Permission::grant),
                 };
                 SubjectAccess { share: share.id, name: share.name.clone(), rule, effective }
@@ -130,30 +135,45 @@ impl SharingUseCases {
         Ok(close)
     }
 
-    /// The shares `account` may use now, over SMB: those whose connections
-    /// end when it is disabled or deleted. Asked before the change, while
-    /// the account, its rules and groups are still there.
+    /// The shares whose connections end with `change`: those `account` may
+    /// use now, over SMB, when it is disabled or deleted, those it may write
+    /// when it only reads from then on; its personal folder's among them.
+    /// Asked before the change, while the account, its rules and groups are
+    /// still there.
     pub async fn account_changing(
         &self,
         account: i64,
         change: AccountChange,
     ) -> Result<Vec<ShareName>, SharingError> {
-        if change == AccountChange::Enabled {
-            return Ok(Vec::new());
-        }
+        let loses = |access: Option<&Access>| match change {
+            AccountChange::Enabled | AccountChange::MayWrite => false,
+            AccountChange::Disabled | AccountChange::Deleted => access.is_some(),
+            AccountChange::OnlyReads => access == Some(&Access::ReadWrite),
+        };
         let names = self.ports.directory.names().await?;
         let shares = self.ports.shares.list().await?;
-        Ok(shares
+        let mut reached: Vec<ShareName> = shares
             .iter()
-            .filter(|share| reach(share, &names).contains_key(&account))
+            .filter(|share| loses(reach(share, &names).get(&account)))
             .map(|share| share.name.clone())
-            .collect())
+            .collect();
+        let at_home = if names.read_only.contains(&account) { Access::Read } else { Access::ReadWrite };
+        if loses(Some(&at_home))
+            && !names.disabled.contains(&account)
+            && self.ports.shares.homes_location().await?.is_some()
+            && self.home_of(account).await?.is_some()
+        {
+            reached.push(ShareName::personal_folders());
+        }
+        Ok(reached)
     }
 
-    /// `account` was disabled, enabled again or deleted; `reached` are the
-    /// shares [`Self::account_changing`] named. Samba's sections deny a
-    /// disabled account by name (and Samba has it disabled besides); a
-    /// deleted one is named no more. The connections of `reached` end.
+    /// `account` was disabled, enabled again or deleted, or its role came
+    /// to only read or no longer does; `reached` are the shares
+    /// [`Self::account_changing`] named. Samba's sections deny a disabled
+    /// account by name (and Samba has it disabled besides), let one whose
+    /// role only reads write nowhere, and no longer name a deleted one. The
+    /// connections of `reached` end.
     pub async fn account_changed(
         &self,
         account: i64,
@@ -163,11 +183,14 @@ impl SharingUseCases {
     ) -> Result<(), SharingError> {
         let _changes = self.changes.lock().await;
         let close: Vec<ShareName> = match change {
-            AccountChange::Enabled => Vec::new(),
-            AccountChange::Disabled | AccountChange::Deleted => {
-                let shares: BTreeMap<ShareName, ()> =
-                    self.ports.shares.list().await?.into_iter().map(|share| (share.name, ())).collect();
-                reached.iter().filter(|name| shares.contains_key(name)).cloned().collect()
+            AccountChange::Enabled | AccountChange::MayWrite => Vec::new(),
+            AccountChange::Disabled | AccountChange::Deleted | AccountChange::OnlyReads => {
+                let mut there: HashSet<ShareName> =
+                    self.ports.shares.list().await?.into_iter().map(|share| share.name).collect();
+                if self.ports.shares.homes_location().await?.is_some() {
+                    there.insert(ShareName::personal_folders());
+                }
+                reached.iter().filter(|name| there.contains(name)).cloned().collect()
             }
         };
         tracing::debug!(account, ?change, shares = close.len(), "sharing follows an account");

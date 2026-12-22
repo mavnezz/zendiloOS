@@ -33,6 +33,13 @@ export function actionWords(action: string): string {
   return key ? t(key).replace(/:$/, '') : action
 }
 
+/** Why, in words where there are some (`logs.reasons`), as the server recorded it otherwise. */
+export function reasonWords(record: Pick<AuditRecord, 'action' | 'reason'>): string {
+  if (!record.reason) return ''
+  const key = `logs.reasons.${record.action.replace('.', '_')}.${record.reason}`
+  return i18n.global.te(key) ? i18n.global.t(key) : record.reason
+}
+
 export interface AuditFilter {
   /** Only actions that start so, such as `vms.`. */
   prefix?: string

@@ -81,6 +81,7 @@ impl Agent {
             testparm: plain("testparm"),
             exportfs: plain("exportfs"),
             smbcontrol: plain("smbcontrol"),
+            smbstatus: plain("smbstatus"),
             useradd: plain("useradd"),
             userdel: plain("userdel"),
             groupadd: plain("groupadd"),

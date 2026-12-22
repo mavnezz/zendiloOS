@@ -129,6 +129,7 @@ impl Agent {
             testparm: script("testparm", ""),
             exportfs: script("exportfs", ""),
             smbcontrol: script("smbcontrol", ""),
+            smbstatus: script("smbstatus", ""),
             useradd: script("useradd", ""),
             userdel: script("userdel", ""),
             groupadd: script("groupadd", ""),

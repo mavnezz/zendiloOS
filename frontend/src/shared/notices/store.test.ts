@@ -227,6 +227,27 @@ describe('the wording of firewall notices', () => {
   })
 })
 
+describe('the wording of blocked addresses', () => {
+  it('says where the wrong passwords were given', async () => {
+    const { wording } = await import('./store')
+    const { i18n } = await import('@/shared/i18n')
+    const notice = (service: string): ServerNotification => ({
+      id: 1,
+      at: 0,
+      level: 'warning',
+      code: 'address_blocked',
+      params: { address: '192.0.2.7', service },
+    })
+    i18n.global.locale.value = 'en'
+    expect(wording(notice('smb')).title).toBe('Address 192.0.2.7 blocked')
+    expect(wording(notice('smb')).body).toContain('wrong passwords came from there over SMB')
+    expect(wording(notice('web')).body).toContain('sign-ins to the web interface')
+    i18n.global.locale.value = 'de'
+    expect(wording(notice('smb')).body).toContain('falsche Passwörter über SMB')
+    i18n.global.locale.value = 'en'
+  })
+})
+
 describe('the wording of disk notices', () => {
   const notice = (params: Record<string, string>): ServerNotification => ({
     id: 1,

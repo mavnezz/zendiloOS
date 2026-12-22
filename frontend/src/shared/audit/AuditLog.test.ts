@@ -6,7 +6,7 @@ import { click, mountApp, page, settle, type } from '@/shared/test-support/mount
 import { inBackend } from '@/shared/testing/backend'
 import { called, on, problem, reset } from '@/shared/test-support/server'
 
-import { actionWords } from './audit'
+import { actionWords, reasonWords } from './audit'
 import AuditLog from './AuditLog.vue'
 import { auditCsv, csvField } from './csv'
 
@@ -123,6 +123,29 @@ describe('the audit log', () => {
     clicked.mockRestore()
   })
 
+  it('says in words why an address was blocked, SMB by name', async () => {
+    on('GET', '/api/v1/logs/audit', () => ({
+      entries: [
+        record(1, { action: 'identity.address_block', reason: 'automatic_smb' }),
+        record(2, { action: 'identity.login', reason: 'wrong_password' }),
+      ],
+      older: null,
+    }))
+    await mountApp(AuditLog)
+    expect(page()).toContain(t('logs.reasons.identity_address_block.automatic_smb'))
+    expect(page()).not.toContain('automatic_smb')
+    expect(page()).toContain('wrong_password')
+    for (const locale of ['en', 'de'] as const) {
+      i18n.global.locale.value = locale
+      const words = ['manual', 'automatic', 'automatic_smb'].map((reason) =>
+        reasonWords({ action: 'identity.address_block', reason }),
+      )
+      expect(new Set(words).size).toBe(3)
+      expect(words[2]).toContain('SMB')
+    }
+    i18n.global.locale.value = 'en'
+  })
+
   it('says why it cannot be read', async () => {
     on('GET', '/api/v1/logs/audit', problem(403, 'forbidden'))
     await mountApp(AuditLog)
@@ -142,7 +165,12 @@ describe('the audit log as CSV', () => {
     const text = auditCsv(
       [record(1, { reason: 'wrong_password', actor: null, client_ip: null })],
       { time: 'T', actor: 'A', action: 'W', target: 'G', outcome: 'O', address: 'F' },
-      { action: (r) => r.action, outcome: (r) => r.outcome, time: () => 'then' },
+      {
+        action: (r) => r.action,
+        reason: (r) => r.reason ?? '',
+        outcome: (r) => r.outcome,
+        time: () => 'then',
+      },
     )
     expect(text).toBe(
       '"T","A","W","G","O","F"\r\n"then","","vms.create","vm1 · wrong_password","success",""\r\n',

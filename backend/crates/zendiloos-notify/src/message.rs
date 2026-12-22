@@ -408,6 +408,36 @@ pub fn message(notification: &Notification, host: &str, language: Language) -> M
                 param("reason")
             ),
         ),
+        "address_blocked" => {
+            let smb = param("service") == "smb";
+            if german {
+                let cause = if smb {
+                    "Von dort kamen zu viele falsche Passwörter über SMB (Windows-Freigaben)."
+                } else {
+                    "Von dort kamen zu viele fehlgeschlagene Anmeldungen an der Weboberfläche."
+                };
+                (
+                    format!("Adresse {} gesperrt", param("address")),
+                    format!(
+                        "{cause} Anmeldungen von dort sind an der Weboberfläche und über SMB gesperrt. Unter \
+                         Systemsteuerung → Sicherheit lässt sich die Sperre aufheben."
+                    ),
+                )
+            } else {
+                let cause = if smb {
+                    "Too many wrong passwords came from there over SMB (Windows shares)."
+                } else {
+                    "Too many failed sign-ins to the web interface came from there."
+                };
+                (
+                    format!("Address {} blocked", param("address")),
+                    format!(
+                        "{cause} Sign-ins from there are refused by the web interface and over SMB. Control \
+                         panel → Security lifts the block."
+                    ),
+                )
+            }
+        }
         "firewall_blocked" => {
             let service = blocked_service(param("service"), param("project"), german);
             if german {

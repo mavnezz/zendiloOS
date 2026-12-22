@@ -48,6 +48,7 @@ mod sandbox_base;
 mod sandboxes;
 mod server;
 mod sharing;
+mod sign_ins;
 mod ssh;
 mod time;
 mod ups;

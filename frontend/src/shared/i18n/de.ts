@@ -909,7 +909,7 @@ const de: Messages = {
     releaseDays: 'Tagen',
     days: 'Tagen',
     blockHint:
-      'Gilt für die Weboberfläche: Eine nach fehlgeschlagenen Anmeldungen gesperrte Adresse kann sich nicht mehr anmelden, wer von dort angemeldet ist, arbeitet weiter; eine von Hand gesperrte wird ganz abgewiesen. Eine IPv6-Adresse in einem Netz dieses NAS wird allein gesperrt, jede andere mit ihrem /64-Netz, das ein Anbieter einem Anschluss ganz gibt. Dieses Gerät selbst und freigegebene Adressen werden nie gesperrt.',
+      'Gilt für die Weboberfläche und SMB gemeinsam: Fehlgeschlagene Anmeldungen und falsche Passwörter über SMB zählen für dieselbe Grenze, und eine gesperrte Adresse kann sich an beiden nicht mehr anmelden; wer von dort angemeldet ist, arbeitet weiter. Eine von Hand gesperrte wird ganz abgewiesen. Ein Rechner, der über SMB immer wieder ein altes Passwort versucht, zählt etwa einmal je Minute. Eine IPv6-Adresse in einem Netz dieses NAS wird allein gesperrt, jede andere mit ihrem /64-Netz, das ein Anbieter einem Anschluss ganz gibt. Dieses Gerät selbst und freigegebene Adressen werden nie gesperrt.',
     manageBlocks: 'Gesperrte Adressen verwalten',
     tls: 'TLS-Version',
     tls12: 'TLS 1.2 und neuer (empfohlen)',
@@ -943,7 +943,7 @@ const de: Messages = {
     accountLock: 'Kontosperre',
     lockOn: 'Konten nach fehlgeschlagenen Anmeldungen sperren',
     lockHint:
-      'Gilt von jeder Adresse aus; das Konto ist wieder frei, sobald die Fehlversuche länger als diese Zeit zurückliegen.',
+      'Gilt für die Weboberfläche, von jeder Adresse aus; das Konto ist wieder frei, sobald die Fehlversuche länger als diese Zeit zurückliegen. Falsche Passwörter über SMB sperren kein Konto, sondern ihre Adresse.',
     blocks: {
       title: 'Gesperrte Adressen',
       blockedTab: 'Gesperrt',
@@ -955,8 +955,11 @@ const de: Messages = {
       since: 'Gesperrt seit',
       until: 'Gesperrt bis',
       untilLifted: 'Bis zur Aufhebung',
-      automatic: 'Automatisch',
-      manual: 'Von Hand',
+      reasons: {
+        by_hand: 'Von Hand',
+        web_sign_ins: 'Fehlgeschlagene Anmeldungen',
+        smb_sign_ins: 'Falsche Passwörter über SMB',
+      },
       lift: 'Sperre aufheben',
       none: 'Keine Adresse ist gesperrt.',
       blocked: '{address} ist gesperrt.',
@@ -1559,7 +1562,7 @@ const de: Messages = {
     smb1Note:
       'SMB 1 wird nicht angeboten: Über diese Version haben sich Erpressungstrojaner wie WannaCry verbreitet, und aktuelle Systeme sprechen sie nicht mehr.',
     nfsExplanation:
-      'NFS vertraut den Computern, in die es exportiert: Wer einen erlaubten Computer nutzt, bekommt den Zugriff, den seine Regel gibt, als welcher Benutzer er sich auch ausgibt. Exportieren Sie nur in Netze, die Sie kontrollieren, und nehmen Sie SMB, wo es geht.',
+      'NFS vertraut den Computern, in die es exportiert: Wer einen erlaubten Computer nutzt, bekommt den Zugriff, den seine Regel gibt, als welcher Benutzer er sich auch ausgibt und welche Rolle sein Konto hier hat. Exportieren Sie nur in Netze, die Sie kontrollieren, und nehmen Sie SMB, wo es geht.',
     discoveryExplanation:
       'Die Erkennung macht das NAS nur leichter auffindbar; über seine Adresse ist es immer erreichbar. Ausgeschaltet kündigt es sich im Netz nicht mehr an.',
     advanced: {
@@ -1870,6 +1873,7 @@ const de: Messages = {
         certificate_renewal_failed: 'Zertifikat nicht erneuert',
         certificate_not_taken: 'Neues Zertifikat nicht übernommen',
         firewall_blocked: 'Firewall sperrt einen Dienst',
+        address_blocked: 'Adresse gesperrt',
         docker_backup_failed: 'Sicherung eines Docker-Volumes fehlgeschlagen',
         backup_failed: 'Sicherungsaufgabe fehlgeschlagen',
         backup_partial: 'Sicherungsaufgabe unvollständig',
@@ -2820,7 +2824,8 @@ const de: Messages = {
     roleHint: {
       admin: 'Volle Kontrolle, auch über Benutzer, Speicher und das System.',
       user: 'Eigene Dateien und Freigaben.',
-      readonly: 'Sieht Systemzustand und Protokolle, ändert nichts.',
+      readonly:
+        'Sieht Systemzustand und Protokolle, ändert nichts. In freigegebenen Ordnern und im persönlichen Ordner liest das Konto höchstens, auch über SMB, was immer seine Rechte und Gruppen erlauben.',
     },
     save: 'Speichern',
     create: 'Benutzer anlegen',
@@ -2905,6 +2910,8 @@ const de: Messages = {
     allShares: '{level} für alle freigegebenen Ordner',
     levels: { deny: 'Zugriff verweigern', read_write: 'Lesen/Schreiben', read: 'Nur Lesen' },
     effective: { read_write: 'Lesen/Schreiben', read: 'Nur Lesen', none: 'Kein Zugriff' },
+    heldToReading:
+      'Die Rolle „Nur lesen“ lässt dieses Konto nur lesen, in der Dateiverwaltung und über SMB, auch wo es selbst oder eine seiner Gruppen schreiben darf.',
     rules: {
       passwords: 'Regeln für Passwörter',
       minLength: 'Mindestlänge',
@@ -3001,6 +3008,13 @@ const de: Messages = {
       success: 'Erledigt',
       failure: 'Fehlgeschlagen',
       denied: 'Verweigert',
+    },
+    reasons: {
+      identity_address_block: {
+        manual: 'Von Hand',
+        automatic: 'Zu viele fehlgeschlagene Anmeldungen',
+        automatic_smb: 'Zu viele falsche Passwörter über SMB',
+      },
     },
     actions: {
       identity_setup: 'Ersteinrichtung',
@@ -4907,6 +4921,12 @@ const de: Messages = {
       title: 'Keine Sicherung des Volumes {volume}',
       body: '{reason} Die Container, die es nutzen, laufen wieder. Unter Docker → Volumes sehen Sie die Sicherungen.',
     },
+    address_blocked: {
+      title: 'Adresse {address} gesperrt',
+      body: 'Von dort kamen zu viele fehlgeschlagene Anmeldungen an der Weboberfläche. Anmeldungen von dort sind hier und über SMB gesperrt; unter Sicherheit lässt sich die Sperre aufheben.',
+      bodySmb:
+        'Von dort kamen zu viele falsche Passwörter über SMB. Anmeldungen von dort sind hier und über SMB gesperrt; unter Sicherheit lässt sich die Sperre aufheben.',
+    },
     firewall_blocked: {
       title: 'Die Firewall sperrt {service}',
       body: 'Keine Regel lässt eine Adresse durch. Unter Sicherheit → Firewall lässt es sich freigeben.',
@@ -5155,6 +5175,8 @@ const de: Messages = {
       noAccess: 'Kein Zugriff',
       members: 'Keine Mitglieder | Ein Mitglied | {n} Mitglieder',
       showMembers: 'Mitglieder von {name}',
+      heldToReading:
+        'Die Rolle „Nur lesen“ lässt nur lesen, auch über SMB, obwohl die Regeln das Schreiben erlauben: {names}.',
       appliesToAll:
         'Die Regeln gelten für den Ordner und alles darin, sobald sie gespeichert sind; offene SMB-Verbindungen von jemandem, der den Zugriff verliert, enden.',
       reachedAs: 'Rechner erreichen ihn als',
@@ -5377,7 +5399,7 @@ const de: Messages = {
     description: 'Beschreibung',
     access: 'Zugriff',
     accessHint:
-      'Gilt für SMB, NFS und Dateien gleichermaßen. Auch Administratoren brauchen einen Eintrag.',
+      'Über SMB und in Dateien; NFS richtet sich stattdessen nach Rechnern. Auch Administratoren brauchen einen Eintrag.',
     group: 'Gruppe',
     levels: {
       none: 'Keine Regel',

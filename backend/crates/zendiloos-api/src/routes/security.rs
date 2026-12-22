@@ -80,7 +80,8 @@ impl From<identity::SecuritySettings> for SecuritySettings {
     }
 }
 
-/// An address or network the web interface refuses.
+/// An address or network whose sign-ins are refused, at the web interface
+/// and over SMB.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BlockedAddress {
     /// `192.0.2.7` or `198.51.100.0/24`.
@@ -91,6 +92,29 @@ pub struct BlockedAddress {
     pub until: Option<i64>,
     /// Blocked after failed logins, not by an administrator.
     pub automatic: bool,
+    pub reason: BlockReason,
+}
+
+/// What an address was blocked for.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockReason {
+    /// By an administrator.
+    ByHand,
+    /// Too many failed sign-ins to the web interface.
+    WebSignIns,
+    /// Too many wrong passwords over SMB.
+    SmbSignIns,
+}
+
+impl From<identity::BlockReason> for BlockReason {
+    fn from(reason: identity::BlockReason) -> Self {
+        match reason {
+            identity::BlockReason::ByHand => Self::ByHand,
+            identity::BlockReason::WebSignIns => Self::WebSignIns,
+            identity::BlockReason::SmbSignIns => Self::SmbSignIns,
+        }
+    }
 }
 
 impl From<identity::BlockedAddress> for BlockedAddress {
@@ -99,7 +123,8 @@ impl From<identity::BlockedAddress> for BlockedAddress {
             address: block.range.to_string(),
             blocked_at: block.blocked_at.unix_seconds(),
             until: block.until.map(|t| t.unix_seconds()),
-            automatic: block.automatic,
+            automatic: block.reason.is_automatic(),
+            reason: block.reason.into(),
         }
     }
 }

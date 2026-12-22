@@ -15,7 +15,7 @@ use super::{
 };
 use crate::domain::{
     Access, AccessRule, Favourite, FilePath, FileServices, NfsClient, Permission, Principal, ShareId,
-    SmbProtocol, Subject,
+    ShareName, SmbProtocol, Subject,
 };
 use crate::testing::{Files, Host, Projects, Shares, Volumes};
 
@@ -1780,6 +1780,115 @@ async fn a_disabled_account_may_do_nothing_until_enabled_again() {
     assert!(s.jobs.running().is_empty(), "no walk");
 }
 
+/// The access Samba was last given for the only share.
+fn last_access(s: &Setup) -> Vec<(Principal, Permission)> {
+    s.host.configs.lock().unwrap().last().unwrap().smb[0].access.clone()
+}
+
+#[tokio::test]
+async fn an_account_that_only_reads_writes_neither_by_its_own_rule_nor_through_a_group() {
+    let people = Arc::new(People::new());
+    // carol only reads and is in family, as alice and bob are.
+    people.change(|names| {
+        names.accounts.insert(3, "carol".into());
+        names.members.insert(10, vec![1, 2, 3]);
+        names.read_only.insert(3);
+    });
+    let s = setup_with(people.clone());
+    let request = RequestContext::default();
+    let mut photos = input("photos", "tank");
+    photos.access = vec![rule(Subject::Group(10), Access::ReadWrite)];
+    s.sharing.create(photos, &alice(), &request).await.unwrap();
+
+    let user = |name: &str| Principal::User(name.into());
+    let family = || Principal::Group("family".into());
+    assert_eq!(
+        last_access(&s),
+        [
+            (family(), Permission::Read),
+            (user("alice"), Permission::ReadWrite),
+            (user("bob"), Permission::ReadWrite)
+        ],
+        "whoever is in the list of writers writes, so the group is not in it"
+    );
+    let seen = s.sharing.subject_access(Subject::Account(3)).await.unwrap();
+    assert_eq!((seen[0].rule, seen[0].effective), (None, Some(Access::Read)));
+
+    // Her own rule grants no more; the rule itself stays as it was set.
+    let id = seen[0].share;
+    let own = [(id, Some(Permission::ReadWrite))];
+    s.sharing.set_subject_access(Subject::Account(3), &own, &alice(), &request).await.unwrap();
+    assert!(last_access(&s).contains(&(user("carol"), Permission::Read)), "{:?}", last_access(&s));
+    assert!(!last_access(&s).contains(&(family(), Permission::ReadWrite)));
+    let seen = s.sharing.subject_access(Subject::Account(3)).await.unwrap();
+    assert_eq!((seen[0].rule, seen[0].effective), (Some(Permission::ReadWrite), Some(Access::Read)));
+
+    // Once her role writes again, her rule and the group's count again.
+    people.change(|names| {
+        names.read_only.clear();
+    });
+    s.sharing.account_changed(3, AccountChange::MayWrite, &[], &request).await.unwrap();
+    assert_eq!(last_access(&s), [(family(), Permission::ReadWrite), (user("carol"), Permission::ReadWrite)]);
+}
+
+#[tokio::test]
+async fn a_disabled_account_that_only_reads_leaves_a_group_writing() {
+    let people = Arc::new(People::new());
+    people.change(|names| {
+        names.members.insert(10, vec![1, 2]);
+        names.read_only.insert(2);
+        names.disabled.insert(2);
+    });
+    let s = setup_with(people);
+    let mut photos = input("photos", "tank");
+    photos.access = vec![rule(Subject::Group(10), Access::ReadWrite)];
+    s.sharing.create(photos, &alice(), &RequestContext::default()).await.unwrap();
+    assert_eq!(
+        last_access(&s),
+        [
+            (Principal::Group("family".into()), Permission::ReadWrite),
+            (Principal::User("bob".into()), Permission::Deny)
+        ],
+        "denied anyway"
+    );
+}
+
+#[tokio::test]
+async fn an_account_whose_role_comes_to_only_read_loses_the_connections_it_could_write_through() {
+    let people = Arc::new(People::new());
+    let s = setup_with(people.clone());
+    let request = RequestContext::default();
+    let mut photos = input("photos", "tank");
+    photos.access = vec![rule(Subject::Group(10), Access::ReadWrite)];
+    s.sharing.create(photos, &alice(), &request).await.unwrap();
+    let mut media = input("media", "tank");
+    media.access = vec![rule(Subject::Account(1), Access::Read)];
+    s.sharing.create(media, &alice(), &request).await.unwrap();
+    s.sharing.enable_homes("tank", &alice(), &request).await.unwrap();
+    s.sharing.set_account_home(1, true, None, &alice(), &request).await.unwrap();
+
+    let reached = s.sharing.account_changing(1, AccountChange::OnlyReads).await.unwrap();
+    assert_eq!(reached, [name("photos"), ShareName::personal_folders()], "media she only read before");
+    people.change(|names| {
+        names.read_only.insert(1);
+    });
+    s.sharing.account_changed(1, AccountChange::OnlyReads, &reached, &request).await.unwrap();
+
+    assert!(
+        s.host.calls().ends_with(&["apply 2".into(), "close photos,home".into()]),
+        "{:?}",
+        s.host.calls()
+    );
+    let homes = s.host.configs.lock().unwrap().last().unwrap().homes.clone().unwrap();
+    assert_eq!((homes.users, homes.read_only), (vec!["alice".to_owned()], vec!["alice".to_owned()]));
+
+    // Writing again ends nothing; disabled, she loses what she only reads too.
+    assert!(s.sharing.account_changing(1, AccountChange::MayWrite).await.unwrap().is_empty());
+    let mut reached = s.sharing.account_changing(1, AccountChange::Disabled).await.unwrap();
+    reached.sort();
+    assert_eq!(reached, [ShareName::personal_folders(), name("media"), name("photos")]);
+}
+
 #[tokio::test]
 async fn a_deleted_accounts_connections_end_and_its_name_goes() {
     let people = Arc::new(People::new());
@@ -1856,7 +1965,10 @@ async fn personal_folders_are_given_one_by_one_and_only_their_owner_reaches_them
         s.host.calls()
     );
     let config = s.host.configs.lock().unwrap().last().unwrap().clone();
-    assert_eq!(config.homes, Some(crate::domain::HomesSpec { volume: 1, users: vec!["alice".into()] }));
+    assert_eq!(
+        config.homes,
+        Some(crate::domain::HomesSpec { volume: 1, users: vec!["alice".into()], read_only: vec![] })
+    );
     assert_eq!(s.files.home(&alice()).await.unwrap(), Some(1));
     assert_eq!(s.files.home(&bob).await.unwrap(), None);
 

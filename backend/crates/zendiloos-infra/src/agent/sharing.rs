@@ -426,14 +426,19 @@ impl ShareHost for AgentSharing {
             bonjour: config.services.bonjour,
         };
         let homes = match &config.homes {
-            Some(homes) => Some(proto::HomesShare {
-                volume: volume(homes.volume)?,
-                users: homes
-                    .users
-                    .iter()
-                    .map(|name| UserName::parse(name).map_err(|_| invalid("user name")))
-                    .collect::<Result<_, _>>()?,
-            }),
+            Some(homes) => {
+                let users = |names: &[String]| {
+                    names
+                        .iter()
+                        .map(|name| UserName::parse(name).map_err(|_| invalid("user name")))
+                        .collect::<Result<_, _>>()
+                };
+                Some(proto::HomesShare {
+                    volume: volume(homes.volume)?,
+                    users: users(&homes.users)?,
+                    read_only: users(&homes.read_only)?,
+                })
+            }
             None => None,
         };
         let close = close.iter().map(share).collect::<Result<_, _>>()?;
@@ -734,7 +739,7 @@ mod tests {
                 clients: vec![Client::new("192.168.1.0/24", true)],
             }],
             services,
-            homes: Some(HomesSpec { volume: 1, users: vec!["anna".into()] }),
+            homes: Some(HomesSpec { volume: 1, users: vec!["anna".into()], read_only: vec![] }),
         };
         let all = [
             (SmbProtocol::Smb2, SmbEncryption::Default, SmbSigning::Default),
@@ -791,7 +796,7 @@ mod tests {
         };
         assert!(matches!(sharing.apply(&odd_veto, &[], &context).await, Err(HostError::Port(_))));
         let odd_home = SharingConfig {
-            homes: Some(HomesSpec { volume: 1, users: vec!["not a name".into()] }),
+            homes: Some(HomesSpec { volume: 1, users: vec!["not a name".into()], read_only: vec![] }),
             ..SharingConfig::default()
         };
         assert!(matches!(sharing.apply(&odd_home, &[], &context).await, Err(HostError::Port(_))));

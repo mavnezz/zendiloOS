@@ -190,6 +190,20 @@ describe('the properties of a folder on a volume', () => {
     expect(saved?.body).toBeUndefined()
   })
 
+  it('name the read-only accounts the rules let write, and show them reading', async () => {
+    answer('GET', '/api/v1/accounts', [
+      account(5, 'anna', { full_name: 'Anna A', role: 'readonly' }),
+      account(6, 'ben', { role: 'readonly' }),
+    ])
+    answer('GET', '/api/v1/files/shares/10/facts', counted)
+    await properties(photos, 'permissions')
+    expect(rowOf('Anna A')).toContain('Read')
+    // ben reads by the rules already.
+    expect(page()).toContain('although the rules allow writing: Anna A.')
+    await toggle('family: Read and write')
+    expect(page()).toContain('although the rules allow writing: Anna A, ben.')
+  })
+
   it('check NFS rules in their dialog, and change one', async () => {
     on('PATCH', '/api/v1/shares/10', () => photos)
     await properties(photos, 'nfs')

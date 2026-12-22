@@ -4,7 +4,9 @@ use zendiloos_kernel::{AuditEntry, Outcome, RequestContext};
 
 use crate::application::context::Context;
 use crate::application::{AuthContext, IdentityError};
-use crate::domain::{AddressRange, AuditAction, BlockedAddress, Permission, SecuritySettings, SessionId};
+use crate::domain::{
+    AddressRange, AuditAction, BlockReason, BlockedAddress, Permission, SecuritySettings, SessionId,
+};
 
 /// Command: an administrator sets when sessions end, when accounts lock and
 /// when addresses are blocked. Counts of failed attempts start anew where a
@@ -30,6 +32,8 @@ impl SetSecurity {
         let settings = settings.checked()?;
         c.ports.security.save_settings(&settings).await?;
         let stored = c.reload_defences().await?;
+        // The addresses never blocked may be others.
+        c.tell_smb_now(&[]).await;
         let entry = AuditEntry::new(c.now(), AuditAction::SecurityUpdate.as_str(), Outcome::Success, request);
         c.audit(entry.by(&auth.actor())).await?;
         Ok(stored.settings.clone())
@@ -67,16 +71,20 @@ impl BlockAddress {
             return Err(IdentityError::AddressAllowed);
         }
         let now = c.now();
-        let block = BlockedAddress { range, blocked_at: now, until: None, automatic: false };
+        let block = BlockedAddress { range, blocked_at: now, until: None, reason: BlockReason::ByHand };
         c.ports.security.block(&block).await?;
         c.reload_defences().await?;
+        // As the web interface refuses every request from it from now on,
+        // its open SMB connections end too.
+        c.tell_smb_now(&[range]).await;
         let entry = AuditEntry::new(now, AuditAction::AddressBlock.as_str(), Outcome::Success, request);
-        c.audit(entry.by(&auth.actor()).target(range.to_string()).reason("manual")).await?;
+        c.audit(entry.by(&auth.actor()).target(range.to_string()).reason(block.reason.audit_reason()))
+            .await?;
         Ok(block)
     }
 }
 
-/// Command: an administrator lifts a block.
+/// Command: an administrator lifts a block, for the web interface and SMB.
 #[derive(Clone)]
 pub struct UnblockAddress {
     context: Arc<Context>,
@@ -100,6 +108,7 @@ impl UnblockAddress {
             return Err(IdentityError::BlockNotFound);
         }
         c.reload_defences().await?;
+        c.tell_smb_now(&[]).await;
         let entry = AuditEntry::new(c.now(), AuditAction::AddressUnblock.as_str(), Outcome::Success, request);
         c.audit(entry.by(&auth.actor()).target(range.to_string())).await?;
         Ok(())

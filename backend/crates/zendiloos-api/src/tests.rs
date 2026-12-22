@@ -444,6 +444,13 @@ impl zendiloos_sharing::application::ports::Directory for IdentityDirectory {
                 .map(|g| (g.id.get(), g.members.iter().map(|m| m.get()).collect()))
                 .collect(),
             disabled: self.0.all().into_iter().filter(|a| a.disabled).map(|a| a.id.get()).collect(),
+            read_only: self
+                .0
+                .all()
+                .into_iter()
+                .filter(|a| a.role == Role::ReadOnly)
+                .map(|a| a.id.get())
+                .collect(),
         })
     }
 
@@ -1339,8 +1346,8 @@ async fn blocked_addresses_are_refused_everywhere_but_the_health_check() {
     let reply = block("203.0.113.9/24").await;
     assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
     assert_eq!(
-        (reply.body["address"].clone(), reply.body["automatic"].clone()),
-        (json!("203.0.113.0/24"), json!(false))
+        (reply.body["address"].clone(), reply.body["automatic"].clone(), reply.body["reason"].clone()),
+        (json!("203.0.113.0/24"), json!(false), json!("by_hand"))
     );
     assert_problem(&block("127.0.0.1").await, StatusCode::CONFLICT, "address_allowed");
     assert_problem(&block("10.0.0.300").await, StatusCode::UNPROCESSABLE_ENTITY, "invalid_input");
@@ -1399,6 +1406,7 @@ async fn an_address_guessing_passwords_is_blocked() {
     let listed = h.send(empty(with_csrf(get("/api/v1/security/blocked"), &admin))).await;
     assert_eq!(listed.body[0]["address"], "198.51.100.9");
     assert_eq!(listed.body[0]["automatic"], true);
+    assert_eq!(listed.body[0]["reason"], "web_sign_ins");
     assert!(listed.body[0]["until"].is_i64(), "lifted after a day");
     // Only signing in is refused there: who is signed in goes on.
     let still =
@@ -1406,6 +1414,36 @@ async fn an_address_guessing_passwords_is_blocked() {
     assert_eq!(still.status, StatusCode::OK, "{:?}", still.body);
     let open = h.send(empty(from_address(get("/api/v1/setup"), "198.51.100.9"))).await;
     assert_eq!(open.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_address_guessing_over_smb_is_listed_and_lifted_like_any_other() {
+    let h = Harness::new();
+    let admin = h.sign_in("alice", Role::Admin).await;
+    h.identity.add_account("bob", PASSWORD, Role::User);
+    let follow = || h.identity.use_cases.follow_smb.execute();
+    follow().await.unwrap();
+    let now = zendiloos_kernel::Clock::now(h.identity.clock.as_ref());
+    h.identity.smb.fail("198.51.100.9", "bob", now, 100);
+    follow().await.unwrap();
+
+    let listed = h.send(empty(with_csrf(get("/api/v1/security/blocked"), &admin))).await;
+    assert_eq!(listed.body[0]["address"], "198.51.100.9");
+    assert_eq!(listed.body[0]["reason"], "smb_sign_ins");
+    let sign_in = || {
+        h.send(json(
+            from_address(post("/api/v1/auth/login"), "198.51.100.9"),
+            json!({ "name": "bob", "password": PASSWORD }),
+        ))
+    };
+    assert_problem(&sign_in().await, StatusCode::FORBIDDEN, "address_blocked");
+
+    h.identity.smb.take_calls();
+    let lift =
+        json(with_csrf(post("/api/v1/security/unblock"), &admin), json!({ "address": "198.51.100.9" }));
+    assert_eq!(h.send(lift).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(h.identity.smb.take_calls(), ["refuse"], "SMB lets it in again at once");
+    assert_eq!(sign_in().await.status, StatusCode::OK);
 }
 
 #[tokio::test]

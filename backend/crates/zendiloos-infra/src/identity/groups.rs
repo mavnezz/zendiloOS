@@ -27,9 +27,18 @@ fn ids(ids: &[AccountId]) -> Vec<i64> {
 }
 
 /// Shares by name, as identity hands back what it was told; names that are
-/// no share's (any more) are left out.
+/// no share's (any more) are left out. The personal folders' share has a
+/// name no other may have.
 fn shares(names: &[String]) -> Vec<ShareName> {
-    names.iter().filter_map(|name| ShareName::parse(name).ok()).collect()
+    let homes = ShareName::personal_folders();
+    names
+        .iter()
+        .filter_map(
+            |name| {
+                if name == homes.as_str() { Some(homes.clone()) } else { ShareName::parse(name).ok() }
+            },
+        )
+        .collect()
 }
 
 #[async_trait]
@@ -55,8 +64,9 @@ impl GroupObserver for SharingFollowsGroups {
 }
 
 /// [`AccountObserver`] for the Sharing context: a disabled account may do
-/// nothing on any share (Samba denies it by name), and the open
-/// connections of the shares a disabled or deleted account could use end.
+/// nothing on any share (Samba denies it by name), one whose role only
+/// reads writes on none, and the open connections of the shares where an
+/// account may do less now end.
 pub struct SharingFollowsAccounts {
     sharing: SharingUseCases,
 }
@@ -72,6 +82,8 @@ fn change(change: AccessChange) -> AccountChange {
         AccessChange::Disabled => AccountChange::Disabled,
         AccessChange::Enabled => AccountChange::Enabled,
         AccessChange::Deleted => AccountChange::Deleted,
+        AccessChange::OnlyReads => AccountChange::OnlyReads,
+        AccessChange::MayWrite => AccountChange::MayWrite,
     }
 }
 

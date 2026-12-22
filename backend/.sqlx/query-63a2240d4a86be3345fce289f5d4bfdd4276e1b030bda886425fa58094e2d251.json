@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO smb_sign_ins (id, position) VALUES (1, ?)\n             ON CONFLICT (id) DO UPDATE SET position = excluded.position",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "63a2240d4a86be3345fce289f5d4bfdd4276e1b030bda886425fa58094e2d251"
+}

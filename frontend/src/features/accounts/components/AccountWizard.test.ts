@@ -236,6 +236,31 @@ describe('editing an account', () => {
     })
   })
 
+  it('says that the role keeps a read-only account from writing where the rules let it', async () => {
+    const held = 'keeps this account to reading'
+    const permissions = async () => {
+      const tab = [...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+        (t) => t.textContent?.trim() === 'Permissions',
+      )!
+      tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      tab.click()
+      await settle()
+    }
+    await open({ account: { ...anna, role: 'readonly' } })
+    await permissions()
+    // Its own rule for photos only reads: nothing to say.
+    expect(document.body.textContent).not.toContain(held)
+
+    cleanup()
+    serve()
+    answer('GET', '/api/v1/shares', [
+      share(10, 'photos', { access: [{ kind: 'group', id: 1, access: 'read_write' }] }),
+    ])
+    await open({ account: { ...anna, role: 'readonly' } })
+    await permissions()
+    expect(document.body.textContent).toContain(held)
+  })
+
   it('shows why saving failed', async () => {
     on('PATCH', '/api/v1/accounts/5', () => problem(409, 'last_admin'))
     await open({ account: anna })
