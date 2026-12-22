@@ -214,6 +214,38 @@ describe('the new task wizard', () => {
     })
   })
 
+  it('forgets a pinned host key when the server or its port changes', async () => {
+    on('POST', '/api/v1/backup/servers/host-keys', [{ line: KEY, fingerprint: 'SHA256:one' }])
+    await wizard()
+    await choose(t('backup.kinds.push'))
+    await click(t('backup.wizard.next'))
+    await type('#backup-host', 'nas2.lan')
+    await type('#backup-user', 'backup')
+    await click(new RegExp(t('backup.server.fetchHostKey')))
+    await click(t('backup.server.confirmKey'))
+    expect(problems()).not.toContain('hostKey')
+
+    await type('#backup-user', 'other')
+    expect(problems()).not.toContain('hostKey')
+    await type('#backup-host', 'nas3.lan')
+    expect(problems()).toContain('hostKey')
+    expect(document.querySelector('[data-testid="backup-pinned"]')).toBeNull()
+  })
+
+  it('does not offer the key of a server that is no longer entered', async () => {
+    let answered!: (keys: unknown) => void
+    on('POST', '/api/v1/backup/servers/host-keys', () => new Promise((done) => (answered = done)))
+    await wizard()
+    await choose(t('backup.kinds.push'))
+    await click(t('backup.wizard.next'))
+    await type('#backup-host', 'nas2.lan')
+    await click(new RegExp(t('backup.server.fetchHostKey')))
+    await type('#backup-host', 'nas3.lan')
+    answered([{ line: KEY, fingerprint: 'SHA256:one' }])
+    await settle()
+    expect(page()).not.toContain('SHA256:one')
+  })
+
   it('pulls a server through a daemon onto a drive, and says what the API refused', async () => {
     on(
       'POST',
