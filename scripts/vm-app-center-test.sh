@@ -166,6 +166,16 @@ for line in "$port:8686" "./config:/config" "/volume$volume/$media/Music:/data" 
 done
 ! grep -q '\${' <<<"$filled" || fail "a variable is left: $filled"
 
+# The registry turns pulls down for a moment at times (toomanyrequests, HTTP
+# 429): the image is fetched beforehand, tried again with a pause.
+image=$(sed -n 's/^ *image: *//p' <<<"$filled" | tr -d "\"'" | head -n 1)
+[[ -n $image ]] || fail "the filled file names no image: $filled"
+for try in 1 2 3 4 5; do
+    if vm "sudo docker pull -q '$image'" >"$work/pull" 2>&1; then break; fi
+    ((try < 5)) || fail "cannot fetch $image: $(cat "$work/pull")"
+    sleep $((try * 10))
+done
+
 say "2. A project of one's own"
 new=$(jq -n --arg n "$project" --argjson s "$share_id" --arg c "$filled" --argjson src "$source_id" \
     '{name:$n,share_id:$s,folder:"docker/lidarr",compose:$c,start:true,
