@@ -145,7 +145,7 @@ const until = (seconds: number | null | undefined) =>
                 <span class="flex items-center gap-2">
                   <span class="font-mono text-dense">{{ entry.address }}</span>
                   <Badge :variant="entry.automatic ? 'warning' : 'secondary'">{{
-                    entry.automatic ? t('security.blocks.automatic') : t('security.blocks.manual')
+                    t(`security.blocks.reasons.${entry.reason}`)
                   }}</Badge>
                 </span>
               </TableCell>

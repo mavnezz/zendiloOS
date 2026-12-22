@@ -4,6 +4,7 @@ mod group;
 mod own_network;
 mod password;
 mod preferences;
+mod repeats;
 mod role;
 mod security;
 mod session;
@@ -23,10 +24,11 @@ pub use password::{
 pub use preferences::{
     Language, Layout, Preferences, StarAnswer, StarPrompt, Theme, Wallpaper, WallpaperColor,
 };
+pub use repeats::{REPEATED_AT_MOST, REPEATED_WITHIN, Repeats};
 pub use role::{Permission, Role};
 pub use security::{
-    AddressRange, AutoBlock, BlockedAddress, FailureLimit, InvalidAddressRange, InvalidSecuritySettings,
-    MAX_ALLOWED, SecuritySettings, is_blocked, refuses_requests,
+    AddressRange, AutoBlock, BlockReason, BlockedAddress, FailureLimit, InvalidAddressRange,
+    InvalidSecuritySettings, MAX_ALLOWED, SecuritySettings, is_blocked, range_to_block, refuses_requests,
 };
 pub use session::{NewSession, Session, SessionDetails, SessionId, SessionPolicy, TokenHash};
 pub use setup_code::SetupCode;

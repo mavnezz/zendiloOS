@@ -1,5 +1,6 @@
-//! How the web interface defends itself: when idle sessions end, when
-//! accounts lock after failed logins, and which addresses it refuses.
+//! How zendiloOS defends itself: when idle sessions of the web interface
+//! end, when accounts lock there after failed logins, and which addresses
+//! it and SMB refuse.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -100,6 +101,11 @@ impl AddressRange {
     /// The address, or the network's first one.
     pub fn network(&self) -> IpAddr {
         self.network
+    }
+
+    /// How many bits of [`network`](Self::network) count.
+    pub fn prefix(&self) -> u8 {
+        self.prefix
     }
 
     /// One address, not a network.
@@ -228,21 +234,86 @@ impl SecuritySettings {
     }
 }
 
-/// An address or network the web interface refuses.
+/// How an address came to be blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockReason {
+    ByHand,
+    /// Too many failed sign-ins to the web interface.
+    WebSignIns,
+    /// Too many wrong passwords over SMB.
+    SmbSignIns,
+}
+
+impl BlockReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ByHand => "by_hand",
+            Self::WebSignIns => "web_sign_ins",
+            Self::SmbSignIns => "smb_sign_ins",
+        }
+    }
+
+    /// After failed sign-ins, not by an administrator.
+    pub fn is_automatic(self) -> bool {
+        self != Self::ByHand
+    }
+
+    /// The word for it in the audit log.
+    pub(crate) fn audit_reason(self) -> &'static str {
+        match self {
+            Self::ByHand => "manual",
+            Self::WebSignIns => "automatic",
+            Self::SmbSignIns => "automatic_smb",
+        }
+    }
+}
+
+/// An address or network refused, by the web interface and by SMB alike,
+/// whatever it was blocked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedAddress {
     pub range: AddressRange,
     pub blocked_at: Timestamp,
     /// `None`: until lifted by hand.
     pub until: Option<Timestamp>,
-    /// Blocked after failed logins, not by hand.
-    pub automatic: bool,
+    pub reason: BlockReason,
 }
 
 impl BlockedAddress {
     pub fn is_over(&self, now: Timestamp) -> bool {
         self.until.is_some_and(|until| now >= until)
     }
+}
+
+/// So many addresses of one /64 blocked for wrong passwords over SMB within
+/// [`STEPPING_WITHIN`], and the next takes the /64 whole.
+pub const STEPPING_ADDRESSES: usize = 5;
+/// A day: a computer whose address changes by itself does so about daily,
+/// and one with an old password is no device that steps through addresses.
+pub const STEPPING_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What to block for the failures of `ip`, which counts as `client`: that,
+/// or for an IPv6 address counted by itself its /64, where a device takes
+/// one address after another to go on. Only over SMB: the web interface
+/// slows such a /64 down ([`super::ThrottleKey::Network`]), Samba cannot.
+pub fn range_to_block(
+    ip: IpAddr,
+    client: AddressRange,
+    reason: BlockReason,
+    blocked: &[BlockedAddress],
+    now: Timestamp,
+) -> AddressRange {
+    let network = AddressRange::client(ip);
+    if network == client || reason != BlockReason::SmbSignIns {
+        return client;
+    }
+    let stepped = blocked.iter().filter(|block| {
+        block.reason == reason
+            && block.range.is_single()
+            && network.contains(block.range.network())
+            && now.duration_since(block.blocked_at) < STEPPING_WITHIN
+    });
+    if stepped.count() >= STEPPING_ADDRESSES { network } else { client }
 }
 
 /// Whether sign-ins from `ip` are refused: by any block in force.
@@ -264,7 +335,7 @@ pub fn refuses_requests(
     settings: &SecuritySettings,
     now: Timestamp,
 ) -> bool {
-    blocks_on(ip, blocked, settings, now).any(|block| !block.automatic)
+    blocks_on(ip, blocked, settings, now).any(|block| !block.reason.is_automatic())
 }
 
 /// The blocks in force on `ip`; none for an address that is allowed.
@@ -305,13 +376,12 @@ mod tests {
     #[test]
     fn an_automatic_block_refuses_sign_ins_one_set_by_hand_everything() {
         let now = Timestamp::from_unix_seconds(1000);
-        let block = |text: &str, automatic| BlockedAddress {
-            range: range(text),
-            blocked_at: now,
-            until: None,
-            automatic,
-        };
-        let blocked = [block("2001:db8:1::/64", true), block("198.51.100.0/24", false)];
+        let block =
+            |text: &str, reason| BlockedAddress { range: range(text), blocked_at: now, until: None, reason };
+        let blocked = [
+            block("2001:db8:1::/64", BlockReason::SmbSignIns),
+            block("198.51.100.0/24", BlockReason::ByHand),
+        ];
         let settings = SecuritySettings::default();
         assert!(is_blocked(ip("2001:db8:1::9"), &blocked, &settings, now));
         assert!(!refuses_requests(ip("2001:db8:1::9"), &blocked, &settings, now));
@@ -383,7 +453,7 @@ mod tests {
             range: range(text),
             blocked_at: Timestamp::from_unix_seconds(0),
             until: until.map(Timestamp::from_unix_seconds),
-            automatic: false,
+            reason: BlockReason::ByHand,
         };
         let blocked = [block("192.168.1.0/24", None), block("10.0.0.9", Some(100)), block("127.0.0.1", None)];
         let settings =

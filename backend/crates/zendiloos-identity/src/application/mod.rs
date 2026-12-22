@@ -17,9 +17,9 @@ use crate::domain::{AccountId, AccountName, Permission, Role, SessionId, Session
 use context::Context;
 pub use error::IdentityError;
 use ports::{
-    AccountObserver, AccountRepository, AccountSandboxes, GroupObserver, GroupRepository, LocalNetworks,
-    OneTimeCodes, PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository, SessionTokens,
-    SetupCodes, SystemAccounts, TwoFactorRepository,
+    AccountObserver, AccountRepository, AccountSandboxes, BlockObserver, GroupObserver, GroupRepository,
+    LocalNetworks, OneTimeCodes, PasswordHasher, PreferenceRepository, SecurityRepository, SessionRepository,
+    SessionTokens, SetupCodes, SmbSignIns, SystemAccounts, TwoFactorRepository,
 };
 
 /// Adapters for every port of this context, plugged in by the composition
@@ -46,6 +46,9 @@ pub struct IdentityPorts {
     pub setup_codes: Arc<dyn SetupCodes>,
     /// Which IPv6 clients count by their address, not their /64.
     pub networks: Arc<dyn LocalNetworks>,
+    /// Whom SMB refuses, and the wrong passwords given there.
+    pub smb: Arc<dyn SmbSignIns>,
+    pub block_observer: Arc<dyn BlockObserver>,
     pub audit: Arc<dyn AuditLog>,
     pub clock: Arc<dyn Clock>,
 }
@@ -90,6 +93,7 @@ pub struct IdentityUseCases {
     pub blocked_addresses: queries::ListBlockedAddresses,
     pub block_address: commands::BlockAddress,
     pub unblock_address: commands::UnblockAddress,
+    pub follow_smb: commands::FollowSmb,
     pub check_address: queries::CheckAddress,
     pub sessions: queries::ListSessions,
     pub end_session: commands::EndSession,
@@ -134,6 +138,7 @@ impl IdentityUseCases {
             blocked_addresses: queries::ListBlockedAddresses::new(Arc::clone(&context)),
             block_address: commands::BlockAddress::new(Arc::clone(&context)),
             unblock_address: commands::UnblockAddress::new(Arc::clone(&context)),
+            follow_smb: commands::FollowSmb::new(Arc::clone(&context)),
             check_address: queries::CheckAddress::new(Arc::clone(&context)),
             sessions: queries::ListSessions::new(Arc::clone(&context)),
             end_session: commands::EndSession::new(Arc::clone(&context)),

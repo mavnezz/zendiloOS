@@ -57,7 +57,7 @@ const BINS_MODE: u32 = 0o3770;
 /// the agent, without network and without sockets but AF_UNIX, cannot list:
 /// it would give up. Its messages to smbd go through Samba's sockets in
 /// /run/samba, so any interface will do.
-const SMBCONTROL_INTERFACES: &str = "--option=interfaces=127.0.0.1/8";
+pub(crate) const SMBCONTROL_INTERFACES: &str = "--option=interfaces=127.0.0.1/8";
 /// How many entries the walk of a share goes through between two lines
 /// saying how far it got.
 const REPORT_EVERY: usize = if cfg!(test) { 2 } else { 10_000 };
@@ -114,6 +114,8 @@ pub fn samba_config(shares: &[SmbShare], services: &FileServices, homes: Option<
         yes(services.multichannel),
         yes(services.bonjour),
     );
+    // Who is refused, and the log of failed sign-ins (`sign_ins`).
+    let _ = writeln!(text, "include = {}", crate::sign_ins::SIGN_INS_CONFIG);
     // Share settings here are the defaults of every share.
     let _ = writeln!(
         text,
@@ -195,18 +197,26 @@ pub fn samba_config(shares: &[SmbShare], services: &FileServices, homes: Option<
     }
     if let Some(homes) = homes.filter(|homes| !homes.users.is_empty()) {
         let users: Vec<&str> = homes.users.iter().map(UserName::as_str).collect();
+        let writers: Vec<&str> =
+            homes.users.iter().filter(|user| !homes.read_only.contains(user)).map(UserName::as_str).collect();
         // `%U` is the user who connected: each one sees their own folder,
-        // as themselves; nobody else may enter it.
+        // as themselves; nobody else may enter it. Who may write is named,
+        // as in the shares' sections.
         let _ = write!(
             text,
             "\n[home]\n   comment = Personal folder\n   path = /volume{volume}/{HOMES_DIRECTORY}/%U\n   \
-             valid users = {users}\n   read only = no\n   browseable = yes\n   create mask = 0600\n   \
+             valid users = {users}\n   read only = yes\n{write_list}   browseable = yes\n   create mask = 0600\n   \
              directory mask = 0700\n   vfs objects = {mac}streams_xattr recycle\n   \
              recycle:repository = {RECYCLE_DIRECTORY}/%U\n   recycle:keeptree = yes\n   \
              recycle:versions = yes\n   recycle:touch = yes\n   recycle:directory_mode = 0700\n   \
              recycle:exclude = *.tmp, *.temp, ~$*, .~lock.*#, *.swp\n   hide files = /{RECYCLE_DIRECTORY}/\n",
             volume = homes.volume.get(),
             users = users.join(" "),
+            write_list = if writers.is_empty() {
+                String::new()
+            } else {
+                format!("   write list = {}\n", writers.join(" "))
+            },
         );
     }
     text
@@ -1151,6 +1161,7 @@ mod tests {
         let homes = HomesShare {
             volume: VolumeNumber::new(2).unwrap(),
             users: vec![UserName::parse("anna").unwrap(), UserName::parse("ben").unwrap()],
+            read_only: vec![],
         };
 
         let text = samba_config(&[], &base_services(), Some(&homes));
@@ -1159,6 +1170,19 @@ mod tests {
         assert!(text.contains("   path = /volume2/@homes/%U\n   valid users = anna ben\n"), "{text}");
         assert!(text.contains("   create mask = 0600\n   directory mask = 0700\n"), "{text}");
         assert!(!text.contains("force user"), "each user is themselves there: {text}");
+        assert!(text.contains("   read only = yes\n   write list = anna ben\n"), "{text}");
+
+        // An account whose role only reads is in no list of writers.
+        let reading = vec![UserName::parse("anna").unwrap()];
+        let one = HomesShare { read_only: reading, ..homes.clone() };
+        let text = samba_config(&[], &base_services(), Some(&one));
+        assert!(
+            text.contains("   valid users = anna ben\n   read only = yes\n   write list = ben\n"),
+            "{text}"
+        );
+        let all = HomesShare { read_only: homes.users.clone(), ..homes.clone() };
+        let text = samba_config(&[], &base_services(), Some(&all));
+        assert!(text.contains("   read only = yes\n   browseable"), "nobody writes: {text}");
         let nobody = HomesShare { users: vec![], ..homes };
         assert!(!samba_config(&[], &base_services(), Some(&nobody)).contains("[home]"));
     }
@@ -1264,7 +1288,7 @@ mod tests {
         services.mac_compat = false;
         let refused = sharing.apply(&[smb("backup", true)], &[], &services, None, &[]).await.unwrap_err();
         assert!(refused.to_string().contains("macOS compatibility"), "{refused}");
-        let homes = HomesShare { volume: VolumeNumber::new(1).unwrap(), users: vec![] };
+        let homes = HomesShare { volume: VolumeNumber::new(1).unwrap(), users: vec![], read_only: vec![] };
         let refused =
             sharing.apply(&[smb("home", false)], &[], &base_services(), Some(&homes), &[]).await.unwrap_err();
         assert!(refused.to_string().contains("called home"), "{refused}");

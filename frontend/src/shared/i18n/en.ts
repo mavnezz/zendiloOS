@@ -888,7 +888,7 @@ const en = {
     releaseDays: 'Days',
     days: 'days',
     blockHint:
-      'For the web interface: an address blocked after failed logins can no longer sign in, while who is signed in from there carries on; one you block by hand is refused everything. An IPv6 address on a network of this NAS is blocked alone, any other with its /64 network, which a provider gives one connection whole. This device itself and allowed addresses are never blocked.',
+      'For the web interface and SMB together: failed logins and wrong passwords over SMB count towards the same limit, and a blocked address can sign in to neither, while who is signed in from there carries on; one you block by hand is refused everything. A computer that keeps trying an old password over SMB counts about once a minute, so allow more failures than the time has minutes, or it is blocked. An IPv6 address on a network of this NAS is blocked alone (after several in a day over SMB, their /64 network), any other with its /64 network, which a provider gives one connection whole. This device itself and allowed addresses are never blocked.',
     manageBlocks: 'Manage blocked addresses',
     tls: 'TLS version',
     tls12: 'TLS 1.2 and newer (recommended)',
@@ -921,7 +921,7 @@ const en = {
     accountLock: 'Account lock',
     lockOn: 'Lock accounts after failed logins',
     lockHint:
-      'Counts attempts from every address; the account is free again once the failures are older than this.',
+      'For the web interface: counts attempts from every address; the account is free again once the failures are older than this. Wrong passwords over SMB lock no account, they block their address.',
     blocks: {
       title: 'Blocked addresses',
       blockedTab: 'Blocked',
@@ -933,8 +933,11 @@ const en = {
       since: 'Blocked since',
       until: 'Blocked until',
       untilLifted: 'Until lifted',
-      automatic: 'Automatic',
-      manual: 'By hand',
+      reasons: {
+        by_hand: 'By hand',
+        web_sign_ins: 'Failed logins',
+        smb_sign_ins: 'Wrong passwords over SMB',
+      },
       lift: 'Lift the block',
       none: 'No address is blocked.',
       blocked: '{address} is blocked.',
@@ -1524,7 +1527,7 @@ const en = {
     smb1Note:
       'SMB 1 is not offered: ransomware such as WannaCry spread through it, and current systems no longer speak it.',
     nfsExplanation:
-      'NFS trusts the computers it exports to: whoever uses an allowed computer gets the access its rule gives, whatever user they claim to be. Export only to networks you control, and prefer SMB where it is an option.',
+      'NFS trusts the computers it exports to: whoever uses an allowed computer gets the access its rule gives, whatever user they claim to be, and whatever the role of their account here. Export only to networks you control, and prefer SMB where it is an option.',
     discoveryExplanation:
       'Discovery only makes the NAS easier to find; it can always be reached by its address. Turned off, it no longer announces itself on the network.',
     advanced: {
@@ -1833,6 +1836,7 @@ const en = {
         certificate_renewal_failed: 'Certificate not renewed',
         certificate_not_taken: 'New certificate not taken',
         firewall_blocked: 'Firewall blocks a service',
+        address_blocked: 'Address blocked',
         docker_backup_failed: 'Backup of a Docker volume failed',
         image_updates_failed: 'Scheduled update of Docker images failed',
         backup_failed: 'Backup task failed',
@@ -2771,7 +2775,8 @@ const en = {
     roleHint: {
       admin: 'Full control, including users, storage and the system.',
       user: 'Their own files and shares.',
-      readonly: 'Sees the system state and logs, changes nothing.',
+      readonly:
+        'Sees the system state and logs, changes nothing. In shared folders and in its personal folder it reads at most, over SMB too, whatever its permissions and groups allow.',
     },
     save: 'Save',
     create: 'Create user',
@@ -2856,6 +2861,8 @@ const en = {
     allShares: '{level} on every shared folder',
     levels: { deny: 'Deny access', read_write: 'Read/write', read: 'Read only' },
     effective: { read_write: 'Read/write', read: 'Read only', none: 'No access' },
+    heldToReading:
+      'The role “Read only” keeps this account to reading, in the file manager and over SMB, also where it or one of its groups may write.',
     rules: {
       passwords: 'Password rules',
       minLength: 'Minimum length',
@@ -2951,6 +2958,13 @@ const en = {
       success: 'Done',
       failure: 'Failed',
       denied: 'Denied',
+    },
+    reasons: {
+      identity_address_block: {
+        manual: 'By hand',
+        automatic: 'Too many failed logins',
+        automatic_smb: 'Too many wrong passwords over SMB',
+      },
     },
     actions: {
       identity_setup: 'Initial setup',
@@ -4850,6 +4864,12 @@ const en = {
       title: 'No backup of the volume {volume}',
       body: '{reason} The containers that use it run again. Docker → Volumes shows its backups.',
     },
+    address_blocked: {
+      title: 'Address {address} blocked',
+      body: 'Too many failed sign-ins to the web interface came from there. Sign-ins from there are refused here and over SMB; the block is lifted under Security.',
+      bodySmb:
+        'Too many wrong passwords came from there over SMB. Sign-ins from there are refused here and over SMB; the block is lifted under Security.',
+    },
     firewall_blocked: {
       title: 'The firewall blocks {service}',
       body: 'No rule lets any address in. Allow it under Security → Firewall.',
@@ -5104,6 +5124,8 @@ const en = {
       noAccess: 'No access',
       members: 'No members | One member | {n} members',
       showMembers: 'Members of {name}',
+      heldToReading:
+        'The role “Read only” keeps to reading, over SMB too, although the rules allow writing: {names}.',
       appliesToAll:
         'The rules apply to the folder and everything in it as soon as they are saved; open SMB connections of whoever loses access end.',
       reachedAs: 'Computers reach it as',
@@ -5320,7 +5342,8 @@ const en = {
     noVolumes: 'There is no volume yet. Create a pool under Storage first.',
     description: 'Description',
     access: 'Access',
-    accessHint: 'Over SMB, NFS and in Files alike. Administrators need an entry too.',
+    accessHint:
+      'Over SMB and in Files; NFS goes by computer instead. Administrators need an entry too.',
     group: 'group',
     levels: {
       none: 'No rule',

@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_accounts_are_named_as_such() {
+    async fn disabled_and_read_only_accounts_are_named_as_such() {
         let (_dir, db) = temporary_database().await;
         let accounts = SqliteAccounts::new(db.clone());
         let new = |name: &str| NewAccount {
@@ -1100,12 +1100,15 @@ mod tests {
         let mut bob = accounts.create(new("bob")).await.unwrap().unwrap();
         bob.disabled = true;
         accounts.update(&bob).await.unwrap();
+        let carol = accounts.create(NewAccount { role: Role::ReadOnly, ..new("carol") }).await;
+        let carol = carol.unwrap().unwrap();
 
         let names = SqliteShares::new(db.clone()).names().await.unwrap();
-        assert_eq!(names.accounts.len(), 2);
+        assert_eq!(names.accounts.len(), 3);
+        assert_eq!(names.readers, [carol.id.get()].into_iter().collect());
         assert_eq!(names.disabled, [bob.id.get()].into_iter().collect());
         assert!(!names.disabled.contains(&alice.id.get()));
-        assert!(names.readers.is_empty() && names.administrators.is_empty());
+        assert!(names.administrators.is_empty());
         for role in [Role::ReadOnly, Role::Admin] {
             accounts.update(&zendiloos_identity::domain::Account { role, ..alice.clone() }).await.unwrap();
             let names = SqliteShares::new(db.clone()).names().await.unwrap();

@@ -12,6 +12,14 @@ describe('what holds for an account', () => {
     expect(effectiveLevel('none', ['none'])).toBeNull()
     expect(effectiveLevel(undefined, [])).toBeNull()
   })
+
+  it('lets an account whose role only reads never write', () => {
+    expect(effectiveLevel('read_write', [], true)).toBe('read')
+    expect(effectiveLevel(undefined, ['read_write'], true)).toBe('read')
+    expect(effectiveLevel('read', [], true)).toBe('read')
+    expect(effectiveLevel('read_write', ['deny'], true)).toBe('deny')
+    expect(effectiveLevel(undefined, [], true)).toBeNull()
+  })
 })
 
 describe('an NFS client', () => {

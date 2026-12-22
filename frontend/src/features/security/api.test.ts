@@ -95,13 +95,20 @@ describe('security', () => {
     on('GET', '/api/v1/system/tls', { minimum: 'tls1_2' })
     on('PUT', '/api/v1/system/tls', (call: { body: unknown }) => call.body)
     on('GET', '/api/v1/security/blocked', [
-      { address: '203.0.113.9', blocked_at: 1_800_000_000, until: null, automatic: true },
+      {
+        address: '203.0.113.9',
+        blocked_at: 1_800_000_000,
+        until: null,
+        automatic: true,
+        reason: 'smb_sign_ins',
+      },
     ])
     on('POST', '/api/v1/security/blocked', {
       address: '198.51.100.7',
       blocked_at: 1,
       until: null,
       automatic: false,
+      reason: 'by_hand',
     })
     on('POST', '/api/v1/security/unblock', null)
     const { wrapper } = await mountApp(SecurityPage)

@@ -22,14 +22,15 @@ use zendiloos_backup::application::{BackupPorts, Backups};
 use zendiloos_certificates::application::{Certificates, CertificatesError, CertificatesPorts, InStep};
 use zendiloos_containers::application::{Containers, ContainersPorts};
 use zendiloos_firewall::application::{Firewall, FirewallPorts};
-use zendiloos_identity::application::commands::{PendingSetup, PurgeExpiredSessions};
+use zendiloos_identity::application::commands::{FollowSmb, PendingSetup, PurgeExpiredSessions};
 use zendiloos_identity::application::{IdentityConfig, IdentityPorts, IdentityUseCases};
 use zendiloos_infra::SystemClock;
 use zendiloos_infra::agent::{
     AgentAcme, AgentApps, AgentBackup, AgentCheckpoints, AgentDockerData, AgentDockerEngine, AgentFiles,
     AgentFirewall, AgentHostName, AgentNetwork, AgentPowerControl, AgentSandboxRuntime, AgentSandboxes,
-    AgentSharing, AgentSsh, AgentStorage, AgentSystemAccounts, AgentTime, AgentUpdates, AgentUps, AgentVms,
-    AgentVolumeArchiver, AgentWebTls, ChannelsFollowHostName, RandomPlanTokens, RandomVmIds, agent_version,
+    AgentSharing, AgentSmbSignIns, AgentSsh, AgentStorage, AgentSystemAccounts, AgentTime, AgentUpdates,
+    AgentUps, AgentVms, AgentVolumeArchiver, AgentWebTls, ChannelsFollowHostName, RandomPlanTokens,
+    RandomVmIds, agent_version,
 };
 use zendiloos_infra::apps::{
     CatalogPolicy, ContainersForApps, FilesForApps, HttpsCatalogs, RandomSecrets, SharingForApps, YamlFiller,
@@ -40,8 +41,8 @@ use zendiloos_infra::enclosure::BuiltInCatalog;
 use zendiloos_infra::firewall::ServicesForFirewall;
 use zendiloos_infra::host::{HostSystemInfo, IpNetworkReader, JournalctlReader, MetricsHub, ProcListening};
 use zendiloos_infra::identity::{
-    Argon2PasswordHasher, FileSetupCodes, ProcLocalNetworks, RandomSessionTokens, SharingFollowsAccounts,
-    SharingFollowsGroups, TotpCodes,
+    Argon2PasswordHasher, BlocksNotified, FileSetupCodes, ProcLocalNetworks, RandomSessionTokens,
+    SharingFollowsAccounts, SharingFollowsGroups, TotpCodes,
 };
 use zendiloos_infra::notify::NetworkChannels;
 use zendiloos_infra::recovery::{
@@ -328,9 +329,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         }
     });
     // After sharing: Samba's sections follow accounts and groups.
-    let identity = identity(&config, &database, audit.clone(), agent.clone(), sharing.clone())?;
+    let identity =
+        identity(&config, &database, audit.clone(), agent.clone(), sharing.clone(), notifier.clone())?;
     let setup = announce_setup(&config, &identity).await?;
     let purge = spawn_session_purge(identity.purge_expired_sessions.clone());
+    let smb_sign_ins = if background { spawn_smb_sign_ins(identity.follow_smb.clone()) } else { left_out() };
+    let sharing_retry = if background { spawn_sharing_retry(sharing.clone()) } else { left_out() };
     let files = FilesUseCases::new(sharing_ports);
     // Uploads that began before now were cut off when zendiloosd stopped:
     // their hidden files go.
@@ -714,6 +718,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         axum::serve(listener, app).with_graceful_shutdown(stop(restart.clone())).await?;
     }
     purge.abort();
+    smb_sign_ins.abort();
+    sharing_retry.abort();
     sampler.abort();
     container_sampler.abort();
     image_updates.abort();
@@ -815,6 +821,67 @@ async fn stop(restart: ProcessRestart) {
         () = shutdown_requested() => {}
         () = restart.requested() => {}
     }
+}
+
+/// Every fifteen seconds: Samba and NFS are given the shares and who may
+/// use them again, should that have failed after a change, so that nobody
+/// goes on with an access taken away. Said once, until it works.
+fn spawn_sharing_retry(sharing: SharingUseCases) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(15));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failing = false;
+        loop {
+            every.tick().await;
+            match sharing.apply_again(&RequestContext::default()).await {
+                Ok(false) => failing = false,
+                Ok(true) => {
+                    tracing::info!("the sharing configuration is applied after all");
+                    failing = false;
+                }
+                Err(error) if failing => {
+                    tracing::debug!(error = %error_chain(&error), "the sharing configuration is not applied")
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error_chain(&error),
+                        "the sharing configuration is not applied: who may do less since a change goes on as \
+                         before over SMB; tried again"
+                    );
+                    failing = true;
+                }
+            }
+        }
+    })
+}
+
+/// Every three seconds: the wrong passwords given over SMB since, and whom
+/// SMB is to refuse where that changed. What cannot be done is said once,
+/// not every time, until it can again.
+fn spawn_smb_sign_ins(follow: FollowSmb) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(3));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failing = false;
+        loop {
+            every.tick().await;
+            match follow.execute().await {
+                Ok(()) if failing => {
+                    tracing::info!("SMB: wrong passwords and blocked addresses are followed again");
+                    failing = false;
+                }
+                Ok(()) => {}
+                Err(error) if failing => tracing::debug!(error = %error_chain(&error), "SMB is not followed"),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error_chain(&error),
+                        "SMB: wrong passwords are not counted, or blocked addresses not refused"
+                    );
+                    failing = true;
+                }
+            }
+        }
+    })
 }
 
 /// Every ten seconds: a look at the UPS, and a notification when its state
@@ -983,6 +1050,7 @@ fn identity(
     audit: Arc<dyn AuditLog>,
     agent: Arc<dyn AgentTransport>,
     sharing: SharingUseCases,
+    notifier: Notifier,
 ) -> anyhow::Result<IdentityUseCases> {
     let ports = IdentityPorts {
         accounts: Arc::new(SqliteAccounts::new(database.clone())),
@@ -993,13 +1061,15 @@ fn identity(
         sessions: Arc::new(SqliteSessions::new(database.clone())),
         security: Arc::new(SqliteSecurity::new(database.clone())),
         preferences: Arc::new(SqlitePreferences::new(database.clone())),
-        system: Arc::new(AgentSystemAccounts::new(agent)),
+        system: Arc::new(AgentSystemAccounts::new(agent.clone())),
         hasher: Arc::new(Argon2PasswordHasher::new()?),
         tokens: Arc::new(RandomSessionTokens),
         setup_codes: Arc::new(
             FileSetupCodes::new(config.setup_code_path()).with_open_marker(config.setup_open_path()),
         ),
         networks: Arc::new(ProcLocalNetworks::default()),
+        smb: Arc::new(AgentSmbSignIns::new(agent)),
+        block_observer: Arc::new(BlocksNotified::new(notifier, Arc::new(SystemClock))),
         two_factor: Arc::new(SqliteTwoFactor::new(database.clone())),
         codes: Arc::new(TotpCodes),
         audit,

@@ -35,7 +35,8 @@ use zendiloos_agent_proto::{
     AgentTransport, BootKernel, BootReason, CheckpointWhy, DiskName, ErrorCode, FileLocation, FileRoot,
     Layout, PROTOCOL_VERSION, PackageReport, PackageRun, PackageRunState, PackageTask, Report, Request,
     RequestId, Response, SandboxChange, SandboxChangeKind, SandboxCheckpointFacts, SandboxId, ShareName,
-    SnapshotLabel, TerminalSize, TransportError, UpgradablePackage,
+    SmbClientRanges, SmbSignInFile, SmbSignInPosition, SmbWrongPasswords, SnapshotLabel, TerminalSize,
+    TransportError, UpgradablePackage,
 };
 use zendiloos_fileops::{FileError, ShareRoot};
 
@@ -61,6 +62,15 @@ pub type SimClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 struct SimUps {
     installed: bool,
     config: Option<zendiloos_agent_proto::UpsConfig>,
+}
+
+/// SMB as the simulated machine has it: whom it refuses, and the wrong
+/// passwords it was given, their number being the position.
+#[derive(Debug, Default)]
+struct SimSmb {
+    refused: SmbClientRanges,
+    except: SmbClientRanges,
+    failures: Vec<SmbWrongPasswords>,
 }
 
 pub struct SimulatedAgent {
@@ -101,6 +111,7 @@ pub struct SimulatedAgent {
     sandboxes: Mutex<sandboxes::SimSandboxes>,
     backup: Mutex<backup::SimBackup>,
     ups: Mutex<SimUps>,
+    smb: Mutex<SimSmb>,
 }
 
 #[derive(Debug, Default)]
@@ -435,6 +446,7 @@ impl SimulatedAgent {
             sandboxes: Mutex::default(),
             backup: Mutex::default(),
             ups: Mutex::default(),
+            smb: Mutex::default(),
         }
     }
 
@@ -670,6 +682,18 @@ impl SimulatedAgent {
 
     pub fn received(&self) -> Vec<Request> {
         self.received.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Someone at `address` gives `count` wrong passwords for `account` over
+    /// SMB, at `at`; `false` if SMB refuses the connection.
+    pub fn fail_smb_sign_in(&self, address: std::net::IpAddr, account: &str, at: i64, count: u32) -> bool {
+        let Ok(account) = zendiloos_agent_proto::UserName::parse(account) else { return false };
+        let mut smb = self.smb.lock().unwrap_or_else(PoisonError::into_inner);
+        if smb.refused.contain(address) && !smb.except.contain(address) && !address.is_loopback() {
+            return false;
+        }
+        smb.failures.push(SmbWrongPasswords { address, account, at, count });
+        true
     }
 
     fn create(&self, kind: Kind, name: &str) -> Response {
@@ -1604,6 +1628,30 @@ impl AgentTransport for SimulatedAgent {
                 );
                 Response::Done
             }
+            // Connections are not simulated: there are none to end.
+            Request::RefuseSmbClients { refused, except, .. } => {
+                let mut smb = self.smb.lock().unwrap_or_else(PoisonError::into_inner);
+                (smb.refused, smb.except) = (refused.clone(), except.clone());
+                Response::Done
+            }
+            Request::SmbSignInFailures { after } => {
+                let smb = self.smb.lock().unwrap_or_else(PoisonError::into_inner);
+                let end = smb.failures.len();
+                let read = match after {
+                    None => end,
+                    Some(after) => after
+                        .files
+                        .first()
+                        .and_then(|file| usize::try_from(file.offset).ok())
+                        .filter(|read| *read <= end)
+                        .unwrap_or(0),
+                };
+                let file = SmbSignInFile { inode: 1, made: 1, offset: end as u64 };
+                Response::SmbSignInFailures {
+                    failures: smb.failures[read..].to_vec(),
+                    position: SmbSignInPosition { files: vec![file] },
+                }
+            }
             Request::PrepareShare { volume, name } | Request::MigrateShare { volume, name } => {
                 changed(self.host().share_present(volume.get(), name.as_str()))
             }
@@ -1634,7 +1682,10 @@ impl AgentTransport for SimulatedAgent {
             | Request::RestoreEntry { .. }
             | Request::ArchiveFolder { .. } => self.file_operation(&request).0,
         };
-        self.received.lock().unwrap_or_else(PoisonError::into_inner).push(request);
+        // Asked every few seconds for as long as zendiloosd runs.
+        if !matches!(request, Request::SmbSignInFailures { .. }) {
+            self.received.lock().unwrap_or_else(PoisonError::into_inner).push(request);
+        }
         Ok(response)
     }
 
@@ -2460,5 +2511,40 @@ mod tests {
         // Rules for a change that went back: the rules kept.
         assert_eq!(agent.call(apply(None, None, waiting), None).await.unwrap(), nothing);
         assert_eq!(agent.firewall.lock().unwrap().rules, None);
+    }
+
+    #[tokio::test]
+    async fn smb_tells_wrong_passwords_once_and_refuses_the_blocked() {
+        let agent = SimulatedAgent::new();
+        let ask = |after| {
+            let agent = &agent;
+            async move {
+                match agent.call(Request::SmbSignInFailures { after }, None).await.unwrap() {
+                    Response::SmbSignInFailures { failures, position } => (failures.len(), Some(position)),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let client: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+        let (told, start) = ask(None).await;
+        assert_eq!(told, 0);
+        assert!(agent.fail_smb_sign_in(client, "anna", 1000, 1));
+        let (told, position) = ask(start).await;
+        assert_eq!(told, 1);
+        assert_eq!(ask(position).await.0, 0);
+
+        let ranges = |text: &str| {
+            let range = zendiloos_agent_proto::SmbClientRange::new(text.parse().unwrap(), 32).unwrap();
+            SmbClientRanges::new(vec![range]).unwrap()
+        };
+        let refuse = |except| Request::RefuseSmbClients {
+            refused: ranges("192.0.2.7"),
+            except,
+            close: SmbClientRanges::default(),
+        };
+        agent.call(refuse(SmbClientRanges::default()), None).await.unwrap();
+        assert!(!agent.fail_smb_sign_in(client, "anna", 1001, 1));
+        agent.call(refuse(ranges("192.0.2.7")), None).await.unwrap();
+        assert!(agent.fail_smb_sign_in(client, "anna", 1002, 1), "an allowed one is let in");
     }
 }

@@ -7,15 +7,21 @@ export type Effective = 'deny' | 'read' | 'read_write' | null
 /**
  * What holds for an account, as the NAS decides it (sharing's `effective`):
  * a denial wins, its own or a group's; then its own rule; then the
- * broadest rule of its groups.
+ * broadest rule of its groups. An account whose role only reads never
+ * gets more than reading.
  */
-export function effectiveLevel(own: Level | undefined, groups: (Level | undefined)[]): Effective {
+export function effectiveLevel(
+  own: Level | undefined,
+  groups: (Level | undefined)[],
+  onlyReads = false,
+): Effective {
   const given = groups.filter(
     (level): level is Exclude<Level, 'none'> => !!level && level !== 'none',
   )
   if (own === 'deny' || given.includes('deny')) return 'deny'
-  if (own === 'read' || own === 'read_write') return own
-  if (given.includes('read_write')) return 'read_write'
+  const write = onlyReads ? 'read' : 'read_write'
+  if (own === 'read' || own === 'read_write') return own === 'read' ? own : write
+  if (given.includes('read_write')) return write
   if (given.includes('read')) return 'read'
   return null
 }

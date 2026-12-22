@@ -113,6 +113,8 @@ pub struct HostPaths {
     /// Where `/volume<N>` directories are: `/`.
     pub volumes: PathBuf,
     pub samba_config: PathBuf,
+    /// Where Samba writes failed sign-ins, as lines of JSON (`sign_ins`).
+    pub samba_sign_ins: PathBuf,
     pub nfs_exports: PathBuf,
     /// The console login prompt's text (agetty's issue.d).
     pub console_issue: PathBuf,
@@ -166,6 +168,7 @@ impl Default for HostPaths {
             units: PathBuf::from("/etc/systemd/system"),
             volumes: PathBuf::from("/"),
             samba_config: PathBuf::from("/etc/samba/zendiloos.conf"),
+            samba_sign_ins: PathBuf::from("/var/log/samba/zendiloos-auth.log"),
             nfs_exports: PathBuf::from("/etc/exports.d/zendiloos.exports"),
             console_issue: PathBuf::from("/run/issue.d/zendiloos.issue"),
             docker_config: PathBuf::from("/etc/docker/daemon.json"),

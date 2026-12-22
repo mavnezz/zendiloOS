@@ -33,4 +33,12 @@ describe('what an account may do in a share', () => {
     ])
     expect(effectiveAccess(kidsDenied, 1, [30])).toBeNull()
   })
+
+  it('is reading at most for a role that only reads', () => {
+    const photos = share([{ kind: 'group', id: 10, access: 'read_write' }])
+    expect(effectiveAccess(photos, 1, [10], undefined, true)).toBe('read')
+    expect(effectiveAccess(photos, 1, [], 'read_write', true)).toBe('read')
+    expect(effectiveAccess(photos, 1, [10], 'deny', true)).toBeNull()
+    expect(effectiveAccess(photos, 1, [], undefined, true)).toBeNull()
+  })
 })

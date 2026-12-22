@@ -123,13 +123,28 @@ function groupsOf(account: number): number[] {
   return (groups.data.value ?? []).filter((g) => g.members.includes(account)).map((g) => g.id)
 }
 
-/** What holds for an account with the rules as they are now chosen. */
-function effective(account: number) {
+const onlyReads = (id: number) =>
+  accounts.data.value?.find((account) => account.id === id)?.role === 'readonly'
+
+/** What the rules as they are now chosen give an account, whatever its role. */
+function granted(account: number, held = false) {
   return effectiveLevel(
     levels.value[key('account', account)],
     groupsOf(account).map((group) => levels.value[key('group', group)]),
+    held,
   )
 }
+
+/** What holds for an account in the end. */
+const effective = (account: number) => granted(account, onlyReads(account))
+
+/** The accounts the rules let write, which their role keeps from it. */
+const heldToReading = computed(() =>
+  (accounts.data.value ?? [])
+    .filter((account) => account.role === 'readonly' && granted(account.id) === 'read_write')
+    .map((account) => account.full_name ?? account.name)
+    .join(', '),
+)
 
 function accountName(id: number): string {
   const account = accounts.data.value?.find((a) => a.id === id)
@@ -470,6 +485,9 @@ const cell = 'px-2 py-1.5'
             </tbody>
           </table>
         </div>
+        <p v-if="heldToReading" class="text-xs">
+          {{ t('explorer.properties.heldToReading', { names: heldToReading }) }}
+        </p>
         <p class="text-xs text-muted-foreground">{{ t('explorer.properties.appliesToAll') }}</p>
       </div>
 

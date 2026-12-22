@@ -35,8 +35,11 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   in /etc/samba, NFS's in /etc/exports.d, NFS state in /var/lib/nfs;
 #   smbd, wsdd2 and nfs-server are started, stopped, enabled and disabled
 #   by systemd; smbcontrol makes every smbd read the configuration again
-#   and ends the connections of a share someone lost access to (Samba's
-#   messages, in /run/samba and /var/lib/samba);
+#   and ends the connections of a share someone lost access to, or of a
+#   blocked address, which smbstatus finds (Samba's messages, in
+#   /run/samba and /var/lib/samba);
+# - wrong passwords over SMB: Samba's log of failed sign-ins in
+#   /var/log/samba (root's, and the group adm's) is read, never written;
 # - personal folders: their dataset and mount unit as for shares, and
 #   each user's quota (zfs userquota); the folders themselves are the files
 #   agent's;

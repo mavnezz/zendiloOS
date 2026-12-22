@@ -55,7 +55,13 @@ beforeEach(() => {
   }
   tls.value = { minimum: 'tls1_2' }
   blocked.value = [
-    { address: '203.0.113.9', blocked_at: 1_800_000_000, until: null, automatic: true },
+    {
+      address: '203.0.113.9',
+      blocked_at: 1_800_000_000,
+      until: null,
+      automatic: true,
+      reason: 'smb_sign_ins',
+    },
   ]
   saveSettings.mockClear()
   saveTls.mockClear()

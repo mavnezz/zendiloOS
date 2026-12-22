@@ -24,14 +24,15 @@ export interface AuditColumns {
 }
 
 /**
- * The entries as CSV with `columns` as headings; `action` and `outcome` say
- * them in words, `time` the moment in the browser's zone.
+ * The entries as CSV with `columns` as headings; `action`, `reason` and
+ * `outcome` say them in words, `time` the moment in the browser's zone.
  */
 export function auditCsv(
   records: AuditRecord[],
   columns: AuditColumns,
   words: {
     action: (record: AuditRecord) => string
+    reason: (record: AuditRecord) => string
     outcome: (record: AuditRecord) => string
     time: (record: AuditRecord) => string
   },
@@ -49,7 +50,7 @@ export function auditCsv(
       words.time(record),
       record.actor ?? '',
       words.action(record),
-      [record.target, record.reason].filter(Boolean).join(' · '),
+      [record.target, words.reason(record)].filter(Boolean).join(' · '),
       words.outcome(record),
       record.client_ip ?? '',
     ]

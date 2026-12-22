@@ -5,7 +5,7 @@
 //! what Samba and the file manager allow, and a change that takes access
 //! away from anyone also ends the share's open SMB connections.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use zendiloos_jobs::{Job, JobError};
@@ -210,23 +210,64 @@ pub(super) fn groups_of(names: &Names, account: i64) -> Vec<i64> {
     groups
 }
 
+/// What `account` may do where `rules` apply, with its groups and its role
+/// as `names` say: as [`effective`], but reading at most for an account
+/// whose role only reads.
+pub(super) fn allowed(rules: &[AccessRule], names: &Names, account: i64) -> Option<Access> {
+    let access = effective(rules, account, &groups_of(names, account))?;
+    Some(if names.readers.contains(&account) { Access::Read } else { access })
+}
+
 /// The rules as Samba enforces them, by name, groups as groups: Samba
 /// follows their members itself. A disabled account may do nothing: its
 /// own rule becomes a denial, and where a group's rule would let it in, it
 /// is denied by name (`invalid users` wins over the group in `valid
 /// users`). Rules of accounts or groups deleted since are left out.
+///
+/// Where a group may write but one of its members only reads (its role, or
+/// its own rule, says so), the group is given reading alone and the
+/// members who write are named one by one: Samba lets whoever is in `write
+/// list` write, by name or through a group, and `read list` does not take
+/// that away. Members who come or go are followed too, as this is written
+/// again whenever a group's members change.
 pub(super) fn smb_access(rules: &[AccessRule], names: &Names) -> Vec<(Principal, Permission)> {
+    let enabled_members = |group: i64| {
+        let members = names.members.get(&group).map(Vec::as_slice).unwrap_or_default();
+        members.iter().copied().filter(|id| !names.disabled.contains(id))
+    };
+    let only_reads = |id: i64| allowed(rules, names, id) == Some(Access::Read);
+    let mut writers: BTreeSet<i64> = BTreeSet::new();
     let mut access: Vec<(Principal, Permission)> = rules
         .iter()
         .filter_map(|rule| match rule.subject {
             Subject::Account(id) => {
-                let permission =
-                    if names.disabled.contains(&id) { Permission::Deny } else { rule.permission };
+                let permission = match rule.permission {
+                    _ if names.disabled.contains(&id) => Permission::Deny,
+                    Permission::ReadWrite if names.readers.contains(&id) => Permission::Read,
+                    permission => permission,
+                };
                 Some((Principal::User(names.accounts.get(&id)?.clone()), permission))
             }
-            Subject::Group(id) => Some((Principal::Group(names.groups.get(&id)?.clone()), rule.permission)),
+            Subject::Group(id) => {
+                let mut permission = rule.permission;
+                if permission == Permission::ReadWrite && enabled_members(id).any(only_reads) {
+                    permission = Permission::Read;
+                    writers.extend(
+                        enabled_members(id)
+                            .filter(|id| allowed(rules, names, *id) == Some(Access::ReadWrite))
+                            // Named by its own rule already.
+                            .filter(|id| !rules.iter().any(|r| r.subject == Subject::Account(*id))),
+                    );
+                }
+                Some((Principal::Group(names.groups.get(&id)?.clone()), permission))
+            }
         })
         .collect();
+    access.extend(
+        writers
+            .iter()
+            .filter_map(|id| Some((Principal::User(names.accounts.get(id)?.clone()), Permission::ReadWrite))),
+    );
     let mut disabled: Vec<i64> = names.disabled.iter().copied().collect();
     disabled.sort_unstable();
     for id in disabled {
@@ -256,7 +297,7 @@ pub(super) fn reach(share: &Share, names: &Names) -> BTreeMap<i64, Access> {
         .accounts
         .keys()
         .filter(|id| !names.disabled.contains(id))
-        .filter_map(|id| Some((*id, effective(&share.access, *id, &groups_of(names, *id))?)))
+        .filter_map(|id| Some((*id, allowed(&share.access, names, *id)?)))
         .collect()
 }
 
@@ -312,6 +353,9 @@ pub struct SharingUseCases {
     pub(super) ports: SharingPorts,
     /// Changes and server configuration, one at a time.
     pub(super) changes: Arc<tokio::sync::Mutex<()>>,
+    /// Set while the servers may not have what the database says: the
+    /// shares whose connections are still to end ([`Self::apply_again`]).
+    unapplied: Arc<std::sync::Mutex<Option<BTreeSet<ShareName>>>>,
     /// Shares whose scheduled snapshot failed; reported once until one works.
     pub(super) snapshot_failures: Arc<std::sync::Mutex<std::collections::HashSet<ShareId>>>,
     /// The snapshots could not be listed; told once until they can.
@@ -333,6 +377,7 @@ impl SharingUseCases {
         Self {
             ports,
             changes: Arc::new(tokio::sync::Mutex::new(())),
+            unapplied: Arc::default(),
             snapshot_failures: Arc::default(),
             unlisted: Arc::default(),
             migrations: Arc::default(),
@@ -388,6 +433,23 @@ impl SharingUseCases {
         Ok(())
     }
 
+    /// Writes the servers' configuration again where that failed or was cut
+    /// off, and ends the connections that should have ended with it: who
+    /// may do less since goes on as before until then. Whether there was
+    /// something to do.
+    pub async fn apply_again(&self, request: &RequestContext) -> Result<bool, SharingError> {
+        let _changes = self.changes.lock().await;
+        if self.unapplied().is_none() {
+            return Ok(false);
+        }
+        self.apply_locked(&[], request).await?;
+        Ok(true)
+    }
+
+    fn unapplied(&self) -> std::sync::MutexGuard<'_, Option<BTreeSet<ShareName>>> {
+        self.unapplied.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// What each share holds and may still take; shares whose volume is
     /// not there are left out.
     pub async fn usage(&self, request: &RequestContext) -> Result<Vec<(ShareId, ShareUsage)>, SharingError> {
@@ -403,7 +465,9 @@ impl SharingUseCases {
     }
 
     /// Writes the servers' configuration from the database; then the open
-    /// SMB connections of `close` end. Called with `changes` held.
+    /// SMB connections of `close` end, and those an earlier try left open.
+    /// Called with `changes` held. Until it is through, it counts as not
+    /// done: a request given up on ends it anywhere.
     pub(super) async fn apply_locked(
         &self,
         close: &[ShareName],
@@ -420,27 +484,39 @@ impl SharingUseCases {
         close: &[ShareName],
         request: &RequestContext,
     ) -> Result<(), SharingError> {
+        self.unapplied().get_or_insert_default().extend(close.iter().cloned());
         let mut shares = self.ports.shares.list().await?;
         shares.retain(|share| gone != Some(share.pool.as_str()));
         let names = self.ports.directory.names().await?;
         let services = self.ports.shares.file_services().await?;
         let homes = match self.ports.shares.homes_location().await? {
             Some(location) => {
-                let mut users: Vec<String> = self
-                    .ports
-                    .shares
-                    .homes()
-                    .await?
-                    .iter()
-                    .filter_map(|home| names.accounts.get(&home.account).cloned())
-                    .collect();
-                users.sort();
-                Some(HomesSpec { volume: location.volume, users })
+                let homes = self.ports.shares.homes().await?;
+                let named = |only_reading: bool| {
+                    let mut users: Vec<String> = homes
+                        .iter()
+                        .filter(|home| !only_reading || names.readers.contains(&home.account))
+                        .filter_map(|home| names.accounts.get(&home.account).cloned())
+                        .collect();
+                    users.sort();
+                    users
+                };
+                Some(HomesSpec { volume: location.volume, users: named(false), read_only: named(true) })
             }
             None => None,
         };
+        // One deleted since has no connections, nor a name Samba knows.
+        let mut close: Vec<ShareName> = close.to_vec();
+        for share in self.unapplied().iter().flatten() {
+            let there = shares.iter().any(|known| known.name == *share)
+                || (homes.is_some() && *share == ShareName::personal_folders());
+            if there && !close.contains(share) {
+                close.push(share.clone());
+            }
+        }
         let config = config(&shares, &names, services, homes);
-        self.ports.host.apply(&config, close, request).await?;
+        self.ports.host.apply(&config, &close, request).await?;
+        *self.unapplied() = None;
         Ok(())
     }
 

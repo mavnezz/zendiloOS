@@ -1,5 +1,6 @@
 //! What this context needs from the outside world.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -147,8 +148,7 @@ pub trait SessionRepository: Send + Sync {
     async fn list(&self) -> Result<Vec<SessionDetails>, PortError>;
 }
 
-/// The settings of [`SecuritySettings`] and the addresses the web
-/// interface refuses.
+/// The settings of [`SecuritySettings`] and the addresses refused.
 #[async_trait]
 pub trait SecurityRepository: Send + Sync {
     /// The defaults until an administrator sets them.
@@ -167,6 +167,56 @@ pub trait SecurityRepository: Send + Sync {
 
     /// Removes blocks that are over. Returns how many.
     async fn delete_expired(&self, now: Timestamp) -> Result<u64, PortError>;
+
+    /// Up to where the failures over SMB were read ([`SmbFailures`]).
+    async fn smb_position(&self) -> Result<Option<String>, PortError>;
+
+    async fn save_smb_position(&self, position: &str) -> Result<(), PortError>;
+}
+
+/// Whom SMB refuses: connections from `refused`, but not from `allowed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SmbRefusal {
+    /// The most important first.
+    pub refused: Vec<AddressRange>,
+    pub allowed: Vec<AddressRange>,
+}
+
+/// Wrong passwords given over SMB by one client for one account, at about
+/// the same time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmbFailure {
+    pub address: IpAddr,
+    pub account: AccountName,
+    pub at: Timestamp,
+    pub count: u32,
+}
+
+/// What failed over SMB since the position given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SmbFailures {
+    pub failures: Vec<SmbFailure>,
+    /// Where to go on, in the words of whoever reads them.
+    pub position: String,
+}
+
+/// Signing in over SMB, which Samba decides by itself.
+#[async_trait]
+pub trait SmbSignIns: Send + Sync {
+    /// Has SMB refuse `refusal` from now on, in place of whom it refused
+    /// before, and ends the connections open from `close`.
+    async fn refuse(&self, refusal: &SmbRefusal, close: &[AddressRange]) -> Result<(), PortError>;
+
+    /// The wrong passwords given since `after`; without one, none but the
+    /// position to go on from.
+    async fn failures(&self, after: Option<&str>) -> Result<SmbFailures, PortError>;
+}
+
+/// Told when an address was blocked after failed sign-ins, to notify the
+/// administrators.
+#[async_trait]
+pub trait BlockObserver: Send + Sync {
+    async fn blocked(&self, block: &BlockedAddress);
 }
 
 #[async_trait]
@@ -295,14 +345,19 @@ pub enum AccessChange {
     /// Enabled again.
     Enabled,
     Deleted,
+    /// Its role only reads from now on ([`crate::domain::Role::ReadOnly`]).
+    OnlyReads,
+    /// Its role no longer only reads.
+    MayWrite,
 }
 
-/// Told when an account's access ends or comes back. The Sharing context
-/// has Samba deny a disabled account by name and ends the open connections
-/// of the shares a disabled or deleted account could use.
+/// Told when an account's access ends, shrinks to reading or comes back.
+/// The Sharing context has Samba deny a disabled account by name, lets one
+/// whose role only reads write nowhere, and ends the open connections of
+/// the shares where the account may do less.
 #[async_trait]
 pub trait AccountObserver: Send + Sync {
-    /// `account` is about to be disabled, enabled again or deleted;
+    /// `change` is about to happen to `account`;
     /// nothing has changed yet. Returns what is noted now for after the
     /// change (the shares the account can use, while its rules and groups
     /// are still there); an error refuses the change.

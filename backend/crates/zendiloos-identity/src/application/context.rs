@@ -7,15 +7,17 @@ use std::time::Duration;
 
 use zendiloos_kernel::{AuditEntry, Outcome, PortError, RequestContext, Secret, Timestamp, constant_time_eq};
 
-use super::ports::Creation;
+use super::ports::{Creation, SmbRefusal};
 use super::{AccountSummary, AuthContext, IdentityConfig, IdentityError, IdentityPorts, SignedIn};
 use crate::domain::{
-    Account, AccountId, AccountName, AddressRange, AuditAction, BlockedAddress, FailureLimit, LoginThrottle,
-    NewSession, PasswordHash, Permission, Role, SecuritySettings, SessionId, SessionPolicy, ThrottleKey,
-    ThrottlePolicy, TokenHash, TotpSecret, TwoFactor, TypedCode, is_blocked, matching_step, refuses_requests,
-    time_step,
+    Account, AccountId, AccountName, AddressRange, AuditAction, BlockReason, BlockedAddress, FailureLimit,
+    LoginThrottle, NewSession, PasswordHash, Permission, Role, SecuritySettings, SessionId, SessionPolicy,
+    ThrottleKey, ThrottlePolicy, TokenHash, TotpSecret, TwoFactor, TypedCode, is_blocked, matching_step,
+    range_to_block, refuses_requests, time_step,
 };
 
+/// SMB is told whom it refuses again after this, changed or not.
+const SMB_TOLD_AGAIN: Duration = Duration::from_secs(60);
 /// How long a sign-in waits for its second factor.
 pub(crate) const PENDING_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Sign-ins waiting at most at a time; the oldest go first.
@@ -233,6 +235,9 @@ pub(crate) struct Context {
     pub(crate) config: IdentityConfig,
     attempts: Mutex<Attempts>,
     defences: Mutex<Option<Arc<Defences>>>,
+    /// Whom SMB was last told to refuse; `None` if that is not known, as
+    /// after a start.
+    told_smb: tokio::sync::Mutex<Option<(SmbRefusal, Timestamp)>>,
     /// Held while accounts and groups change, so that checks such as "an
     /// administrator remains" cannot be raced by a concurrent change.
     pub(crate) changes: tokio::sync::Mutex<()>,
@@ -254,6 +259,7 @@ impl Context {
             config,
             attempts: Mutex::new(Attempts::new(config.throttle)),
             defences: Mutex::new(None),
+            told_smb: tokio::sync::Mutex::new(None),
             changes: tokio::sync::Mutex::new(()),
             pending: Mutex::new(HashMap::new()),
             setups: Mutex::new(HashMap::new()),
@@ -544,7 +550,7 @@ impl Context {
     /// What a client from `ip` counts as, for the throttle and blocks: see
     /// [`AddressRange::client_near`]. Should the NAS's own networks not be
     /// known, an IPv6 client is its /64, as anywhere else.
-    async fn client_range(&self, ip: IpAddr) -> AddressRange {
+    pub(crate) async fn client_range(&self, ip: IpAddr) -> AddressRange {
         if ip.to_canonical().is_ipv4() {
             return AddressRange::client(ip);
         }
@@ -634,32 +640,108 @@ impl Context {
         Ok(Attempt { context: self, keys, now, ended: false })
     }
 
-    /// Blocks the address `request` came from once its failures `reached`
-    /// the limit for that.
+    /// Blocks the address `request` came from once its failures at the web
+    /// interface `reached` the limit for that.
     async fn block_if_reached(
         &self,
         reached: bool,
         request: &RequestContext,
         now: Timestamp,
     ) -> Result<(), PortError> {
+        match (reached, request.client_ip) {
+            (true, Some(ip)) => self.block_client(ip, BlockReason::WebSignIns, request, now).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// Blocks `ip`, whose failures reached the limit for that, unless it is
+    /// allowed or blocked already. SMB follows within seconds
+    /// ([`super::commands::FollowSmb`]).
+    pub(crate) async fn block_client(
+        &self,
+        ip: IpAddr,
+        reason: BlockReason,
+        request: &RequestContext,
+        now: Timestamp,
+    ) -> Result<(), PortError> {
         let defences = self.defences().await?;
-        let (true, Some(ip)) = (reached, request.client_ip) else { return Ok(()) };
         let Some(auto) = defences.settings.auto_block else { return Ok(()) };
         if defences.settings.is_allowed(ip) || defences.blocks(Some(ip), now) {
             return Ok(());
         }
         let release = |days: u16| now.saturating_add(Duration::from_secs(u64::from(days) * 86_400));
         let block = BlockedAddress {
-            range: self.client_range(ip).await,
+            range: range_to_block(ip, self.client_range(ip).await, reason, &defences.blocked, now),
             blocked_at: now,
             until: auto.release_after_days.map(release),
-            automatic: true,
+            reason,
         };
         self.ports.security.block(&block).await?;
         self.reload_defences().await?;
-        tracing::warn!(address = %ip, "blocked after failed logins");
+        tracing::warn!(address = %ip, reason = reason.as_str(), "blocked after failed sign-ins");
+        self.ports.block_observer.blocked(&block).await;
         let entry = AuditEntry::new(now, AuditAction::AddressBlock.as_str(), Outcome::Success, request);
-        self.audit(entry.target(block.range.to_string()).reason("automatic")).await
+        self.audit(entry.target(block.range.to_string()).reason(reason.audit_reason())).await
+    }
+
+    /// Counts `attempts` over SMB from `client`, made at `at`, towards
+    /// blocking it; whether it reached the limit.
+    pub(crate) fn record_smb_attempts(
+        &self,
+        client: &AddressRange,
+        attempts: u32,
+        at: Timestamp,
+        now: Timestamp,
+    ) -> bool {
+        let mut all = self.attempts();
+        let Some((limit, blocking)) = all.blocking.as_mut() else { return false };
+        let key = ThrottleKey::Address(client.network());
+        for _ in 0..attempts.min(u32::from(limit.failures)) {
+            blocking.record_failure(key.clone(), at);
+        }
+        let reached = blocking.reached(&key, now);
+        if reached {
+            blocking.clear(&key);
+        }
+        reached
+    }
+
+    /// Has SMB refuse whoever is blocked now, if it was last told something
+    /// else or a while ago (what an administrator changed in Samba's own
+    /// configuration since may bear on it), and end the connections open
+    /// from `close`.
+    pub(crate) async fn tell_smb(&self, close: &[AddressRange]) -> Result<(), PortError> {
+        // One at a time, so that what is told last is what holds.
+        let mut told = self.told_smb.lock().await;
+        let (now, defences) = (self.now(), self.defences().await?);
+        let mut blocks: Vec<&BlockedAddress> = defences.blocked.iter().filter(|b| !b.is_over(now)).collect();
+        // Those set by hand first, then the newest: should they ever be too
+        // many for SMB, these are kept.
+        blocks.sort_by_key(|block| block.reason.is_automatic());
+        let refusal = SmbRefusal {
+            refused: blocks.iter().map(|block| block.range).collect(),
+            allowed: defences.settings.allowed.clone(),
+        };
+        let knows = told.as_ref().is_some_and(|(last, at)| {
+            *last == refusal && now >= *at && now.duration_since(*at) < SMB_TOLD_AGAIN
+        });
+        if knows && close.is_empty() {
+            return Ok(());
+        }
+        // Not known until it is answered.
+        *told = None;
+        self.ports.smb.refuse(&refusal, close).await?;
+        *told = Some((refusal, now));
+        Ok(())
+    }
+
+    /// As [`tell_smb`](Self::tell_smb), after a change an administrator
+    /// made: it holds for the web interface already, and SMB is told again
+    /// within seconds should this fail.
+    pub(crate) async fn tell_smb_now(&self, close: &[AddressRange]) {
+        if let Err(error) = self.tell_smb(close).await {
+            tracing::warn!(%error, "SMB does not know the blocked addresses yet");
+        }
     }
 
     pub(crate) fn clear_throttle(&self, key: &ThrottleKey) {

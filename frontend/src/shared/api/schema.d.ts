@@ -6548,7 +6548,15 @@ export interface components {
         };
         /** @enum {string} */
         BindingKind: "port" | "serial";
-        /** @description An address or network the web interface refuses. */
+        /**
+         * @description What an address was blocked for.
+         * @enum {string}
+         */
+        BlockReason: "by_hand" | "web_sign_ins" | "smb_sign_ins";
+        /**
+         * @description An address or network whose sign-ins are refused, at the web interface
+         *     and over SMB.
+         */
         BlockedAddress: {
             /** @description `192.0.2.7` or `198.51.100.0/24`. */
             address: string;
@@ -6559,6 +6567,7 @@ export interface components {
              * @description Unix seconds.
              */
             blocked_at: number;
+            reason: components["schemas"]["BlockReason"];
             /**
              * Format: int64
              * @description Unix seconds; `null`: until lifted by hand.

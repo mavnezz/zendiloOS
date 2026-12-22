@@ -162,8 +162,18 @@ function generate(): void {
   showPassword.value = true
 }
 
+const granted = (share: Share, rule: ShareRuleLevel | null, held: boolean) =>
+  effectiveAccess(share, props.account?.id ?? -1, form.groups, rule, held)
 const effective = (share: Share, rule: ShareRuleLevel | null) =>
-  effectiveAccess(share, props.account?.id ?? -1, form.groups, rule)
+  granted(share, rule, form.role === 'readonly')
+/** Whether the rules let the account write somewhere, which its role keeps it from. */
+const heldToReading = computed(
+  () =>
+    form.role === 'readonly' &&
+    (shares.value ?? []).some(
+      (share) => granted(share, form.rules[share.id] ?? null, false) === 'read_write',
+    ),
+)
 
 function toggleGroup(id: number, on: boolean): void {
   form.groups = on ? [...form.groups, id] : form.groups.filter((group) => group !== id)
@@ -454,7 +464,10 @@ function next(): void {
       <button type="submit" class="hidden" />
     </form>
 
-    <SharePermissions v-else v-model="form.rules" :shares="shares ?? []" :effective="effective" />
+    <template v-else>
+      <Alert v-if="heldToReading" class="mb-3">{{ t('people.heldToReading') }}</Alert>
+      <SharePermissions v-model="form.rules" :shares="shares ?? []" :effective="effective" />
+    </template>
 
     <template #footer>
       <Button variant="ghost" :disabled="pending" @click="open = false">{{

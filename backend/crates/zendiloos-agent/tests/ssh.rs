@@ -87,6 +87,7 @@ impl Host {
             testparm: any.clone(),
             exportfs: any.clone(),
             smbcontrol: any.clone(),
+            smbstatus: any.clone(),
             useradd: any.clone(),
             userdel: any.clone(),
             groupadd: any.clone(),

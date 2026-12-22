@@ -101,9 +101,9 @@ pub struct AccountChanges {
 }
 
 /// Command: an administrator changes another account's name, role or
-/// whether it is enabled. Disabling ends its sessions and its SMB access,
-/// and others keep it out of what they hold (the shares' files, which NFS
-/// clients reach by the account's ID).
+/// whether it is enabled. Disabling ends its sessions and its SMB access;
+/// a role that only reads takes writing over SMB away. Others hear of both
+/// and end what the account has open there.
 #[derive(Clone)]
 pub struct UpdateAccount {
     context: Arc<Context>,
@@ -145,15 +145,20 @@ impl UpdateAccount {
             return Err(IdentityError::LastAdmin);
         }
 
-        let change = (disabled != account.disabled).then_some(if disabled {
-            AccessChange::Disabled
-        } else {
-            AccessChange::Enabled
-        });
-        let mut noted = Vec::new();
-        if let Some(change) = change {
-            // Others note what they end afterwards, while it is still there.
-            noted = c.ports.account_observer.access_changing(id, change).await?;
+        let only_reads = |role: Role| !role.grants(Permission::FilesWrite);
+        let mut access = Vec::with_capacity(2);
+        if disabled != account.disabled {
+            access.push(if disabled { AccessChange::Disabled } else { AccessChange::Enabled });
+        }
+        if only_reads(role) != only_reads(account.role) {
+            access.push(if only_reads(role) { AccessChange::OnlyReads } else { AccessChange::MayWrite });
+        }
+        // Others note what they end afterwards, while it is still there.
+        let mut noted = Vec::with_capacity(access.len());
+        for change in access {
+            noted.push((change, c.ports.account_observer.access_changing(id, change).await?));
+        }
+        if disabled != account.disabled {
             c.ports.system.set_enabled(&account.name, !disabled, request).await?;
             if disabled {
                 c.ports.sessions.delete_all(id).await?;
@@ -177,10 +182,10 @@ impl UpdateAccount {
         account.disabled = disabled;
         account.updated_at = now;
         c.ports.accounts.update(&account).await?;
-        if let Some(change) = change
-            && let Err(error) = c.ports.account_observer.access_changed(id, change, &noted, request).await
-        {
-            tracing::warn!(%error, account = account.name.as_str(), "others did not follow the account");
+        for (change, noted) in noted {
+            if let Err(error) = c.ports.account_observer.access_changed(id, change, &noted, request).await {
+                tracing::warn!(%error, account = account.name.as_str(), "others did not follow the account");
+            }
         }
 
         let entry = AuditEntry::new(now, AuditAction::AccountUpdate.as_str(), Outcome::Success, request);

@@ -105,6 +105,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/run/zendiloos/files.sock` | `zendiloos-files.socket`, `root:zendiloos 0660`: the files agent, the same program with `--role files` |
 | `/run/zendiloos-sandbox-relay/control.sock` | `zendiloos-sandbox-relay.socket`, `zendiloos-sandbox-relay:zendiloos 0660`: only zendiloosd (and root) reach the sandbox relay |
 | `/etc/samba/smb.conf` | installed from `/usr/share/zendiloos/smb.conf` only if it is Debian's unchanged default (kept as `smb.conf.debian`); it includes `/etc/samba/zendiloos.conf`, which the agent writes |
+| `/etc/samba/zendiloos-sign-ins.conf` | written by the agent, included by `zendiloos.conf`: the addresses refused over SMB and the log of failed sign-ins (4.5) |
 | `/var/lib/zendiloos/` | database, backups, downloaded releases (`updates/`), setup code or the marker of an open setup (`setup-open`) (`0700`); a configuration backup's database staged for the next start (`restore/zendiloos.db`, 4.15), the one it replaced kept in `backup/` as `zendiloos-<time>-before-restore.db` |
 | `/run/issue.d/zendiloos.issue` | the console text, written by the agent from its own template (0600): the login prompt shows the address and, until setup is done, the setup code, or for an open setup that the first administrator is created in the browser. zendiloosd only names the code; nothing it controls is read by agetty |
 
@@ -481,7 +482,7 @@ simple to audit.
   `systemd-mount`, `busctl`, `timedatectl`, `lsblk`, `smartctl`, `zpool`,
   `hostnamectl`, `zfs`, `sgdisk`, `wipefs`, `udevadm`, `umount`, `rmdir`, `rm`,
   `smbpasswd`,
-  `testparm`, `exportfs`, `smbcontrol`, `sshd`, `docker`, `dockerd`,
+  `testparm`, `exportfs`, `smbcontrol`, `smbstatus`, `sshd`, `docker`, `dockerd`,
   `setsid`, `openssl`, `nginx`, `nft`, `virsh`, `ssh-keygen`, `ssh-keyscan` (and, in transient units,
   `useradd`, `userdel`, `groupadd`, `groupdel` and `gpasswd`, and this
   binary as `put-etc-file`, which change files directly in `/etc`, 4.6,
@@ -686,6 +687,11 @@ convenience. Enforcement happens only in the backend: the axum extractor
 `Auth` gives the signed-in account, and the handler calls
 `auth.require(Permission::…)`.
 
+What `readonly` lacks in `files.write` it lacks over SMB as well: such an
+account reads at most there, in shares and in its personal folder, whatever
+its own rules or its groups' say (4.4). NFS knows no accounts, so no role
+either.
+
 Everybody sees their own jobs (file transfers, deletions); those with
 `storage.view` see all jobs, with what tools reported, and the
 notifications (storage, folders, updates, certificates, the firewall).
@@ -714,22 +720,21 @@ set up, so that a failing disk is noticed without the interface open.
   messages are worded on the server in English or German as the
   interface words them, the NAS's name in the subject.
 - **Routes.** Notifications come in kinds (`zendiloos_notify::routes::KINDS`),
-  each a code, except a data check that found errors (`scrub_finished`
-  as a warning or error), which is `scrub_errors`; grouped as storage,
-  folders, system, certificates (the ACME client's automatic renewals,
-  4.11) and security (a service the firewall blocks from everywhere,
-  4.12), each with the most serious level it is raised at
-  (a degraded pool is a warning, a faulted one an error: `pool_trouble`
-  is an error kind). Per kind, administrators
-  tick whether it is kept in zendiloOS and on which channels it goes out
-  (`notification_routes`: a row per kind and channel, the channel NULL
-  for zendiloOS). A kind not kept is not stored, listed or published to
-  browsers, but still goes out where ticked. A kind nobody chose for
-  follows the defaults: kept, and sent on a channel whose level (its
-  former "sends everything / warnings and errors / errors only") carries
-  that level. A new channel starts at warnings and errors; a
-  change of a channel keeps its level; so new kinds reach existing
-  channels as their level did before.
+  each a code, except a data check that found errors (`scrub_finished` as a
+  warning or error), which is `scrub_errors`; grouped as storage, folders,
+  system, certificates (the ACME client's automatic renewals, 4.11) and
+  security (a service the firewall blocks from everywhere, 4.12, and an
+  address blocked after failed sign-ins, 4.5), each with the most serious
+  level it is raised at (a degraded pool is a warning, a faulted one an error:
+  `pool_trouble` is an error kind). Per kind, administrators tick whether it
+  is kept in zendiloOS and on which channels it goes out
+  (`notification_routes`: a row per kind and channel, the channel NULL for
+  zendiloOS). A kind not kept is not stored, listed or published to browsers,
+  but still goes out where ticked. A kind nobody chose for follows the
+  defaults: kept, and sent on a channel whose level (its former "sends
+  everything / warnings and errors / errors only") carries that level. A new
+  channel starts at warnings and errors; a change of a channel keeps its
+  level; so new kinds reach existing channels as their level did before.
 - **Delivery.** Each notification raised goes into a queue in the
   database (`notification_deliveries`, migration `0052`), once for each
   channel its kind is routed to, and out from there at once, each channel
@@ -812,10 +817,33 @@ TLS is rustls with ring and the system's certificate authorities
   = yes` for the rest, and `invalid users` (whoever is denied), which wins
   over `valid users` and `write list`, also for a member of a group listed
   there. Groups stay groups (`@family`): Samba follows their members
-  itself, on the next connection. A disabled account may do nothing
+  itself, on the next connection. Two exceptions name people in place of
+  their group, below. A disabled account may do nothing
   anywhere: Samba has it disabled (`smbpasswd -d`) and denies it by name in
   every section whose rules would let it in, its own rule or a group's; it
   cannot sign in to the web interface either.
+- **The role "Read only" reads at most.** A rule that lets such an account
+  write, its own or a group's, counts as reading. Samba has no setting
+  that takes writing away from one member of a group that may write: of
+  someone in both `read list` and `write list` its manual says that they
+  "will be given write access", and so it is (Samba 4.22, Debian 13).
+  So `write list` never names a group with an enabled member who may only
+  read: the group stays in `valid users`, which lets its members in to
+  read, and those who may write are named one by one in `write list`. The
+  same goes for a member whose own rule says reading while the group's says
+  writing. The list is written again whenever the group's members, an
+  account or a role change. The personal folders' section is `read only =
+  yes` with a `write list` of the accounts that may write. When an account
+  is made read-only, the open connections of the shares it could write to
+  end, and those of `home`, as after any change that takes access away.
+- **Guests:** there are none over SMB. The package's `smb.conf` says `map
+  to guest = never` and `restrict anonymous = 2`, and every section names
+  who may use it, so there is nothing a role could be passed by with. An
+  administrator who allows guests in a section of their own in `smb.conf`
+  does so outside zendiloOS: no rule and no role applies there. **NFS**
+  names computers, not people: whoever uses an allowed computer writes if
+  its rule says so, also someone whose account here only reads. Where that
+  matters, allow the computer to read only.
 - **Samba works on the files as root.** Each share's section has `force
   user = root`, `force group = zendiloos-files`, `inherit owner = yes`,
   `create mask = 0660`, `directory mask = 2770` and `nt acl support = no`:
@@ -832,7 +860,11 @@ TLS is rustls with ring and the system's certificate authorities
 - **Following groups and accounts.** The Sharing context hears from the
   Identity context (`GroupObserver`, `AccountObserver`, bridged in
   infrastructure) after a group's members changed, and before and after an
-  account is disabled, enabled again or deleted. Nothing in the files
+  account is disabled, enabled again, given another role or deleted. Should
+  Samba not take it (the agent or smbd not answering), the change stands all
+  the same, and the configuration is written again every fifteen seconds
+  until it does, with the connections ended that should have ended then.
+  Nothing in the files
   follows: Samba's configuration is written again, and where someone may do
   less now the share's open connections end: a member who left a group that
   grants, one who joined a group that is denied; a disabled or deleted
@@ -858,7 +890,8 @@ TLS is rustls with ring and the system's certificate authorities
   mounted at `/volume<N>/@homes` (root, 0711); each account given one has
   `@homes/<name>` (its own, 0700) and a ZFS `userquota`. Samba offers them
   as one share `home` (`path = …/@homes/%U`, `valid users` the accounts
-  given one), with a recycle bin like the shares; the name `home` is
+  given one, `write list` those of them whose role lets them write), with a
+  recycle bin like the shares; the name `home` is
   therefore no longer free for shares. In the file manager it is share 0,
   which the files agent resolves to the folder of the user it acts as and
   nobody else's. Those who manage shares see every account's personal
@@ -1390,7 +1423,8 @@ TLS is rustls with ring and the system's certificate authorities
   IPv6 address counts against its /64 as well, with 100 failures (five
   times as many, since every device of the LAN is in it), so a device that
   takes a new address before each one reaches its limits is still stopped;
-  that /64 is only throttled, never blocked. An allowed address does not
+  that /64 is only throttled, never blocked (for wrong passwords over SMB,
+  which cannot be throttled, it is in the end, below). An allowed address does not
   count against it, nor does the password check of a session already
   signed in (a password change, the second factor's changes; those count
   against the address and the account): one device stepping through
@@ -1411,8 +1445,87 @@ TLS is rustls with ring and the system's certificate authorities
   by hand too; those are refused every request, checked in memory before it
   reaches a handler; only the health check stays open. Allowed addresses and networks, and this machine
   itself, are never blocked, and an administrator cannot block the address
-  they use. Blocks are stored (`blocked_addresses`) and survive restarts;
-  they apply to the web interface only, not to SSH or SMB.
+  they use. Blocks are stored (`blocked_addresses`) with what they were
+  made for (by hand, failed logins, wrong passwords over SMB) and survive
+  restarts. A block holds for the web interface and for SMB, whichever of
+  them it came from, not for SSH. An address blocked by itself raises the
+  notification `address_blocked`, which names SMB where it was that; at
+  most ten go out an hour, so an attack from many addresses does not bury
+  the others (the list and the audit log have every one).
+- **Wrong passwords over SMB** count towards the same limit as failed logins
+  of the web interface.
+  - *Where from.* Samba writes each failed sign-in as a line of JSON
+    (`auth_json_audit:2`) to a log of its own,
+    `/var/log/samba/zendiloos-auth.log`; it holds names, addresses and the
+    outcome, never a password or its hash, and Samba starts a new one at `max
+    log size`. zendiloosd asks the agent every three seconds for what is new
+    (`smb_sign_in_failures`), with the place it had read to in the log and in
+    the one before it. The agent reads at most 4 MiB of each for a request and
+    takes the lines apart as untrusted input (anybody on the network chooses
+    the names in them); it hands on the address, the account's name if it is
+    one an account here could have, and how often, nothing else.
+  - *What counts.* Only a wrong password of an account zendiloOS has. Clients
+    try the name of the computer, a guest or no password by themselves before
+    they ask anybody; those, and unknown names, never count.
+  - *Repeats.* A computer with an old password saved may try it over and over
+    by itself, many times within seconds. So failures of one client for one
+    account within a minute of the first count as one, up to ten of them; the
+    eleventh starts the next. Up to ten tries a minute such a computer makes
+    one count a minute and stays below the default limit (10 within 5
+    minutes), so its user keeps the web interface; one that tries more often
+    without end is blocked in the end; somebody who tries one password after
+    another is blocked after about a hundred of them. Samba does not say
+    whether two passwords were the same, so nothing else tells the two apart.
+    A limit of as many failures as its window has minutes, or fewer (five
+    within five, ten within fifteen), blocks a computer that keeps trying an
+    old password, for the web interface too.
+  - *One address after another.* An IPv6 address on a network of the NAS is
+    blocked alone, and a device there can take the next one. After five
+    addresses of one /64 blocked for wrong passwords over SMB within a day,
+    the next takes the /64 whole: then no device in it signs in over IPv6 until the block ends, except from allowed
+    addresses, but guessing does not go on, nor does the list of blocks grow
+    without end.
+  - *What Samba does not tell.* A signed-in account can also try another
+    account's password through SMB's own call for changing a password (SAMR),
+    and those tries are in no log of Samba's (4.22). They are not counted:
+    this limit holds against whoever has no account, not against people who
+    do.
+  - *What it does not do.* These failures block an address; they neither lock
+    the account nor slow the web interface's logins down. The account lock
+    holds at the web interface only: it would not stop the guessing over SMB,
+    but let anybody on the network lock an account's owner out.
+  - *Refusing.* The agent writes `/etc/samba/zendiloos-sign-ins.conf`, which
+    `zendiloos.conf` includes in `[global]`: `hosts deny = <blocked> EXCEPT
+    127.0.0.0/8 ::1 <allowed>`, checked with `testparm`, then a reload. Samba
+    refuses such an address before any sign-in, for every share, the personal
+    folders included. IPv6 networks longer than /99 are written with their
+    mask: of a prefix of three digits Samba makes a rule that refuses every
+    IPv6 address. At most 4096 are handed over, those blocked by hand first,
+    then the newest; the web interface refuses the others too. Lifted or
+    expired, an address is gone from the file with the next look, three
+    seconds later at most, lifted by hand at once.
+  - *Open connections.* Samba asks `hosts deny` only for new ones. A block by
+    hand ends those of the address (`smbcontrol smbd kill-client-ip`), as the
+    web interface refuses it everything; a block that came by itself leaves
+    who is signed in, as on the web. But a connection can try one password
+    after another, so if wrong passwords go on from a blocked address, its
+    connections end as well.
+  - *Restarts and floods.* The place in the log is stored (`smb_sign_ins`)
+    before what was read is counted, so nothing counts twice; what is lost
+    when zendiloosd ends in between, and the counts so far, which are in
+    memory as the web interface's are, is a few attempts, never a block.
+    Without a place, counting starts at the log's end. What is more than 4 MiB
+    comes with the next look. The clients and accounts followed for repeats
+    are at most 10 000.
+  - *Settings of the administrator's own.* With a `hosts allow` in `smb.conf`,
+    a `hosts deny` beside it would let in whoever it does not name; the
+    blocked go into that list instead (`hosts allow = <theirs> EXCEPT
+    <blocked>`). A `hosts deny`, or a list with an `EXCEPT` already, stays as
+    it is, and the agent's journal says that blocks do not reach SMB. The
+    agent is told whom to refuse again every minute, so what is changed there
+    while somebody is blocked is taken up.
+  - *Removing the package* removes the file: nothing would let an address in
+    again when its block is over.
 - **TLS:** nginx accepts TLS 1.2 and 1.3, or 1.3 alone, as set under
   Security; the agent writes `/etc/zendiloos/nginx/tls.conf`, which the
   site includes, and reloads nginx. CSRF protection, the
@@ -1780,20 +1893,22 @@ directory) and virtual disks in the Debian VM (`just vm-storage-test`).
 
 - Audit table (append-only from the API's point of view): time, user, source
   IP, action, target, outcome, request ID. Includes logins and failed
-  attempts. Every context writes it through the shared `AuditLog` port of
-  the kernel. Actions that may end the process (reboot, power off) are
-  recorded before they are carried out, and a failure is recorded after.
-  While background jobs run, or an update is being installed (its release
-  coming, apt running), they are refused (`jobs_running`, recorded as
-  denied): a copy or a pool's change would stop halfway, dpkg cut off would
-  leave packages half done, and the agents would hold the shutdown until
-  they saw it through. Jobs that may be cut off and are done again by
-  themselves (a share's walk to share-level permissions, 4.4) do not count. The system agent refuses
-  them itself while `zendiloos-packages.service` runs.
-  The request ID also appears in the agent's journal. A sign-in with a name
-  no account has records the name as typed, which may be a password typed
-  into the wrong field: the API gives it to administrators only, without it
-  to others with `logs.view`, whose searches do not look at it either.
+  attempts; of SMB's, the address blocked for them, with SMB as the reason,
+  not every one (Samba's log has those). Every context writes it through the
+  shared `AuditLog` port of the kernel. Actions that may end the process
+  (reboot, power off) are recorded before they are carried out, and a failure
+  is recorded after. While background jobs run, or an update is being
+  installed (its release coming, apt running), they are refused
+  (`jobs_running`, recorded as denied): a copy or a pool's change would stop
+  halfway, dpkg cut off would leave packages half done, and the agents would
+  hold the shutdown until they saw it through. Jobs that may be cut off and
+  are done again by themselves (a share's walk to share-level permissions,
+  4.4) do not count. The system agent refuses them itself while
+  `zendiloos-packages.service` runs. The request ID also appears in the
+  agent's journal. A sign-in with a name no account has records the
+  name as typed, which may be a password typed into the wrong field: the API
+  gives it to administrators only, without it to others with `logs.view`,
+  whose searches do not look at it either.
 - Structured logs through `tracing` (journald in production, readable during
   development). Passwords, tokens and cookies never appear in logs; the types
   ensure this, not discipline. When writing to the journal, each line

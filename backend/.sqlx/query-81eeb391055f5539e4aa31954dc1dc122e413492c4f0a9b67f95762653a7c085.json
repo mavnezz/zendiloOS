@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO blocked_addresses (address, blocked_at, until, automatic, over_smb)\n             VALUES (?, ?, ?, ?, ?)\n             ON CONFLICT (address) DO UPDATE SET blocked_at = excluded.blocked_at, until = excluded.until,\n                 automatic = excluded.automatic, over_smb = excluded.over_smb",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "81eeb391055f5539e4aa31954dc1dc122e413492c4f0a9b67f95762653a7c085"
+}

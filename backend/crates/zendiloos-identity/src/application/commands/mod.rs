@@ -1,5 +1,6 @@
 mod change_password;
 mod complete_setup;
+mod follow_smb;
 mod login;
 mod logout;
 mod manage_accounts;
@@ -14,6 +15,7 @@ mod two_factor;
 
 pub use change_password::{ChangePassword, ChangePasswordInput};
 pub use complete_setup::{CompleteSetup, SetupInput};
+pub use follow_smb::FollowSmb;
 pub use login::{Login, LoginInput};
 pub use logout::Logout;
 pub use manage_accounts::{

@@ -52,6 +52,12 @@ impl ShareName {
         Ok(Self(name.to_owned()))
     }
 
+    /// The SMB share of the personal folders, `home`: no share may be
+    /// called so, but its open connections end by this name.
+    pub fn personal_folders() -> Self {
+        Self("home".to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
