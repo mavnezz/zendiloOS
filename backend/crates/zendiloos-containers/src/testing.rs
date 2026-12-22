@@ -111,7 +111,8 @@ pub struct FakeEngine {
     pub images: Mutex<Vec<Image>>,
     pub networks: Mutex<Vec<Network>>,
     pub volumes: Mutex<Vec<Volume>>,
-    /// Containers, by ID, that will not start.
+    /// Containers, by ID, that will not start, and projects, by name, that
+    /// will not come up.
     pub stubborn: Mutex<Vec<String>>,
     /// How long a stop takes, the container running meanwhile: one that
     /// ignores SIGTERM takes Docker's ten seconds.
@@ -525,6 +526,9 @@ impl DockerEngine for FakeEngine {
         _: &RequestContext,
     ) -> Result<(), EngineError> {
         self.call(format!("project {} {project}", action.as_str()));
+        if action == ProjectAction::Up && self.stubborn.lock().unwrap().iter().any(|s| s == project) {
+            return Err(EngineError::Failed("port is already allocated".into()));
+        }
         let mut containers = self.containers.lock().unwrap();
         match action {
             ProjectAction::Up => {

@@ -134,6 +134,40 @@ pub fn message(notification: &Notification, host: &str, language: Language) -> M
             format!("No snapshot of {}", param("share")),
             "A scheduled snapshot could not be taken. Is the share's volume there?".to_owned(),
         ),
+        "vm_snapshot_failed" if german => (
+            format!("Kein Snapshot von {}", param("vm")),
+            format!(
+                "Geplante Snapshots virtueller Maschinen schlagen fehl: {}\nDie App „Virtuelle Maschinen“ zeigt die Snapshots.",
+                param("reason")
+            ),
+        ),
+        "vm_snapshot_failed" => (
+            format!("No snapshot of {}", param("vm")),
+            format!(
+                "Scheduled snapshots of virtual machines fail: {}\nThe Virtual machines app shows the snapshots.",
+                param("reason")
+            ),
+        ),
+        "image_updates_failed" if german => (
+            "Docker-Images nicht aktualisiert".to_owned(),
+            match param("names") {
+                "" => format!("Die geplante Aktualisierung kam nicht zustande: {}", param("reason")),
+                names => format!(
+                    "Die geplante Aktualisierung schlug fehl für {names}: {}\nPrüfen Sie unter Docker, ob alles läuft.",
+                    param("reason")
+                ),
+            },
+        ),
+        "image_updates_failed" => (
+            "Docker images not updated".to_owned(),
+            match param("names") {
+                "" => format!("The scheduled update did not come about: {}", param("reason")),
+                names => format!(
+                    "The scheduled update failed for {names}: {}\nCheck under Docker that everything runs.",
+                    param("reason")
+                ),
+            },
+        ),
         "docker_backup_failed" if german => (
             format!("Keine Sicherung des Volumes {}", param("volume")),
             format!(
@@ -577,6 +611,18 @@ mod tests {
                 "Kein Snapshot von photos",
             ),
             ("channel_test", vec![], "Test message", "Testnachricht"),
+            (
+                "vm_snapshot_failed",
+                vec![("vm", "office"), ("reason", "no such domain")],
+                "No snapshot of office",
+                "Kein Snapshot von office",
+            ),
+            (
+                "image_updates_failed",
+                vec![("names", "stack"), ("reason", "port is already allocated")],
+                "Docker images not updated",
+                "Docker-Images nicht aktualisiert",
+            ),
             (
                 "docker_backup_failed",
                 vec![("volume", "tesla_db"), ("reason", "No space left on device")],

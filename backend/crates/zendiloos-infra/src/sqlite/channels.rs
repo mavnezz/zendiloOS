@@ -695,6 +695,7 @@ mod tests {
                 "certificate_renewal_failed",
                 "certificate_not_taken",
                 "docker_backup_failed",
+                "image_updates_failed",
                 "backup_failed"
             ]
         );

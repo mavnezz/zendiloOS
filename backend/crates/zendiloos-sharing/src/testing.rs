@@ -329,6 +329,8 @@ pub struct Host {
     pub snapshots: Mutex<Vec<Snapshot>>,
     /// Taking snapshots fails, e.g. because the pool is gone.
     pub refuse_snapshots: std::sync::atomic::AtomicBool,
+    /// Listing the snapshots fails.
+    pub refuse_list: std::sync::atomic::AtomicBool,
     /// What every share dataset holds, in bytes.
     pub used_bytes: std::sync::atomic::AtomicU64,
     /// The servers refuse a configuration where SMB and NFS are both off,
@@ -549,6 +551,9 @@ impl ShareHost for Host {
     }
 
     async fn snapshots(&self, _: &RequestContext) -> Result<Vec<Snapshot>, HostError> {
+        if self.refuse_list.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(HostError::Refused("the list is too long".into()));
+        }
         Ok(self.snapshots.lock().unwrap().clone())
     }
 

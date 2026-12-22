@@ -1558,6 +1558,32 @@ async fn a_failing_schedule_is_reported_once_until_it_works_again() {
     assert_eq!(s.notices.all().len(), 2, "reported again after it had worked");
 }
 
+#[tokio::test]
+async fn snapshots_that_cannot_be_listed_are_reported_once() {
+    use crate::domain::{Frequency, SnapshotSchedule};
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = setup();
+    let request = RequestContext::default();
+    let id = photos(&s).await;
+    s.host.refuse_list.store(true, Relaxed);
+    for _ in 0..5 {
+        s.sharing.take_due_snapshots().await;
+    }
+    assert!(s.notices.all().is_empty(), "no schedule waits for them");
+
+    let hourly = vec![SnapshotSchedule { frequency: Frequency::Hourly, keep: 3 }];
+    s.sharing.set_snapshot_schedules(id, hourly, &alice(), &request).await.unwrap();
+    s.sharing.take_due_snapshots().await;
+    s.sharing.take_due_snapshots().await;
+    assert!(s.notices.all().is_empty(), "it may pass");
+    for _ in 0..3 {
+        s.sharing.take_due_snapshots().await;
+    }
+    let told = s.notices.all();
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].code.as_str(), told[0].params["share"].as_str()), ("snapshot_failed", "photos"));
+}
+
 // Settings
 
 #[tokio::test]

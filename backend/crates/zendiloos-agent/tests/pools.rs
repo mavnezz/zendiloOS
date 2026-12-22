@@ -888,6 +888,21 @@ async fn snapshots_are_of_one_share_and_destroy_nothing_else() {
     );
 }
 
+/// Some 25 shares with full schedules: their list is longer than what other
+/// programs may say.
+#[tokio::test]
+async fn tens_of_thousands_of_snapshots_are_listed() {
+    let host = host(Erasable::Policy(ErasePolicy::Unused));
+    let line = "tank/photos@zdl-2026-11-05_19.40.01\t1793907601\t4096\t1048576\thourly\t-\n";
+    fs::write(host.path("many"), line.repeat(40_000)).unwrap();
+    fs::write(host.path("zfs"), format!("#!/bin/sh\ncat {}\n", host.path("many").display())).unwrap();
+
+    match host.run(Request::ListSnapshots {}).await {
+        Response::Snapshots { zfs_list } => assert_eq!(zfs_list.lines().count(), 40_000),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn scrubs_only_its_own_pools() {
     let host = host(Erasable::Policy(ErasePolicy::Unused));

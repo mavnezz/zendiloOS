@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use zendiloos_jobs::{Job, JobError};
-use zendiloos_kernel::{Actor, AuditEntry, Outcome, PortError, RequestContext, WorkHeld};
+use zendiloos_kernel::{Actor, AuditEntry, Outcome, PortError, RequestContext, ToldOnce, WorkHeld};
 
 use super::SharingPorts;
 use super::migrations::Migrations;
@@ -314,6 +314,8 @@ pub struct SharingUseCases {
     pub(super) changes: Arc<tokio::sync::Mutex<()>>,
     /// Shares whose scheduled snapshot failed; reported once until one works.
     pub(super) snapshot_failures: Arc<std::sync::Mutex<std::collections::HashSet<ShareId>>>,
+    /// The snapshots could not be listed; told once until they can.
+    pub(super) unlisted: Arc<ToldOnce>,
     pub(super) migrations: Arc<Migrations>,
 }
 
@@ -332,6 +334,7 @@ impl SharingUseCases {
             ports,
             changes: Arc::new(tokio::sync::Mutex::new(())),
             snapshot_failures: Arc::default(),
+            unlisted: Arc::default(),
             migrations: Arc::default(),
         }
     }

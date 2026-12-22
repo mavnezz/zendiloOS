@@ -495,6 +495,48 @@ async fn updates_come_on_schedule_once_due_also_when_the_minute_was_missed() {
 }
 
 #[tokio::test]
+async fn updates_on_schedule_that_fail_are_told_with_what_failed() {
+    const MONDAY: i64 = 1_793_577_600;
+    const DAY: i64 = 86_400;
+    let at = zendiloos_kernel::Timestamp::from_unix_seconds;
+    let clock = Arc::new(Settable(Mutex::new(at(MONDAY + 60))));
+    let t = TestContainers::new(Arc::new(Audit::default()), clock.clone());
+    let schedule = UpdateSchedule { days: [true; 7], minute: 0 };
+    let settings = UpdateSettings { check: true, schedule: Some(schedule) };
+    t.containers.set_update_settings(settings, &alice(), &context()).await.unwrap();
+    let ended = async || {
+        while t.jobs.all().iter().any(|job| job.state == zendiloos_jobs::JobState::Running) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let told = || t.notifications.all().into_iter().map(|n| (n.code, n.params)).collect::<Vec<_>>();
+    t.engine.stubborn.lock().unwrap().push("stack".into());
+
+    // By hand, the administrator sees the job fail.
+    t.containers.apply_updates(Some(&alice()), &context()).await.unwrap().expect("a job");
+    ended().await;
+    assert!(told().is_empty());
+
+    *clock.0.lock().unwrap() = at(MONDAY + DAY);
+    t.containers.run_schedule().await.unwrap().expect("a job");
+    ended().await;
+    let all = told();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].0, "image_updates_failed");
+    assert!(all[0].1["names"].contains("stack"), "{all:?}");
+    assert!(all[0].1["reason"].contains("port is already allocated"), "{all:?}");
+
+    // No registry answers for any image: not merely nothing newer.
+    t.engine.containers.lock().unwrap().retain(|c| c.image == "alpine");
+    *clock.0.lock().unwrap() = at(MONDAY + 2 * DAY);
+    assert!(t.containers.run_schedule().await.unwrap().is_none());
+    let all = told();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].1["reason"], "alpine: the registry does not answer");
+    assert!(!all[1].1.contains_key("names"));
+}
+
+#[tokio::test]
 async fn a_schedule_set_by_an_earlier_version_counts_from_now_on() {
     let (t, _) = setup();
     let schedule = UpdateSchedule { days: [true; 7], minute: 0 };

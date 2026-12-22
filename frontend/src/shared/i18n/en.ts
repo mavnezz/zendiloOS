@@ -1812,6 +1812,7 @@ const en = {
         resilver_finished: 'Pool rebuilt',
         removable_pulled: 'Drive pulled out without ejecting',
         snapshot_failed: 'Scheduled snapshot failed',
+        vm_snapshot_failed: 'Scheduled snapshot of a virtual machine failed',
         updates_available: 'Updates available',
         updates_installed: 'Updates installed',
         updates_failed: 'Update failed',
@@ -1829,6 +1830,7 @@ const en = {
         certificate_not_taken: 'New certificate not taken',
         firewall_blocked: 'Firewall blocks a service',
         docker_backup_failed: 'Backup of a Docker volume failed',
+        image_updates_failed: 'Scheduled update of Docker images failed',
         backup_failed: 'Backup task failed',
         backup_partial: 'Backup task incomplete',
         backup_succeeded: 'Backup task done',
@@ -4805,6 +4807,16 @@ const en = {
     backup_succeeded: {
       title: 'Backup "{task}" done',
       body: '{files} files transferred.',
+    },
+    image_updates_failed: {
+      title: 'Docker images not updated',
+      body: 'The scheduled update did not come about: {reason}',
+      bodyNames:
+        'The scheduled update failed for {names}: {reason} Check under Docker that everything runs.',
+    },
+    vm_snapshot_failed: {
+      title: 'No snapshot of {vm}',
+      body: 'Scheduled snapshots of virtual machines fail: {reason} The Virtual machines app shows the snapshots.',
     },
     docker_backup_failed: {
       title: 'No backup of the volume {volume}',

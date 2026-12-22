@@ -31,6 +31,7 @@ export function wording(notification: ServerNotification): { title: string; body
   const count = Number(params.errors ?? 0)
   let body = `${key}.body`
   if (notification.code === 'updates_available' && !params.version) body = `${key}.bodyDebian`
+  if (notification.code === 'image_updates_failed' && params.names) body = `${key}.bodyNames`
   // An eMMC is soldered to the board: the system moves instead.
   if (notification.code === 'disk_health' && params.source === 'emmc') body = `${key}.bodyEmmc`
   if (notification.code === 'updates_installed') {

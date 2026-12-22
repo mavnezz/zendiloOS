@@ -8,6 +8,7 @@ use std::sync::PoisonError;
 
 use zendiloos_jobs::Job;
 use zendiloos_kernel::{Actor, AuditEntry, Outcome, RequestContext};
+use zendiloos_notify::{Level, NewNotification};
 
 use super::projects::{Deployment, JobLines};
 use super::{Containers, ContainersError, job_error};
@@ -68,7 +69,7 @@ impl Containers {
     /// Checks, then updates every project with a newer image, in a job;
     /// none if there is nothing to take. `actor`: none on a schedule. A
     /// project whose containers a backup or restore holds waits until it
-    /// ended.
+    /// ended. What fails on a schedule is told, as nobody watches the job.
     pub async fn apply_updates(
         &self,
         actor: Option<&Actor>,
@@ -108,7 +109,7 @@ impl Containers {
             .start("containers.update", Some(target), actor, move |progress| async move {
                 let engine = &this.ports.engine;
                 let steps = (projects.len() + pulls.len()).max(1) as f32;
-                let mut failed: Option<ContainersError> = None;
+                let mut failed: Vec<(&str, ContainersError)> = Vec::new();
                 for (done, (name, how)) in projects.iter().enumerate() {
                     let outcome = async {
                         this.until_free(name, &progress, &context).await?;
@@ -120,20 +121,25 @@ impl Containers {
                     .await;
                     this.record_update(name, outcome.is_ok(), who.as_ref(), &context).await;
                     if let Err(error) = outcome {
-                        failed.get_or_insert(error);
+                        failed.push((name, error));
                     }
                 }
                 for reference in &pulls {
                     let outcome = engine.pull_image(reference, &context).await;
                     this.record_update(reference, outcome.is_ok(), who.as_ref(), &context).await;
                     if let Err(error) = outcome {
-                        failed.get_or_insert(error.into());
+                        failed.push((reference, error.into()));
                     }
                 }
                 if let Err(error) = this.check_updates(&context).await {
                     tracing::warn!(%error, "containers: cannot check for newer images after updating");
                 }
-                failed.map_or(Ok(()), |error| Err(job_error(&error)))
+                let Some((_, first)) = failed.first() else { return Ok(()) };
+                if who.is_none() {
+                    let names: Vec<&str> = failed.iter().map(|(name, _)| *name).collect();
+                    this.told_not_updated(&names.join(", "), &first.to_string()).await;
+                }
+                Err(job_error(first))
             })
             .await?;
         Ok(Some(job))
@@ -163,7 +169,9 @@ impl Containers {
     /// clock changed) is made up once, on the next look. It counts as run
     /// once started, whatever comes of it. A schedule never noted (set by
     /// an earlier version) or noted while the clock was ahead counts from
-    /// now on. While the system is updated, what is due waits.
+    /// now on. While the system is updated, what is due waits. An update
+    /// that does not come about is told: Docker or none of the registries
+    /// answering.
     pub async fn run_schedule(&self) -> Result<Option<Job>, ContainersError> {
         if let Some(why) = self.ports.jobs.held().await {
             tracing::info!(why, "containers: image updates on schedule wait until the update is done");
@@ -183,7 +191,34 @@ impl Containers {
             return Ok(None);
         }
         self.ports.updates.schedule_ran(now).await?;
-        self.apply_updates(None, &RequestContext::default()).await
+        let updated = self.apply_updates(None, &RequestContext::default()).await;
+        match &updated {
+            Err(error) => self.told_not_updated("", &error.to_string()).await,
+            Ok(None) => {
+                let images = self.update_report().map(|report| report.images).unwrap_or_default();
+                let mut unknown = images.iter().map(|image| match &image.state {
+                    UpdateState::Unknown(reason) => Some(format!("{}: {reason}", image.reference)),
+                    _ => None,
+                });
+                if let Some(Some(reason)) = unknown.next()
+                    && unknown.all(|reason| reason.is_some())
+                {
+                    self.told_not_updated("", &reason).await;
+                }
+            }
+            Ok(Some(_)) => {}
+        }
+        updated
+    }
+
+    /// `names`: the projects and images that failed; none if nothing was
+    /// even tried.
+    async fn told_not_updated(&self, names: &str, reason: &str) {
+        let mut told = NewNotification::new(Level::Error, "image_updates_failed").with("reason", reason);
+        if !names.is_empty() {
+            told = told.with("names", names);
+        }
+        self.ports.notifier.notify(told).await;
     }
 
     /// Run every few hours: asks the registries, if that is wanted.

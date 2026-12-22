@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use zendiloos_jobs::{Job, JobError, Jobs, Progress};
-use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext};
+use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext, ToldOnce};
+use zendiloos_notify::Notifier;
 
 use crate::domain::{
     BackupFile, BackupPlace, BootDevice, Consistency, Disk, DomainMissing, Drive, Firmware, Frequency,
@@ -432,6 +433,7 @@ pub struct VmsPorts {
     pub isos: Arc<dyn IsoFiles>,
     pub ids: Arc<dyn VmIds>,
     pub jobs: Jobs,
+    pub notifier: Notifier,
     pub audit: Arc<dyn AuditLog>,
     pub clock: Arc<dyn Clock>,
 }
@@ -668,6 +670,8 @@ pub struct Vms {
     stats: Arc<stats::Hub>,
     /// The VMs libvirt had no domain for at the last look, and why.
     missing: Arc<Mutex<BTreeMap<String, DomainMissing>>>,
+    /// Scheduled snapshots that fail, by VM, and the list of all.
+    snapshot_failures: Arc<ToldOnce>,
 }
 
 impl Vms {
@@ -680,6 +684,7 @@ impl Vms {
             library: Arc::default(),
             stats: Arc::default(),
             missing: Arc::default(),
+            snapshot_failures: Arc::default(),
         }
     }
 

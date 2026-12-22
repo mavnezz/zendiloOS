@@ -1854,6 +1854,7 @@ const de: Messages = {
         resilver_finished: 'Pool wiederhergestellt',
         removable_pulled: 'Laufwerk ohne Auswerfen abgezogen',
         snapshot_failed: 'Geplanter Snapshot fehlgeschlagen',
+        vm_snapshot_failed: 'Geplanter Snapshot einer virtuellen Maschine fehlgeschlagen',
         updates_available: 'Updates verfügbar',
         updates_installed: 'Updates installiert',
         updates_failed: 'Update fehlgeschlagen',
@@ -1871,6 +1872,7 @@ const de: Messages = {
         certificate_not_taken: 'Neues Zertifikat nicht übernommen',
         firewall_blocked: 'Firewall sperrt einen Dienst',
         docker_backup_failed: 'Sicherung eines Docker-Volumes fehlgeschlagen',
+        image_updates_failed: 'Geplante Aktualisierung von Docker-Images fehlgeschlagen',
         backup_failed: 'Sicherungsaufgabe fehlgeschlagen',
         backup_partial: 'Sicherungsaufgabe unvollständig',
         backup_succeeded: 'Sicherungsaufgabe abgeschlossen',
@@ -4902,6 +4904,16 @@ const de: Messages = {
     backup_succeeded: {
       title: 'Sicherung „{task}“ abgeschlossen',
       body: '{files} Dateien übertragen.',
+    },
+    image_updates_failed: {
+      title: 'Docker-Images nicht aktualisiert',
+      body: 'Die geplante Aktualisierung kam nicht zustande: {reason}',
+      bodyNames:
+        'Die geplante Aktualisierung schlug fehl für {names}: {reason} Prüfen Sie unter Docker, ob alles läuft.',
+    },
+    vm_snapshot_failed: {
+      title: 'Kein Snapshot von {vm}',
+      body: 'Geplante Snapshots virtueller Maschinen schlagen fehl: {reason} Die App „Virtuelle Maschinen“ zeigt die Snapshots.',
     },
     docker_backup_failed: {
       title: 'Keine Sicherung des Volumes {volume}',

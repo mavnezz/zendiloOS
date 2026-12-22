@@ -483,6 +483,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         isos: Arc::new(zendiloos_infra::vms::SharesForVms::new(files.clone())),
         ids: Arc::new(RandomVmIds),
         jobs: jobs.clone(),
+        notifier: notifier.clone(),
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
