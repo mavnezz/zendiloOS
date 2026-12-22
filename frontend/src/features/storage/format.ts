@@ -8,10 +8,6 @@ export function formatRaidLevel(level: string | null | undefined): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
 }
 
-export function formatCount(value: number): string {
-  return new Intl.NumberFormat(i18n.global.locale.value).format(value)
-}
-
 /** `mirror` → `Mirror`, `raidz` with parity 2 → `RAIDZ2`. */
 export function formatPoolLayout(pool: {
   layout: string

@@ -57,7 +57,9 @@ const sessionMiddleware: Middleware = {
   },
   onResponse({ request, response }) {
     const path = new URL(request.url).pathname
-    if (response.status === 401 && !UNAUTHENTICATED_IS_EXPECTED.includes(path)) {
+    // A late answer to the session before says nothing about the one now.
+    const current = request.headers.get('X-CSRF-Token') === (csrfToken() ?? null)
+    if (response.status === 401 && current && !UNAUTHENTICATED_IS_EXPECTED.includes(path)) {
       hooks.onUnauthenticated()
     }
     return response

@@ -127,9 +127,19 @@ async fn an_interface_is_switched_off_and_on_again() {
     let off = put(json!({ "ipv4": { "mode": "off" }, "ipv6": "off" })).await;
     assert_eq!(off.status, StatusCode::ACCEPTED, "{:?}", off.body);
     assert_eq!(confirm().await.status, StatusCode::NO_CONTENT);
-    let on = put(json!({ "ipv4": { "mode": "dhcp" }, "ipv6": "automatic" })).await;
+    let on = put(json!({ "ipv4": { "mode": "dhcp" }, "ipv6": "automatic", "dns": ["9.9.9.9"] })).await;
     assert_eq!(on.status, StatusCode::ACCEPTED, "{:?}", on.body);
     assert_eq!(confirm().await.status, StatusCode::NO_CONTENT);
+    // As it was given: the next change starts from it.
+    assert_eq!(
+        setup(&h, &admin).await["interfaces"],
+        json!([{
+            "name": "enp1s0",
+            "ipv4": { "mode": "dhcp", "keep": null },
+            "ipv6": "automatic",
+            "dns": ["9.9.9.9"],
+        }])
+    );
 
     let applied = h.network_host.applied.lock().unwrap().clone();
     assert_eq!(applied[0].ipv4, zendiloos_network::domain::Ipv4Setting::Off);

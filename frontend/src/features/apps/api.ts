@@ -1,7 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { computed, type Ref } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import { withLinkToken } from '@/shared/api/session-secrets'
 import type { CatalogApp, FillTemplateRequest } from '@/shared/api/types'
 

@@ -1,7 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { computed } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
+import { computed, watch } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type {
   AddSandboxKeyRequest,
   ChangeSandboxKeyRequest,
@@ -129,6 +130,23 @@ export function useAccountNames(enabled: () => boolean = () => true) {
     select: (accounts) =>
       accounts.filter((account) => !account.disabled).map((account) => account.name),
   })
+}
+
+/**
+ * Reads the sandboxes again when a job of theirs ends, also one started
+ * elsewhere: only then is its checkpoint made, and what changed since the
+ * others counts anew.
+ */
+export function useRefreshAfterJobs(): void {
+  const client = useQueryClient()
+  const jobs = useJobsStore()
+  watch(
+    () => jobs.list.filter((job) => job.kind.startsWith('sandboxes.') && job.finished_at).length,
+    () => {
+      void client.invalidateQueries({ queryKey: ['sandboxes'] })
+      void client.invalidateQueries({ queryKey: ['sandbox-changes'] })
+    },
+  )
 }
 
 /**

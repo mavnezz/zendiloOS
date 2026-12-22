@@ -8553,6 +8553,11 @@ export interface components {
             devices: components["schemas"]["NetworkDevice"][];
             drift?: components["schemas"]["NetworkDrift"] | null;
             /**
+             * @description The settings of the interfaces zendiloOS set up, as they were given:
+             *     what a change starts from. Ports of a bridge or bond have none.
+             */
+            interfaces: components["schemas"]["PlannedInterface"][];
+            /**
              * @description Of its bridges, the internal networks for VMs: without members or
              *     an address of the NAS's, which the NAS keeps itself off.
              */

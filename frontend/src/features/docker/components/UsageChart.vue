@@ -2,7 +2,7 @@
 import { computed, ref, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { formatBytes, formatRate } from '@/shared/lib/format'
+import { formatBytes, formatPercent, formatRate } from '@/shared/lib/format'
 import { TimeChart } from '@/shared/ui/chart'
 import { NativeSelect } from '@/shared/ui/native-select'
 
@@ -23,7 +23,7 @@ const metric = ref<Metric>('cpu')
 const series = computed(() => usageSeries(moments.value ?? [], metric.value))
 const format = computed(() =>
   metric.value === 'cpu'
-    ? (value: number) => `${value.toFixed(1)} %`
+    ? (value: number) => formatPercent(value, 1)
     : metric.value === 'memory'
       ? formatBytes
       : formatRate,

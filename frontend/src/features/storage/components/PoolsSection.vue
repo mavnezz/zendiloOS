@@ -153,7 +153,7 @@ function scanLine(pool: Pool): string | null {
     </Alert>
     <AbsentPools v-if="canManage" />
     <p
-      v-else-if="!isPending && !pools?.length && !underway.length"
+      v-if="!isPending && !error && !pools?.length && !underway.length"
       class="text-sm text-muted-foreground"
     >
       {{ t('storage.noPools') }}

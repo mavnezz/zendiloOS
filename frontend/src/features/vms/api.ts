@@ -1,9 +1,10 @@
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
 
 import { ApiProblem, api, csrfToken, unwrap } from '@/shared/api/client'
 import { sessionHeaders } from '@/shared/api/session-secrets'
 import { live } from '@/shared/api/live'
+import { useQuery } from '@/shared/api/query'
 import type {
   CreateVmRequest,
   Job,

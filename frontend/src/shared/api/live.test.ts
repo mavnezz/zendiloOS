@@ -172,4 +172,24 @@ describe('LiveClient', () => {
     vi.advanceTimersByTime(60_000)
     expect(sockets).toHaveLength(1)
   })
+
+  it('goes on with the new socket when the one before closes late', () => {
+    const received: Metrics[] = []
+    client.subscribe('metrics', (data) => received.push(data))
+    client.connect()
+    sockets[0]!.opened()
+    client.disconnect()
+    client.connect()
+    sockets[1]!.opened()
+
+    sockets[0]!.receive({ type: 'metrics', data: metrics })
+    expect(received).toEqual([])
+    sockets[0]!.dropped()
+    vi.advanceTimersByTime(120_000)
+    expect(sockets).toHaveLength(2)
+    sockets[1]!.receive({ type: 'metrics', data: metrics })
+    expect(received).toEqual([metrics])
+    client.subscribe('jobs', () => undefined)
+    expect(sockets[1]!.sent).toContainEqual({ type: 'subscribe', topic: 'jobs' })
+  })
 })

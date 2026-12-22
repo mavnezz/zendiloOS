@@ -2,7 +2,7 @@
 import { LoaderCircle } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 
-import { formatBytes, formatDateTime } from '@/shared/lib/format'
+import { formatBytes, formatDateTime, formatNumber } from '@/shared/lib/format'
 import { ModalDialog } from '@/shared/ui/dialog'
 
 import { useEntryFacts } from '../api'
@@ -12,9 +12,9 @@ import type { EntryInfo } from '../lib/actions'
 const props = defineProps<{ entry: EntryInfo | null }>()
 const open = defineModel<boolean>('open', { default: false })
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 /** A count as the interface's language writes it. */
-const count = (value: number) => value.toLocaleString(locale.value)
+const count = (value: number) => formatNumber(value)
 /** Counted while the dialog is open; closing it calls the count off. */
 const { facts, counting } = useEntryFacts(() => (open.value ? (props.entry?.at ?? null) : null))
 </script>

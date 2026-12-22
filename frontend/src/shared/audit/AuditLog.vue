@@ -12,7 +12,7 @@ import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
-import { AUDIT_PAGE, allAuditRecords, useAuditPages } from './audit'
+import { actionWords, AUDIT_PAGE, allAuditRecords, useAuditPages } from './audit'
 import { auditCsv } from './csv'
 
 /**
@@ -64,10 +64,7 @@ const OUTCOME: Record<string, BadgeVariants['variant']> = {
 }
 
 function actionText(record: AuditRecord): string {
-  const own = props.action?.(record)
-  if (own) return own
-  const key = `logs.actions.${record.action.replace('.', '_')}`
-  return i18n.te(key) ? t(key) : record.action
+  return props.action?.(record) || actionWords(record.action)
 }
 
 function outcome(record: AuditRecord): string {

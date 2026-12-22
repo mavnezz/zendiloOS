@@ -3,7 +3,9 @@ import { cleanup, mountApp, on, problem, settle } from '@/shared/testing/server'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'
 
+import { i18n } from '@/shared/i18n'
 import { useNotifications } from '@/shared/lib/notifications'
+import { inBackend } from '@/shared/testing/backend'
 import { job } from '@/shared/testing/fixtures'
 
 import { jobTitle, leftBehind, useJobsStore } from './store'
@@ -101,5 +103,41 @@ describe('jobs as people see them', () => {
     await jobs.start()
     expect(jobs.list).toEqual([])
     jobs.stop()
+  })
+
+  it.each(['en', 'de'] as const)(
+    'have words for every kind and reason of the server, in %s',
+    (locale) => {
+      const messages = i18n.global.getLocaleMessage(locale)
+      const kinds = inBackend(/\.start\(\s*"([a-z]+\.[a-z_]+)"/g)
+      expect(kinds.length).toBeGreaterThan(20)
+      expect(kinds.filter((kind) => !(kind.replace('.', '_') in messages.jobs.kinds))).toEqual([])
+
+      const reasons = inBackend(/JobError::new\(\s*"([a-z_]+)"/g)
+      expect(reasons).toContain('partial')
+      expect(
+        reasons.filter((code) => !(code in messages.jobs.errors) && !(code in messages.errors)),
+      ).toEqual([])
+    },
+  )
+
+  it('say why they failed as the request would have, and warn of what was done in part', async () => {
+    const jobs = await store()
+    const end = (id: number, code: string, detail: string | null = null) => {
+      jobs.update(job(id, 'backup.run'))
+      jobs.update(
+        job(id, 'backup.run', { state: 'failed', error_code: code, error_detail: detail }),
+      )
+    }
+    end(21, 'share_missing')
+    end(22, 'partial', '2 files')
+    end(23, 'stopped')
+    const [stopped, partial, missing] = useNotifications().items.slice(0, 3)
+    expect(missing).toMatchObject({ kind: 'error' })
+    expect(missing!.body).toContain(i18n.global.t('errors.share_missing'))
+    expect(partial).toMatchObject({ kind: 'warning' })
+    expect(partial!.body).toContain('(2 files)')
+    expect(stopped).toMatchObject({ kind: 'warning' })
+    expect(stopped!.body).not.toContain('stopped)')
   })
 })

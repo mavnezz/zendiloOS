@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import { problemMessage } from '@/shared/i18n'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { PageDescription, PageFooter } from '@/shared/ui/page'
 import { Switch } from '@/shared/ui/switch'
@@ -15,8 +16,9 @@ import { useAccountSettings, useHomes, usePasswordPolicy } from '../api'
 
 const { t } = useI18n()
 const settings = useAccountSettings()
-const { data: policy } = usePasswordPolicy()
-const { data: homes } = useHomes()
+const { data: policy, error: policyUnread, refetch: readPolicy } = usePasswordPolicy()
+const { data: homes, error: homesUnread, refetch: readHomes } = useHomes()
+const read = () => Promise.all([readPolicy(), readHomes()])
 const { data: pools } = useQuery({
   queryKey: ['storage', 'pools'],
   queryFn: () => unwrap(api.GET('/api/v1/storage/pools')),
@@ -108,7 +110,13 @@ const check = 'flex items-center gap-2.5 text-sm'
     <p>{{ t('people.rules.explanation') }}</p>
     <p>{{ t('people.rules.expiryExplanation') }}</p>
   </PageDescription>
-  <div v-if="!ready" class="h-64 max-w-2xl animate-pulse rounded-lg bg-muted" />
+  <LoadState
+    v-if="!ready"
+    :loaded="false"
+    :error="policyUnread ?? homesUnread"
+    :retry="read"
+    class="h-64 max-w-2xl"
+  />
   <div v-else class="grid max-w-2xl gap-8">
     <section class="grid gap-3">
       <h3 class="font-medium">{{ t('people.rules.passwords') }}</h3>

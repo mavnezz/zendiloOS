@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Plus, RefreshCw, X } from 'lucide-vue-next'
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Sandbox } from '@/shared/api/types'
@@ -30,6 +30,8 @@ interface Tab {
   state: 'connecting' | 'open' | 'ended' | 'failed'
   /** Counted up to connect again: a new socket on the same session. */
   round: number
+  /** How often it was tried again by itself since someone asked for it. */
+  retries: number
 }
 const tabs = ref<Tab[]>([])
 const active = ref<number | null>(null)
@@ -43,10 +45,12 @@ const shown = computed(() => (current.value ? find(current.value.sandbox) : unde
 const mixed = computed(() => new Set(tabs.value.map((tab) => tab.sandbox)).size > 1)
 
 /**
- * Whether the sandbox can be reached: it runs. A change of its settings
- * meanwhile leaves its windows open; a stop ends them from the server.
+ * Whether the sandbox can be reached: it runs, and its system is up. A
+ * change of its settings meanwhile leaves its windows open; a stop ends
+ * them from the server.
  */
-const reachable = (id: string) => find(id)?.power === 'running'
+const booting = (id: string) => find(id)?.busy === 'booting'
+const reachable = (id: string) => find(id)?.power === 'running' && !booting(id)
 
 function add(sandbox: string, session?: string): void {
   const taken = tabs.value.filter((tab) => tab.sandbox === sandbox).map((tab) => tab.session)
@@ -56,6 +60,7 @@ function add(sandbox: string, session?: string): void {
     session: session ?? nextSession(taken),
     state: 'connecting',
     round: 0,
+    retries: 0,
   }
   tabs.value.push(tab)
   active.value = tab.key
@@ -92,11 +97,27 @@ function close(key: number): void {
 function changed(tab: Tab, state: 'open' | 'ended' | 'failed'): void {
   // An error said first stays, though the socket closes after it.
   if (tab.state !== 'failed' || state === 'open') tab.state = state
+  if (state === 'failed' && tab.retries < RETRIES) {
+    tab.retries++
+    timers.add(setTimeout(() => connect(tab), RETRY_MS))
+  }
+}
+
+/** Just started, a sandbox may refuse the first tries. */
+const RETRIES = 3
+const RETRY_MS = 3000
+const timers = new Set<ReturnType<typeof setTimeout>>()
+onBeforeUnmount(() => timers.forEach(clearTimeout))
+
+function connect(tab: Tab): void {
+  if (tab.state !== 'failed' && tab.state !== 'ended') return
+  tab.state = 'connecting'
+  tab.round++
 }
 
 function again(tab: Tab): void {
-  tab.state = 'connecting'
-  tab.round++
+  tab.retries = 0
+  connect(tab)
 }
 
 /** One session's tab shown, or opened; the page then names the sandbox alone. */
@@ -211,6 +232,7 @@ const dot = (state: Tab['state']) =>
           :session="tab.session"
           :active="active === tab.key"
           @state="(state) => changed(tab, state)"
+          @works="tab.retries = 0"
         />
         <p
           v-else-if="overview"
@@ -218,9 +240,11 @@ const dot = (state: Tab['state']) =>
           data-testid="sandbox-terminal-unreachable"
         >
           {{
-            find(tab.sandbox)
-              ? t('sandboxes.terminalWindow.notRunning', { name: find(tab.sandbox)?.name })
-              : t('sandboxes.terminalWindow.gone')
+            !find(tab.sandbox)
+              ? t('sandboxes.terminalWindow.gone')
+              : booting(tab.sandbox)
+                ? t('sandboxes.terminalWindow.booting', { name: find(tab.sandbox)?.name })
+                : t('sandboxes.terminalWindow.notRunning', { name: find(tab.sandbox)?.name })
           }}
         </p>
       </div>

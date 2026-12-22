@@ -19,23 +19,31 @@ const refresh = useRefreshStorage()
 // By the disk present, not its serial number: disks reporting the same one
 // are kept apart by their port.
 const entry = computed(() => inventory.value?.find((stored) => stored.disk === props.disk))
-const form = ref({ purchased: '', warranty_until: '', vendor: '', note: '' })
+const noted = computed(() => ({
+  purchased: entry.value?.purchased ?? '',
+  warranty_until: entry.value?.warranty_until ?? '',
+  vendor: entry.value?.vendor ?? '',
+  note: entry.value?.note ?? '',
+}))
+const form = ref({ ...noted.value })
 const failure = ref<string | null>(null)
 const saved = ref(false)
 const saving = ref(false)
 
-watch(
-  entry,
-  (current) => {
-    form.value = {
-      purchased: current?.purchased ?? '',
-      warranty_until: current?.warranty_until ?? '',
-      vendor: current?.vendor ?? '',
-      note: current?.note ?? '',
-    }
-  },
-  { immediate: true },
-)
+const same = (a: typeof form.value, b: typeof form.value) => JSON.stringify(a) === JSON.stringify(b)
+
+// The inventory is read again now and then: what is typed stays, unless it
+// is about another disk.
+watch([() => props.disk, () => entry.value?.serial, noted], ([disk, serial, now], before) => {
+  const [diskBefore, serialBefore, notedBefore] = before
+  const another = disk !== diskBefore || serial !== serialBefore
+  if (another) {
+    saved.value = false
+    failure.value = null
+  }
+  if (another || same(form.value, notedBefore)) form.value = { ...now }
+})
+watch(form, () => (saved.value = false), { deep: true })
 
 async function save(): Promise<void> {
   if (!entry.value) return

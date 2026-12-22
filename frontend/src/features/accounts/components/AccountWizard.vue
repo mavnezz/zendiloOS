@@ -63,7 +63,7 @@ interface AccountForm {
   home: boolean
   /** In the unit below; empty: no limit. */
   quota: string | number
-  unit: 'GB' | 'TB'
+  unit: 'GiB' | 'TiB'
   rules: Record<number, ShareRuleLevel | null>
 }
 
@@ -80,7 +80,7 @@ const form = reactive<AccountForm>({
   groups: [],
   home: false,
   quota: '',
-  unit: 'GB',
+  unit: 'GiB',
   rules: {},
 })
 
@@ -108,7 +108,7 @@ function reset(): void {
     groups: memberOf(account?.id),
     home: account ? Boolean(home) : homesOn.value,
     quota: quota ? (quota % 1024 ** 4 === 0 ? quota / 1024 ** 4 : quota / GIB) : '',
-    unit: quota && quota % 1024 ** 4 === 0 ? 'TB' : 'GB',
+    unit: quota && quota % 1024 ** 4 === 0 ? 'TiB' : 'GiB',
     rules: Object.fromEntries(
       (shares.value ?? []).map((share) => [
         share.id,
@@ -140,7 +140,7 @@ const minLength = computed(() => policy.value?.min_length ?? 10)
 const quotaBytes = computed(() => {
   const amount = Number(form.quota)
   if (form.quota === '' || !Number.isFinite(amount) || amount <= 0) return null
-  return Math.round(amount * (form.unit === 'TB' ? 1024 ** 4 : GIB))
+  return Math.round(amount * (form.unit === 'TiB' ? 1024 ** 4 : GIB))
 })
 const problems = computed(() => {
   const found: string[] = []
@@ -263,6 +263,7 @@ function next(): void {
 <template>
   <StepDialog
     v-model:open="open"
+    keeps-input
     :title="editing ? t('users.editTitle', { name: account?.name }) : t('people.createUser')"
     :close-label="t('desktop.close')"
     :steps="editing ? undefined : [t('people.stepInfo'), t('people.stepPermissions')]"
@@ -422,8 +423,8 @@ function next(): void {
               :aria-label="t('people.quota')"
             />
             <NativeSelect v-model="form.unit" class="w-20" :aria-label="t('people.unit')">
-              <option value="GB">GB</option>
-              <option value="TB">TB</option>
+              <option value="GiB">GiB</option>
+              <option value="TiB">TiB</option>
             </NativeSelect>
           </template>
         </div>

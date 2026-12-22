@@ -73,6 +73,14 @@ const most = computed(() => limits(props.plugin))
 const found = computed(() => problems(form.value, props.plugin, props.taken, props.images))
 const has = (problem: FormProblem) => found.value.includes(problem)
 const stepDone = computed(() => !STEP_PROBLEMS[step.value]!.some(has))
+/** What the button waits for, first things first: this step's, any at the end. */
+const reason = computed(() => {
+  const first =
+    step.value === STEPS.length - 1 ? found.value[0] : STEP_PROBLEMS[step.value]!.find(has)
+  if (!first) return null
+  const max = first === 'cpus' ? most.value.cpus : most.value.memoryMib
+  return t(`vms.wizard.invalid.${first}`, { max })
+})
 
 function choosePreset(os: VmOs): void {
   form.value = withPreset(form.value, os, props.plugin)
@@ -146,6 +154,7 @@ const reviewRows = computed(() => [
 <template>
   <StepDialog
     v-model:open="open"
+    keeps-input
     :title="t('vms.wizard.title')"
     :close-label="t('desktop.close')"
     :steps="STEPS.map((name) => t(`vms.wizard.steps.${name}`))"
@@ -326,6 +335,14 @@ const reviewRows = computed(() => [
       <Button v-if="step > 0" type="button" variant="outline" class="mr-auto" @click="step--">
         {{ t('vms.wizard.back') }}
       </Button>
+      <p
+        v-if="reason"
+        class="min-w-0 flex-1 text-xs text-muted-foreground"
+        role="status"
+        data-testid="vm-wizard-reason"
+      >
+        {{ reason }}
+      </p>
       <Button type="button" variant="secondary" @click="open = false">{{
         t('desktop.cancel')
       }}</Button>

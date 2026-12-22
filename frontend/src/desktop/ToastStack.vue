@@ -32,6 +32,10 @@ const notifications = useNotifications()
           )
         "
         :role="toast.kind === 'error' ? 'alert' : 'status'"
+        @mouseenter="notifications.holdToasts"
+        @mouseleave="notifications.releaseToasts"
+        @focusin="notifications.holdToasts"
+        @focusout="notifications.releaseToasts"
       >
         <div class="min-w-0 flex-1">
           <p class="text-sm font-medium">{{ toast.title }}</p>

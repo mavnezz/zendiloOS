@@ -78,6 +78,7 @@ export const useServerNotices = defineStore('server-notices', () => {
     const { title, body } = wording(notification)
     useNotifications().notify(notification.level, title, body, {
       at: notification.at * 1000,
+      words: () => wording(notification),
       ...options,
     })
   }

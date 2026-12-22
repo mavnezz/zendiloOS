@@ -408,7 +408,43 @@ describe('the Docker app', () => {
     await confirm(wrapper)
     expect(called('DELETE', '/api/v1/docker/containers/id-old')).toHaveLength(1)
     await type('input', 'nothing like it')
-    expect(page()).toContain(t('docker.containers.none'))
+    expect(page()).toContain(t('common.noMatch'))
+    expect(page()).not.toContain(t('docker.containers.none'))
+  })
+
+  it('waits only with the container being changed', async () => {
+    on('GET', '/api/v1/docker/containers', [container('one'), container('two')])
+    let stopped!: (answer: null) => void
+    on('POST', '/api/v1/docker/containers/id-one/stop', () => new Promise((r) => (stopped = r)))
+    const wrapper = await open('containers')
+    const switches = () => wrapper.findAllComponents({ name: 'Switch' })
+    switches()[0]!.vm.$emit('update:modelValue', false)
+    await settle()
+    expect(switches().map((one) => one.props('disabled'))).toEqual([true, false])
+    const working = () =>
+      document.querySelector(`[aria-label="${t('docker.containers.working', { name: 'one' })}"]`)
+    expect(working()).not.toBeNull()
+    stopped(null)
+    await settle()
+    expect(working()).toBeNull()
+    expect(switches()[0]!.props('disabled')).toBe(false)
+  })
+
+  it.each([
+    ['containers', '/api/v1/docker/containers', 'docker.containers.none'],
+    ['projects', '/api/v1/docker/projects', 'docker.projects.none'],
+    ['images', '/api/v1/docker/images', 'docker.images.none'],
+    ['volumes', '/api/v1/docker/volumes', 'docker.volumes.none'],
+    ['activity', '/api/v1/logs/audit', 'docker.activity.none'],
+  ])('says that the %s cannot be read, not that there are none', async (name, path, none) => {
+    on('GET', path, problem(502, 'agent_failed', 'the engine hung up'))
+    await open(name)
+    expect(page()).toContain('the engine hung up')
+    expect(page()).not.toContain(t(none))
+    on('GET', path, name === 'activity' ? { entries: [], older: null } : [])
+    await click(t('common.tryAgain'))
+    expect(page()).not.toContain('the engine hung up')
+    expect(page()).toContain(t(none))
   })
 
   it('pulls, removes and cleans up images', async () => {

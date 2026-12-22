@@ -24,16 +24,20 @@ const way = ref<ContainerUpdateWay | null>(null)
 const failure = ref<string | null>(null)
 const remember = ref(false)
 
+// An answer for the container asked about before does not stand under this one.
+let asked = 0
 watch(open, async (isOpen) => {
+  const mine = ++asked
   if (!isOpen) return
   remember.value = false
   way.value = null
   failure.value = null
   if (!props.container) return
   try {
-    way.value = await containerUpdateWay(props.container.id)
+    const answer = await containerUpdateWay(props.container.id)
+    if (mine === asked) way.value = answer
   } catch (problem) {
-    failure.value = problemMessage(problem)
+    if (mine === asked) failure.value = problemMessage(problem)
   }
 })
 

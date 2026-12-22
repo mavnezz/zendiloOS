@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Copy, KeyRound, LoaderCircle, ShieldCheck } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { BackupHostKey } from '@/shared/api/types'
@@ -36,8 +36,22 @@ const failure = ref<string | null>(null)
 const checked = ref<string | null>(null)
 const copied = ref(false)
 
-const field = (name: keyof ServerForm, value: unknown) =>
-  (server.value = { ...server.value, [name]: value })
+/** Whatever was found out holds for the server as it was then. */
+function field(name: keyof ServerForm, value: unknown): void {
+  // Another server has another host key.
+  const another = name === 'host' || name === 'port'
+  server.value = {
+    ...server.value,
+    [name]: value,
+    ...(another && { hostKey: null, fingerprint: null }),
+  }
+  checked.value = null
+  if (another) offered.value = null
+}
+watch(
+  () => props.path,
+  () => (checked.value = null),
+)
 
 function transport(next: Transport): void {
   const port =
@@ -48,6 +62,7 @@ function transport(next: Transport): void {
       : server.value.port
   server.value = { ...server.value, transport: next, port, hostKey: null, fingerprint: null }
   offered.value = null
+  checked.value = null
 }
 
 async function busyWith(what: 'key' | 'scan' | 'check', work: () => Promise<void>): Promise<void> {
@@ -64,14 +79,17 @@ async function busyWith(what: 'key' | 'scan' | 'check', work: () => Promise<void
 
 const showKey = () => busyWith('key', async () => void (key.value = (await publicKey()).public_key))
 const scan = () =>
-  busyWith(
-    'scan',
-    async () => void (offered.value = await hostKeys(server.value.host.trim(), server.value.port)),
-  )
+  busyWith('scan', async () => {
+    const { host, port } = server.value
+    const keys = await hostKeys(host.trim(), port)
+    // Not if another server was entered meanwhile.
+    if (server.value.host === host && server.value.port === port) offered.value = keys
+  })
 
 function pin(chosen: BackupHostKey): void {
   server.value = { ...server.value, hostKey: chosen.line, fingerprint: chosen.fingerprint }
   offered.value = null
+  checked.value = null
 }
 
 const reachable = computed(
@@ -85,7 +103,9 @@ const reachable = computed(
 
 const check = () =>
   busyWith('check', async () => {
+    checked.value = null
     const s = server.value
+    const { path } = props
     const body =
       s.transport === 'daemon'
         ? {
@@ -103,12 +123,8 @@ const check = () =>
             host_key: s.hostKey,
             fingerprint: s.fingerprint,
           }
-    const entries = await checkServer(
-      body,
-      props.path.trim(),
-      s.password || null,
-      props.task ?? null,
-    )
+    const entries = await checkServer(body, path.trim(), s.password || null, props.task ?? null)
+    if (server.value !== s || props.path !== path) return
     checked.value = entries.length
       ? t('backup.server.checkOk', entries.length)
       : t('backup.server.checkEmpty')
