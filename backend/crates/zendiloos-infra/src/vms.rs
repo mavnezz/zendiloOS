@@ -12,10 +12,10 @@ use zendiloos_network::application::DeviceUsers;
 use zendiloos_sharing::application::SharingUseCases;
 use zendiloos_sharing::application::{FilesError, FilesUseCases};
 use zendiloos_sharing::domain::{FilePath, ShareId};
-use zendiloos_storage::application::ports::VolumeObserver;
+use zendiloos_storage::application::ports::{AdminError, VolumeObserver};
 use zendiloos_storage::domain::VolumeNumber;
 use zendiloos_vms::application::{
-    BackupShare, BackupShares, IsoError, IsoFiles, IsoSource, VmRepository, Vms,
+    BackupShare, BackupShares, IsoError, IsoFiles, IsoSource, VmRepository, Vms, VmsError,
 };
 use zendiloos_vms::domain::IsoChoice;
 
@@ -59,6 +59,34 @@ impl VolumeObserver for VmsFollowVolumes {
     /// The VMs wait for the volume's mounts: their disks are zvols of the
     /// pool, which [`Self::volume_back`] looks at.
     async fn pool_imported(&self, _: &str, _: &RequestContext) {}
+
+    async fn pool_forgettable(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
+        let Some(vms) = self.vms.get() else { return Err(not_yet()) };
+        vms.pool_forgettable(pool).await.map_err(refusal)
+    }
+
+    async fn pool_forgotten(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
+        let Some(vms) = self.vms.get() else { return Err(not_yet()) };
+        if vms.pool_forgotten(pool).await.map_err(refusal)? {
+            tracing::info!(pool, "vms: the location on a pool gone for good forgotten");
+        }
+        Ok(())
+    }
+}
+
+fn not_yet() -> AdminError {
+    AdminError::Refused("the virtual machines cannot be told yet; try again".into())
+}
+
+fn refusal(error: VmsError) -> AdminError {
+    match error {
+        VmsError::Port(error) => AdminError::Port(error),
+        VmsError::LocationInUse(users) => AdminError::Refused(format!(
+            "it holds disks of virtual machines or images of their library; delete them first: {}",
+            users.join(", ")
+        )),
+        error => AdminError::Refused(error.to_string()),
+    }
 }
 
 pub mod settings;

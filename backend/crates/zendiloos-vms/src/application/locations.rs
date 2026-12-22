@@ -223,4 +223,37 @@ impl Vms {
         self.ports.locations.remove(pool).await?;
         Ok(())
     }
+
+    /// Whether nothing keeps the location on `pool`, which is gone for good:
+    /// refused ([`VmsError::LocationInUse`]) while a VM has a disk there or
+    /// the library an image, each deleted first by whoever owns it. Changes
+    /// nothing; no location there is no failure.
+    pub async fn pool_forgettable(&self, pool: &str) -> Result<(), VmsError> {
+        let _library = self.library.lock().await;
+        self.nothing_on(pool).await
+    }
+
+    /// The pool `pool` is gone for good and forgotten: the record of the
+    /// location on it goes, also the library's, whose place the next one
+    /// takes. The host is asked nothing; its mount unit is gone already.
+    /// Refused as [`Self::pool_forgettable`] says; `false`: there was none.
+    pub async fn pool_forgotten(&self, pool: &str) -> Result<bool, VmsError> {
+        let _library = self.library.lock().await;
+        self.nothing_on(pool).await?;
+        Ok(self.ports.locations.remove(pool).await?)
+    }
+
+    async fn nothing_on(&self, pool: &str) -> Result<(), VmsError> {
+        let vms = self.ports.repository.list().await?;
+        let mut users: Vec<String> =
+            vms.into_iter().filter(|vm| vm.settings.on_pool(pool)).map(|vm| vm.settings.name).collect();
+        let locations = self.ports.locations.list().await?;
+        if let Some(location) = locations.iter().find(|location| location.pool == pool) {
+            let images = self.ports.images.list().await?;
+            users.extend(
+                images.into_iter().filter(|image| image.volume == location.volume).map(|image| image.name),
+            );
+        }
+        if users.is_empty() { Ok(()) } else { Err(VmsError::LocationInUse(users)) }
+    }
 }

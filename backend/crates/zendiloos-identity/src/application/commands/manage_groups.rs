@@ -46,7 +46,8 @@ impl CreateGroup {
         if c.ports.groups.list().await?.iter().any(|group| group.name == name) {
             return Err(IdentityError::NameTaken);
         }
-        if c.ports.system.create_group(&name, request).await? == Creation::NameTaken {
+        let creation = c.ports.system.create_group(&name, request).await?;
+        if creation == Creation::NameTaken {
             return Err(IdentityError::NameTaken);
         }
         let stored = async {
@@ -60,7 +61,15 @@ impl CreateGroup {
         let group = match stored {
             Ok(group) => group,
             Err(error) => {
-                if let Err(cleanup) = c.ports.system.delete_group(&name, request).await {
+                // One taken over stays, with the ID its files have, for the
+                // next try, and without members, as it was found.
+                let undone = match creation {
+                    Creation::TakenOver => c.ports.system.set_group_members(&name, &[], request).await,
+                    Creation::Created | Creation::NameTaken => {
+                        c.ports.system.delete_group(&name, request).await
+                    }
+                };
+                if let Err(cleanup) = undone {
                     tracing::error!(group = name.as_str(), error = %cleanup, "cannot remove the Linux group of a failed group creation");
                 }
                 return Err(error);

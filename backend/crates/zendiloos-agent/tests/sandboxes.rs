@@ -382,11 +382,15 @@ async fn the_storage_goes_on_one_pool_and_libvirt_never_waits_for_it() {
         "install the plugin first",
     );
     host.install();
-    // The VMs' drop-in is there already: it stays as it is. One an earlier
-    // build wrote for the sandboxes goes: without the pool, libvirt and
-    // every VM would not start.
+    // The drop-ins earlier builds wrote for the VMs' locations and for the
+    // sandboxes go: without one of the pools, libvirt and every VM would
+    // not start.
     fs::create_dir_all(host.path("units/libvirtd.service.d")).unwrap();
-    fs::write(host.path("units/libvirtd.service.d/zendiloos.conf"), "vms\n").unwrap();
+    fs::write(
+        host.path("units/libvirtd.service.d/zendiloos.conf"),
+        "[Unit]\nRequiresMountsFor=/volume1/@vms\n",
+    )
+    .unwrap();
     fs::write(
         host.path("units/libvirtd.service.d/zendiloos-sandboxes.conf"),
         "[Unit]\nRequiresMountsFor=/volume1/@sandboxes\n",
@@ -406,7 +410,7 @@ async fn the_storage_goes_on_one_pool_and_libvirt_never_waits_for_it() {
     assert!(unit.contains("What=tank/zendiloos.sandboxes\n") && unit.contains("Where=/volume1/@sandboxes\n"));
     assert!(unit.contains("Options=nosuid,nodev,noexec\n") && unit.contains("Before=libvirtd.service\n"));
     assert!(!host.path("units/libvirtd.service.d/zendiloos-sandboxes.conf").exists());
-    assert_eq!(fs::read_to_string(host.path("units/libvirtd.service.d/zendiloos.conf")).unwrap(), "vms\n");
+    assert!(!host.path("units/libvirtd.service.d/zendiloos.conf").exists());
     // libvirt enabled and started as the VMs' set-up does.
     for wanted in [
         "systemctl enable --now virtlogd.socket",

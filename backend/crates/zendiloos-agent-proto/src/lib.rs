@@ -255,15 +255,22 @@ pub enum Request {
         name: PoolName,
         volume: VolumeNumber,
     },
-    /// Removes the mount units of `volume`, whose pool `name` is gone for
-    /// good: the volume's and its datasets'. Runs no ZFS command on it;
-    /// refused while a pool of that name is imported, anything is mounted
-    /// at or below the volume, or the virtual machines' or the sandboxes'
-    /// storage lies on it.
+    /// Removes the mount units of the pool `name`, volume `volume`, which is
+    /// gone for good: the volume's and its datasets', by what they mount.
+    /// With `docker`, Docker's data is taken off it too: Docker stays off
+    /// until its data is put on another pool. Runs no ZFS command on it;
+    /// refused while a pool of that name is imported, anything of it or
+    /// below its mount points is mounted, the sandboxes' storage lies on
+    /// it, or Docker's data and `docker` is not set.
     ForgetVolume {
         name: PoolName,
         volume: VolumeNumber,
+        #[serde(default)]
+        docker: bool,
     },
+    /// The pools this machine has volumes' mount units for, imported or
+    /// not: answers [`Response::VolumeUnits`].
+    VolumeUnits {},
     /// Erases `disk`, gives it a partition of the pool's member size and
     /// replaces the device with GUID `device` with it.
     ReplaceDisk {
@@ -776,10 +783,15 @@ pub enum Request {
         action: VmAction,
     },
     /// Powers the VM off if it runs, undefines it, and destroys its disks
-    /// on every location; the library's images stay.
+    /// on every location; the library's images stay. Disks on a pool that
+    /// is neither imported nor on any disk here went with it; refused while
+    /// it may have some on one that only needs importing.
     DeleteVm {
         id: VmId,
     },
+    /// The VMs that stayed off though they start with the machine, each
+    /// said once: answers [`Response::VmStartFailures`].
+    TakeVmStartFailures {},
     /// `virsh list --all`: every domain and its state. Answers
     /// [`Response::VmStates`].
     VmStates {},
@@ -1330,8 +1342,9 @@ pub enum Request {
         name: ShareName,
     },
     /// Creates a Linux user in group `zendiloos-users`: UID from 2000, no
-    /// login shell, no home directory, locked Linux password. `conflict` if
-    /// the name is taken.
+    /// login shell, no home directory, locked Linux password. A user made so
+    /// before that is still there is taken over with its UID, its Samba
+    /// entry removed (`taken_over`). `conflict` if the name is another's.
     CreateUser {
         name: UserName,
     },
@@ -1350,8 +1363,10 @@ pub enum Request {
         name: UserName,
         enabled: bool,
     },
-    /// Creates a Linux group with a GID from 2000. `conflict` if the name is
-    /// taken.
+    /// Creates a Linux group with a GID from 2000. A group made so before
+    /// that is still there is taken over with its GID, without its members
+    /// (`taken_over`).
+    /// `conflict` if the name is another's.
     CreateGroup {
         name: GroupName,
     },
@@ -1490,6 +1505,7 @@ impl Request {
             Request::CreatePool { .. } => "create_pool",
             Request::DestroyPool { .. } => "destroy_pool",
             Request::ForgetVolume { .. } => "forget_volume",
+            Request::VolumeUnits {} => "volume_units",
             Request::ReplaceDisk { .. } => "replace_disk",
             Request::ImportablePools {} => "importable_pools",
             Request::ImportPool { .. } => "import_pool",
@@ -1519,6 +1535,7 @@ impl Request {
             Request::SetVmAutostart { .. } => "set_vm_autostart",
             Request::ControlVm { .. } => "control_vm",
             Request::DeleteVm { .. } => "delete_vm",
+            Request::TakeVmStartFailures {} => "take_vm_start_failures",
             Request::VmStates {} => "vm_states",
             Request::VmStats {} => "vm_stats",
             Request::OpenVmConsole { .. } => "open_vm_console",
@@ -1666,6 +1683,31 @@ impl Request {
     }
 }
 
+/// A pool this machine has mount units for, and its volume number by them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeUnit {
+    pub pool: PoolName,
+    pub volume: VolumeNumber,
+}
+
+/// Where Docker's data is: the volume its `data-root` is on, and the pool
+/// that volume's mount units name; none without one, as on a machine whose
+/// pool never came back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerPlace {
+    pub volume: VolumeNumber,
+    pub pool: Option<PoolName>,
+}
+
+impl DockerPlace {
+    /// Whether it is on the pool `pool`, volume `volume`.
+    pub fn is_on(&self, pool: &PoolName, volume: VolumeNumber) -> bool {
+        self.pool.as_ref().map_or(self.volume == volume, |named| named == pool)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
@@ -1675,6 +1717,9 @@ pub enum Response {
     },
     /// The operation was carried out; it has no output.
     Done,
+    /// To [`Request::CreateUser`] and [`Request::CreateGroup`]: the name's
+    /// user or group, made before, was taken over.
+    TakenOver,
     /// Before the answer of a long operation: the step it is at now (a
     /// word for the interface to name, such as `creating_pool`), and how
     /// far in percent where that can be told. Any number may come; the
@@ -1734,9 +1779,19 @@ pub enum Response {
     ImportablePools {
         zpool_import: String,
     },
+    VmStartFailures {
+        vms: Vec<VmId>,
+    },
+    VolumeUnits {
+        /// By volume number.
+        volumes: Vec<VolumeUnit>,
+        /// Where Docker's data is, if zendiloOS put it on a pool.
+        #[serde(default)]
+        docker: Option<DockerPlace>,
+    },
     /// The volume's mounts are in place; `missing`: shares named whose
-    /// datasets the pool does not have; `changed`: a unit was written or
-    /// enabled anew.
+    /// datasets the pool does not have; `changed`: a unit was written, or
+    /// one was there but not mounted, as after a boot without the pool.
     VolumeMounted {
         #[serde(default)]
         missing: Vec<ShareName>,
@@ -2496,7 +2551,7 @@ impl Request {
             | Request::DestroyPool { .. }
             | Request::ReplaceDisk { .. }
             // Opening a pool reads all its disks' labels; a large one
-            // replays its log.
+            // replays its log: up to hours.
             | Request::ImportPool { .. }
             | Request::DestroyShare { .. }
             // A file system replays its journal; unmounting writes what is
@@ -2602,6 +2657,9 @@ impl Request {
                 | Request::ArrayStatus {}
                 | Request::ZfsStatus {}
                 | Request::ImportablePools {}
+                | Request::VolumeUnits {}
+                // Asked every minute, and there is nothing to take but once.
+                | Request::TakeVmStartFailures {}
                 | Request::DockerState {}
                 | Request::VmHost {}
                 | Request::VmImages { .. }

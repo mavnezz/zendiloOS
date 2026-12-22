@@ -193,20 +193,14 @@ impl Vms {
         false
     }
 
-    /// The snapshots of every location's zvols, for zendiloosd to read.
+    /// The snapshots of the zvols of every location whose pool is imported,
+    /// for zendiloosd to read.
     pub(crate) async fn snapshots(&self) -> Result<Response, OperationError> {
-        let datasets: Vec<String> =
-            super::vms_locations(&self.host).iter().map(|location| Self::dataset(&location.pool)).collect();
-        if datasets.is_empty() {
-            return Ok(Response::VmSnapshots { zfs_list: String::new() });
-        }
         let columns = format!(
             "name,creation,used,referenced,{SCHEDULE_PROPERTY},{NOTE_PROPERTY},{CONSISTENCY_PROPERTY}"
         );
-        let mut args = vec!["list", "-H", "-p", "-r", "-t", "snapshot", "-o", columns.as_str()];
-        args.extend(datasets.iter().map(String::as_str));
-        let output = zendiloos_exec::run(&self.tools.zfs, args, QUICK).await?.success(&self.tools.zfs)?;
-        let zfs_list = String::from_utf8(output.stdout).map_err(|_| OperationError::NotUtf8)?;
+        let args = ["list", "-H", "-p", "-r", "-t", "snapshot", "-o", columns.as_str()];
+        let zfs_list = self.list_locations(&args).await?;
         Ok(Response::VmSnapshots { zfs_list })
     }
 

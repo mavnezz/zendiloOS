@@ -14,16 +14,16 @@ use zendiloos_kernel::{AuditLog, Clock, PortError, RequestContext};
 use crate::application::ports::{
     AdminError, ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, DriveUsers, EjectedDrives,
     EnclosureCatalog, EnclosureStore, KnownPools, MachineSource, Mounted, NewPool, PlanTokens, PoolAdmin,
-    PoolImport, RemovableHost, SeenDisk, SelfTestPlanStore, SmartSource, Steps, VolumeObserver,
-    VolumeOccupants, ZfsSource,
+    PoolErrorsTold, PoolImport, RemovableHost, SeenDisk, SelfTestPlanStore, SmartSource, Steps,
+    VolumeObserver, VolumeOccupants, ZfsSource,
 };
 use crate::application::{StoragePorts, StorageUseCases};
 use crate::domain::{
     Array, ArrayMember, Binding, BlockDevice, Chassis, ChassisStyle, DeviceKind, DmiMatch, EnclosureChoice,
-    EnclosureModel, Filesystem, FrontPanel, ImportablePool, InventoryDetails, InventoryRecord, KnownPool,
-    Layout, Machine, MemberState, Numbering, Occupant, Orientation, PanelSide, Pool, PoolDevice, PoolLayout,
-    PoolSpace, Scan, ScanKind, ScanState, SelfTestKind, Slot, SlotForm, SlotGroup, Slots, SmartData,
-    SmartProtocol, SmartReport, SpaceUsage, VdevState, VolumeNumber,
+    EnclosureModel, ErrorsTold, Filesystem, FrontPanel, ImportablePool, InventoryDetails, InventoryRecord,
+    KnownPool, Layout, Machine, MemberState, Numbering, Occupant, Orientation, PanelSide, Pool, PoolDevice,
+    PoolLayout, PoolSpace, Scan, ScanKind, ScanState, SelfTestKind, Slot, SlotForm, SlotGroup, Slots,
+    SmartData, SmartProtocol, SmartReport, SpaceUsage, VdevState, VolumeNumber,
 };
 
 #[derive(Default)]
@@ -50,6 +50,10 @@ pub struct FakeStorage {
     pub stick_plugged: Mutex<u64>,
     /// The drives ejected, as the database keeps them.
     pub ejected: Mutex<std::collections::BTreeMap<String, Option<String>>>,
+    /// Files with permanent errors on `tank`.
+    pub data_errors: Mutex<u64>,
+    /// What was told of the pools' damage, by GUID.
+    pub errors_told: Mutex<std::collections::BTreeMap<String, ErrorsTold>>,
     /// Reading or writing which drives are ejected fails while set.
     pub ejected_fails: Mutex<bool>,
     /// What the firmware calls the machine.
@@ -95,6 +99,8 @@ pub struct FakeStorage {
     pub pools_forgotten: Mutex<Vec<String>>,
     /// Why what follows the volumes refuses to let a pool be forgotten.
     pub forget_refusal: Mutex<Option<String>>,
+    /// Why the host does not forget a pool's units, while set.
+    pub forget_volume_refusal: Mutex<Option<String>>,
     /// The pools' GUIDs kept and forgotten, in order: `(name, Some(guid))`
     /// or `(name, None)`; kept ones go to [`FakeStorage::known`] too.
     pub guids: Mutex<Vec<(String, Option<u64>)>>,
@@ -255,6 +261,7 @@ impl FakeStorage {
             locator: fake.clone(),
             inventory: fake.clone(),
             ejected: fake.clone(),
+            errors_told: fake.clone(),
             drive_users: fake.clone(),
         };
         (ports, fake)
@@ -413,9 +420,14 @@ impl PoolAdmin for FakeStorage {
         &self,
         pool: &crate::domain::PoolName,
         volume: VolumeNumber,
+        docker: bool,
         _: &RequestContext,
     ) -> Result<(), AdminError> {
-        self.record(format!("forget {pool} {}", volume.get()));
+        if let Some(why) = self.forget_volume_refusal.lock().unwrap().clone() {
+            return Err(AdminError::Refused(why));
+        }
+        let with = if docker { " with Docker's data" } else { "" };
+        self.record(format!("forget {pool} {}{with}", volume.get()));
         Ok(())
     }
 
@@ -464,10 +476,12 @@ impl VolumeObserver for FakeStorage {
         self.pools_imported.lock().unwrap().push(pool.to_owned());
     }
 
-    async fn pool_forgotten(&self, pool: &str, _: &RequestContext) -> Result<(), AdminError> {
-        if let Some(why) = self.forget_refusal.lock().unwrap().clone() {
-            return Err(AdminError::Refused(why));
-        }
+    async fn pool_forgettable(&self, _: &str, _: &RequestContext) -> Result<(), AdminError> {
+        self.forget_refusal.lock().unwrap().clone().map_or(Ok(()), |why| Err(AdminError::Refused(why)))
+    }
+
+    async fn pool_forgotten(&self, pool: &str, context: &RequestContext) -> Result<(), AdminError> {
+        self.pool_forgettable(pool, context).await?;
         self.pools_forgotten.lock().unwrap().push(pool.to_owned());
         Ok(())
     }
@@ -546,6 +560,15 @@ impl VolumeOccupants for FakeStorage {
     async fn on_volume(&self, volume: VolumeNumber, _: &RequestContext) -> Result<Vec<Occupant>, PortError> {
         let occupants = self.occupants.lock().unwrap();
         Ok(occupants.iter().filter(|(v, _)| *v == volume.get()).map(|(_, o)| o.clone()).collect())
+    }
+
+    async fn of_pool(
+        &self,
+        _: &str,
+        volume: VolumeNumber,
+        context: &RequestContext,
+    ) -> Result<Vec<Occupant>, PortError> {
+        self.on_volume(volume, context).await
     }
 }
 
@@ -762,7 +785,7 @@ impl ZfsSource for FakeStorage {
             size_bytes: 4 << 40,
             allocated_bytes: 1 << 40,
             scan: self.scan.lock().unwrap().clone(),
-            data_errors: 0,
+            data_errors: *self.data_errors.lock().unwrap(),
             volume: VolumeNumber::new(1),
             space: Some(PoolSpace { used_bytes: 1 << 40, available_bytes: 3 << 40, mounted: true }),
         }])
@@ -847,6 +870,18 @@ impl DriveUsers for FakeStorage {
     async fn users(&self, id: &str) -> Result<Vec<String>, PortError> {
         let users = self.drive_users.lock().unwrap();
         Ok(users.iter().filter(|(drive, _)| drive == id).map(|(_, what)| what.clone()).collect())
+    }
+}
+
+#[async_trait]
+impl PoolErrorsTold for FakeStorage {
+    async fn told(&self) -> Result<std::collections::BTreeMap<String, ErrorsTold>, PortError> {
+        Ok(self.errors_told.lock().unwrap().clone())
+    }
+
+    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError> {
+        self.errors_told.lock().unwrap().insert(guid.to_owned(), told);
+        Ok(())
     }
 }
 

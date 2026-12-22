@@ -57,7 +57,7 @@ impl CreateAccount {
         if c.ports.accounts.find_by_name(&name).await?.is_some() {
             return Err(IdentityError::NameTaken);
         }
-        c.provision_user(&name, password.secret(), request).await?;
+        let creation = c.provision_user(&name, password.secret(), request).await?;
         let stored = async {
             let password_hash = c.ports.hasher.hash(password.secret()).await?;
             let new = NewAccount {
@@ -77,7 +77,7 @@ impl CreateAccount {
         let account = match stored {
             Ok(account) => account,
             Err(error) => {
-                c.unprovision_user(&name, request).await;
+                c.unprovision_user(&name, creation, request).await;
                 return Err(error);
             }
         };

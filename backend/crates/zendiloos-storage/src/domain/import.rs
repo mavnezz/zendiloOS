@@ -27,7 +27,8 @@ pub struct ImportablePool {
 }
 
 /// A pool the configuration names: shares, apps, the personal folders or
-/// the virtual machines' storage are on it.
+/// the virtual machines' storage are on it, or this machine has mount units
+/// for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownPool {
     pub name: String,
@@ -39,6 +40,8 @@ pub struct KnownPool {
     /// Disks may hold several pools of one name: the configuration's is the
     /// one with this GUID.
     pub guid: Option<u64>,
+    /// Docker's data is on it.
+    pub docker: bool,
 }
 
 /// A pool the configuration names, not imported, found on the disks.
@@ -169,7 +172,13 @@ mod tests {
     }
 
     fn known(name: &str, number: u16) -> KnownPool {
-        KnownPool { name: name.into(), volume: volume(number), shares: vec!["photos".into()], guid: None }
+        KnownPool {
+            name: name.into(),
+            volume: volume(number),
+            shares: vec!["photos".into()],
+            guid: None,
+            docker: false,
+        }
     }
 
     fn found(name: &str, id: u64) -> ImportablePool {

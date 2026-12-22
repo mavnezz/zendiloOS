@@ -848,6 +848,46 @@ async fn a_change_right_after_the_vm_was_made_keeps_its_cards_addresses() {
     assert_eq!(stored.settings.nics.iter().map(|nic| nic.mac.clone()).collect::<Vec<_>>(), given);
 }
 
+/// The pool of a location is gone for good: nothing of it can be asked of
+/// the host any more, so its record goes once no VM's disk and no image is
+/// on it, also the library's while there are others.
+#[tokio::test]
+async fn the_location_on_a_pool_gone_goes_once_nothing_is_recorded_on_it() {
+    let test = TestVms::with_images(FakeVmHost::ready(), MemoryImages::with(vec![debian()]));
+    test.vms.add_location("cold", &alice(), &context()).await.unwrap();
+    let id = made(&test, small("box")).await;
+    let Err(VmsError::LocationInUse(users)) = test.vms.pool_forgettable("tank").await else {
+        panic!("forgettable in use")
+    };
+    assert_eq!(users, ["box".to_owned(), debian().name]);
+    assert!(matches!(test.vms.pool_forgotten("tank").await, Err(VmsError::LocationInUse(_))));
+    assert_eq!(test.locations.list().await.unwrap().len(), 2, "nothing done");
+
+    test.vms.delete(&id, "box", &alice(), &context()).await.unwrap();
+    test.vms.delete_image(&debian().id, &alice(), &context()).await.unwrap();
+    let from = test.host.calls().len();
+    test.vms.pool_forgettable("tank").await.unwrap();
+    assert!(test.vms.pool_forgotten("tank").await.unwrap());
+
+    let left = test.locations.list().await.unwrap();
+    assert_eq!(left.iter().map(|location| location.pool.as_str()).collect::<Vec<_>>(), ["cold"]);
+    assert_eq!(test.host.calls().len(), from, "the host is asked nothing");
+    assert!(!test.vms.pool_forgotten("tank").await.unwrap(), "again is no failure");
+}
+
+#[tokio::test]
+async fn vms_that_stayed_off_are_named_once() {
+    let test = TestVms::new(FakeVmHost::ready());
+    let id = made(&test, small("box")).await;
+    test.host.start_failures.lock().unwrap().push(id.clone());
+    assert!(test.vms.start_failures(&context()).await.unwrap().is_empty());
+    assert!(!test.host.calls().contains(&"start failures".to_owned()), "none starts with the machine");
+
+    test.vms.set_autostart(&id, true, &alice(), &context()).await.unwrap();
+    assert_eq!(test.vms.start_failures(&context()).await.unwrap(), ["box"]);
+    assert!(test.vms.start_failures(&context()).await.unwrap().is_empty(), "said once");
+}
+
 /// Set up before the records kept locations, with no VM yet: the location
 /// there was stays the first, the library's, whatever is added next; of
 /// several unknown at once, the one with the library's images is first.

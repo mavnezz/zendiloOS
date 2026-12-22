@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pool FROM homes_location WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "pool",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "homes_location",
+            "name": "pool"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f764c22ed76418086fde7656c6f80fc0e190ddc8fc52a538a51a082d6e4d36e5"
+}

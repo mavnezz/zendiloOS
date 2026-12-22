@@ -1323,6 +1323,8 @@ pub struct NamedPool {
     pub volume: u16,
     pub mount_point: String,
     pub shares: Vec<String>,
+    /// Docker's data is on it.
+    pub docker: bool,
 }
 
 impl From<storage::KnownPool> for NamedPool {
@@ -1332,6 +1334,7 @@ impl From<storage::KnownPool> for NamedPool {
             volume: pool.volume.get(),
             mount_point: pool.volume.mount_point(),
             shares: pool.shares,
+            docker: pool.docker,
         }
     }
 }
@@ -1440,7 +1443,8 @@ pub struct ClaimPoolRequest {
     responses(
         (status = NO_CONTENT, description = "Taken as the configuration's."),
         (status = NOT_FOUND, body = Problem, description = "`not_found`: no such pool"),
-        (status = FORBIDDEN, body = Problem, description = "`forbidden`; `refused`: it is another volume"),
+        (status = FORBIDDEN, body = Problem, description = "`forbidden`"),
+        (status = CONFLICT, body = Problem, description = "`refused`: it is another volume"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]
@@ -1461,16 +1465,23 @@ pub struct ForgetPoolRequest {
     pub name: String,
     /// The pool's name, typed again.
     pub confirm: String,
+    /// Docker's data was on it and goes with it (`docker` in the absent
+    /// pools): the containers, images and volumes kept there. Docker stays
+    /// off until its data is put on another pool.
+    #[serde(default)]
+    pub docker: bool,
 }
 
 /// Forgets a pool gone for good: one the configuration names that is not
 /// imported and that no disk here holds (`missing` in the absent pools).
-/// The records of its shares go, then its mount units and its GUID; no ZFS
-/// command touches it, and nothing is deleted on any disk. Its name, its
-/// volume number and its shares' names are free again. Refused while apps,
-/// the personal folders, the virtual machines' or the sandboxes' storage or
-/// Docker's data are on it, or something uses one of its shares. Audited as
-/// `storage.forget_pool`. Needs `storage.manage`.
+/// Its mount units go, then the records of its shares and of the virtual
+/// machines' storage on it, and its GUID; no ZFS command touches it, and
+/// nothing is deleted on any disk. Its name, its volume number and its
+/// shares' names are free again. Refused while apps, the personal folders
+/// or the sandboxes' storage are on it, Docker's data without `docker`, a
+/// virtual machine with a disk or an image of their library, or something
+/// uses one of its shares. Audited as `storage.forget_pool`. Needs
+/// `storage.manage`.
 #[utoipa::path(
     post,
     path = "/storage/pools/forget",
@@ -1480,8 +1491,8 @@ pub struct ForgetPoolRequest {
     responses(
         (status = NO_CONTENT, description = "Forgotten."),
         (status = NOT_FOUND, body = Problem, description = "`not_found`: no pool of the name is missing"),
-        (status = FORBIDDEN, body = Problem, description = "`forbidden`; `refused`: something uses one of its shares"),
-        (status = CONFLICT, body = Problem, description = "`pool_in_use`: the detail names what else is on it"),
+        (status = FORBIDDEN, body = Problem, description = "`forbidden`"),
+        (status = CONFLICT, body = Problem, description = "`pool_in_use`: the detail names what else is on it; `refused`: something uses one of its shares, or a virtual machine or an image is on it"),
         (status = UNPROCESSABLE_ENTITY, body = Problem, description = "`confirmation_mismatch`"),
     )
 )]
@@ -1492,7 +1503,8 @@ async fn forget_pool(
     ApiJson(request): ApiJson<ForgetPoolRequest>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::StorageManage)?;
-    state.storage.imports.forget(&request.name, &request.confirm, &auth.0.actor(), &client).await?;
+    let imports = &state.storage.imports;
+    imports.forget(&request.name, &request.confirm, request.docker, &auth.0.actor(), &client).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1850,6 +1850,7 @@ const de: Messages = {
         disk_health: 'Platte meldet Probleme',
         volume_filling: 'Pool wird voll',
         scrub_errors: 'Datenprüfung hat Fehler gefunden',
+        pool_data_errors: 'Pool hat beschädigte Dateien',
         scrub_finished: 'Datenprüfung ohne Fehler abgeschlossen',
         resilver_finished: 'Pool wiederhergestellt',
         removable_pulled: 'Laufwerk ohne Auswerfen abgezogen',
@@ -1857,6 +1858,7 @@ const de: Messages = {
         updates_available: 'Updates verfügbar',
         updates_installed: 'Updates installiert',
         updates_failed: 'Update fehlgeschlagen',
+        vms_not_started: 'Virtuelle Maschinen nicht gestartet',
         network_drift: 'Netzwerkdateien außerhalb von zendiloOS geändert',
         pools_not_imported: 'Pools nicht importiert',
         pools_not_the_configurations: 'Pools, die nicht die der Konfiguration sind',
@@ -2414,6 +2416,8 @@ const de: Messages = {
       forgetTitle: '{name} vergessen?',
       forgetDescription:
         'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. zendiloOS vergisst den Pool, sein Volume und die Freigaben darauf, sodass ihre Namen wieder frei sind. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
+      forgetDescriptionDocker:
+        'Nur, wenn {name} endgültig fort ist, seine Platten defekt oder anderswo gelöscht. Die Daten von Docker lagen darauf: Seine Container, Images und Volumes werden aufgegeben, und Docker bleibt aus, bis Sie seine Daten auf einen anderen Pool legen. Nutzen noch Docker-Projekte eine Freigabe darauf, legen Sie Dockers Daten zuerst auf einen anderen Pool und löschen Sie die Projekte. Außerdem vergisst zendiloOS den Pool, sein Volume und die Freigaben darauf. Auf keiner Platte wird etwas gelöscht; kommen die Platten zurück, lässt sich der Pool wieder übernehmen, ohne die Einstellungen seiner Freigaben.',
       foreignTitle: 'Weitere Pools auf den Platten',
       foreignIntro:
         'Die Konfiguration nennt sie nicht. Ein Pool, den zendiloOS auf einer anderen Installation angelegt hat, wird als Volume dieser übernommen; keine Freigabe dieser Konfiguration zeigt auf seine Ordner.',
@@ -4999,6 +5003,14 @@ const de: Messages = {
     },
     pool_recovered: {
       title: 'Pool {pool} ist wieder intakt',
+    },
+    pool_data_errors: {
+      title: 'Pool {pool} hat beschädigte Dateien',
+      body: 'Dateien haben Fehler, die ZFS nicht reparieren kann. | Eine Datei hat Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die gute Kopie verdrängen. | {files} Dateien haben Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die guten Kopien verdrängen.',
+    },
+    vms_not_started: {
+      title: 'Virtuelle Maschinen nicht gestartet',
+      body: 'Sie starten mit dem NAS, blieben aber aus: {names}. Starten Sie sie von Hand; schlägt das fehl, steht dort, woran es liegt.',
     },
     resilver_finished: {
       title: 'Pool {pool} ist wiederhergestellt',

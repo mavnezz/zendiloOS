@@ -313,6 +313,9 @@ pub trait VmHost: Send + Sync {
     /// What libvirt counts of each running VM zendiloOS made, by id: one
     /// look for all.
     async fn counters(&self, context: &RequestContext) -> Result<BTreeMap<String, VmCounters>, PortError>;
+    /// The VMs, by id, that start with the machine but stayed off after the
+    /// host tried for some minutes; each said once.
+    async fn take_start_failures(&self, context: &RequestContext) -> Result<Vec<String>, PortError>;
     async fn open_console(&self, id: &str, context: &RequestContext) -> Result<ConsoleSession, HostError>;
     /// The host's USB and PCI devices, and the IOMMU.
     async fn host_devices(&self, context: &RequestContext) -> Result<HostDevices, PortError>;
@@ -1360,6 +1363,18 @@ impl Vms {
         removed?;
         self.ports.repository.delete(&vm.id).await?;
         Ok(())
+    }
+
+    /// The names of the VMs that start with the machine but stayed off, for
+    /// a notification; each is said once. The host is asked only while a VM
+    /// starts with the machine.
+    pub async fn start_failures(&self, context: &RequestContext) -> Result<Vec<String>, VmsError> {
+        let vms = self.ports.repository.list().await?;
+        if !vms.iter().any(|vm| vm.settings.autostart) {
+            return Ok(Vec::new());
+        }
+        let failed = self.ports.host.take_start_failures(context).await?;
+        Ok(vms.into_iter().filter(|vm| failed.contains(&vm.id)).map(|vm| vm.settings.name).collect())
     }
 
     /// Opens a running VM's console: at most [`CONSOLES_PER_ACCOUNT`] per

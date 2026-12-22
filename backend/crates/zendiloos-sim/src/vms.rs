@@ -322,6 +322,7 @@ impl SimVms {
                 self.snapshots.retain(|(name, ..)| !name.contains(&prefix));
                 Response::Done
             }
+            Request::TakeVmStartFailures {} => Response::VmStartFailures { vms: Vec::new() },
             Request::VmStates {} => {
                 let mut virsh_list = String::from(" Id   Name                     State\n");
                 virsh_list.push_str("-------------------------------------------\n");

@@ -687,6 +687,7 @@ mod tests {
             [
                 "pool_trouble",
                 "disk_health",
+                "pool_data_errors",
                 "volume_filling",
                 "updates_installed",
                 "updates_failed",

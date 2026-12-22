@@ -16,8 +16,8 @@ use std::sync::Arc;
 pub use error::StorageError;
 use ports::{
     ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, DriveUsers, EjectedDrives,
-    EnclosureCatalog, EnclosureStore, KnownPools, MachineSource, PlanTokens, PoolAdmin, RemovableHost,
-    SelfTestPlanStore, SmartSource, VolumeObserver, VolumeOccupants, ZfsSource,
+    EnclosureCatalog, EnclosureStore, KnownPools, MachineSource, PlanTokens, PoolAdmin, PoolErrorsTold,
+    RemovableHost, SelfTestPlanStore, SmartSource, VolumeObserver, VolumeOccupants, ZfsSource,
 };
 use zendiloos_jobs::Jobs;
 use zendiloos_kernel::{AuditLog, Clock};
@@ -50,6 +50,8 @@ pub struct StoragePorts {
     pub locator: Arc<dyn DiskLocator>,
     pub inventory: Arc<dyn DiskInventoryStore>,
     pub ejected: Arc<dyn EjectedDrives>,
+    /// What was told of the pools' damage.
+    pub errors_told: Arc<dyn PoolErrorsTold>,
     /// What else works on removable drives (backups, restores).
     pub drive_users: Arc<dyn DriveUsers>,
 }
@@ -97,6 +99,7 @@ impl StorageUseCases {
             ports.zfs.clone(),
             ports.smart.clone(),
             ports.inventory.clone(),
+            ports.errors_told,
             slots.clone(),
             ports.notifier.clone(),
             ports.clock.clone(),
