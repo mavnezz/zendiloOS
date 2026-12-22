@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { LayoutGrid, Monitor, PanelRight } from 'lucide-vue-next'
-import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { type AppDefinition, findApp, SETTINGS_APP } from './apps'
+import { type AppDefinition, SETTINGS_APP } from './apps'
 import AppTile from './AppTile.vue'
 import DockButton from './DockButton.vue'
 import NotificationCenter from './NotificationCenter.vue'
 import UserMenu from './UserMenu.vue'
+import type { WindowState } from './windowManager'
 import { useWindows } from './windows'
 
 const props = defineProps<{
   apps: AppDefinition[]
+  /** The open windows, also of apps the desktop does not list, such as a console. */
+  running: { window: WindowState; app: AppDefinition }[]
   launcherOpen: boolean
   widgetsOpen: boolean
 }>()
@@ -19,13 +21,6 @@ const emit = defineEmits<{ launcher: []; widgets: []; signOut: [] }>()
 
 const { t } = useI18n()
 const windows = useWindows()
-
-const running = computed(() =>
-  windows.state.windows.flatMap((window) => {
-    const app = findApp(window.appId)
-    return app && props.apps.some((a) => a.id === app.id) ? [{ window, app }] : []
-  }),
-)
 
 function toggle(appId: string, minimized: boolean): void {
   if (windows.active === appId && !minimized) windows.minimize(appId)

@@ -4,10 +4,9 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { CatalogApp } from '@/shared/api/types'
-import { problemMessage } from '@/shared/i18n'
-import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 
 import { iconUrl, useCatalog, useDocker } from '../api'
 import { usePresence } from '../lib/presence'
@@ -24,7 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
-const { data: apps, error, isPending } = useCatalog()
+const { data: apps, error, refetch } = useCatalog()
 const { data: docker } = useDocker()
 const action = usePresence()
 /** Typed here when the side's search is hidden in a narrow window. */
@@ -91,68 +90,66 @@ const pill = 'h-7 rounded-full px-4 text-dense font-medium'
       }}</Button>
     </div>
 
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <p v-else-if="!isPending && !apps?.length" class="text-sm text-muted-foreground">
-      {{ t('appStore.empty') }}
-    </p>
-    <p
-      v-else-if="!isPending && !shown.length"
-      class="py-10 text-center text-sm text-muted-foreground"
+    <LoadState
+      :loaded="apps !== undefined"
+      :error="error"
+      :retry="refetch"
+      :empty="!apps?.length"
+      :empty-text="t('appStore.empty')"
+      :no-match="!shown.length"
+      class="h-40"
     >
-      {{ t('appStore.nothingFound') }}
-    </p>
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
-
-    <ul class="grid gap-x-10 @2xl:grid-cols-2 @5xl:grid-cols-3">
-      <li v-for="app in shown" :key="`${app.source_id}/${app.id}`">
-        <AppRow
-          :name="appText(app, 'name', locale)"
-          :subtitle="kinds(app) || appText(app, 'tagline', locale)"
-          :icon="iconUrl(app)"
-          @open="emit('open', app)"
-        >
-          <template v-if="action(app).kind === 'install'">
+      <ul class="grid gap-x-10 @2xl:grid-cols-2 @5xl:grid-cols-3">
+        <li v-for="app in shown" :key="`${app.source_id}/${app.id}`">
+          <AppRow
+            :name="appText(app, 'name', locale)"
+            :subtitle="kinds(app) || appText(app, 'tagline', locale)"
+            :icon="iconUrl(app)"
+            @open="emit('open', app)"
+          >
+            <template v-if="action(app).kind === 'install'">
+              <Button
+                variant="secondary"
+                :class="pill"
+                class="text-primary"
+                :disabled="!dockerReady"
+                :title="dockerReady ? undefined : t('appStore.dockerFirst')"
+                @click="emit('install', app)"
+                >{{ t('appStore.install') }}</Button
+              >
+            </template>
             <Button
+              v-else-if="action(app).kind === 'open'"
+              as="a"
               variant="secondary"
               :class="pill"
               class="text-primary"
-              :disabled="!dockerReady"
-              :title="dockerReady ? undefined : t('appStore.dockerFirst')"
-              @click="emit('install', app)"
-              >{{ t('appStore.install') }}</Button
+              :href="url(app)"
+              target="_blank"
+              rel="noopener noreferrer"
+              >{{ t('appStore.installed.open') }}</Button
             >
-          </template>
-          <Button
-            v-else-if="action(app).kind === 'open'"
-            as="a"
-            variant="secondary"
-            :class="pill"
-            class="text-primary"
-            :href="url(app)"
-            target="_blank"
-            rel="noopener noreferrer"
-            >{{ t('appStore.installed.open') }}</Button
-          >
-          <span
-            v-else-if="action(app).kind === 'busy'"
-            class="flex items-center gap-1.5 text-xs text-muted-foreground"
-          >
-            <LoaderCircle class="size-3.5 animate-spin" />
-            {{ t('appStore.installed.states.installing') }}
-          </span>
-          <Button
-            v-else-if="action(app).kind === 'failed'"
-            variant="ghost"
-            :class="pill"
-            class="text-destructive"
-            @click="emit('installed')"
-            >{{ t('appStore.installFailed') }}</Button
-          >
-          <Button v-else variant="ghost" :class="pill" @click="emit('installed')">{{
-            t('appStore.isInstalled')
-          }}</Button>
-        </AppRow>
-      </li>
-    </ul>
+            <span
+              v-else-if="action(app).kind === 'busy'"
+              class="flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <LoaderCircle class="size-3.5 animate-spin" />
+              {{ t('appStore.installed.states.installing') }}
+            </span>
+            <Button
+              v-else-if="action(app).kind === 'failed'"
+              variant="ghost"
+              :class="pill"
+              class="text-destructive"
+              @click="emit('installed')"
+              >{{ t('appStore.installFailed') }}</Button
+            >
+            <Button v-else variant="ghost" :class="pill" @click="emit('installed')">{{
+              t('appStore.isInstalled')
+            }}</Button>
+          </AppRow>
+        </li>
+      </ul>
+    </LoadState>
   </div>
 </template>

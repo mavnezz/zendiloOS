@@ -3,10 +3,12 @@ import { Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import type { InventoryDisk } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { formatBytes, formatDateTime } from '@/shared/lib/format'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
+import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { PanelSection } from '@/shared/ui/section'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
@@ -19,11 +21,15 @@ const { t } = useI18n()
 const { data: inventory } = useInventory()
 const refresh = useRefreshStorage()
 const failure = ref<string | null>(null)
+const forgetting = ref<InventoryDisk | null>(null)
 
 const stored = computed(() => (inventory.value ?? []).filter((disk) => !disk.disk))
 const today = new Date().toISOString().slice(0, 10)
 
-async function forget(serial: string): Promise<void> {
+async function forget(): Promise<void> {
+  const serial = forgetting.value?.serial
+  if (serial === undefined) return
+  forgetting.value = null
   failure.value = null
   try {
     await forgetDisk(serial)
@@ -83,7 +89,7 @@ async function forget(serial: string): Promise<void> {
               variant="ghost"
               size="icon"
               :aria-label="t('storage.inventory.forget', { serial: disk.serial })"
-              @click="forget(disk.serial)"
+              @click="forgetting = disk"
             >
               <Trash2 />
             </Button>
@@ -91,5 +97,15 @@ async function forget(serial: string): Promise<void> {
         </TableRow>
       </TableBody>
     </Table>
+    <ConfirmDialog
+      :open="!!forgetting"
+      :title="t('storage.inventory.forget', { serial: forgetting?.serial ?? '' })"
+      :description="t('storage.inventory.forgetHint')"
+      :confirm-label="t('storage.inventory.forgetConfirm')"
+      :cancel-label="t('desktop.cancel')"
+      destructive
+      @update:open="(value) => value || (forgetting = null)"
+      @confirm="forget"
+    />
   </PanelSection>
 </template>

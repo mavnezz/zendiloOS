@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -20,6 +19,7 @@ import TerminalPage from '@/features/system/components/TerminalPage.vue'
 import WebInterfacePage from '@/features/system/components/WebInterfacePage.vue'
 import UpsPage from '@/features/ups/components/UpsPage.vue'
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import { useWindowSection } from '@/shared/lib/window-section'
 import { AppFrame, type NavGroup } from '@/shared/ui/frame'
 import { ComingLater, PageDescription, PageHeader } from '@/shared/ui/page'

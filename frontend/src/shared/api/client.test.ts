@@ -109,4 +109,27 @@ describe('the API client', () => {
     await client.GET('/api/v1/system/info')
     expect(onUnauthenticated).toHaveBeenCalledOnce()
   })
+
+  it('does not end a new session over a late answer to the one before', async () => {
+    const ended = vi.fn()
+    configureApi({ onUnauthenticated: ended })
+    keepSessionSecrets({ csrf: 'csrf-1', link: 'link-1' })
+    let answer!: (response: Response) => void
+    const client = createApiClient({
+      baseUrl: 'http://nas.test',
+      fetch: () => new Promise((resolve) => (answer = resolve)),
+    })
+    const late = client.GET('/api/v1/jobs')
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    keepSessionSecrets({ csrf: 'csrf-2', link: 'link-2' })
+    answer(problem(401, 'unauthenticated'))
+    await late
+    expect(ended).not.toHaveBeenCalled()
+
+    const now = client.GET('/api/v1/jobs')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    answer(problem(401, 'unauthenticated'))
+    await now
+    expect(ended).toHaveBeenCalledOnce()
+  })
 })

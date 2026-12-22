@@ -3,10 +3,9 @@ import { Download, Search } from 'lucide-vue-next'
 import { computed, nextTick, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { problemMessage } from '@/shared/i18n'
-import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { Switch } from '@/shared/ui/switch'
 
@@ -20,7 +19,7 @@ const { t } = useI18n()
 const follow = ref(true)
 const count = ref(500)
 const query = ref('')
-const { data, error, isPending } = useProjectLog(toRef(props, 'name'), count, follow)
+const { data, error, refetch } = useProjectLog(toRef(props, 'name'), count, follow)
 
 const lines = computed(() => parseProjectLog(data.value?.text ?? ''))
 const colors = computed(() => logColors(props.containers, lines.value))
@@ -88,27 +87,27 @@ function download(): void {
         <Download />
       </Button>
     </div>
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <div
-      ref="box"
-      role="log"
-      :aria-label="t('docker.projects.log')"
-      class="max-h-[60vh] min-h-48 overflow-auto rounded-lg bg-zinc-900 p-3 font-mono text-xs leading-5 text-zinc-100"
-    >
-      <p v-if="isPending" class="text-zinc-400">{{ t('docker.logs.loading') }}</p>
-      <p v-else-if="!shown.length" class="text-zinc-400">
-        {{ query.trim() ? t('docker.projectLog.noMatch') : t('docker.logs.none') }}
-      </p>
-      <div v-for="(line, index) in shown" :key="index" class="break-all whitespace-pre-wrap">
-        <span
-          v-if="line.container"
-          class="mr-2 select-none"
-          :class="colors.get(line.container)"
-          data-testid="log-container"
-          >{{ line.container }}</span
-        >{{ line.text }}
+    <LoadState :loaded="data !== undefined" :error="error" :retry="refetch" class="h-48">
+      <div
+        ref="box"
+        role="log"
+        :aria-label="t('docker.projects.log')"
+        class="max-h-[60vh] min-h-48 overflow-auto rounded-lg bg-zinc-900 p-3 font-mono text-xs leading-5 text-zinc-100"
+      >
+        <p v-if="!shown.length" class="text-zinc-400">
+          {{ query.trim() ? t('docker.projectLog.noMatch') : t('docker.logs.none') }}
+        </p>
+        <div v-for="(line, index) in shown" :key="index" class="break-all whitespace-pre-wrap">
+          <span
+            v-if="line.container"
+            class="mr-2 select-none"
+            :class="colors.get(line.container)"
+            data-testid="log-container"
+            >{{ line.container }}</span
+          >{{ line.text }}
+        </div>
       </div>
-    </div>
+    </LoadState>
     <p v-if="query.trim() && lines.length" class="text-xs text-muted-foreground">
       {{ t('docker.projectLog.matches', { shown: shown.length, all: lines.length }) }}
     </p>

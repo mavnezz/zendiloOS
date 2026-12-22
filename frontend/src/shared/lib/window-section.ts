@@ -1,4 +1,12 @@
-import { computed, inject, type InjectionKey, type Ref, ref, type WritableComputedRef } from 'vue'
+import {
+  computed,
+  hasInjectionContext,
+  inject,
+  type InjectionKey,
+  type Ref,
+  ref,
+  type WritableComputedRef,
+} from 'vue'
 
 /** What the window an app runs in offers it: the page it shows, and other apps. */
 export interface WindowSection {
@@ -6,6 +14,10 @@ export interface WindowSection {
   navigate: (section: string) => void
   /** Opens (or brings forward) another app, on one of its pages. */
   openApp?: (app: string, section?: string) => void
+  /** Whether it shows at all: not minimized, nor behind another on a phone. */
+  visible?: Readonly<Ref<boolean>>
+  /** Whether it is the one in front, which the keyboard belongs to. */
+  front?: Readonly<Ref<boolean>>
 }
 
 export const WINDOW_SECTION: InjectionKey<WindowSection> = Symbol('window section')
@@ -17,6 +29,16 @@ export const WINDOW_SECTION: InjectionKey<WindowSection> = Symbol('window sectio
  */
 export function useOpenApp(): ((app: string, section?: string) => void) | null {
   return inject(WINDOW_SECTION, null)?.openApp ?? null
+}
+
+/** Whether the window shows, for what need not go on otherwise; `null` outside a window. */
+export function useWindowVisible(): Readonly<Ref<boolean>> | null {
+  return hasInjectionContext() ? (inject(WINDOW_SECTION, null)?.visible ?? null) : null
+}
+
+/** Whether the window is in front, and may take the keyboard; always outside a window. */
+export function useWindowFront(): Readonly<Ref<boolean>> {
+  return inject(WINDOW_SECTION, null)?.front ?? ref(true)
 }
 
 /**

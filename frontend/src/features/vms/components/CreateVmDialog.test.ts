@@ -170,6 +170,20 @@ describe('the wizard for a new VM', () => {
     expect(button(t('vms.wizard.next')).disabled).toBe(false)
   })
 
+  it('says beside the button what it waits for', async () => {
+    await mountWizard(['Web'])
+    const reason = () =>
+      document.querySelector('[data-testid="vm-wizard-reason"]')?.textContent?.trim()
+    expect(reason()).toBe(t('vms.wizard.invalid.name'))
+    await type('#vm-name', 'web')
+    expect(reason()).toBe(t('vms.wizard.invalid.nameTaken'))
+    await type('#vm-name', 'Debian server')
+    expect(reason()).toBeUndefined()
+    await click(t('vms.wizard.next'))
+    await type('#vm-cpus', '99')
+    expect(reason()).toBe(t('vms.wizard.invalid.cpus', { max: 2 }))
+  })
+
   it('fills in what a preset needs, held to the machine', async () => {
     await mountWizard()
     await type('#vm-name', 'Office')

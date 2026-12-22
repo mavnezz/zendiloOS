@@ -128,6 +128,37 @@ describe('the snapshots of a VM', () => {
     expect(called('POST', `${PATH}/${NEWER.label}/rollback`)[0]?.body).toEqual({ newer: false })
   })
 
+  it('says that it rolls back, and then that it did', async () => {
+    let done: (value: unknown) => void = () => undefined
+    on('POST', `${PATH}/${NEWER.label}/rollback`, () => new Promise((resolve) => (done = resolve)))
+    await mountSnapshots()
+    await menu(more(NEWER), t('vms.snapshots.rollback'))
+    await click(t('vms.snapshots.rollback'))
+    expect(page()).toContain(t('vms.snapshots.rollingBack'))
+    expect(button(t('vms.snapshots.take')).disabled).toBe(true)
+    done({ removed: [] })
+    await settle()
+    expect(page()).not.toContain(t('vms.snapshots.rollingBack'))
+    expect(document.querySelector('[data-testid="vm-rolled-back"]')?.textContent).toContain(
+      formatDateTime(NEWER.taken_at * 1000),
+    )
+  })
+
+  it('shows the schedules that hold when opened again, not those left unsaved', async () => {
+    const { wrapper } = await mountSnapshots()
+    document
+      .querySelector<HTMLInputElement>('[data-frequency="monthly"] input[type="checkbox"]')!
+      .click()
+    await settle()
+    // As many as a share's schedule keeps.
+    expect(document.querySelector<HTMLInputElement>('#vm-keep-monthly')!.value).toBe('12')
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await settle()
+    expect(document.querySelector('#vm-keep-monthly')).toBeNull()
+    expect(document.querySelector('#vm-keep-hourly')).not.toBeNull()
+  })
+
   it('rolls back only while the VM is off, and says it runs', async () => {
     await mountSnapshots(vm({ state: 'running' }))
     expect(page()).toContain(t('vms.snapshots.running'))

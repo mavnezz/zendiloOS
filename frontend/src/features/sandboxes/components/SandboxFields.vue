@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Check, ChevronDown, FolderOpen, Info, KeyRound } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Sandbox } from '@/shared/api/types'
@@ -16,6 +16,7 @@ import { Switch } from '@/shared/ui/switch'
 import { useAccountNames, useSandboxKeys } from '../api'
 import {
   AGENTS,
+  FOLDED_PROBLEMS,
   FOLDER_MODES,
   MAX_RUN_AT_START,
   MEMORY_STEP_GIB,
@@ -67,6 +68,12 @@ function chooseKey(provider: 'anthropic' | 'openai', value: string): void {
 const browsing = ref(false)
 const unfolded = ref(false)
 const showResources = computed(() => !props.folded || unfolded.value)
+// A problem in there has to be seen.
+watch(
+  () => props.found.some((problem) => FOLDED_PROBLEMS.includes(problem)),
+  (hidden) => hidden && (unfolded.value = true),
+  { immediate: true },
+)
 
 const has = (problem: FormProblem) => props.found.includes(problem)
 const id = (name: string) => `${props.prefix}-${name}`

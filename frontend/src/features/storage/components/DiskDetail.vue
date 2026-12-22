@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 
 import type { SelfTestKind, SmartFinding } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
-import { formatBytes, formatDuration } from '@/shared/lib/format'
+import { formatBytes, formatDuration, formatNumber } from '@/shared/lib/format'
 import { cn } from '@/shared/lib/utils'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
@@ -19,7 +19,7 @@ import {
   useRefreshStorage,
   useSmartReport,
 } from '../api'
-import { formatCount, usageLabel } from '../format'
+import { usageLabel } from '../format'
 import { slotOf } from '../lib/enclosure'
 import InventoryForm from './InventoryForm.vue'
 import LocateControl from './LocateControl.vue'
@@ -93,8 +93,8 @@ function finding(item: SmartFinding): string {
   return t(`storage.finding.${item.code}`, {
     id: item.attribute_id ?? '',
     name: item.attribute_name ?? '',
-    value: formatCount(item.value ?? 0),
-    threshold: formatCount(item.threshold ?? 0),
+    value: formatNumber(item.value ?? 0),
+    threshold: formatNumber(item.threshold ?? 0),
   })
 }
 </script>
@@ -185,13 +185,13 @@ function finding(item: SmartFinding): string {
           <div class="rounded-lg border p-3">
             <dt class="text-xs text-muted-foreground">{{ t('storage.powerOnHours') }}</dt>
             <dd class="display text-lg tabular-nums">
-              {{ report.power_on_hours != null ? formatCount(report.power_on_hours) : '–' }}
+              {{ report.power_on_hours != null ? formatNumber(report.power_on_hours) : '–' }}
             </dd>
           </div>
           <div class="rounded-lg border p-3">
             <dt class="text-xs text-muted-foreground">{{ t('storage.powerCycles') }}</dt>
             <dd class="display text-lg tabular-nums">
-              {{ report.power_cycles != null ? formatCount(report.power_cycles) : '–' }}
+              {{ report.power_cycles != null ? formatNumber(report.power_cycles) : '–' }}
             </dd>
           </div>
           <div class="rounded-lg border p-3">
@@ -298,9 +298,9 @@ function finding(item: SmartFinding): string {
             <dt class="text-muted-foreground">{{ t('storage.dataRead') }}</dt>
             <dd>{{ formatBytes(report.nvme.bytes_read) }}</dd>
             <dt class="text-muted-foreground">{{ t('storage.mediaErrors') }}</dt>
-            <dd>{{ formatCount(report.nvme.media_errors) }}</dd>
+            <dd>{{ formatNumber(report.nvme.media_errors) }}</dd>
             <dt class="text-muted-foreground">{{ t('storage.unsafeShutdowns') }}</dt>
-            <dd>{{ formatCount(report.nvme.unsafe_shutdowns) }}</dd>
+            <dd>{{ formatNumber(report.nvme.unsafe_shutdowns) }}</dd>
           </dl>
         </section>
 

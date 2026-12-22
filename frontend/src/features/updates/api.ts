@@ -1,7 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { computed } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type { UpdateSettings, UpdatesOverview } from '@/shared/api/types'
 
 const KEY = ['system', 'updates']

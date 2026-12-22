@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/vue-query'
-
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 
 /** The Backup plugin: rsync and the SSH client installed. */
 export function useBackupPlugin() {

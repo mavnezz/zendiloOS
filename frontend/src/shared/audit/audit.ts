@@ -7,12 +7,31 @@ import { computed, type MaybeRefOrGetter, toValue } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
 import type { AuditRecord } from '@/shared/api/types'
+import { i18n } from '@/shared/i18n'
 
 /** Entries a page shows. */
 export const AUDIT_PAGE = 50
 /** The most the server gives at once, and the most an export takes in all. */
 const EXPORT_PAGE = 500
 export const EXPORT_MAX = 20_000
+
+/** Where the apps with a log of their own keep its words. */
+const OWN_WORDS: Record<string, string> = {
+  containers: 'docker.activity.actions',
+  sandboxes: 'sandboxes.log.actions',
+  vms: 'vms.log.actions',
+}
+
+/** What an entry's action (`storage.create_pool`) says; itself without words for it. */
+export function actionWords(action: string): string {
+  const { t } = i18n.global
+  const [area = '', name = ''] = action.split('.')
+  const key = [`logs.actions.${area}_${name}`, `${OWN_WORDS[area]}.${name}`].find((k) =>
+    i18n.global.te(k),
+  )
+  // Docker's texts end in a colon, as they stand before what they are about.
+  return key ? t(key).replace(/:$/, '') : action
+}
 
 export interface AuditFilter {
   /** Only actions that start so, such as `vms.`. */

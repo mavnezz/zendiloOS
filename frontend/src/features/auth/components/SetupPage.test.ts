@@ -74,6 +74,7 @@ vi.mock('@/shared/lib/passphrase', async (original) => ({
 beforeEach(() => {
   cleanup()
   server.back = true
+  on('GET', '/api/v1/setup', () => ({ required: true, code_required: true, recovery: false }))
 })
 
 /** Chooses `content` as the file of the input `selector`. */
@@ -137,6 +138,22 @@ describe('restoring instead of the setup', () => {
     await submit('#setup-passphrase')
     expect(page()).toContain('takes longer than usual')
     expect(page()).toContain('Go to sign-in')
+  })
+
+  it('says where the web interface is afterwards', async () => {
+    server.back = false
+    on('POST', '/api/v1/setup/restore', () => ({ ...restored, https_port: 8443 }))
+    mountApp(SetupPage, { global: { plugins: [memoryRouter()] } })
+    await settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="restore-instead"]')!.click()
+    await settle()
+    await type('#setup-code', 'ABCD-EFGH-IJKL')
+    await chooseFile('#setup-backup', 'encrypted')
+    await type('#setup-passphrase', 'correct horse battery')
+    await submit('#setup-passphrase')
+    expect(document.querySelector('[data-testid="restored"] a')?.getAttribute('href')).toBe(
+      `https://${window.location.hostname}:8443`,
+    )
   })
 
   it('goes back to creating an administrator', async () => {
@@ -302,5 +319,18 @@ describe('choosing a password before going on', () => {
     const router = await choose(() => problem(401, 'unauthenticated'))
     expect(useSessionStore().signedIn).toBe(false)
     expect(router.currentRoute.value.name).toBe('desktop')
+  })
+
+  it('guesses nothing while the NAS does not say how it is set up, and asks again', async () => {
+    on('GET', '/api/v1/setup', () => problem(500, 'internal'))
+    mountApp(SetupPage, { global: { plugins: [memoryRouter()] } })
+    await settle()
+    expect(document.querySelector('form')).toBeNull()
+    expect(page()).toContain('did not say how far its setup is')
+
+    on('GET', '/api/v1/setup', () => ({ required: true, code_required: false }))
+    await click('Try again')
+    expect(document.querySelector('#setup-name')).not.toBeNull()
+    expect(document.querySelector('#setup-code')).toBeNull()
   })
 })

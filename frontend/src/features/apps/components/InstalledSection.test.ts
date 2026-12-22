@@ -11,6 +11,7 @@ import { webUrl } from '../api'
 import InstalledSection from './InstalledSection.vue'
 
 const start = vi.fn<(id: string) => Promise<void>>(() => Promise.resolve())
+const logs = vi.fn<(id: string) => Promise<{ text: string }>>()
 const refresh = vi.fn(() => Promise.resolve())
 const earlier = ref<InstalledApp[]>([])
 const projects = ref<AppProject[]>([])
@@ -19,7 +20,11 @@ vi.mock('../api', async (original) => ({
   ...(await original<typeof import('../api')>()),
   useInstalled: () => ({ data: earlier, error: ref(null), isPending: ref(false) }),
   useAppProjects: () => ({ data: projects, error: ref(null), isPending: ref(false) }),
-  useInstallActions: () => ({ start: (id: string) => start(id), refresh }),
+  useInstallActions: () => ({
+    start: (id: string) => start(id),
+    logs: (id: string) => logs(id),
+    refresh,
+  }),
 }))
 
 function app(id: string, extra: Partial<InstalledApp> = {}): InstalledApp {
@@ -133,5 +138,27 @@ describe('the installed apps', () => {
     expect(webUrl({ web }, 'nas.local')).toBe('https://nas.local:8443/')
     expect(webUrl({ web }, 'fd00::5')).toBe('https://[fd00::5]:8443/')
     expect(webUrl({ web: null })).toBe(null)
+  })
+
+  it('show the log of the app asked for, not a late one of the app before', async () => {
+    const answers: Record<string, (value: { text: string }) => void> = {}
+    logs.mockImplementation((id) => new Promise((done) => (answers[id] = done)))
+    const wrapper = mount(InstalledSection, {
+      attachTo: document.body,
+      global: { plugins: [i18n] },
+    })
+    const menus = wrapper.findAllComponents({ name: 'ActionMenu' })
+    // The apps installed the earlier way stand last: Immich, Paperless.
+    menus.at(-2)!.vm.$emit('select', 'logs')
+    menus.at(-1)!.vm.$emit('select', 'logs')
+    await flushPromises()
+
+    answers.paperless!({ text: 'paperless-1 | started' })
+    await flushPromises()
+    answers.immich!({ text: 'immich-1 | started' })
+    await flushPromises()
+    expect(document.body.textContent).toContain('paperless-1 | started')
+    expect(document.body.textContent).not.toContain('immich-1 | started')
+    wrapper.unmount()
   })
 })

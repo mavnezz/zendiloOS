@@ -2,7 +2,7 @@
 import { computed, ref, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { formatBytes, formatRate } from '@/shared/lib/format'
+import { formatBytes, formatPercent, formatRate } from '@/shared/lib/format'
 import { TimeChart } from '@/shared/ui/chart'
 import { NativeSelect } from '@/shared/ui/native-select'
 
@@ -19,7 +19,7 @@ const { data: moments } = useUsage(range, toRef(props, 'containers'))
 const charts = computed(() =>
   (
     [
-      { metric: 'cpu', format: (value: number) => `${value.toFixed(1)} %`, base: 10 },
+      { metric: 'cpu', format: (value: number) => formatPercent(value, 1), base: 10 },
       { metric: 'memory', format: formatBytes, base: 1024 },
       { metric: 'sent', format: formatRate, base: 1024 },
       { metric: 'received', format: formatRate, base: 1024 },

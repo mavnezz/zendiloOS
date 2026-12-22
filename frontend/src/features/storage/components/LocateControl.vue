@@ -4,6 +4,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { problemMessage } from '@/shared/i18n'
+import { formatMoment } from '@/shared/lib/format'
 import { Button } from '@/shared/ui/button'
 
 import { startLocate, stopLocate, useLocating, useRefreshStorage } from '../api'
@@ -12,7 +13,7 @@ import { formatCountdown, secondsLeft } from '../lib/enclosure'
 /** `canManage`: may make it blink (`storage.manage`). */
 const props = defineProps<{ disk: string; nvme?: boolean; canManage: boolean }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const { data: locating, refetch } = useLocating()
 const refresh = useRefreshStorage()
 
@@ -41,7 +42,7 @@ onUnmounted(() => clearInterval(timer))
 
 const left = computed(() => (session.value ? secondsLeft(session.value.until, now.value) : 0))
 const until = computed(() =>
-  session.value ? new Date(session.value.until * 1000).toLocaleTimeString(locale.value) : '',
+  session.value ? formatMoment(session.value.until * 1000, undefined, 'medium') : '',
 )
 
 async function act(action: () => Promise<unknown>): Promise<void> {

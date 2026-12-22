@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuditRecord } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
 import { click, mountApp, page, settle, type } from '@/shared/test-support/mount'
+import { inBackend } from '@/shared/testing/backend'
 import { called, on, problem, reset } from '@/shared/test-support/server'
 
+import { actionWords } from './audit'
 import AuditLog from './AuditLog.vue'
 import { auditCsv, csvField } from './csv'
 
@@ -145,5 +147,20 @@ describe('the audit log as CSV', () => {
     expect(text).toBe(
       '"T","A","W","G","O","F"\r\n"then","","vms.create","vm1 · wrong_password","success",""\r\n',
     )
+  })
+
+  it.each(['en', 'de'] as const)('has words for everything the server records, in %s', (locale) => {
+    // The same form, but no entry: permissions, and names of other things.
+    const others =
+      /\.(manage|view|key|conf|load|mfr|model|status)$|^files\.(read|write)$|^system\.posix_/
+    const areas =
+      'apps|backup|certificates|configuration|containers|files|firewall|identity|network|notify|sandboxes|sharing|storage|system|ups|vms'
+    const actions = inBackend(new RegExp(`"((?:${areas})\\.[a-z_]+)"`, 'g')).filter(
+      (action) => !others.test(action),
+    )
+    expect(actions.length).toBeGreaterThan(150)
+    i18n.global.locale.value = locale
+    expect(actions.filter((action) => actionWords(action) === action)).toEqual([])
+    i18n.global.locale.value = 'en'
   })
 })

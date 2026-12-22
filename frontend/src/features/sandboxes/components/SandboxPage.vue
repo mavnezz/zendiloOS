@@ -28,6 +28,7 @@ import { useShareList } from '@/shared/ui/folder-picker'
 import { InfoList, type InfoItem } from '@/shared/ui/info-list'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 import { Meter } from '@/shared/ui/meter'
 import { PageTabs } from '@/shared/ui/page'
 import { SplitButton } from '@/shared/ui/split-button'
@@ -110,7 +111,11 @@ const agentVariant = computed(() => {
 })
 
 // Its connections, while the tab shows them; a refused one allowed from there.
-const { data: connections, error: connectionsError } = useConnections(
+const {
+  data: connections,
+  error: connectionsError,
+  refetch: readConnections,
+} = useConnections(
   () => ({ sandbox: props.sandbox.id, limit: 100 }),
   () => tab.value === 'network',
 )
@@ -213,13 +218,15 @@ const facts = computed<InfoItem[]>(() => {
 // Settings: the form, saved; resetting the system and removing it.
 const form = ref<SandboxForm>(fromSandbox(props.sandbox))
 const saved = ref(false)
+// What was changed and not saved stays, also while another tab is looked at.
 watch(
-  [() => props.sandbox.id, tab],
-  () => {
-    form.value = fromSandbox(props.sandbox)
-    saved.value = false
+  () => props.sandbox,
+  (sandbox, before) => {
+    const another = sandbox.id !== before.id
+    if (another) saved.value = false
+    if (another || JSON.stringify(form.value) === JSON.stringify(fromSandbox(before)))
+      form.value = fromSandbox(sandbox)
   },
-  { immediate: true },
 )
 const context = computed(() => ({
   taken: props.taken,
@@ -249,7 +256,13 @@ async function save(): Promise<void> {
   const request = editRequest(form.value, context.value)
   if (await act((id) => actions.edit(id, request))) saved.value = true
 }
-watch(form, () => (saved.value = false), { deep: true })
+watch(
+  form,
+  () => {
+    if (changed.value) saved.value = false
+  },
+  { deep: true },
+)
 
 const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
 </script>
@@ -469,11 +482,10 @@ const row = 'flex flex-wrap items-center gap-3 rounded-lg border p-3'
         <h3 id="sandbox-page-connections-title" class="text-base font-semibold">
           {{ t('sandboxes.network.connections') }}
         </h3>
-        <Alert v-if="connectionsError" variant="destructive">{{
-          problemMessage(connectionsError)
-        }}</Alert>
+        <LoadState :loaded="!!connections" :error="connectionsError" :retry="readConnections" />
         <ConnectionList
-          :entries="connections?.entries ?? []"
+          v-if="connections"
+          :entries="connections.entries"
           :empty="t('sandboxes.network.noneOfIts')"
           allow
           data-testid="sandbox-page-connections"

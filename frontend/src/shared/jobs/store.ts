@@ -17,8 +17,12 @@ export function jobTitle(job: Job): string {
 /** How many of the most recent jobs a reload asks for. */
 const RECENT = 50
 
-/** Moves that left part of their sources: neither a success nor a plain failure. */
-const PARTIAL = ['partly_moved', 'copied_not_moved']
+/** Moves that left part of their sources. */
+const LEFT_BEHIND = ['partly_moved', 'copied_not_moved']
+/** Neither a success nor a plain failure: done in part, or stopped by someone. */
+const IN_PART = [...LEFT_BEHIND, 'partial', 'stopped']
+/** The detail names what could not be done, in the server's or a tool's words. */
+const WITH_DETAIL = ['invalid_operation', 'partial']
 
 /**
  * The detail of a move that left part of its source: how many entries
@@ -38,20 +42,22 @@ function older(job: Job, known: Job): boolean {
   return job.updated_at < known.updated_at || (known.state !== 'running' && job.state === 'running')
 }
 
-/** Why `job` failed, in words where the reason is known. */
-function reason(job: Job): string {
+/**
+ * Why `job` failed, in words where the reason is known; `detailed` adds the
+ * server's own words, where there is room for them.
+ */
+export function jobFailure(job: Job, detailed = false): string {
   const { t } = i18n.global
   const code = job.error_code
   if (!code) return ''
-  if (PARTIAL.includes(code)) {
+  if (LEFT_BEHIND.includes(code)) {
     const { count, example } = leftBehind(job.error_detail)
     return t(`jobs.errors.${code}`, { count, example }, count)
   }
-  if (!i18n.global.te(`jobs.errors.${code}`)) return t('jobs.failedBecause', { code })
-  const message = t(`jobs.errors.${code}`)
-  // The files agent names what was not possible, such as two names that
-  // differ only in case where the target does not tell them apart.
-  return code === 'invalid_operation' && job.error_detail
+  // A job can fail for what a request is refused for.
+  const key = [`jobs.errors.${code}`, `errors.${code}`].find((known) => i18n.global.te(known))
+  const message = key ? t(key) : t('jobs.failedBecause', { code })
+  return (detailed || WITH_DETAIL.includes(code)) && job.error_detail
     ? `${message} (${job.error_detail})`
     : message
 }
@@ -82,13 +88,13 @@ export const useJobsStore = defineStore('jobs', () => {
     const notifications = useNotifications()
     if (job.state === 'succeeded') {
       notifications.notify('success', jobTitle(job), t('jobs.succeeded'))
-    } else if (job.error_code && PARTIAL.includes(job.error_code)) {
-      notifications.notify('warning', jobTitle(job), reason(job))
+    } else if (job.error_code && IN_PART.includes(job.error_code)) {
+      notifications.notify('warning', jobTitle(job), jobFailure(job))
     } else {
       notifications.notify(
         'error',
         jobTitle(job),
-        `${t(`jobs.state.${job.state}`)} ${reason(job)}`.trim(),
+        `${t(`jobs.state.${job.state}`)} ${jobFailure(job)}`.trim(),
       )
     }
   }

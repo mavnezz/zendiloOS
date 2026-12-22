@@ -104,6 +104,10 @@ pub struct NetworkSetup {
     /// Of its bridges, the internal networks for VMs: without members or
     /// an address of the NAS's, which the NAS keeps itself off.
     pub internal: Vec<String>,
+    /// The settings of the interfaces zendiloOS set up, as they were given
+    /// (their own name servers beside DHCP, say), by name; ports of a
+    /// bridge or bond have none.
+    pub interfaces: Vec<InterfaceSettings>,
     /// zendiloOS's files differ from its settings: changed or lost outside
     /// it. Told while no change waits.
     pub drift: Option<Drift>,
@@ -392,6 +396,12 @@ impl ConfigureNetwork {
             takeover,
             devices: configuration.devices,
             internal,
+            interfaces: configuration
+                .links
+                .into_iter()
+                .filter(|link| link.port_of.is_none())
+                .map(|link| link.settings)
+                .collect(),
             drift,
         })
     }

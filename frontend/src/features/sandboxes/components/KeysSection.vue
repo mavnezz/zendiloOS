@@ -10,6 +10,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
+import { LoadState } from '@/shared/ui/load-state'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
 import { useSandboxActions, useSandboxKeys } from '../api'
@@ -22,7 +23,7 @@ import KeyDialog from './KeyDialog.vue'
  */
 const { t } = useI18n()
 const actions = useSandboxActions()
-const { data: keys, error, isPending } = useSandboxKeys()
+const { data: keys, error, refetch } = useSandboxKeys()
 
 const adding = ref(false)
 const editing = ref<SandboxKey | null>(null)
@@ -55,14 +56,13 @@ async function remove(): Promise<void> {
       </Button>
     </header>
 
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
+    <LoadState :loaded="!!keys" :error="error" :retry="refetch" />
     <Alert v-if="failure" variant="destructive" data-testid="sandbox-keys-failure">{{
       failure
     }}</Alert>
 
-    <div v-if="isPending" class="h-32 animate-pulse rounded-xl bg-muted" />
     <div
-      v-else-if="!keys?.length"
+      v-if="keys && !keys.length"
       class="grid justify-items-center gap-3 rounded-xl border border-dashed p-10 text-center"
       data-testid="sandbox-keys-empty"
     >
@@ -70,7 +70,7 @@ async function remove(): Promise<void> {
       <p class="font-medium">{{ t('sandboxes.keys.empty') }}</p>
       <p class="max-w-md text-sm text-muted-foreground">{{ t('sandboxes.keys.emptyHint') }}</p>
     </div>
-    <Table v-else :aria-label="t('sandboxes.sections.keys')" data-testid="sandbox-keys">
+    <Table v-else-if="keys" :aria-label="t('sandboxes.sections.keys')" data-testid="sandbox-keys">
       <TableHeader>
         <TableRow>
           <TableHead>{{ t('sandboxes.keys.name') }}</TableHead>

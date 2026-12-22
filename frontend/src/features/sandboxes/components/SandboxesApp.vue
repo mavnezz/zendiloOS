@@ -9,7 +9,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { AppFrame, type NavGroup } from '@/shared/ui/frame'
 
-import { useSandboxes, useSandboxPlugin } from '../api'
+import { useRefreshAfterJobs, useSandboxes, useSandboxPlugin } from '../api'
 import KeysSection from './KeysSection.vue'
 import LogSection from './LogSection.vue'
 import NetworkSection from './NetworkSection.vue'
@@ -23,6 +23,7 @@ const { data: plugin, error } = useSandboxPlugin()
 const ready = computed(() => Boolean(plugin.value?.installed && plugin.value.storage))
 const { data: overview } = useSandboxes(() => ready.value)
 const section = useWindowSection(() => [...SECTIONS])
+useRefreshAfterJobs()
 
 const groups = computed<NavGroup[]>(() => [
   {

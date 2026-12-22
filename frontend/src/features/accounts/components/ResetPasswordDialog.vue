@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Account } from '@/shared/api/types'
@@ -11,9 +11,7 @@ import { ModalDialog } from '@/shared/ui/dialog'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
 
-import { useAccountActions } from '../api'
-
-const MIN_PASSWORD_CHARS = 10
+import { useAccountActions, usePasswordPolicy } from '../api'
 
 const props = defineProps<{ account: Account }>()
 const open = defineModel<boolean>('open', { default: false })
@@ -21,6 +19,8 @@ const open = defineModel<boolean>('open', { default: false })
 const { t } = useI18n()
 const actions = useAccountActions()
 const notifications = useNotifications()
+const { data: policy } = usePasswordPolicy()
+const minLength = computed(() => policy.value?.min_length ?? 10)
 
 const password = ref('')
 const error = ref<string | null>(null)
@@ -62,11 +62,11 @@ async function submit(): Promise<void> {
           v-model="password"
           type="password"
           autocomplete="new-password"
-          :minlength="MIN_PASSWORD_CHARS"
+          :minlength="minLength"
           required
         />
         <p class="text-xs text-muted-foreground">
-          {{ t('settings.passwordHint', { min: MIN_PASSWORD_CHARS }) }}
+          {{ t('settings.passwordHint', { min: minLength }) }}
         </p>
       </div>
       <div class="flex justify-end gap-2">

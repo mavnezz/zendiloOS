@@ -76,6 +76,7 @@ const managed: NetworkSetup = {
   takeover: null,
   devices: [],
   internal: [],
+  interfaces: [],
   drift: null,
 }
 
@@ -86,6 +87,7 @@ const ifupdown: NetworkSetup = {
   pending: null,
   devices: [],
   internal: [],
+  interfaces: [],
   drift: null,
   takeover: {
     interfaces: [
@@ -292,6 +294,28 @@ describe('the network', () => {
     await submit('[role="dialog"] form')
     expect(page()).toContain('eth0 carries the default route')
     await press(t('desktop.close'))
+  })
+
+  it('starts from the kept settings: name servers of its own stay beside DHCP', async () => {
+    on('GET', '/api/v1/network/setup', {
+      ...managed,
+      interfaces: [{ name: 'eth1', ipv4: { mode: 'dhcp' }, ipv6: 'off', dns: ['9.9.9.9'] }],
+    })
+    on('PUT', '/api/v1/network/interfaces/eth1', { revert_at: Date.now() / 1000 + 60 })
+    await mountApp(NetworkSection, { props: { canManage: true } })
+    const change = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(
+      (b) => b.getAttribute('aria-label') === t('network.change.button'),
+    )
+    // eth0, wlan0, docker0, eth1
+    change.at(-1)!.click()
+    await settle()
+    expect((document.querySelector('#net-dns') as HTMLInputElement).value).toBe('9.9.9.9')
+    await submit('[role="dialog"] form')
+    expect(called('PUT', '/api/v1/network/interfaces/eth1')[0]?.body).toMatchObject({
+      ipv4: { mode: 'dhcp' },
+      ipv6: 'off',
+      dns: ['9.9.9.9'],
+    })
   })
 
   it('offers no changes where zendiloOS does not manage the network', async () => {

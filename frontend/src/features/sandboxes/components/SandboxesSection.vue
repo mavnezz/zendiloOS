@@ -10,6 +10,7 @@ import { useOpenApp } from '@/shared/lib/window-section'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
+import { LoadState } from '@/shared/ui/load-state'
 
 import { useSandboxActions, useSandboxes } from '../api'
 import { type CardAction, fitsInMemory, summary, terminalSection } from '../lib/sandboxes'
@@ -25,7 +26,7 @@ const props = defineProps<{ plugin: SandboxPlugin }>()
 const { t } = useI18n()
 const openApp = useOpenApp()
 const actions = useSandboxActions()
-const { data: overview, error, isPending } = useSandboxes()
+const { data: overview, error, refetch } = useSandboxes()
 
 const creating = ref(false)
 const opened = ref<{ id: string; tab: string } | null>(null)
@@ -124,7 +125,7 @@ function reset(): void {
       </Button>
     </header>
 
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
+    <LoadState :loaded="!!overview" :error="error" :retry="refetch" />
     <Alert
       v-if="overview && !relay"
       class="border-warning/40 bg-warning/5"
@@ -145,9 +146,8 @@ function reset(): void {
       failure
     }}</Alert>
 
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
     <div
-      v-else-if="!sandboxes.length"
+      v-if="overview && !sandboxes.length"
       class="grid justify-items-center gap-3 rounded-xl border border-dashed p-10 text-center"
       data-testid="sandboxes-empty"
     >
@@ -159,7 +159,7 @@ function reset(): void {
         {{ t('sandboxes.create') }}
       </Button>
     </div>
-    <ul v-else class="grid gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
+    <ul v-else-if="overview" class="grid gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
       <li v-for="sandbox in sandboxes" :key="sandbox.id">
         <SandboxCard
           :sandbox="sandbox"

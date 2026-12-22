@@ -7,6 +7,7 @@ import type RFB from '@novnc/novnc'
 import { socketProtocols } from '@/shared/api/session-secrets'
 import { useTouchInput } from '@/shared/lib/media'
 import type { TerminalKey } from '@/shared/lib/terminal-keys'
+import { useWindowFront } from '@/shared/lib/window-section'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { TerminalKeys } from '@/shared/ui/terminal-keys'
@@ -18,12 +19,15 @@ import { characterKeys, FILL, type KeyEvent, rowKeys, typedInto } from '../lib/t
 const props = defineProps<{ vm: string }>()
 
 const { t } = useI18n()
+const front = useWindowFront()
 const frame = ref<HTMLElement | null>(null)
 const screen = ref<HTMLElement | null>(null)
 const state = ref<'connecting' | 'connected' | 'closed'>('connecting')
 /** Why it closed, as the server said in the close frame. */
 const reason = ref<string | null>(null)
 let rfb: RFB | null = null
+/** Counts connections begun and ended: noVNC may have loaded too late for one. */
+let turn = 0
 
 /**
  * noVNC speaks RFB over a WebSocket made here: the server says why it
@@ -35,7 +39,9 @@ async function connect(): Promise<void> {
   reason.value = null
   const target = screen.value
   if (!target) return
+  const mine = turn
   const { default: Client } = await import('@novnc/novnc')
+  if (mine !== turn) return
   // The CSRF token goes as a protocol: a browser's WebSocket takes no headers.
   const socket = new WebSocket(consoleUrl(props.vm), socketProtocols('binary'))
   socket.addEventListener('close', (event) => {
@@ -48,7 +54,7 @@ async function connect(): Promise<void> {
   client.background = 'transparent'
   client.addEventListener('connect', () => {
     state.value = 'connected'
-    client.focus()
+    if (front.value) client.focus()
   })
   client.addEventListener('disconnect', () => {
     state.value = 'closed'
@@ -58,6 +64,7 @@ async function connect(): Promise<void> {
 }
 
 function disconnect(): void {
+  turn += 1
   const client = rfb
   rfb = null
   try {

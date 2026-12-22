@@ -37,7 +37,7 @@ watch(
       // Only if the dialog still shows this file.
       if (source.value === url) text.value = loaded
     } catch (problem) {
-      failure.value = problemMessage(problem)
+      if (source.value === url) failure.value = problemMessage(problem)
     }
   },
   { immediate: true },

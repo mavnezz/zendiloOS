@@ -13,6 +13,7 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
 import {
@@ -33,7 +34,7 @@ const notifications = useNotifications()
 const refresh = useRefreshDocker()
 /** A backup, restore or import runs: no backup is deleted meanwhile, and the list is asked again. */
 const working = computed(() => backupWorkRuns(jobs.list))
-const { data: groups, error, isPending } = useBackupGroups(working)
+const { data: groups, error, refetch } = useBackupGroups(working)
 const { data: volumes } = useVolumes()
 const filter = ref('')
 const restoring = ref<VolumeBackup | null>(null)
@@ -101,132 +102,138 @@ const variants = { running: 'info', succeeded: 'success', failed: 'destructive' 
         {{ t('docker.backups.import') }}
       </Button>
     </div>
-    <Alert v-if="error || failure" variant="destructive">{{
-      failure ?? problemMessage(error)
-    }}</Alert>
-    <div v-if="isPending" class="h-40 animate-pulse rounded-xl bg-muted" />
-    <p v-else-if="!shown.length" class="py-16 text-center text-sm text-muted-foreground">
-      {{ t('docker.backups.none') }}
-    </p>
-    <section
-      v-for="group in shown"
-      :key="group.volume"
-      class="overflow-hidden rounded-xl border bg-card"
-      :aria-label="group.volume"
+    <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
+    <LoadState
+      :loaded="groups !== undefined"
+      :error="error"
+      :retry="refetch"
+      :empty="!groups?.length"
+      :empty-text="t('docker.backups.none')"
+      :no-match="!shown.length"
     >
-      <header class="grid gap-1 border-b bg-muted/50 px-4 py-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <h3 class="font-medium break-all">{{ group.volume }}</h3>
-          <Badge
-            v-if="!group.exists"
-            variant="destructive"
-            :title="t('docker.backups.deletedHint')"
-            >{{ t('docker.backups.deleted') }}</Badge
-          >
-          <span class="text-sm text-muted-foreground">{{ planText(group) }}</span>
-          <Badge v-if="group.plan?.paused" variant="warning">{{
-            t('docker.backups.paused')
-          }}</Badge>
-          <span v-if="group.plan?.paused" class="ml-auto flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" :disabled="!group.exists" @click="resume(group)">
-              <Play />
-              {{ t('docker.backups.resume') }}
-            </Button>
-            <Button size="sm" variant="ghost" class="text-destructive" @click="ending = group">{{
-              t('docker.backups.deletePlan')
-            }}</Button>
-          </span>
-        </div>
-        <p v-if="group.plan?.paused" class="text-xs text-muted-foreground">
-          {{ t('docker.backups.pausedHint') }}
-          {{ group.exists ? t('docker.backups.pausedBack') : t('docker.backups.pausedGone') }}
-        </p>
-      </header>
-      <p v-if="!group.backups.length" class="px-4 py-6 text-center text-sm text-muted-foreground">
-        {{ t('docker.volumes.list.none') }}
-      </p>
-      <Table v-else>
-        <TableHeader>
-          <TableRow class="hover:bg-transparent">
-            <TableHead>{{ t('docker.volumes.list.when') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.list.size') }}</TableHead>
-            <TableHead>{{ t('docker.volumes.list.result') }}</TableHead>
-            <TableHead class="hidden @3xl:table-cell">{{ t('docker.volumes.list.by') }}</TableHead>
-            <TableHead class="w-24"
-              ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
+      <section
+        v-for="group in shown"
+        :key="group.volume"
+        class="overflow-hidden rounded-xl border bg-card"
+        :aria-label="group.volume"
+      >
+        <header class="grid gap-1 border-b bg-muted/50 px-4 py-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="font-medium break-all">{{ group.volume }}</h3>
+            <Badge
+              v-if="!group.exists"
+              variant="destructive"
+              :title="t('docker.backups.deletedHint')"
+              >{{ t('docker.backups.deleted') }}</Badge
             >
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="backup in group.backups" :key="backup.id">
-            <TableCell>
-              <span class="grid gap-0.5">
-                <span class="whitespace-nowrap">{{
-                  formatDateTime(backup.started_at * 1000)
-                }}</span>
-                <span
-                  v-if="backup.archive"
-                  class="font-mono text-xs break-all text-muted-foreground"
-                  >{{ backup.archive }}</span
-                >
-              </span>
-            </TableCell>
-            <TableCell class="whitespace-nowrap tabular-nums">{{
-              backup.archive_bytes == null ? '–' : formatBytes(backup.archive_bytes)
-            }}</TableCell>
-            <TableCell>
-              <span class="grid justify-items-start gap-0.5">
-                <span class="flex flex-wrap gap-1">
-                  <Badge :variant="variants[backup.state]">{{
-                    t(`docker.volumes.list.states.${backup.state}`)
-                  }}</Badge>
-                  <Badge
-                    v-if="backup.imported"
-                    variant="outline"
-                    :title="t('docker.backups.importedHint')"
-                    >{{ t('docker.backups.imported') }}</Badge
+            <span class="text-sm text-muted-foreground">{{ planText(group) }}</span>
+            <Badge v-if="group.plan?.paused" variant="warning">{{
+              t('docker.backups.paused')
+            }}</Badge>
+            <span v-if="group.plan?.paused" class="ml-auto flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" :disabled="!group.exists" @click="resume(group)">
+                <Play />
+                {{ t('docker.backups.resume') }}
+              </Button>
+              <Button size="sm" variant="ghost" class="text-destructive" @click="ending = group">{{
+                t('docker.backups.deletePlan')
+              }}</Button>
+            </span>
+          </div>
+          <p v-if="group.plan?.paused" class="text-xs text-muted-foreground">
+            {{ t('docker.backups.pausedHint') }}
+            {{ group.exists ? t('docker.backups.pausedBack') : t('docker.backups.pausedGone') }}
+          </p>
+        </header>
+        <p v-if="!group.backups.length" class="px-4 py-6 text-center text-sm text-muted-foreground">
+          {{ t('docker.volumes.list.none') }}
+        </p>
+        <Table v-else>
+          <TableHeader>
+            <TableRow class="hover:bg-transparent">
+              <TableHead>{{ t('docker.volumes.list.when') }}</TableHead>
+              <TableHead>{{ t('docker.volumes.list.size') }}</TableHead>
+              <TableHead>{{ t('docker.volumes.list.result') }}</TableHead>
+              <TableHead class="hidden @3xl:table-cell">{{
+                t('docker.volumes.list.by')
+              }}</TableHead>
+              <TableHead class="w-24"
+                ><span class="sr-only">{{ t('people.actions') }}</span></TableHead
+              >
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="backup in group.backups" :key="backup.id">
+              <TableCell>
+                <span class="grid gap-0.5">
+                  <span class="whitespace-nowrap">{{
+                    formatDateTime(backup.started_at * 1000)
+                  }}</span>
+                  <span
+                    v-if="backup.archive"
+                    class="font-mono text-xs break-all text-muted-foreground"
+                    >{{ backup.archive }}</span
                   >
                 </span>
-                <span v-if="backup.error" class="text-xs break-words text-destructive">{{
-                  backup.error
-                }}</span>
-              </span>
-            </TableCell>
-            <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
-              backup.started_by ??
-              (backup.imported ? t('docker.backups.imported') : t('docker.volumes.list.schedule'))
-            }}</TableCell>
-            <TableCell>
-              <span class="flex justify-end">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  :disabled="
-                    backup.state !== 'succeeded' || volumeJob(jobs.list, group.volume) !== undefined
-                  "
-                  :title="t('docker.volumes.list.restore')"
-                  :aria-label="t('docker.volumes.list.restore')"
-                  @click="restoring = backup"
-                >
-                  <RotateCcw />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="text-destructive"
-                  :disabled="backup.state === 'running' || working"
-                  :title="t('docker.backups.remove')"
-                  :aria-label="t('docker.backups.remove')"
-                  @click="removing = backup"
-                >
-                  <Trash2 />
-                </Button>
-              </span>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </section>
+              </TableCell>
+              <TableCell class="whitespace-nowrap tabular-nums">{{
+                backup.archive_bytes == null ? '–' : formatBytes(backup.archive_bytes)
+              }}</TableCell>
+              <TableCell>
+                <span class="grid justify-items-start gap-0.5">
+                  <span class="flex flex-wrap gap-1">
+                    <Badge :variant="variants[backup.state]">{{
+                      t(`docker.volumes.list.states.${backup.state}`)
+                    }}</Badge>
+                    <Badge
+                      v-if="backup.imported"
+                      variant="outline"
+                      :title="t('docker.backups.importedHint')"
+                      >{{ t('docker.backups.imported') }}</Badge
+                    >
+                  </span>
+                  <span v-if="backup.error" class="text-xs break-words text-destructive">{{
+                    backup.error
+                  }}</span>
+                </span>
+              </TableCell>
+              <TableCell class="hidden text-muted-foreground @3xl:table-cell">{{
+                backup.started_by ??
+                (backup.imported ? t('docker.backups.imported') : t('docker.volumes.list.schedule'))
+              }}</TableCell>
+              <TableCell>
+                <span class="flex justify-end">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    :disabled="
+                      backup.state !== 'succeeded' ||
+                      volumeJob(jobs.list, group.volume) !== undefined
+                    "
+                    :title="t('docker.volumes.list.restore')"
+                    :aria-label="t('docker.volumes.list.restore')"
+                    @click="restoring = backup"
+                  >
+                    <RotateCcw />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="text-destructive"
+                    :disabled="backup.state === 'running' || working"
+                    :title="t('docker.backups.remove')"
+                    :aria-label="t('docker.backups.remove')"
+                    @click="removing = backup"
+                  >
+                    <Trash2 />
+                  </Button>
+                </span>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </section>
+    </LoadState>
     <RestoreDialog
       :open="restoring !== null"
       :backup="restoring"

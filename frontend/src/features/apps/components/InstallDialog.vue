@@ -256,6 +256,7 @@ const required = 'text-destructive'
 <template>
   <ModalDialog
     v-model:open="open"
+    keeps-input
     :title="t(titles[step])"
     :description="
       step === 'place'

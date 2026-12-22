@@ -7,13 +7,14 @@ import type { AppProject, InstalledApp } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
 import { useNotifications } from '@/shared/lib/notifications'
-import { useOpenApp } from '@/shared/lib/window-section'
+import { useOpenApp, useWindowVisible } from '@/shared/lib/window-section'
 import { type Action, ActionMenu } from '@/shared/ui/action-menu'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { ModalDialog } from '@/shared/ui/dialog'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 
 import { iconUrl, useAppProjects, useInstallActions, useInstalled, webUrl } from '../api'
 import { appText } from '../texts'
@@ -38,7 +39,10 @@ const confirm = ref('')
 const removeError = ref<string | null>(null)
 
 // What Docker reports changes without a job: look again now and then.
-const timer = window.setInterval(() => void actions.refresh(), 15_000)
+const visible = useWindowVisible()
+const timer = window.setInterval(() => {
+  if (visible?.value !== false) void actions.refresh()
+}, 15_000)
 onBeforeUnmount(() => window.clearInterval(timer))
 watch(
   () =>
@@ -51,7 +55,9 @@ watch(
 )
 
 const error = computed(() => projects.error.value ?? earlier.error.value)
-const pending = computed(() => projects.isPending.value || earlier.isPending.value)
+/** Both lists are there: only then is it known that nothing is installed. */
+const known = computed(() => projects.data.value !== undefined && earlier.data.value !== undefined)
+const retry = () => Promise.all([projects.refetch(), earlier.refetch()])
 const byName = <T extends { name: string; translations: AppProject['translations'] }>(list: T[]) =>
   [...list].sort((a, b) =>
     appText(a, 'name', locale.value).localeCompare(appText(b, 'name', locale.value)),
@@ -133,9 +139,11 @@ async function showLogs(app: InstalledApp): Promise<void> {
   logs.value = ''
   logsError.value = null
   try {
-    logs.value = (await actions.logs(app.id)).text
+    const { text } = await actions.logs(app.id)
+    // Only if the dialog still shows this app.
+    if (logsOf.value?.id === app.id) logs.value = text
   } catch (problem) {
-    logsError.value = problemMessage(problem)
+    if (logsOf.value?.id === app.id) logsError.value = problemMessage(problem)
   }
 }
 
@@ -168,25 +176,23 @@ const counter =
 -->
 <template>
   <div class="grid gap-6">
-    <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-
     <section class="grid">
       <h2 :class="heading">
         {{ t('appStore.sections.installed') }} <span :class="counter">{{ count }}</span>
       </h2>
-      <div v-if="pending" class="mt-4 h-40 animate-pulse rounded-xl bg-muted" />
-      <div
-        v-else-if="!count"
-        class="grid justify-items-start gap-2 py-6 text-sm text-muted-foreground"
-      >
-        <p>{{ t('appStore.installed.empty') }}</p>
-        <Button size="sm" variant="outline" @click="emit('store')">{{
-          t('appStore.installed.toStore')
-        }}</Button>
-      </div>
-      <p v-else-if="made.length" class="mt-1 text-sm text-muted-foreground">
-        {{ t('appStore.installed.projectsHint') }}
-      </p>
+      <LoadState :loaded="known" :error="error" :retry="retry" :empty="!count" class="mt-4">
+        <template #empty>
+          <div class="grid justify-items-start gap-2 py-6 text-sm text-muted-foreground">
+            <p>{{ t('appStore.installed.empty') }}</p>
+            <Button size="sm" variant="outline" @click="emit('store')">{{
+              t('appStore.installed.toStore')
+            }}</Button>
+          </div>
+        </template>
+        <p v-if="made.length" class="mt-1 text-sm text-muted-foreground">
+          {{ t('appStore.installed.projectsHint') }}
+        </p>
+      </LoadState>
       <ul class="grid gap-x-10 @2xl:grid-cols-2 @5xl:grid-cols-3">
         <li v-for="project in made" :key="project.project">
           <AppRow
