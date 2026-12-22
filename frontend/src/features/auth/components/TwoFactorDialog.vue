@@ -167,6 +167,7 @@ function download(): void {
 <template>
   <ModalDialog
     v-model:open="open"
+    :locked="step === 'codes'"
     :title="t('twoFactor.title')"
     :description="t('twoFactor.description')"
     :close-label="t('desktop.close')"

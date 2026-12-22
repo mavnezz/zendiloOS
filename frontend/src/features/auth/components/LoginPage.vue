@@ -138,7 +138,7 @@ function startOver(): void {
 <template>
   <AuthFrame>
     <Card>
-      <CardContent class="pt-6">
+      <CardContent>
         <form v-if="!challenge" class="grid gap-5" @submit.prevent="submit">
           <Alert v-if="error" variant="destructive">{{ error }}</Alert>
           <div class="grid gap-2">

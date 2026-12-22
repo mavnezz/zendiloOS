@@ -136,6 +136,29 @@ describe('two-factor sign-in', () => {
     )
   })
 
+  it('is only left with the recovery codes once they are said to be saved', async () => {
+    answer('GET', '/api/v1/auth/two-factor', { enabled: false, recovery_codes_left: 0 })
+    answer('POST', '/api/v1/auth/two-factor/setup', { secret: SECRET, uri: 'otpauth://totp/x' })
+    answer('POST', '/api/v1/auth/two-factor/confirm', { recovery_codes: CODES })
+    await show()
+    const close = () => document.querySelector('[role="dialog"] [aria-label="Close"]')
+    expect(close()).not.toBeNull()
+    await click('Set up')
+    await type('#two-factor-password', 'correct horse battery')
+    await click('Continue')
+    await type('#two-factor-code', '123456')
+    await click('Turn on')
+
+    expect(close()).toBeNull()
+    document
+      .querySelector('[role="dialog"]')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    await settle()
+    expect(page()).toContain('abcde-fghjk')
+  })
+
   it('copies the key and the recovery codes and downloads them', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
