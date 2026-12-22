@@ -1,14 +1,21 @@
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+
+import { formatNumber } from '@/shared/lib/format'
+
 import { useSmartReport } from '../api'
 import SmartBadge from './SmartBadge.vue'
 
+const { t } = useI18n()
 const props = defineProps<{ disk: string }>()
 const { data: report, isPending } = useSmartReport(() => props.disk)
 
 /** Hours powered on as days or years, for a quick read. */
 function age(hours: number): string {
   const days = hours / 24
-  return days >= 365 ? `${(days / 365).toFixed(1)} y` : `${Math.round(days)} d`
+  return days >= 365
+    ? t('duration.years', { n: formatNumber(days / 365, 1, true) })
+    : t('duration.days', { n: Math.round(days) })
 }
 </script>
 
