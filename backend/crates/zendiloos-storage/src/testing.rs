@@ -14,16 +14,16 @@ use zendiloos_kernel::{AuditLog, Clock, PortError, RequestContext};
 use crate::application::ports::{
     AdminError, ArraySource, BlockDeviceSource, DiskInventoryStore, DiskLocator, DriveUsers, EjectedDrives,
     EnclosureCatalog, EnclosureStore, KnownPools, MachineSource, Mounted, NewPool, PlanTokens, PoolAdmin,
-    PoolImport, RemovableHost, SeenDisk, SelfTestPlanStore, SmartSource, Steps, VolumeObserver,
-    VolumeOccupants, ZfsSource,
+    PoolErrorsTold, PoolImport, RemovableHost, SeenDisk, SelfTestPlanStore, SmartSource, Steps,
+    VolumeObserver, VolumeOccupants, ZfsSource,
 };
 use crate::application::{StoragePorts, StorageUseCases};
 use crate::domain::{
     Array, ArrayMember, Binding, BlockDevice, Chassis, ChassisStyle, DeviceKind, DmiMatch, EnclosureChoice,
-    EnclosureModel, Filesystem, FrontPanel, ImportablePool, InventoryDetails, InventoryRecord, KnownPool,
-    Layout, Machine, MemberState, Numbering, Occupant, Orientation, PanelSide, Pool, PoolDevice, PoolLayout,
-    PoolSpace, Scan, ScanKind, ScanState, SelfTestKind, Slot, SlotForm, SlotGroup, Slots, SmartData,
-    SmartProtocol, SmartReport, SpaceUsage, VdevState, VolumeNumber,
+    EnclosureModel, ErrorsTold, Filesystem, FrontPanel, ImportablePool, InventoryDetails, InventoryRecord,
+    KnownPool, Layout, Machine, MemberState, Numbering, Occupant, Orientation, PanelSide, Pool, PoolDevice,
+    PoolLayout, PoolSpace, Scan, ScanKind, ScanState, SelfTestKind, Slot, SlotForm, SlotGroup, Slots,
+    SmartData, SmartProtocol, SmartReport, SpaceUsage, VdevState, VolumeNumber,
 };
 
 #[derive(Default)]
@@ -50,6 +50,10 @@ pub struct FakeStorage {
     pub stick_plugged: Mutex<u64>,
     /// The drives ejected, as the database keeps them.
     pub ejected: Mutex<std::collections::BTreeMap<String, Option<String>>>,
+    /// Files with permanent errors on `tank`.
+    pub data_errors: Mutex<u64>,
+    /// What was told of the pools' damage, by GUID.
+    pub errors_told: Mutex<std::collections::BTreeMap<String, ErrorsTold>>,
     /// Reading or writing which drives are ejected fails while set.
     pub ejected_fails: Mutex<bool>,
     /// What the firmware calls the machine.
@@ -257,6 +261,7 @@ impl FakeStorage {
             ejected: fake.clone(),
             drive_users: fake.clone(),
         };
+            errors_told: fake.clone(),
         (ports, fake)
     }
 
@@ -762,7 +767,7 @@ impl ZfsSource for FakeStorage {
             size_bytes: 4 << 40,
             allocated_bytes: 1 << 40,
             scan: self.scan.lock().unwrap().clone(),
-            data_errors: 0,
+            data_errors: *self.data_errors.lock().unwrap(),
             volume: VolumeNumber::new(1),
             space: Some(PoolSpace { used_bytes: 1 << 40, available_bytes: 3 << 40, mounted: true }),
         }])
@@ -868,6 +873,18 @@ impl EjectedDrives for FakeStorage {
     }
 
     async fn forget(&self, id: &str) -> Result<(), PortError> {
+#[async_trait]
+impl PoolErrorsTold for FakeStorage {
+    async fn told(&self) -> Result<std::collections::BTreeMap<String, ErrorsTold>, PortError> {
+        Ok(self.errors_told.lock().unwrap().clone())
+    }
+
+    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError> {
+        self.errors_told.lock().unwrap().insert(guid.to_owned(), told);
+        Ok(())
+    }
+}
+
         self.ejected.lock().unwrap().remove(id);
         Ok(())
     }

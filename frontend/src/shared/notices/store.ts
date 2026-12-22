@@ -28,7 +28,7 @@ export function wording(notification: ServerNotification): { title: string; body
     else if (te(service)) params.service = t(service)
   }
   if (!te(`${key}.title`)) return { title: notification.code }
-  const count = Number(params.errors ?? 0)
+  const count = Number(params.errors ?? params.files ?? 0)
   let body = `${key}.body`
   if (notification.code === 'updates_available' && !params.version) body = `${key}.bodyDebian`
   // An eMMC is soldered to the board: the system moves instead.

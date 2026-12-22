@@ -1829,6 +1829,7 @@ const de: Messages = {
         disk_health: 'Platte meldet Probleme',
         volume_filling: 'Pool wird voll',
         scrub_errors: 'Datenprüfung hat Fehler gefunden',
+        pool_data_errors: 'Pool hat beschädigte Dateien',
         scrub_finished: 'Datenprüfung ohne Fehler abgeschlossen',
         resilver_finished: 'Pool wiederhergestellt',
         removable_pulled: 'Laufwerk ohne Auswerfen abgezogen',
@@ -1836,6 +1837,7 @@ const de: Messages = {
         updates_available: 'Updates verfügbar',
         updates_installed: 'Updates installiert',
         updates_failed: 'Update fehlgeschlagen',
+        vms_not_started: 'Virtuelle Maschinen nicht gestartet',
         network_drift: 'Netzwerkdateien außerhalb von zendiloOS geändert',
         pools_not_imported: 'Pools nicht importiert',
         pools_not_the_configurations: 'Pools, die nicht die der Konfiguration sind',
@@ -4850,6 +4852,14 @@ const de: Messages = {
     },
     resilver_finished: {
       title: 'Pool {pool} ist wiederhergestellt',
+    pool_data_errors: {
+      title: 'Pool {pool} hat beschädigte Dateien',
+      body: 'Dateien haben Fehler, die ZFS nicht reparieren kann. | Eine Datei hat Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die gute Kopie verdrängen. | {files} Dateien haben Fehler, die ZFS nicht reparieren kann. Spielen Sie sie aus einer Sicherung zurück, bevor die nächsten Sicherungen die guten Kopien verdrängen.',
+    },
+    vms_not_started: {
+      title: 'Virtuelle Maschinen nicht gestartet',
+      body: 'Sie starten mit dem NAS, blieben aber aus: {names}. Starten Sie sie von Hand; schlägt das fehl, steht dort, woran es liegt.',
+    },
       body: 'Keine Fehler. | Ein Fehler wurde gefunden. | {errors} Fehler wurden gefunden.',
     },
     scrub_finished: {

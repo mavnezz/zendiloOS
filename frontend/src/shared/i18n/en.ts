@@ -1788,6 +1788,7 @@ const en = {
         disk_health: 'Disk reports problems',
         volume_filling: 'Pool filling up',
         scrub_errors: 'Data check found errors',
+        pool_data_errors: 'Pool has damaged files',
         scrub_finished: 'Data check finished without errors',
         resilver_finished: 'Pool rebuilt',
         removable_pulled: 'Drive pulled out without ejecting',
@@ -1795,6 +1796,7 @@ const en = {
         updates_available: 'Updates available',
         updates_installed: 'Updates installed',
         updates_failed: 'Update failed',
+        vms_not_started: 'Virtual machines did not start',
         network_drift: 'Network files changed outside zendiloOS',
         pools_not_imported: 'Pools not imported',
         pools_not_the_configurations: 'Pools that are not the configuration’s',
@@ -4753,6 +4755,14 @@ const en = {
     },
     resilver_finished: {
       title: 'Pool {pool} is rebuilt',
+    pool_data_errors: {
+      title: 'Pool {pool} has damaged files',
+      body: 'Files have errors that ZFS cannot repair. | One file has errors that ZFS cannot repair. Restore it from a backup before the next backups replace the good copy. | {files} files have errors that ZFS cannot repair. Restore them from a backup before the next backups replace the good copies.',
+    },
+    vms_not_started: {
+      title: 'Virtual machines did not start',
+      body: 'They start with the NAS but stayed off: {names}. Start them by hand; should that fail, it says why.',
+    },
       body: 'No errors. | One error was found. | {errors} errors were found.',
     },
     scrub_finished: {

@@ -9,9 +9,9 @@ use async_trait::async_trait;
 use zendiloos_kernel::{PortError, RequestContext, Timestamp};
 
 use crate::domain::{
-    Array, BlockDevice, EnclosureChoice, EnclosureModel, ImportablePool, InventoryDetails, InventoryRecord,
-    KnownPool, Machine, Occupant, Pool, PoolLayout, PoolName, RemovableDrive, ScheduledSelfTest,
-    SelfTestKind, SelfTestPlan, SmartReport, VolumeNumber,
+    Array, BlockDevice, EnclosureChoice, EnclosureModel, ErrorsTold, ImportablePool, InventoryDetails,
+    InventoryRecord, KnownPool, Machine, Occupant, Pool, PoolLayout, PoolName, RemovableDrive,
+    ScheduledSelfTest, SelfTestKind, SelfTestPlan, SmartReport, VolumeNumber,
 };
 
 /// The host's block device tree.
@@ -380,6 +380,16 @@ pub trait DiskInventoryStore: Send + Sync {
     /// The serial numbers two disks were seen reporting at once, as the
     /// disks of some USB docks report their bridge's: their disks are kept
     /// by serial number and port ([`crate::domain::serial_key`]).
+/// What administrators were last told of the pools' damage, in the
+/// database, so that a restart neither repeats nor misses any.
+#[async_trait]
+pub trait PoolErrorsTold: Send + Sync {
+    /// By the pool's GUID, as [`crate::domain::Pool::guid`] has it.
+    async fn told(&self) -> Result<BTreeMap<String, ErrorsTold>, PortError>;
+
+    async fn tell(&self, guid: &str, told: ErrorsTold) -> Result<(), PortError>;
+}
+
     async fn shared_serials(&self) -> Result<BTreeSet<String>, PortError>;
 
     /// Notes `serials` as shared, for good: forgetting a disk does not

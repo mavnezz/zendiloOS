@@ -58,11 +58,12 @@ use zendiloos_infra::sqlite::{
     SqliteBackupAccounts, SqliteBackupRuns, SqliteBackupSettings, SqliteBackupTasks, SqliteCertificates,
     SqliteChannels, SqliteConfigurationPlans, SqliteDiskInventory, SqliteEjectedDrives, SqliteEnclosure,
     SqliteFirewall, SqliteGroups, SqliteInstalledApps, SqliteJobs, SqliteNetworkSettings,
-    SqliteNotifications, SqliteOperators, SqlitePreferences, SqliteProjects, SqliteSandboxBases,
-    SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces, SqliteSandboxSettings, SqliteSandboxes,
-    SqliteSecurity, SqliteSelfTestPlans, SqliteSessions, SqliteShareProjects, SqliteShares,
-    SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups,
-    SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
+    SqliteNotifications, SqliteOperators, SqlitePoolErrorsTold, SqlitePreferences, SqliteProjects,
+    SqliteSandboxBases, SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces,
+    SqliteSandboxSettings, SqliteSandboxes, SqliteSecurity, SqliteSelfTestPlans, SqliteSessions,
+    SqliteShareProjects, SqliteShares, SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings,
+    SqliteUpsSettings, SqliteVmBackups, SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms,
+    SqliteVolumeBackups,
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
@@ -269,6 +270,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         enclosure: Arc::new(SqliteEnclosure::new(database.clone())),
         inventory: Arc::new(SqliteDiskInventory::new(database.clone())),
         ejected: Arc::new(SqliteEjectedDrives::new(database.clone())),
+        errors_told: Arc::new(SqlitePoolErrorsTold::new(database.clone())),
         drive_users: Arc::new(drive_users.clone()),
         admin: agent_storage,
         jobs: jobs.clone(),

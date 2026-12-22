@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pool_errors_told (guid, data_errors, scan_started_at) VALUES (?, ?, ?)\n             ON CONFLICT (guid) DO UPDATE SET data_errors = excluded.data_errors,\n                 scan_started_at = excluded.scan_started_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "bce834ec4d46e8ee5132033391a630bd9b053f4c1f85675f77c0ef0b7f2b0701"
+}

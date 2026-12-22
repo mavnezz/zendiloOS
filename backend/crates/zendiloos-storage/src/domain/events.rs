@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use zendiloos_kernel::Timestamp;
+
 use super::overview::SlotName;
 use super::pool::{Pool, ScanKind, ScanState, VdevState};
 use super::smart::Health;
@@ -25,6 +27,11 @@ pub enum StorageEvent {
         pool: String,
         kind: ScanKind,
         errors: u64,
+    },
+    /// Files with errors ZFS cannot repair: found, or many more by now.
+    DataErrors {
+        pool: String,
+        files: u64,
     },
     VolumeFilling {
         pool: String,
@@ -92,6 +99,46 @@ pub fn pool_events(before: Option<&[Pool]>, after: &[Pool]) -> Vec<StorageEvent>
     events
 }
 
+/// What was last told of a pool's damage, kept across restarts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ErrorsTold {
+    /// Files with permanent errors.
+    pub data_errors: u64,
+    /// When the last finished scan known started.
+    pub scan_started_at: Option<Timestamp>,
+}
+
+/// What of `pool`'s damage is new since it was last `told`, and what is told
+/// then. Permanent data errors are told when there are any for the first
+/// time and each time they doubled, not with every damaged file read; as
+/// they fall (files deleted, a scrub since), so does what was told, and new
+/// ones are told again. A finished scan with errors is told on the first
+/// look (`first`) too, unless it was: it may have ended while zendiloosd
+/// was not running; later looks have [`pool_events`] for that.
+pub fn error_events(pool: &Pool, told: ErrorsTold, first: bool) -> (Vec<StorageEvent>, ErrorsTold) {
+    let mut events = Vec::new();
+    let mut now = told;
+    if let Some(scan) = pool.scan.as_ref().filter(|scan| scan.state == ScanState::Finished) {
+        if first && scan.errors > 0 && told.scan_started_at != Some(scan.started_at) {
+            events.push(StorageEvent::ScanFinished {
+                pool: pool.name.clone(),
+                kind: scan.kind,
+                errors: scan.errors,
+            });
+        }
+        now.scan_started_at = Some(scan.started_at);
+    }
+    let files = pool.data_errors;
+    if files > 0 && files >= told.data_errors.saturating_mul(2) {
+        events.push(StorageEvent::DataErrors { pool: pool.name.clone(), files });
+        now.data_errors = files;
+    } else if matches!(pool.state, VdevState::Online | VdevState::Degraded) {
+        // A pool that does not work may count none.
+        now.data_errors = told.data_errors.min(files);
+    }
+    (events, now)
+}
+
 /// A disk whose SMART verdict got worse than `before` (absent: good).
 pub fn disk_event(
     disk: &str,
@@ -109,8 +156,6 @@ pub fn disk_event(
 
 #[cfg(test)]
 mod tests {
-    use zendiloos_kernel::Timestamp;
-
     use super::*;
     use crate::domain::pool::{PoolLayout, PoolSpace, Scan};
 
@@ -196,6 +241,43 @@ mod tests {
                 StorageEvent::VolumeFilling { pool: "tank".into(), percent: 90 },
             ]
         );
+    }
+
+    #[test]
+    fn permanent_errors_are_told_once_and_as_they_double() {
+        let mut told = ErrorsTold::default();
+        let mut look = |files: u64, state: VdevState| {
+            let (events, now) =
+                error_events(&Pool { data_errors: files, ..pool(state, None, 10) }, told, false);
+            told = now;
+            events
+        };
+        let found = |files| vec![StorageEvent::DataErrors { pool: "tank".into(), files }];
+        assert_eq!(look(0, VdevState::Online), []);
+        assert_eq!(look(2, VdevState::Online), found(2));
+        assert_eq!(look(2, VdevState::Online), []);
+        assert_eq!(look(3, VdevState::Online), [], "not with every file");
+        assert_eq!(look(4, VdevState::Degraded), found(4));
+        assert_eq!(look(0, VdevState::Suspended), []);
+        assert_eq!(look(4, VdevState::Online), [], "a pool that did not work counted none");
+        assert_eq!(look(0, VdevState::Online), []);
+        assert_eq!(look(1, VdevState::Online), found(1), "new ones after they were gone");
+    }
+
+    #[test]
+    fn a_scan_that_ended_with_errors_unseen_is_told_on_the_first_look_once() {
+        let mut ended = pool(VdevState::Online, Some(ScanState::Finished), 10);
+        let scan = ended.scan.as_mut().unwrap();
+        (scan.kind, scan.errors, scan.started_at) = (ScanKind::Scrub, 3, Timestamp::from_unix_seconds(100));
+        let (events, told) = error_events(&ended, ErrorsTold::default(), true);
+        assert_eq!(
+            events,
+            [StorageEvent::ScanFinished { pool: "tank".into(), kind: ScanKind::Scrub, errors: 3 }]
+        );
+        assert_eq!(error_events(&ended, told, true).0, [], "after the next restart");
+        assert_eq!(error_events(&ended, ErrorsTold::default(), false).0, [], "the later looks see it end");
+        ended.scan.as_mut().unwrap().errors = 0;
+        assert_eq!(error_events(&ended, ErrorsTold::default(), true).0, [], "nothing found is no problem");
     }
 
     #[test]
