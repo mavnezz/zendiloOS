@@ -1,7 +1,7 @@
-import { useQuery } from '@tanstack/vue-query'
 import { computed } from 'vue'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type { Job, SandboxBase, SandboxPlugin } from '@/shared/api/types'
 
 /**

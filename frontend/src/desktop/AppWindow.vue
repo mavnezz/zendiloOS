@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronLeft, Copy, Minus, Square, X } from 'lucide-vue-next'
-import { computed, provide } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { cn } from '@/shared/lib/utils'
@@ -24,6 +24,34 @@ const props = defineProps<{
 const { t } = useI18n()
 const windows = useWindows()
 
+const visible = computed(() => !props.window.minimized && (!props.compact || props.active))
+const frame = ref<HTMLElement | null>(null)
+
+/** What had the keyboard when the window opened: it gets it back. */
+const opener = document.activeElement
+const inside = () => !!frame.value?.contains(document.activeElement)
+
+// The keyboard follows the window in front, unless its app has it already.
+watch(
+  () => props.active && visible.value,
+  async (front) => {
+    if (!front) return
+    await nextTick()
+    if (!inside()) frame.value?.focus({ preventScroll: true })
+  },
+  { immediate: true },
+)
+
+/** Without another window to go to, the keyboard goes back to where it was. */
+async function giveBack(): Promise<void> {
+  const had = inside()
+  await nextTick()
+  if (had && !windows.active && opener instanceof HTMLElement && opener.isConnected)
+    opener.focus({ preventScroll: true })
+}
+watch(visible, (shows) => !shows && void giveBack(), { flush: 'pre' })
+onBeforeUnmount(() => void giveBack())
+
 // The app's page belongs to the window, so it survives a reload.
 provide(WINDOW_SECTION, {
   section: computed(() => props.window.section),
@@ -32,6 +60,8 @@ provide(WINDOW_SECTION, {
     const other = findApp(id)
     if (other) windows.open(other, section)
   },
+  visible,
+  front: computed(() => props.active && visible.value),
 })
 const title = computed(() => t(`apps.${props.app.id}`))
 const fills = computed(() => props.compact || props.window.maximized)
@@ -79,14 +109,37 @@ function endDrag(): void {
   drag = null
 }
 
+/** How far one press of an arrow key moves the window or its edge. */
+const STEP = 24
+const ARROWS: Record<string, [x: number, y: number]> = {
+  ArrowLeft: [-STEP, 0],
+  ArrowRight: [STEP, 0],
+  ArrowUp: [0, -STEP],
+  ArrowDown: [0, STEP],
+}
+
+/** On the title bar the arrow keys move the window, with Shift they size it. */
+function onArrow(event: KeyboardEvent): void {
+  const by = ARROWS[event.key]
+  if (!by || fills.value) return
+  event.preventDefault()
+  const { x, y, width, height } = geometry.value
+  if (event.shiftKey) {
+    const size = { width: width + by[0], height: height + by[1] }
+    windows.resize(props.app.id, size, props.app.minimum)
+  } else windows.move(props.app.id, { x: x + by[0], y: y + by[1] })
+}
+
 const control =
   'flex size-7 items-center justify-center rounded-lg text-muted-foreground outline-none transition hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5'
 </script>
 
 <template>
   <section
-    v-show="!window.minimized && (!compact || active)"
+    v-show="visible"
+    ref="frame"
     role="dialog"
+    tabindex="-1"
     :aria-label="title"
     :class="
       cn(
@@ -98,14 +151,19 @@ const control =
     "
     :style="style"
     @pointerdown="windows.focus(app.id)"
+    @focusin="!active && windows.focus(app.id)"
   >
     <header
       :class="
         cn(
-          'relative flex h-11 shrink-0 touch-none items-center gap-1 border-b bg-muted/60 px-2 select-none',
+          'relative flex h-11 shrink-0 touch-none items-center gap-1 border-b bg-muted/60 px-2 outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
           !fills && 'cursor-grab active:cursor-grabbing',
         )
       "
+      :role="fills ? undefined : 'group'"
+      :tabindex="fills ? undefined : 0"
+      :aria-label="fills ? undefined : t('desktop.titleBar')"
+      @keydown.self="onArrow"
       @pointerdown="startDrag($event, 'move')"
       @pointermove="dragTo"
       @pointerup="endDrag"

@@ -1,6 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useMutation, useQueryClient } from '@tanstack/vue-query'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type { ConfigurationPlanRequest, RestoreResult } from '@/shared/api/types'
 import { passphraseHeader } from '@/shared/lib/passphrase'
 

@@ -119,14 +119,19 @@ export class LiveClient {
   private dial(): void {
     const socket = this.open(this.url())
     this.socket = socket
+    // Events of a socket given up come late, also after the next is open.
     socket.onopen = () => {
+      if (this.socket !== socket) return
       this.retries = 0
       for (const topic of this.listeners.keys()) this.send({ type: 'subscribe', topic })
       if (this.wasOpen) for (const listener of this.reconnectListeners) listener()
       this.wasOpen = true
     }
-    socket.onmessage = (event) => this.dispatch(event.data)
+    socket.onmessage = (event) => {
+      if (this.socket === socket) this.dispatch(event.data)
+    }
     socket.onclose = (event) => {
+      if (this.socket !== socket) return
       this.socket = null
       if (event.code === SESSION_ENDED) {
         this.wanted = false

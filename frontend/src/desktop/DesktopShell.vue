@@ -264,6 +264,7 @@ async function signOut(): Promise<void> {
   <div v-else class="wallpaper fixed inset-0 flex gap-3 p-3">
     <DesktopDock
       :apps="apps"
+      :running="openWindows"
       :launcher-open="launcherOpen"
       :widgets-open="widgetsOpen"
       @launcher="launcherOpen = !launcherOpen"
