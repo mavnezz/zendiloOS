@@ -2531,16 +2531,25 @@ impl Request {
         }
     }
 
-    /// The user a long files request acts as: each has one such place at a
-    /// time, so nobody takes them all.
+    /// The user a long files request, a search or a count acts as: each has
+    /// one such place at a time, so nobody takes them all.
     pub fn acting_user(&self) -> Option<&UserName> {
         match self {
             Request::CopyEntry { user, .. }
             | Request::MoveEntry { user, .. }
             | Request::RemoveEntry { user, .. }
             | Request::ArchiveFolder { user, .. } => self.is_long().then_some(user),
+            Request::SearchFiles { user, .. } | Request::EntryFacts { user, .. } => Some(user),
             _ => None,
         }
+    }
+
+    /// A search, or the count of what a folder holds: bounded, but up to
+    /// half a minute of walking each time; in places of their own, so that
+    /// one account's never keep everybody's lists, downloads and uploads
+    /// waiting.
+    pub fn is_look(&self) -> bool {
+        matches!(self, Request::SearchFiles { .. } | Request::EntryFacts { .. })
     }
 
     /// A walk through a whole share's permissions: it has places of its
@@ -3470,7 +3479,10 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(&search, Request::SearchFiles { hidden: false, .. }));
-        assert!(!search.is_long() && search.acting_user().is_none());
+        assert!(!search.is_long() && search.is_look());
+        assert_eq!(search.acting_user(), Some(&user()), "one search each");
+        let facts = Request::EntryFacts { user: user(), location: location.clone() };
+        assert!(!facts.is_long() && facts.is_look() && facts.acting_user() == Some(&user()));
         assert_eq!((search.name(), search.role()), ("search_files", Role::Files));
         assert!(!Request::ScrubPool { pool: PoolName::parse("tank").unwrap() }.is_long());
         let bin = FileLocation { path: SharePath::parse(".recycle/anna/a.txt").unwrap(), ..location.clone() };

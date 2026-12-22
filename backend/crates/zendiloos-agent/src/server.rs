@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, watch};
 use zendiloos_agent_proto::{
-    Envelope, ErrorCode, FrameError, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Response, read_message,
+    Envelope, ErrorCode, FrameError, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Request, Response, read_message,
     write_message_with_file,
 };
 
@@ -45,6 +45,11 @@ const MAX_CONCURRENT_UNDOS: usize = 2;
 /// `zfs diff`s for sandboxes' checkpoints at once, beside the long
 /// operations: a page asks for one per checkpoint, one after another.
 const MAX_CONCURRENT_DIFFS: usize = 2;
+/// Searches and folder counts of people at once, beside everything else:
+/// each walks a tree for up to half a minute, one at a time per user.
+const MAX_CONCURRENT_LOOKS: usize = 2;
+
+type UserPlaces = std::collections::HashMap<(String, bool), Arc<Semaphore>>;
 
 /// Accepts connections from one account and answers one request each.
 #[derive(Debug, Clone)]
@@ -62,8 +67,10 @@ pub struct Server {
     count_permit: Arc<Semaphore>,
     undo_permits: Arc<Semaphore>,
     diff_permits: Arc<Semaphore>,
-    /// One long place per user at a time.
-    users: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Semaphore>>>>,
+    look_permits: Arc<Semaphore>,
+    /// One long place per user at a time, and one for a search or a count
+    /// (`true`), which never waits behind the user's own copy.
+    users: Arc<std::sync::Mutex<UserPlaces>>,
     /// Set once the agent is asked to stop: what has not started yet does
     /// not start any more.
     stopping: Arc<watch::Sender<bool>>,
@@ -84,6 +91,7 @@ impl Server {
             count_permit: Arc::new(Semaphore::new(1)),
             undo_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_UNDOS)),
             diff_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DIFFS)),
+            look_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_LOOKS)),
             users: Arc::default(),
             stopping: Arc::new(watch::channel(false).0),
         }
@@ -152,28 +160,8 @@ impl Server {
             return (error_response(ErrorCode::VersionMismatch, message), None);
         }
 
-        let permits = if envelope.request.is_walk() {
-            &self.walk_permits
-        } else if envelope.request.is_burst() {
-            &self.burst_permits
-        } else if envelope.request.is_volume_work() {
-            &self.volume_permits
-        } else if envelope.request.is_volume_end() {
-            &self.end_permits
-        } else if envelope.request.is_backup_work() {
-            &self.backup_permits
-        } else if envelope.request.is_count() {
-            &self.count_permit
-        } else if envelope.request.is_sandbox_undo() {
-            &self.undo_permits
-        } else if envelope.request.is_sandbox_changes() {
-            &self.diff_permits
-        } else if envelope.request.is_long() {
-            &self.long_permits
-        } else {
-            &self.permits
-        };
-        let own = envelope.request.acting_user().map(|user| self.user_place(user.as_str()));
+        let permits = self.places(&envelope.request);
+        let own = self.own_place(&envelope.request);
         // The request is read whole, so the connection says nothing more
         // until the client closes it: it gave up (zendiloosd's own timeout)
         // and reported a failure. While the request waits for a place or a
@@ -185,8 +173,9 @@ impl Server {
         let turn = Turn::new(gone, self.stopping.subscribe(), until);
         let (steps_out, mut steps) = tokio::sync::mpsc::unbounded_channel();
         let work = turn.scope(crate::progress::scope(steps_out, async {
-            // The user's own place first: a second long request of theirs
-            // waits behind their first, not in a place of everybody's.
+            // The user's own place first: a second long request (or search)
+            // of theirs waits behind their first, not in a place of
+            // everybody's.
             let _own = match &own {
                 Some(place) => Some(crate::waiting::wait(place.acquire()).await?),
                 None => None,
@@ -240,9 +229,39 @@ impl Server {
         (response, file)
     }
 
-    fn user_place(&self, user: &str) -> Arc<Semaphore> {
+    /// The places `request` takes one of.
+    fn places(&self, request: &Request) -> &Arc<Semaphore> {
+        if request.is_walk() {
+            &self.walk_permits
+        } else if request.is_burst() {
+            &self.burst_permits
+        } else if request.is_volume_work() {
+            &self.volume_permits
+        } else if request.is_volume_end() {
+            &self.end_permits
+        } else if request.is_backup_work() {
+            &self.backup_permits
+        } else if request.is_count() {
+            &self.count_permit
+        } else if request.is_sandbox_undo() {
+            &self.undo_permits
+        } else if request.is_sandbox_changes() {
+            &self.diff_permits
+        } else if request.is_look() {
+            &self.look_permits
+        } else if request.is_long() {
+            &self.long_permits
+        } else {
+            &self.permits
+        }
+    }
+
+    /// The place of the user's own `request` takes besides, if it takes one.
+    fn own_place(&self, request: &Request) -> Option<Arc<Semaphore>> {
+        let user = request.acting_user()?;
         let mut users = self.users.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(users.entry(user.to_owned()).or_insert_with(|| Arc::new(Semaphore::new(1))))
+        let place = users.entry((user.as_str().to_owned(), request.is_look()));
+        Some(Arc::clone(place.or_insert_with(|| Arc::new(Semaphore::new(1)))))
     }
 
     /// Nothing that has not started yet starts any more.
@@ -285,4 +304,43 @@ pub async fn serve(listener: UnixListener, server: Server, shutdown: impl Future
         tracing::info!(running = running.len(), "stopping once the running operations are done");
     }
     while running.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use zendiloos_agent_proto::Role;
+
+    use super::*;
+    use crate::config::Tools;
+    use crate::pools::{Erasable, ErasePolicy};
+
+    #[test]
+    fn searches_and_counts_take_places_of_their_own_one_per_user() {
+        let policy = Erasable::Policy(ErasePolicy::None);
+        let server = Server::new(Operations::new(Role::Files, &Tools::default(), policy).unwrap(), 0);
+        let request = |op: &str, user: &str| -> Request {
+            let at = r#"{"volume":1,"root":{"share":"media"},"path":"a"}"#;
+            let rest = match op {
+                "search_files" => format!(r#""location":{at},"text":"x""#),
+                "copy_entry" => format!(r#""from":{at},"to":{at}"#),
+                _ => format!(r#""location":{at}"#),
+            };
+            serde_json::from_str(&format!(r#"{{"op":"{op}","user":"{user}",{rest}}}"#)).unwrap()
+        };
+        let (search, facts) = (request("search_files", "anna"), request("entry_facts", "anna"));
+        let list = request("list_directory", "anna");
+        assert!(Arc::ptr_eq(server.places(&list), &server.permits), "a listing is a quick one");
+        assert!(server.own_place(&list).is_none());
+        for look in [&search, &facts] {
+            assert!(Arc::ptr_eq(server.places(look), &server.look_permits), "{}", look.name());
+        }
+
+        let own = server.own_place(&search).unwrap();
+        assert_eq!(own.available_permits(), 1);
+        assert!(Arc::ptr_eq(&own, &server.own_place(&facts).unwrap()), "one for both");
+        let copy = server.own_place(&request("copy_entry", "anna")).unwrap();
+        assert!(!Arc::ptr_eq(&own, &copy), "not behind an hour's copy of the same user");
+        let bens = server.own_place(&request("search_files", "ben")).unwrap();
+        assert!(!Arc::ptr_eq(&own, &bens));
+    }
 }

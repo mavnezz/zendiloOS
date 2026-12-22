@@ -1332,7 +1332,9 @@ impl Unit<'_> {
             args.push("--ignore-existing".into());
         }
         if !restore.paths.is_empty() {
-            let list: String = restore.paths.iter().map(|p| format!("{}\n", p.as_str())).collect();
+            // rsync takes a line that starts with `#` or `;` for a comment
+            // (with `--from0` too) and leaves it out without a word.
+            let list: String = restore.paths.iter().map(|p| format!("./{}\n", p.as_str())).collect();
             let file = self.scratch.file("paths", &list)?;
             args.push(format!("--files-from={}", file.display()));
         }
