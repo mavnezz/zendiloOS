@@ -67,7 +67,7 @@ const fn kind(key: &'static str, group: Group, level: Level) -> Kind {
 }
 
 /// Every kind zendiloOS raises, in the order the table shows them.
-pub const KINDS: [Kind; 31] = [
+pub const KINDS: [Kind; 33] = [
     // Degraded a warning; faulted, removed or unavailable an error.
     kind("pool_trouble", Group::Storage, Level::Error),
     kind("pool_recovered", Group::Storage, Level::Success),
@@ -88,6 +88,8 @@ pub const KINDS: [Kind; 31] = [
     // another pool than that one.
     kind("pools_not_the_configurations", Group::Storage, Level::Warning),
     kind("snapshot_failed", Group::Folders, Level::Warning),
+    // Look after look: once until one works.
+    kind("vm_snapshot_failed", Group::System, Level::Warning),
     // Virtual machines that start with the NAS stayed off.
     kind("vms_not_started", Group::System, Level::Warning),
     kind("updates_available", Group::System, Level::Info),
@@ -108,6 +110,8 @@ pub const KINDS: [Kind; 31] = [
     kind("certificate_not_taken", Group::Certificates, Level::Error),
     kind("firewall_blocked", Group::Security, Level::Warning),
     kind("docker_backup_failed", Group::Docker, Level::Error),
+    // On schedule only: by hand, the job says it.
+    kind("image_updates_failed", Group::Docker, Level::Error),
     kind("backup_failed", Group::Backup, Level::Error),
     // Complete but for files that could not be read.
     kind("backup_partial", Group::Backup, Level::Warning),

@@ -132,6 +132,10 @@ pub struct Names {
     pub members: HashMap<i64, Vec<i64>>,
     /// Disabled accounts: on the shares they may do nothing, as if denied.
     pub disabled: std::collections::HashSet<i64>,
+    /// Accounts whose role lets them read files only.
+    pub readers: std::collections::HashSet<i64>,
+    /// Administrators, who alone use the removable drives.
+    pub administrators: std::collections::HashSet<i64>,
 }
 
 /// An upload remembered by [`ShareRepository::add_upload`].

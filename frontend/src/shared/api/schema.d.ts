@@ -6038,7 +6038,11 @@ export interface components {
         AuditRecord: {
             /** @description Dotted name, e.g. `identity.login`. */
             action: string;
-            /** @description Account name; for failed logins the name that was tried. */
+            /**
+             * @description Account name; for failed logins the name that was tried, which may be
+             *     a password typed into the wrong field: of an account there is not
+             *     (`unknown_account`), only administrators get it.
+             */
             actor?: string | null;
             /**
              * Format: int64
@@ -8296,7 +8300,11 @@ export interface components {
             created_at: number;
             /** @description Stable code of the failure, e.g. `disk_changed`. */
             error_code?: string | null;
-            /** @description Details for administrators, e.g. a tool's message. */
+            /**
+             * @description Details for administrators, e.g. a tool's message. For the file
+             *     manager's jobs (`files.…`) only whoever started them and
+             *     administrators get it, as it may name files.
+             */
             error_detail?: string | null;
             /** Format: int64 */
             finished_at?: number | null;
@@ -13864,7 +13872,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `task_running`, `restore_running`, `drive_missing` */
+            /** @description `task_running`, `restore_running`, `drive_missing`, `drive_not_mounted` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13911,7 +13919,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `task_running`, `restore_running`, `drive_missing`, `share_missing`, `update_running` */
+            /** @description `task_running`, `restore_running`, `drive_missing`, `drive_not_mounted`, `share_missing`, `update_running` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14009,7 +14017,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `drive_missing`, `host_key_changed` */
+            /** @description `drive_missing`, `drive_not_mounted`, `host_key_changed` */
             409: {
                 headers: {
                     [name: string]: unknown;

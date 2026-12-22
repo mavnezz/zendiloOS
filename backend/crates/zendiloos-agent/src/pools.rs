@@ -235,6 +235,11 @@ fn read(path: &Path) -> Result<String, OperationError> {
 }
 
 const LIMITS: Limits = Limits { timeout: Duration::from_secs(120), max_stdout: 1024 * 1024 };
+/// The list of all snapshots, some 100 bytes each: a NAS may have tens of
+/// thousands. Below what an answer may carry ([`MAX_RESPONSE_BYTES`]).
+///
+/// [`MAX_RESPONSE_BYTES`]: zendiloos_agent_proto::MAX_RESPONSE_BYTES
+pub(crate) const SNAPSHOTS_LIMITS: Limits = Limits { max_stdout: 12 * 1024 * 1024, ..LIMITS };
 /// `zpool import` of a large pool after a crash: its log replayed, every
 /// disk of it read, hours for many and slow ones.
 const IMPORT_LIMITS: Limits = Limits { timeout: Duration::from_secs(6 * 60 * 60), max_stdout: 1024 * 1024 };
@@ -691,7 +696,9 @@ impl Pools {
 
     pub(crate) async fn list_snapshots(&self) -> Result<Response, OperationError> {
         let columns = format!("name,creation,used,referenced,{SCHEDULE_PROPERTY},{NOTE_PROPERTY}");
-        let zfs_list = output(&self.zfs, &["list", "-H", "-p", "-t", "snapshot", "-o", &columns]).await?;
+        let args = ["list", "-H", "-p", "-t", "snapshot", "-o", &columns];
+        let listed = zendiloos_exec::run(&self.zfs, args, SNAPSHOTS_LIMITS).await?.success(&self.zfs)?;
+        let zfs_list = String::from_utf8(listed.stdout).map_err(|_| OperationError::NotUtf8)?;
         Ok(Response::Snapshots { zfs_list })
     }
 

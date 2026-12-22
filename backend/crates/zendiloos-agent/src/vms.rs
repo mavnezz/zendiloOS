@@ -63,7 +63,9 @@ pub use devices::DevicePaths;
 /// libvirt's system instance; `virsh` is always told so, whatever its
 /// environment would say.
 const CONNECT: [&str; 2] = ["--connect", "qemu:///system"];
-const QUICK: Limits = Limits { timeout: Duration::from_secs(60), max_stdout: 1024 * 1024 };
+/// Room for the list of all snapshots too, some 100 bytes each.
+const QUICK: Limits =
+    Limits { timeout: Duration::from_secs(60), max_stdout: crate::pools::SNAPSHOTS_LIMITS.max_stdout };
 /// Starting a VM waits for QEMU; destroying a large zvol takes a while.
 const SLOW: Limits = Limits { timeout: Duration::from_secs(5 * 60), max_stdout: 1024 * 1024 };
 /// What an ISO's copy may take; zendiloosd waits two hours for a long request.

@@ -657,6 +657,14 @@ pub async fn forget_unfinished_work(database: &Database) -> Result<Forgotten, Po
     };
     run(&mut tx, "UPDATE shares SET dataset_guid = NULL").await?;
     run(&mut tx, "DELETE FROM configuration_backup_files").await?;
+    // The very backup restored was under way when the database was copied:
+    // neither it nor another run was cut off here.
+    run(&mut tx, "UPDATE configuration_backup SET running = NULL").await?;
+    run(
+        &mut tx,
+        "UPDATE backup_runs SET outcome = 'interrupted', finished_at = started_at WHERE outcome = 'running'",
+    )
+    .await?;
     tx.commit().await.map_err(port)?;
     Ok(forgotten)
 }

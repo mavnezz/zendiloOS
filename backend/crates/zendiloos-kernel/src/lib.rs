@@ -3,6 +3,7 @@
 //! Types that every bounded context and every adapter agrees on. Nothing in
 //! here performs I/O.
 
+mod again;
 mod audit;
 pub mod calendar;
 mod error;
@@ -11,6 +12,7 @@ mod secret;
 mod time;
 mod work;
 
+pub use again::{ToldOnce, TryAgain};
 pub use audit::{Actor, AuditEntry, AuditLog, Outcome};
 pub use error::{PortError, PortFailure};
 pub use request::RequestContext;

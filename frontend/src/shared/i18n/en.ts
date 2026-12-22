@@ -1815,6 +1815,7 @@ const en = {
         resilver_finished: 'Pool rebuilt',
         removable_pulled: 'Drive pulled out without ejecting',
         snapshot_failed: 'Scheduled snapshot failed',
+        vm_snapshot_failed: 'Scheduled snapshot of a virtual machine failed',
         updates_available: 'Updates available',
         updates_installed: 'Updates installed',
         updates_failed: 'Update failed',
@@ -1833,6 +1834,7 @@ const en = {
         certificate_not_taken: 'New certificate not taken',
         firewall_blocked: 'Firewall blocks a service',
         docker_backup_failed: 'Backup of a Docker volume failed',
+        image_updates_failed: 'Scheduled update of Docker images failed',
         backup_failed: 'Backup task failed',
         backup_partial: 'Backup task incomplete',
         backup_succeeded: 'Backup task done',
@@ -3159,6 +3161,11 @@ const en = {
         'The share’s data could not be deleted, and its folder could not be mounted again. The share stays hidden; its deletion is finished the next time zendiloOS starts.',
       change_pending: 'Another change waits for confirmation.',
       not_carried_over: 'ifupdown sets up something zendiloOS does not carry over.',
+      drive_gone: 'The drive was pulled out or ejected before all was done.',
+      partly_moved_unnamed:
+        'Moved in part: some of it stayed where it was, as it changed during the move or cannot be moved.',
+      copied_not_moved_unnamed:
+        'Copied, not moved: too many entries to check one by one before removing them, so the originals stayed.',
       partly_moved:
         'Moved in part: {example} stayed where it was, as it changed during the move or cannot be moved. What of it was copied is in the target too. | Moved in part: {count} entries stayed where they were, such as {example}, as they changed during the move or cannot be moved. What of them was copied is in the target too.',
       sandbox_not_ready:
@@ -4829,6 +4836,16 @@ const en = {
       title: 'Backup "{task}" done',
       body: '{files} files transferred.',
     },
+    image_updates_failed: {
+      title: 'Docker images not updated',
+      body: 'The scheduled update did not come about: {reason}',
+      bodyNames:
+        'The scheduled update failed for {names}: {reason} Check under Docker that everything runs.',
+    },
+    vm_snapshot_failed: {
+      title: 'No snapshot of {vm}',
+      body: 'Scheduled snapshots of virtual machines fail: {reason} The Virtual machines app shows the snapshots.',
+    },
     docker_backup_failed: {
       title: 'No backup of the volume {volume}',
       body: '{reason} The containers that use it run again. Docker → Volumes shows its backups.',
@@ -5406,6 +5423,7 @@ const en = {
     backup_too_new:
       'The backup was made by a newer zendiloOS than this one. Update zendiloOS first, then restore it.',
     not_planned: 'Choose a folder and a passphrase for the backups first.',
+    backup_running: 'A backup is being written already.',
     pool_in_use:
       'The pool still holds data that would be lost without notice. Delete or move it first, each in its own place',
     drive_in_use:
@@ -5518,6 +5536,8 @@ const en = {
     restore_running: 'A restore of this task is under way.',
     share_missing: 'The share is gone.',
     drive_missing: 'The USB drive is not plugged in.',
+    drive_not_mounted:
+      'The USB drive is plugged in but not mounted. Mount it in the file explorer, or plug it in again.',
     drive_read_only: 'The USB drive is write-protected.',
     host_key_changed:
       "The server's host key is not the one pinned: if the server was set up anew, pin its new key in the task; otherwise someone may be posing as it",

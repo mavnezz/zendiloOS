@@ -334,6 +334,34 @@ async fn restores_skip_or_replace_and_make_the_folder() {
     assert!(!target.join("restored/here/notes.txt").exists());
 }
 
+/// rsync takes a line of its list that starts with `#` or `;` for a comment.
+#[tokio::test]
+async fn names_like_comments_are_restored_when_selected() {
+    let Some(rsync) = real_rsync() else { return };
+    let (_dir, source, target) = places();
+    let version = target.join("photos/2026-11-10_030000Z");
+    fs::create_dir_all(version.join("#1 Album")).unwrap();
+    fs::write(version.join("#1 Album/song.mp3"), "la").unwrap();
+    fs::write(version.join(";notes"), "n").unwrap();
+    fs::write(version.join("other"), "o").unwrap();
+    let restore = job(
+        Work::Restore(Box::new(RestoreJob {
+            from: local(&target, "photos/2026-11-10_030000Z"),
+            within: SharePath::default(),
+            paths: ["#1 Album", ";notes"].map(|p| SharePath::parse(p).unwrap()).to_vec(),
+            to: local(&source, "back"),
+            existing: BackupExisting::Skip,
+            into_share: true,
+        })),
+        rsync,
+    );
+    let (said, report) = unit(&restore, "").await;
+    assert_eq!(report.unwrap_or_else(|| panic!("{said:?}")).files, 2);
+    assert_eq!(fs::read_to_string(source.join("back/#1 Album/song.mp3")).unwrap(), "la");
+    assert_eq!(fs::read_to_string(source.join("back/;notes")).unwrap(), "n");
+    assert!(!source.join("back/other").exists());
+}
+
 /// A fake rsync that records how it was called and what its password
 /// file held, and lists one version.
 fn fake_rsync(dir: &Path) -> PathBuf {

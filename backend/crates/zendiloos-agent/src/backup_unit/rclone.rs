@@ -313,6 +313,17 @@ impl RcloneHeard {
                     || error.contains("not deleting")
             })
     }
+
+    /// Files that are there were left out, not only such as vanished while
+    /// it ran.
+    fn missed(&self) -> bool {
+        self.errors.iter().any(|error| error.contains("source file is being updated"))
+    }
+
+    /// The file to remove is gone already.
+    fn no_such_file(&self) -> bool {
+        self.complaints.iter().any(|line| line.contains("doesn't exist") || line.contains("object not found"))
+    }
 }
 
 /// rclone as a unit's work calls it: its remotes, its config file, the
@@ -584,6 +595,15 @@ impl<'a> Rclone<'a> {
         let args = vec!["copyto".to_owned(), file.display().to_string(), self.at(MARKER)];
         self.quietly(args, &[]).await.map(|_| ())
     }
+
+    /// Marks the version `stamp` partial, as rsync's runs do: before it
+    /// takes its name, so that retention never counts it as complete.
+    async fn mark_partial(&mut self, unit: &Unit<'_>, stamp: &str) -> Result<(), Fail> {
+        let file = unit.scratch.once("partial", PARTIAL_TEXT)?;
+        let mark = self.at(&format!("{stamp}{PARTIAL}"));
+        let args = vec!["copyto".to_owned(), file.display().to_string(), mark];
+        self.quietly(args, &[]).await.map(|_| ())
+    }
 }
 
 /// `secret` as rclone keeps a password in its config: `rclone obscure -`
@@ -756,6 +776,9 @@ impl Unit<'_> {
         heard.deletions_kept();
         if run.mode == BackupMode::Versioned {
             say(out, &UnitSays::Progress { step: "finishing".into(), percent: 100 });
+            if matches!(ended, Ended::Partial(_)) && heard.missed() {
+                rclone.mark_partial(self, stamp).await?;
+            }
             let args = vec!["moveto".to_owned(), rclone.at(&incomplete), rclone.at(stamp)];
             rclone.quietly(args, &[]).await?;
         }
@@ -791,11 +814,14 @@ impl Unit<'_> {
         let mut rclone = Rclone::new(self, at, opened.as_ref()).await?;
         let extra = [("RCLONE_CONFIG_BASE_USE_TRASH", "false"), ("RCLONE_CONFIG_BASE_HARD_DELETE", "true")];
         for name in names {
-            let args = vec!["purge".to_owned(), rclone.at(name.as_str())];
+            // A folder; the marks beside the versions are files.
+            let mark = name.as_str().ends_with(PARTIAL) || name.as_str().ends_with(FINISHING);
+            let how = if mark { "deletefile" } else { "purge" };
+            let args = vec![how.to_owned(), rclone.at(name.as_str())];
             let mut heard = RcloneHeard::default();
             match rclone.call(&args, &extra, &mut heard, &mut std::io::sink(), "finishing").await {
                 Ok(_) => {}
-                Err(_) if heard.missing() => {}
+                Err(_) if heard.missing() || (mark && heard.no_such_file()) => {}
                 Err(fail) => return Err(fail),
             }
         }

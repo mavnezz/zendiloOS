@@ -464,7 +464,17 @@ impl Jobs {
                         job.progress = Some(1.0);
                     }
                     Err(error) => {
-                        tracing::warn!(job = job.id.get(), kind = job.kind, code = error.code, detail = ?error.detail, "job failed");
+                        // What the file manager's jobs report may name files
+                        // in personal folders, and more people read the
+                        // journal than may see those.
+                        let detail = error.detail.as_deref().filter(|_| !job.kind.starts_with("files."));
+                        tracing::warn!(
+                            job = job.id.get(),
+                            kind = job.kind,
+                            code = error.code,
+                            detail,
+                            "job failed"
+                        );
                         job.state = JobState::Failed;
                         job.error = Some(error);
                     }

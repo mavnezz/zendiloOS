@@ -2807,7 +2807,7 @@
             }
           },
           "409": {
-            "description": "`task_running`, `restore_running`, `drive_missing`",
+            "description": "`task_running`, `restore_running`, `drive_missing`, `drive_not_mounted`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2872,7 +2872,7 @@
             }
           },
           "409": {
-            "description": "`task_running`, `restore_running`, `drive_missing`, `share_missing`, `update_running`",
+            "description": "`task_running`, `restore_running`, `drive_missing`, `drive_not_mounted`, `share_missing`, `update_running`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3024,7 +3024,7 @@
             }
           },
           "409": {
-            "description": "`drive_missing`, `host_key_changed`",
+            "description": "`drive_missing`, `drive_not_mounted`, `host_key_changed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19079,7 +19079,7 @@
               "string",
               "null"
             ],
-            "description": "Account name; for failed logins the name that was tried."
+            "description": "Account name; for failed logins the name that was tried, which may be\na password typed into the wrong field: of an account there is not\n(`unknown_account`), only administrators get it."
           },
           "at": {
             "type": "integer",
@@ -25463,7 +25463,7 @@
               "string",
               "null"
             ],
-            "description": "Details for administrators, e.g. a tool's message."
+            "description": "Details for administrators, e.g. a tool's message. For the file\nmanager's jobs (`files.…`) only whoever started them and\nadministrators get it, as it may name files."
           },
           "finished_at": {
             "type": [

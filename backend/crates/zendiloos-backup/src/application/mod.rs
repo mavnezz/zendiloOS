@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use zendiloos_jobs::{JobError, Jobs};
 use zendiloos_kernel::{
-    Actor, AuditEntry, AuditLog, Clock, Outcome as Audited, PortError, RequestContext, Timestamp,
+    Actor, AuditEntry, AuditLog, Clock, Outcome as Audited, PortError, RequestContext, Timestamp, TryAgain,
 };
 use zendiloos_notify::Notifier;
 
@@ -23,9 +23,9 @@ mod tasks;
 pub use cloud::SignIn;
 pub use ports::{
     BackupHost, CloudAccountRepository, CloudCredentials, CloudSignIn, Crypt, Drive, Drives, HostError,
-    HostFacts, HostKey, Listing, Location, NewAccount, NewRun, NewTask, PasswordChange, Readers, RestorePlan,
-    RestoreReport, RunEnd, RunMode, RunPlan, RunReport, RunRepository, Secrets, SettingsRepository,
-    ShareSpot, Shares, Steps, TaskRepository,
+    HostFacts, HostKey, Listing, Location, NewAccount, NewRun, NewTask, PRUNED_AT_ONCE, PasswordChange,
+    Readers, RestorePlan, RestoreReport, RunEnd, RunMode, RunPlan, RunReport, RunRepository, Secrets,
+    SettingsRepository, ShareSpot, Shares, Steps, TaskRepository,
 };
 pub use restore::{RestoreRequest, Versions};
 pub use tasks::{Plugin, TaskView};
@@ -68,9 +68,11 @@ pub enum BackupError {
     Restoring,
     #[error("the share is gone")]
     ShareMissing,
-    /// Its drive is not plugged in, or not mounted.
     #[error("the drive is not plugged in")]
     DriveMissing,
+    /// Its drive is plugged in, but was ejected or cannot be mounted.
+    #[error("the drive is plugged in but not mounted")]
+    DriveNotMounted,
     #[error("the drive is read-only")]
     DriveReadOnly,
     #[error("the server's host key changed: {0}")]
@@ -105,6 +107,7 @@ fn job_error(error: &BackupError) -> JobError {
     let code = match error {
         BackupError::HostKeyChanged(_) => "host_key_changed",
         BackupError::DriveMissing => "drive_missing",
+        BackupError::DriveNotMounted => "drive_not_mounted",
         BackupError::ShareMissing => "share_missing",
         BackupError::Refused(_) | BackupError::Invalid(_) | BackupError::DriveReadOnly => "refused",
         _ => "agent_failed",
@@ -172,13 +175,15 @@ impl Drop for Claim {
 pub struct Backups {
     ports: Arc<BackupPorts>,
     busy: Arc<Mutex<Busy>>,
+    /// Tasks whose run on schedule failed and is made up shortly, by id.
+    again: Arc<TryAgain>,
     /// Sign-ins to clouds under way, by their state.
     flows: Arc<Mutex<BTreeMap<String, cloud::Flow>>>,
 }
 
 impl Backups {
     pub fn new(ports: BackupPorts) -> Self {
-        Self { ports: Arc::new(ports), busy: Arc::default(), flows: Arc::default() }
+        Self { ports: Arc::new(ports), busy: Arc::default(), again: Arc::default(), flows: Arc::default() }
     }
 
     /// A place as the host reaches it now: a share's volume, a drive
@@ -334,8 +339,11 @@ impl Backups {
                     .drives(context)
                     .await?
                     .into_iter()
-                    .find(|candidate| candidate.id == *drive && candidate.mounted)
+                    .find(|candidate| candidate.id == *drive)
                     .ok_or(BackupError::DriveMissing)?;
+                if !found.mounted {
+                    return Err(BackupError::DriveNotMounted);
+                }
                 Ok((Location::Drive { drive: drive.clone(), path: path.clone() }, Some(found)))
             }
         }

@@ -748,7 +748,7 @@ impl ShareRepository for SqliteShares {
 impl Directory for SqliteShares {
     async fn names(&self) -> Result<Names, PortError> {
         let accounts =
-            sqlx::query!(r#"SELECT id AS "id!", name, disabled AS "disabled: bool" FROM accounts"#)
+            sqlx::query!(r#"SELECT id AS "id!", name, disabled AS "disabled: bool", role FROM accounts"#)
                 .fetch_all(self.db.pool())
                 .await
                 .map_err(db_error)?;
@@ -769,6 +769,8 @@ impl Directory for SqliteShares {
         }
         Ok(Names {
             disabled: accounts.iter().filter(|a| a.disabled).map(|a| a.id).collect(),
+            readers: accounts.iter().filter(|a| a.role == "readonly").map(|a| a.id).collect(),
+            administrators: accounts.iter().filter(|a| a.role == "admin").map(|a| a.id).collect(),
             accounts: accounts.into_iter().map(|a| (a.id, a.name)).collect(),
             groups: groups.into_iter().map(|g| (g.id, g.name)).collect(),
             members,
@@ -1103,6 +1105,13 @@ mod tests {
         assert_eq!(names.accounts.len(), 2);
         assert_eq!(names.disabled, [bob.id.get()].into_iter().collect());
         assert!(!names.disabled.contains(&alice.id.get()));
+        assert!(names.readers.is_empty() && names.administrators.is_empty());
+        for role in [Role::ReadOnly, Role::Admin] {
+            accounts.update(&zendiloos_identity::domain::Account { role, ..alice.clone() }).await.unwrap();
+            let names = SqliteShares::new(db.clone()).names().await.unwrap();
+            let of_alice = [names.readers, names.administrators].map(|ids| ids.contains(&alice.id.get()));
+            assert_eq!(of_alice, [role == Role::ReadOnly, role == Role::Admin]);
+        }
         db.close().await;
     }
 }

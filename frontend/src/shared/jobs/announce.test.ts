@@ -48,6 +48,8 @@ describe('jobs as people see them', () => {
       [5, 'partly_moved', '3 photos/album/new.txt'],
       [6, 'partly_moved', '1 photos/a.jpg'],
       [7, 'copied_not_moved', '1000001 photos/huge'],
+      // Somebody else's: without what stayed.
+      [8, 'partly_moved', null],
     ] as const) {
       jobs.update(job(id, 'files.move'))
       jobs.update(
@@ -61,6 +63,7 @@ describe('jobs as people see them', () => {
     )
     expect(bodies).toContainEqual(expect.stringContaining('photos/a.jpg stayed'))
     expect(bodies).toContainEqual(expect.stringContaining('1000001 entries are too many'))
+    expect(bodies).toContainEqual(expect.stringMatching(/^Moved in part: some of it stayed/))
     expect(bodies.some((body) => body.includes('Failed'))).toBe(false)
     expect(leftBehind('2 a b/c d')).toEqual({ count: 2, example: 'a b/c d' })
     expect(leftBehind(null)).toEqual({ count: 0, example: '' })

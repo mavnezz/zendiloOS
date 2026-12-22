@@ -322,6 +322,7 @@ impl Backups {
         };
         self.audit("backup.task_change", audited(&done), &changed.settings.name, Some(actor), context).await;
         done?;
+        self.again.forget(&id.to_string());
         self.task(id, context).await
     }
 
@@ -332,6 +333,7 @@ impl Backups {
         let done = self.ports.tasks.delete(id).await;
         self.audit("backup.task_delete", audited(&done), task.name(), Some(actor), context).await;
         done?;
+        self.again.forget(&id.to_string());
         Ok(())
     }
 

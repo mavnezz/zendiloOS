@@ -1,13 +1,15 @@
 //! In-memory adapters for tests, here and in the API crate.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use zendiloos_jobs::Jobs;
 use zendiloos_jobs::testing::{FixedClock, MemoryJobs};
 use zendiloos_kernel::{Actor, AuditEntry, AuditLog, PortError, RequestContext, Timestamp};
+use zendiloos_notify::Notifier;
+use zendiloos_notify::testing::MemoryNotifications;
 
 use crate::application::{
     BackupShare, BackupShares, BackupWritten, ConsoleSession, DatasetUsage, DomainAgain, HostError,
@@ -287,6 +289,8 @@ pub struct FakeVmHost {
     pub looks: AtomicU64,
     /// What was asked, one word each: `install`, `define <id>`, `start <id>`, …
     pub calls: Mutex<Vec<String>>,
+    /// Listing the snapshots fails.
+    pub fail_list: AtomicBool,
     /// The VMs that start with the machine but stayed off, until asked for.
     pub start_failures: Mutex<Vec<String>>,
     /// The next definition fails with this.
@@ -376,6 +380,7 @@ impl Default for FakeVmHost {
             files: Mutex::default(),
             looks: AtomicU64::new(0),
             calls: Mutex::default(),
+            fail_list: AtomicBool::new(false),
             start_failures: Mutex::default(),
             fail_define: Mutex::default(),
             hold_define: Mutex::default(),
@@ -783,6 +788,9 @@ impl VmHost for FakeVmHost {
     }
 
     async fn snapshots(&self, _: &RequestContext) -> Result<Vec<VmSnapshot>, PortError> {
+        if self.fail_list.load(Ordering::SeqCst) {
+            return Err(PortError::new("privileged agent", "cannot open 'ssd/@vms'"));
+        }
         Ok(lock(&self.snapshots).clone())
     }
 
@@ -968,6 +976,7 @@ pub struct TestVms {
     pub backups: Arc<MemoryBackups>,
     pub shares: Arc<FakeBackupShares>,
     pub jobs: Jobs,
+    pub notices: Arc<MemoryNotifications>,
     pub audit: Arc<MemoryAudit>,
 }
 
@@ -985,6 +994,7 @@ impl TestVms {
         let backups = Arc::new(MemoryBackups::default());
         let shares = Arc::new(FakeBackupShares::default());
         let audit = Arc::new(MemoryAudit::default());
+        let notices = Arc::new(MemoryNotifications::default());
         let jobs = Jobs::new(Arc::new(MemoryJobs::default()), Arc::new(FixedClock));
         let vms = Vms::new(VmsPorts {
             repository: repository.clone(),
@@ -997,9 +1007,10 @@ impl TestVms {
             isos: Arc::new(FakeIsos),
             ids: Arc::new(CountingIds::default()),
             jobs: jobs.clone(),
+            notifier: Notifier::new(notices.clone(), Arc::new(FixedClock)),
             audit: audit.clone(),
             clock: Arc::new(FixedClock),
         });
-        Self { vms, host, repository, images, locations, schedules, backups, shares, jobs, audit }
+        Self { vms, host, repository, images, locations, schedules, backups, shares, jobs, notices, audit }
     }
 }

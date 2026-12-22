@@ -40,6 +40,9 @@ pub enum FilesError {
     ShareNotFound,
     #[error("no such file or folder")]
     NotFound,
+    /// The removable drive is not there, or not mounted.
+    #[error("the drive is not there any more")]
+    DriveGone,
     #[error("permission denied")]
     Denied,
     #[error("the name is taken")]
@@ -367,8 +370,7 @@ impl FilesUseCases {
                 if !domain::is_drive_id(&id) {
                     return Err(FilesError::ShareNotFound);
                 }
-                let drive =
-                    self.ports.removable.mounted(&id, context).await?.ok_or(FilesError::ShareNotFound)?;
+                let drive = self.ports.removable.mounted(&id, context).await?.ok_or(FilesError::DriveGone)?;
                 let access = if drive.read_only { Access::Read } else { Access::ReadWrite };
                 let name = drive.label.unwrap_or_else(|| drive.id.clone());
                 return Ok(Usable { place: Place::Removable { id: drive.id, name }, access });
@@ -396,6 +398,44 @@ impl FilesUseCases {
             return Err(FilesError::Denied);
         }
         Ok(usable.place)
+    }
+
+    /// Whether a job of the user's may go on, asked before each of its
+    /// entries: an account disabled or gone, another role, or access taken
+    /// away since, ends it, as it ends their SMB connections.
+    async fn still_allowed(
+        &self,
+        actor: &Actor,
+        reads: &[PlaceId],
+        writes: &[PlaceId],
+        context: &RequestContext,
+    ) -> Result<(), JobError> {
+        let allowed = async {
+            let names = self.ports.directory.names().await?;
+            let id = actor.account_id;
+            if !names.accounts.contains_key(&id) || names.disabled.contains(&id) {
+                return Err(FilesError::Denied);
+            }
+            let drives = reads.iter().chain(writes).any(|place| matches!(place, PlaceId::Removable(_)));
+            if names.readers.contains(&id) || (drives && !names.administrators.contains(&id)) {
+                return Err(FilesError::Denied);
+            }
+            for place in reads {
+                self.share(actor, place.clone(), context).await?;
+            }
+            for place in writes {
+                self.writable_share(actor, place.clone(), context).await?;
+            }
+            Ok(())
+        };
+        allowed.await.map_err(|error| match error {
+            FilesError::Port(error) => JobError::new("agent_failed", Some(error.to_string())),
+            FilesError::DriveGone => JobError::new("drive_gone", Some(error.to_string())),
+            _ => {
+                tracing::warn!(user = actor.name, "files: a job ends, as its account may no longer do it");
+                JobError::new("denied", Some(FilesError::Denied.to_string()))
+            }
+        })
     }
 
     /// A folder of the share, or of its snapshot `snapshot`; writable only
@@ -514,6 +554,7 @@ impl FilesUseCases {
             .collect::<Result<Vec<_>, FilesError>>()?;
         let files = Arc::clone(&self.ports.files);
         let (user, context) = (actor.name.clone(), context.clone());
+        let (this, who, writes) = (self.clone(), actor.clone(), [share.id()]);
         let job = self
             .ports
             .jobs
@@ -526,6 +567,7 @@ impl FilesUseCases {
                     for (done, (from, to)) in copies.iter().enumerate() {
                         #[allow(clippy::cast_precision_loss)]
                         progress.step("restoring", Some(done as f32 / total as f32)).await;
+                        this.still_allowed(&who, &[], &writes, &context).await?;
                         files.copy_entry(&user, from, to, &context).await.map_err(job_error)?;
                     }
                     tracing::info!(user, entries = total, "files: restored from a snapshot");
@@ -788,6 +830,11 @@ impl FilesUseCases {
         let files = Arc::clone(&self.ports.files);
         let (user, context) = (actor.name.clone(), context.clone());
         let source_name = source.name().to_owned();
+        let (this, who) = (self.clone(), actor.clone());
+        let (reads, writes) = match mode {
+            Transfer::Copy => (vec![source.id()], vec![destination.id()]),
+            Transfer::Move => (Vec::new(), vec![source.id(), destination.id()]),
+        };
         let job = self
             .ports
             .jobs
@@ -799,6 +846,7 @@ impl FilesUseCases {
                 for (done, (from, to)) in moves.iter().enumerate() {
                     #[allow(clippy::cast_precision_loss)]
                     progress.step(step, Some(done as f32 / total as f32)).await;
+                    this.still_allowed(&who, &reads, &writes, &context).await?;
                     match mode {
                         Transfer::Copy => files.copy_entry(&user, from, to, &context).await.map(drop),
                         Transfer::Move => match files.move_entry(&user, from, to, false, &context).await {
@@ -870,6 +918,7 @@ impl FilesUseCases {
             Place::Removable { .. } => false,
         };
         let locations: Vec<FileLocation> = paths.into_iter().map(|path| at(&share, path)).collect();
+        let (this, who, writes) = (self.clone(), actor.clone(), [share.id()]);
         let files = Arc::clone(&self.ports.files);
         let (user, context) = (actor.name.clone(), context.clone());
         let job = self
@@ -880,6 +929,7 @@ impl FilesUseCases {
                 for (done, location) in locations.iter().enumerate() {
                     #[allow(clippy::cast_precision_loss)]
                     progress.step("deleting", Some(done as f32 / total as f32)).await;
+                    this.still_allowed(&who, &[], &writes, &context).await?;
                     files.remove(&user, location, recycle, &context).await.map_err(job_error)?;
                 }
                 tracing::info!(user, entries = total, recycle, "files: deleted");

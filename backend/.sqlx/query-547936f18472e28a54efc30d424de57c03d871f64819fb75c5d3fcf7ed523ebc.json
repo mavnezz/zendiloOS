@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name, disabled AS \"disabled: bool\" FROM accounts",
+  "query": "SELECT id AS \"id!\", name, disabled AS \"disabled: bool\", role FROM accounts",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "disabled"
           }
         }
+      },
+      {
+        "name": "role",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "accounts",
+            "name": "role"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "ac7e07da00b805effa3e5bc7ad9d51130fb844b01a6cd0f2da5ac64953bae076"
+  "hash": "547936f18472e28a54efc30d424de57c03d871f64819fb75c5d3fcf7ed523ebc"
 }

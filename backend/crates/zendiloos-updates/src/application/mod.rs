@@ -486,8 +486,9 @@ impl Updates {
         let failed = self.remember(updated(latest.as_ref(), update.as_ref())).await?;
         let settings = self.ports.store.settings().await?;
         let last = self.ports.store.last_check().await?.map(|check| check.checked_at);
-        let due =
-            last.is_none_or(|at| self.ports.clock.now().unix_seconds() - at.unix_seconds() >= DAY_SECONDS);
+        let now = self.ports.clock.now();
+        // A look noted while the clock was ahead does not count.
+        let due = last.is_none_or(|at| at > now || now.unix_seconds() - at.unix_seconds() >= DAY_SECONDS);
         if (settings.check_daily && due) || failed {
             match self.check(None, &request).await {
                 Ok(_) | Err(UpdatesError::Busy) => {}
@@ -1120,6 +1121,20 @@ mod tests {
         assert_eq!((shown.id.as_str(), shown.state), ("run9", RunState::Failed));
         s.updates.tick().await.unwrap();
         assert_eq!(s.said.all().iter().filter(|n| n.code == "updates_failed").count(), 1, "once");
+    }
+
+    #[tokio::test]
+    async fn a_check_noted_while_the_clock_was_ahead_does_not_put_off_the_next() {
+        let s = setup();
+        s.updates.check(None, &RequestContext::default()).await.unwrap();
+        let checked_at = || s.store.check.lock().unwrap().as_ref().unwrap().checked_at;
+        let now = checked_at();
+        s.store.check.lock().unwrap().as_mut().unwrap().checked_at =
+            Timestamp::from_unix_seconds(now.unix_seconds() + 400 * DAY_SECONDS);
+
+        s.updates.tick().await.unwrap();
+
+        assert_eq!(checked_at(), now, "looked for again");
     }
 
     #[tokio::test]

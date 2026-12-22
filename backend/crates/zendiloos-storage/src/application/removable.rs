@@ -4,8 +4,9 @@
 //! zendiloosd sees a drive when it looks: whenever the drives are listed
 //! (the file explorer asks while it is open) and once a minute besides
 //! ([`RemovableDrives::watch`]). A drive ejected without being powered
-//! off, or one that could not be mounted, stays as it is until it is
-//! pulled out or mounted by hand. That a drive was ejected is kept in the
+//! off stays as it is until it is pulled out or mounted by hand; so does
+//! one that could not be mounted, after a few more tries (a disk slow to
+//! spin up, [`TryAgain`]). That a drive was ejected is kept in the
 //! database ([`EjectedDrives`]) with the plugging in of its disk, so that
 //! a restart of zendiloosd or of the agent does not mount it again; it
 //! holds until the drive is pulled out, or seen plugged in anew (udev set
@@ -14,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext};
+use zendiloos_kernel::{Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext, TryAgain};
 use zendiloos_notify::{Level, NewNotification, Notifier};
 
 use crate::application::StorageError;
@@ -44,6 +45,8 @@ struct Watched {
     mounted: BTreeMap<String, Option<String>>,
     /// Plugged in, not to be mounted by themselves.
     held: BTreeMap<String, Hold>,
+    /// Which of those that could not be mounted are tried again.
+    again: TryAgain,
     /// The drives held as ejected, with the plugging in of their disk then.
     ejected: BTreeMap<String, Option<String>>,
     /// Whether the drives ejected before zendiloosd started were read.
@@ -110,6 +113,9 @@ impl RemovableDrives {
             .filter(|(id, _)| !present.contains(*id))
             .map(|(i, l)| (i.clone(), l.clone()))
             .collect();
+        watched.held.keys().filter(|id| !present.contains(*id)).for_each(|id| {
+            watched.again.forget(id);
+        });
         watched.mounted.retain(|id, _| present.contains(id));
         watched.held.retain(|id, _| present.contains(id));
         watched.read_only.retain(|id, _| present.contains(id));
@@ -135,15 +141,26 @@ impl RemovableDrives {
                 .notify(NewNotification::new(Level::Warning, "removable_pulled").with("drive", name))
                 .await;
         }
+        let now = self.clock.now();
         for drive in &mut drives {
-            if remembered && !drive.is_mounted() && !watched.held.contains_key(&drive.id) {
+            let wanted = match watched.held.get(&drive.id) {
+                None => true,
+                Some(Hold::Ejected) => false,
+                Some(Hold::Failed(_)) => {
+                    watched.again.pending(&drive.id) && !watched.again.waits(&drive.id, now)
+                }
+            };
+            if remembered && !drive.is_mounted() && wanted {
                 match self.host.mount(drive, context).await {
                     Ok(read_only) => {
                         mounted(drive, read_only);
                         watched.read_only.insert(drive.id.clone(), read_only);
+                        watched.held.remove(&drive.id);
+                        watched.again.forget(&drive.id);
                     }
                     Err(error) => {
-                        tracing::warn!(id = %drive.id, %error, "removable drive cannot be mounted");
+                        let again = watched.again.failed(&drive.id, now);
+                        tracing::warn!(id = %drive.id, %error, again, "removable drive cannot be mounted");
                         watched.held.insert(drive.id.clone(), Hold::Failed(reason(error)));
                     }
                 }
@@ -232,6 +249,7 @@ impl RemovableDrives {
         }
         self.how_mounted(&mut watched, &mut drive, context).await;
         watched.held.remove(id);
+        watched.again.forget(id);
         if watched.ejected.remove(id).is_some() {
             self.forget_ejected(id).await;
         }
@@ -263,6 +281,7 @@ impl RemovableDrives {
         watched.mounted.remove(id);
         watched.read_only.remove(id);
         watched.held.insert(id.to_owned(), Hold::Ejected);
+        watched.again.forget(id);
         // Held in memory all the same if it cannot be kept.
         if let Err(error) = self.store.eject(id, drive.plugged_in.as_deref()).await {
             tracing::warn!(%error, %id, "removable drives: cannot keep that the drive was ejected");
@@ -377,6 +396,7 @@ mod tests {
 
     use async_trait::async_trait;
     use zendiloos_jobs::testing::FixedClock;
+    use zendiloos_kernel::Timestamp;
     use zendiloos_notify::testing::MemoryNotifications;
 
     use super::*;
@@ -549,7 +569,20 @@ mod tests {
         }
     }
 
+    /// A clock that is set, to a time in seconds.
+    struct SetClock(Mutex<i64>);
+
+    impl Clock for SetClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_unix_seconds(*self.0.lock().unwrap())
+        }
+    }
+
     fn drives(fake: &Arc<Fake>) -> (RemovableDrives, Arc<MemoryNotifications>) {
+        drives_at(fake, Arc::new(FixedClock))
+    }
+
+    fn drives_at(fake: &Arc<Fake>, clock: Arc<dyn Clock>) -> (RemovableDrives, Arc<MemoryNotifications>) {
         let notifications = Arc::new(MemoryNotifications::default());
         let notifier = Notifier::new(notifications.clone(), Arc::new(FixedClock));
         let drives = RemovableDrives::new(
@@ -558,7 +591,7 @@ mod tests {
             fake.clone(),
             fake.clone(),
             Arc::new(NoAudit),
-            Arc::new(FixedClock),
+            clock,
             notifier,
         );
         (drives, notifications)
@@ -727,7 +760,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_drive_that_cannot_be_mounted_says_why_and_is_not_tried_again() {
+    async fn a_drive_that_cannot_be_mounted_says_why_and_is_not_tried_again_at_once() {
         let fake = Arc::new(Fake::default());
         *fake.plugged.lock().unwrap() = true;
         *fake.refuse.lock().unwrap() = Some(AdminError::Refused("sdf2 is in use at /".into()));
@@ -738,6 +771,36 @@ mod tests {
 
         assert_eq!(listed[0].hold, Some(Hold::Failed("sdf2 is in use at /".into())));
         assert_eq!(fake.calls().iter().filter(|call| call.starts_with("mount")).count(), 1);
+    }
+
+    /// A disk slow to spin up after a power cut; and one that never mounts.
+    #[tokio::test]
+    async fn a_drive_that_cannot_be_mounted_is_tried_again_a_few_times() {
+        let fake = Arc::new(Fake::default());
+        *fake.plugged.lock().unwrap() = true;
+        let clock = Arc::new(SetClock(Mutex::new(0)));
+        let (drives, _) = drives_at(&fake, clock.clone());
+        let refuse = || *fake.refuse.lock().unwrap() = Some(AdminError::Refused("no medium".into()));
+        refuse();
+        assert!(drives.list(&context()).await.unwrap()[0].hold.is_some());
+        *clock.0.lock().unwrap() = 600;
+        let listed = drives.list(&context()).await.unwrap();
+        assert!(listed[0].drive.is_mounted() && listed[0].hold.is_none(), "{listed:?}");
+
+        *fake.refuse.lock().unwrap() = None;
+        fake.plug_in_again();
+        for minutes in 11..=100 {
+            *clock.0.lock().unwrap() = minutes * 60;
+            if !*fake.mounted.lock().unwrap() {
+                refuse();
+            }
+            drives.watch().await;
+        }
+        let mounts = fake.calls().iter().filter(|call| call.starts_with("mount")).count();
+        assert_eq!(mounts, 2 + 4, "once, and three times more");
+        assert!(matches!(drives.list(&context()).await.unwrap()[0].hold, Some(Hold::Failed(_))));
+        *fake.refuse.lock().unwrap() = None;
+        assert!(drives.mount(ID, &admin(), &context()).await.unwrap().drive.is_mounted(), "by hand");
     }
 
     #[tokio::test]

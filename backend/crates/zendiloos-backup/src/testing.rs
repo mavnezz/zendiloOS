@@ -102,6 +102,12 @@ impl TaskRepository for MemoryTasks {
         Ok(())
     }
 
+    async fn due_again(&self, id: i64, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let mut tasks = lock(&self.tasks);
+        let task = tasks.iter_mut().find(|task| task.id == id && task.since == noted);
+        Ok(task.map(|task| task.since = since).is_some())
+    }
+
     async fn plugged(&self, id: i64, plug: Option<&str>) -> Result<(), PortError> {
         if let Some(task) = lock(&self.tasks).iter_mut().find(|task| task.id == id) {
             task.last_plug = plug.map(str::to_owned);
@@ -303,14 +309,14 @@ impl RunRepository for MemoryRuns {
             .unwrap_or_default())
     }
 
-    async fn interrupt_running(&self, at: Timestamp) -> Result<u64, PortError> {
-        let mut count = 0;
+    async fn interrupt_running(&self, at: Timestamp) -> Result<Vec<Run>, PortError> {
+        let mut cut_off = Vec::new();
         for run in lock(&self.runs).iter_mut().filter(|run| run.outcome == Outcome::Running) {
             run.outcome = Outcome::Interrupted;
             run.finished_at = Some(at);
-            count += 1;
+            cut_off.push(run.clone());
         }
-        Ok(count)
+        Ok(cut_off)
     }
 
     async fn forget_before(&self, at: Timestamp) -> Result<u64, PortError> {
@@ -387,6 +393,11 @@ impl FakeDrives {
             read_only: false,
             plugged_in: Some(plug.into()),
         });
+    }
+
+    /// Not mounted, though plugged in.
+    pub fn unmount(&self, id: &str) {
+        lock(&self.0).iter_mut().filter(|drive| drive.id == id).for_each(|drive| drive.mounted = false);
     }
 
     pub fn pull(&self, id: &str) {

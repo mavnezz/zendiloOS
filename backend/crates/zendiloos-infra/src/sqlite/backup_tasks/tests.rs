@@ -96,6 +96,12 @@ async fn tasks_round_trip_and_names_are_unique_without_case() {
     tasks.plugged(id, Some("boot:2")).await.unwrap();
     let noted = tasks.find(id).await.unwrap().unwrap();
     assert_eq!((noted.since.unix_seconds(), noted.last_plug.as_deref()), (500, Some("boot:2")));
+    // Due again only from where it was noted: a change meanwhile holds.
+    let at = Timestamp::from_unix_seconds;
+    assert!(!tasks.due_again(id, at(499), at(100)).await.unwrap());
+    assert_eq!(tasks.find(id).await.unwrap().unwrap().since, at(500));
+    assert!(tasks.due_again(id, at(500), at(100)).await.unwrap());
+    assert_eq!(tasks.find(id).await.unwrap().unwrap().since, at(100));
     assert!(tasks.delete(id).await.unwrap());
     assert!(!tasks.delete(id).await.unwrap());
 }
@@ -146,7 +152,12 @@ async fn runs_keep_their_transfer_list_and_go_with_their_task_or_their_days() {
     assert_eq!(transfers, [Transfer { change: "*deleting".into(), path: "old.txt".into() }]);
     assert_eq!(runs.list(None, 1).await.unwrap().len(), 1);
 
-    assert_eq!(runs.interrupt_running(Timestamp::from_unix_seconds(30)).await.unwrap(), 1);
+    let cut_off = runs.interrupt_running(Timestamp::from_unix_seconds(30)).await.unwrap();
+    assert_eq!(
+        cut_off.iter().map(|run| (run.id, run.trigger)).collect::<Vec<_>>(),
+        [(second, Trigger::Manual)]
+    );
+    assert!(runs.interrupt_running(Timestamp::from_unix_seconds(31)).await.unwrap().is_empty());
     assert_eq!(runs.find(second).await.unwrap().unwrap().outcome, Outcome::Interrupted);
     assert_eq!(runs.forget_before(Timestamp::from_unix_seconds(18)).await.unwrap(), 1);
     assert!(runs.find(first).await.unwrap().is_none());

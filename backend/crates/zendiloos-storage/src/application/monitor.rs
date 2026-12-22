@@ -104,7 +104,7 @@ impl StorageMonitor {
         }
 
         let now = self.clock.now();
-        let due = seen.smart_at.is_none_or(|at| now.duration_since(at) >= SMART_INTERVAL);
+        let due = seen.smart_at.is_none_or(|at| at > now || now.duration_since(at) >= SMART_INTERVAL);
         // Disks that report an eMMC's wear rather than SMART, which is told
         // as such.
         let mut emmc = Vec::new();
@@ -251,6 +251,30 @@ mod tests {
 
         // The fake host is healthy: nothing to report, twice.
         assert_eq!(repository.all(), []);
+    }
+
+    #[tokio::test]
+    async fn smart_is_read_again_once_a_clock_that_was_ahead_is_set_right() {
+        let jobs = Jobs::new(Arc::new(MemoryJobs::default()), Arc::new(FixedClock));
+        let (ports, _) = FakeStorage::ports(jobs, Arc::new(NoAudit), Arc::new(FixedClock));
+        let notifier = Notifier::new(Arc::new(MemoryNotifications::default()), Arc::new(FixedClock));
+        let monitor = StorageMonitor::new(
+            ports.devices,
+            ports.zfs,
+            ports.smart,
+            ports.inventory,
+            ports.errors_told,
+            EnclosureSlots::new(ports.enclosure, ports.catalog),
+            notifier,
+            Arc::new(FixedClock),
+        );
+        let now = FixedClock.now();
+        let ahead = Timestamp::from_unix_seconds(now.unix_seconds() + 365 * 24 * 3600);
+        monitor.seen.lock().await.smart_at = Some(ahead);
+
+        monitor.check().await;
+
+        assert_eq!(monitor.seen.lock().await.smart_at, Some(now));
     }
 
     /// Two disks of a USB dock whose bridge reports its own serial number

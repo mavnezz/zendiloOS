@@ -1857,6 +1857,7 @@ const de: Messages = {
         resilver_finished: 'Pool wiederhergestellt',
         removable_pulled: 'Laufwerk ohne Auswerfen abgezogen',
         snapshot_failed: 'Geplanter Snapshot fehlgeschlagen',
+        vm_snapshot_failed: 'Geplanter Snapshot einer virtuellen Maschine fehlgeschlagen',
         updates_available: 'Updates verfügbar',
         updates_installed: 'Updates installiert',
         updates_failed: 'Update fehlgeschlagen',
@@ -1875,6 +1876,7 @@ const de: Messages = {
         certificate_not_taken: 'Neues Zertifikat nicht übernommen',
         firewall_blocked: 'Firewall sperrt einen Dienst',
         docker_backup_failed: 'Sicherung eines Docker-Volumes fehlgeschlagen',
+        image_updates_failed: 'Geplante Aktualisierung von Docker-Images fehlgeschlagen',
         backup_failed: 'Sicherungsaufgabe fehlgeschlagen',
         backup_partial: 'Sicherungsaufgabe unvollständig',
         backup_succeeded: 'Sicherungsaufgabe abgeschlossen',
@@ -3217,6 +3219,11 @@ const de: Messages = {
         'Die Daten der Freigabe ließen sich nicht löschen, und ihr Ordner ließ sich nicht wieder einhängen. Die Freigabe bleibt verborgen; ihr Löschen wird beim nächsten Start von zendiloOS beendet.',
       change_pending: 'Eine andere Änderung wartet auf Bestätigung.',
       not_carried_over: 'ifupdown richtet etwas ein, das zendiloOS nicht übernimmt.',
+      drive_gone: 'Das Laufwerk wurde abgezogen oder ausgeworfen, bevor alles erledigt war.',
+      partly_moved_unnamed:
+        'Zum Teil verschoben: Einiges ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann.',
+      copied_not_moved_unnamed:
+        'Kopiert, nicht verschoben: Es sind zu viele Einträge, um jeden vor dem Entfernen zu prüfen, daher sind die Originale geblieben.',
       partly_moved:
         'Zum Teil verschoben: {example} ist geblieben, wo es war, da es sich während des Verschiebens geändert hat oder nicht verschoben werden kann. Was davon kopiert wurde, liegt auch im Ziel. |Zum Teil verschoben: {count} Einträge sind geblieben, wo sie waren, etwa {example}, da sie sich während des Verschiebens geändert haben oder nicht verschoben werden können. Was davon kopiert wurde, liegt auch im Ziel.',
       sandbox_not_ready:
@@ -4926,6 +4933,16 @@ const de: Messages = {
       title: 'Sicherung „{task}“ abgeschlossen',
       body: '{files} Dateien übertragen.',
     },
+    image_updates_failed: {
+      title: 'Docker-Images nicht aktualisiert',
+      body: 'Die geplante Aktualisierung kam nicht zustande: {reason}',
+      bodyNames:
+        'Die geplante Aktualisierung schlug fehl für {names}: {reason} Prüfen Sie unter Docker, ob alles läuft.',
+    },
+    vm_snapshot_failed: {
+      title: 'Kein Snapshot von {vm}',
+      body: 'Geplante Snapshots virtueller Maschinen schlagen fehl: {reason} Die App „Virtuelle Maschinen“ zeigt die Snapshots.',
+    },
     docker_backup_failed: {
       title: 'Keine Sicherung des Volumes {volume}',
       body: '{reason} Die Container, die es nutzen, laufen wieder. Unter Docker → Volumes sehen Sie die Sicherungen.',
@@ -5519,6 +5536,7 @@ const de: Messages = {
     backup_too_new:
       'Die Sicherung stammt von einem neueren zendiloOS als diesem. Aktualisieren Sie zuerst zendiloOS und stellen Sie sie dann wieder her.',
     not_planned: 'Wählen Sie zuerst einen Ordner und eine Passphrase für die Sicherungen.',
+    backup_running: 'Eine Sicherung wird bereits geschrieben.',
     pool_in_use:
       'Auf dem Pool liegen noch Daten, die sonst unbemerkt verloren gingen. Löschen oder verschieben Sie sie zuerst, jeweils an ihrer eigenen Stelle',
     drive_in_use:
@@ -5640,6 +5658,8 @@ const de: Messages = {
     restore_running: 'Eine Wiederherstellung dieser Aufgabe läuft.',
     share_missing: 'Die Freigabe gibt es nicht mehr.',
     drive_missing: 'Das USB-Laufwerk ist nicht angeschlossen.',
+    drive_not_mounted:
+      'Das USB-Laufwerk ist angeschlossen, aber nicht eingehängt. Hängen Sie es im Datei-Explorer ein oder stecken Sie es neu an.',
     drive_read_only: 'Das USB-Laufwerk ist schreibgeschützt.',
     host_key_changed:
       'Der Host-Schlüssel des Servers ist nicht der festgelegte: Wurde der Server neu eingerichtet, legen Sie seinen neuen Schlüssel in der Aufgabe fest; sonst gibt sich womöglich jemand als er aus',
