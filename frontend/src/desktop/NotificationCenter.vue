@@ -3,13 +3,14 @@ import { Bell, CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-vue-
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { useI18n } from 'vue-i18n'
 
+import { formatMoment } from '@/shared/lib/format'
 import { type NotificationKind, useNotifications } from '@/shared/lib/notifications'
 import { useServerNotices } from '@/shared/notices/store'
 
 /** Where the panel opens from the bell: beside the bar, below it on a phone's home screen. */
 withDefaults(defineProps<{ side?: 'right' | 'bottom' }>(), { side: 'right' })
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const notifications = useNotifications()
 const notices = useServerNotices()
 
@@ -26,8 +27,10 @@ const tones: Record<NotificationKind, string> = {
   error: 'text-destructive',
 }
 
+/** The time, with the date unless it was today. */
 function time(at: number): string {
-  return new Intl.DateTimeFormat(locale.value, { timeStyle: 'short' }).format(at)
+  const today = new Date(at).toDateString() === new Date().toDateString()
+  return formatMoment(at, today ? undefined : 'short', 'short')
 }
 
 function opened(open: boolean): void {
@@ -46,7 +49,11 @@ function clear(): void {
   <PopoverRoot @update:open="opened">
     <PopoverTrigger
       class="relative flex size-11 items-center justify-center rounded-tile text-foreground/75 outline-none transition hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-foreground/10"
-      :aria-label="t('desktop.notifications')"
+      :aria-label="
+        notifications.unread
+          ? t('desktop.unreadNotifications', { count: notifications.unread })
+          : t('desktop.notifications')
+      "
     >
       <Bell class="size-5" />
       <span
@@ -85,7 +92,7 @@ function clear(): void {
               <p class="text-sm font-medium">{{ item.title }}</p>
               <p v-if="item.body" class="text-sm text-muted-foreground">{{ item.body }}</p>
             </div>
-            <time class="text-xs text-muted-foreground">{{ time(item.at) }}</time>
+            <time class="shrink-0 text-xs text-muted-foreground">{{ time(item.at) }}</time>
           </li>
         </ul>
         <p v-else class="px-4 py-8 text-center text-sm text-muted-foreground">
