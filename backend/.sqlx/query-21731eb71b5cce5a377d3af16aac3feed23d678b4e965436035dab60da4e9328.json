@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE backup_tasks SET since = ? WHERE id = ? AND since = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "21731eb71b5cce5a377d3af16aac3feed23d678b4e965436035dab60da4e9328"
+}

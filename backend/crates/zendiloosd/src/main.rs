@@ -821,9 +821,23 @@ fn spawn_ups_watch(ups: Ups) -> JoinHandle<()> {
     })
 }
 
-/// Every minute: the configuration's backup whose time came.
+/// How long after the start backups and updates of images on schedule wait:
+/// one missed while the NAS was off is made up on the first look, for which
+/// the network, the pools and Docker are to be there.
+const MADE_UP_AFTER: Duration = Duration::from_secs(3 * 60);
+
+/// Every minute: the configuration's backup whose time came; first says
+/// whether one was cut off when zendiloosd stopped.
 fn spawn_configuration_backups(recovery: Recovery) -> JoinHandle<()> {
     tokio::spawn(async move {
+        match recovery.recover().await {
+            Ok(false) => {}
+            Ok(true) => tracing::warn!("configuration: its backup was cut off when zendiloosd stopped"),
+            Err(error) => {
+                tracing::warn!(%error, "configuration: cannot look whether its backup was cut off");
+            }
+        }
+        tokio::time::sleep(MADE_UP_AFTER).await;
         let mut every_minute = tokio::time::interval(Duration::from_secs(60));
         every_minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -1084,10 +1098,11 @@ fn spawn_storage_monitor(
 }
 
 /// Starts backup tasks whose time came or whose drive was plugged in,
-/// every minute (a missed one on the first look), and forgets runs older
-/// than the log keeps once a day.
+/// every minute (a missed one on the first look, some minutes after the
+/// start), and forgets runs older than the log keeps once a day.
 fn spawn_backup_schedule(backup: Backups) -> JoinHandle<()> {
     tokio::spawn(async move {
+        tokio::time::sleep(MADE_UP_AFTER).await;
         let mut every_minute = tokio::time::interval(Duration::from_secs(60));
         every_minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut minutes: u32 = 0;
@@ -1313,15 +1328,19 @@ fn spawn_image_updates(containers: Containers) -> JoinHandle<()> {
         let mut minutes: u32 = 0;
         loop {
             every_minute.tick().await;
-            // Backups of volumes whose time came; a missed one (the machine
-            // was off) on the first look.
-            for job in containers.run_due_backups().await {
-                tracing::info!(job = job.id.get(), "containers: backing up a volume on schedule");
-            }
             // Containers a backup or restore stopped whose start failed.
             let started = containers.start_owed_containers().await;
             if started > 0 {
                 tracing::info!(started, "containers: stopped for a backup or restore, running again");
+            }
+            if u64::from(minutes) * 60 < MADE_UP_AFTER.as_secs() {
+                minutes += 1;
+                continue;
+            }
+            // Backups of volumes whose time came; a missed one (the machine
+            // was off) on the first look.
+            for job in containers.run_due_backups().await {
+                tracing::info!(job = job.id.get(), "containers: backing up a volume on schedule");
             }
             match containers.run_schedule().await {
                 Ok(Some(job)) => {

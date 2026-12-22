@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE docker_backup_plans SET since = ? WHERE volume = ? AND since = ? AND paused = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "068b165ee8368e83c74b0fae62af765b3a398936c04712c2c030922cc46116ce"
+}

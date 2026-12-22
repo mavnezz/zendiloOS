@@ -13768,7 +13768,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `task_running`, `restore_running`, `drive_missing` */
+            /** @description `task_running`, `restore_running`, `drive_missing`, `drive_not_mounted` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13815,7 +13815,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `task_running`, `restore_running`, `drive_missing`, `share_missing`, `update_running` */
+            /** @description `task_running`, `restore_running`, `drive_missing`, `drive_not_mounted`, `share_missing`, `update_running` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13913,7 +13913,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `drive_missing`, `host_key_changed` */
+            /** @description `drive_missing`, `drive_not_mounted`, `host_key_changed` */
             409: {
                 headers: {
                     [name: string]: unknown;

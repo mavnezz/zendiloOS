@@ -62,6 +62,7 @@ const CODES = [
   'share_missing',
   'drive_missing',
   'drive_read_only',
+  'drive_not_mounted',
   'host_key_changed',
   'agent_failed',
   'newer_snapshots',

@@ -5616,6 +5616,8 @@ const de: Messages = {
     restore_running: 'Eine Wiederherstellung dieser Aufgabe läuft.',
     share_missing: 'Die Freigabe gibt es nicht mehr.',
     drive_missing: 'Das USB-Laufwerk ist nicht angeschlossen.',
+    drive_not_mounted:
+      'Das USB-Laufwerk ist angeschlossen, aber nicht eingehängt. Hängen Sie es im Datei-Explorer ein oder stecken Sie es neu an.',
     drive_read_only: 'Das USB-Laufwerk ist schreibgeschützt.',
     host_key_changed:
       'Der Host-Schlüssel des Servers ist nicht der festgelegte: Wurde der Server neu eingerichtet, legen Sie seinen neuen Schlüssel in der Aufgabe fest; sonst gibt sich womöglich jemand als er aus',

@@ -6,10 +6,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use zendiloos_jobs::{Job, Progress};
-use zendiloos_kernel::{Actor, RequestContext};
+use zendiloos_kernel::{Actor, RequestContext, Timestamp};
 use zendiloos_notify::{Level, NewNotification};
 
-use super::ports::{Location, NewRun, RunEnd, RunMode, RunPlan, RunReport, Secrets, Steps};
+use super::ports::{Location, NewRun, PRUNED_AT_ONCE, RunEnd, RunMode, RunPlan, RunReport, Secrets, Steps};
 use super::{BackupError, Backups, Claim, Using, audited, job_error};
 use crate::domain::{
     INCOMPLETE, Mode, Outcome, REMOVED, Run, TargetState, Task, Trigger, beyond_retention, removed_beyond,
@@ -63,6 +63,26 @@ impl Steps for JobSteps {
     }
 }
 
+/// How a run that zendiloosd's end cut off is told.
+const CUT_OFF: &str = "zendiloosd stopped while it ran";
+/// Runs of a task cut off one after another before the next is not made up
+/// any more: whatever cuts them off may be the run itself.
+const CUT_OFF_IN_A_ROW: usize = 3;
+
+/// Whether `error` may be gone in some minutes (no network yet, a pool
+/// still being imported): not one that someone has to put right.
+fn may_pass(error: &BackupError) -> bool {
+    !matches!(
+        error,
+        BackupError::NotFound
+            | BackupError::Invalid(_)
+            | BackupError::ShareMissing
+            | BackupError::DriveMissing
+            | BackupError::DriveReadOnly
+            | BackupError::HostKeyChanged(_)
+    )
+}
+
 /// Characters of an error the log and the notification keep.
 const ERROR_CHARS: usize = 600;
 
@@ -86,7 +106,7 @@ impl Backups {
     ) -> Result<Job, BackupError> {
         let task = self.find(id).await?;
         self.require_installed(context).await?;
-        self.start(task, Trigger::Manual, Some(actor), context).await
+        self.start(task, Trigger::Manual, None, Some(actor), context).await
     }
 
     /// Stops a task's run: rsync is ended, what it wrote stays (a version
@@ -104,8 +124,9 @@ impl Backups {
     }
 
     /// Starts what is due; run every minute. A schedule whose time came
-    /// starts its task once, counted as run from then whatever comes of
-    /// it; one that came while the task ran waits until it ended. A task
+    /// starts its task once, counted as run from then; a run that failed
+    /// for what may pass is tried again a few times ([`TryAgain`]) before
+    /// that is told. One that came while the task ran waits until it ended. A task
     /// whose drive was plugged in (another plugging in than the one it
     /// last backed up for) starts as well. While an update of the system
     /// installs, nothing starts and what is due stays due.
@@ -122,13 +143,17 @@ impl Backups {
                 return Vec::new();
             }
         };
+        // None if they cannot be looked at: then none is known to be absent.
         let drives = if tasks.iter().any(|task| task.settings.on_plug) {
-            self.ports.drives.drives(&context).await.unwrap_or_else(|error| {
-                tracing::info!(%error, "backup: cannot look at the removable drives");
-                Vec::new()
-            })
+            match self.ports.drives.drives(&context).await {
+                Ok(drives) => Some(drives),
+                Err(error) => {
+                    tracing::info!(%error, "backup: cannot look at the removable drives");
+                    None
+                }
+            }
         } else {
-            Vec::new()
+            None
         };
         let now = self.now();
         let offsets = |at| self.ports.clock.utc_offset(at);
@@ -138,7 +163,8 @@ impl Backups {
                 continue;
             }
             let plugged = task.settings.on_plug.then(|| task.target_drive()).flatten().and_then(|drive| {
-                drives.iter().find(|d| d.id == drive && d.mounted).and_then(|d| d.plugged_in.clone())
+                let mut there = drives.iter().flatten();
+                there.find(|d| d.id == drive && d.mounted).and_then(|d| d.plugged_in.clone())
             });
             if let Some(plug) = plugged.filter(|plug| task.last_plug.as_ref() != Some(plug)) {
                 if let Err(error) = self.ports.tasks.plugged(task.id, Some(&plug)).await {
@@ -146,7 +172,7 @@ impl Backups {
                     continue;
                 }
                 tracing::info!(task = task.id, "backup: its drive was plugged in");
-                self.start_quietly(task, Trigger::Plug, &context, &mut jobs).await;
+                self.start_quietly(task, Trigger::Plug, None, &context, &mut jobs).await;
                 continue;
             }
             let Some(schedule) = task.settings.schedule else { continue };
@@ -157,7 +183,7 @@ impl Backups {
                 }
                 continue;
             }
-            if !schedule.is_due(task.since, now, &offsets) {
+            if !schedule.is_due(task.since, now, &offsets) || self.again.waits(&task.id.to_string(), now) {
                 continue;
             }
             if let Err(error) = self.ports.tasks.noted(task.id, now).await {
@@ -165,15 +191,18 @@ impl Backups {
                 continue;
             }
             // A drive that is not there: its plugging in starts the task,
-            // if it is set so; otherwise the run fails and is told.
+            // if it is set so; otherwise the run fails and is told, as it
+            // does with a drive that is there but not mounted, or pulled out
+            // while it backed up.
             if task.settings.on_plug
-                && let Some(drive) = task.target_drive()
-                && !drives.iter().any(|d| d.id == drive && d.mounted)
+                && !self.again.pending(&task.id.to_string())
+                && let (Some(drive), Some(drives)) = (task.target_drive(), &drives)
+                && !drives.iter().any(|d| d.id == drive)
             {
                 tracing::info!(task = task.id, "backup: its drive is not plugged in; it backs up once it is");
                 continue;
             }
-            self.start_quietly(task, Trigger::Schedule, &context, &mut jobs).await;
+            self.start_quietly(task, Trigger::Schedule, Some(now), &context, &mut jobs).await;
         }
         jobs
     }
@@ -182,23 +211,54 @@ impl Backups {
         &self,
         task: Task,
         trigger: Trigger,
+        noted: Option<Timestamp>,
         context: &RequestContext,
         jobs: &mut Vec<Job>,
     ) {
-        let (id, name) = (task.id, task.settings.name.clone());
-        match self.start(task, trigger, None, context).await {
+        match self.start(task.clone(), trigger, noted, None, context).await {
             Ok(job) => jobs.push(job),
             Err(error) => {
-                tracing::warn!(%error, task = id, "backup: not started");
+                tracing::warn!(%error, task = task.id, "backup: not started");
                 // Recorded and told as a run that failed at once.
-                self.failed_to_start(id, &name, trigger, &error).await;
+                self.failed_to_start(&task, trigger, noted, &error).await;
             }
         }
     }
 
-    async fn failed_to_start(&self, id: i64, name: &str, trigger: Trigger, error: &BackupError) {
+    /// Whether the failed run of `task`, on schedule and `noted` then, is
+    /// tried again shortly: the task is due as it was before (kept in the
+    /// database, so also after a restart).
+    async fn tried_again(&self, task: &Task, noted: Option<Timestamp>, error: &BackupError) -> bool {
+        let (Some(noted), id) = (noted, task.id.to_string()) else { return false };
+        if !may_pass(error) {
+            self.again.forget(&id);
+            return false;
+        }
+        if !self.again.failed(&id, self.now()) {
+            return false;
+        }
+        match self.ports.tasks.due_again(task.id, noted, task.since).await {
+            Ok(true) => {
+                tracing::info!(task = task.id, %error, "backup: failed; tried again in some minutes");
+                return true;
+            }
+            // Changed meanwhile: its new schedule holds.
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, task = task.id, "backup: cannot note that it is due again"),
+        }
+        self.again.forget(&id);
+        false
+    }
+
+    async fn failed_to_start(
+        &self,
+        task: &Task,
+        trigger: Trigger,
+        noted: Option<Timestamp>,
+        error: &BackupError,
+    ) {
         let now = self.now();
-        let run = NewRun { task_id: id, trigger, by: None, started_at: now, job_id: None };
+        let run = NewRun { task_id: task.id, trigger, by: None, started_at: now, job_id: None };
         let end = RunEnd {
             finished_at: now,
             outcome: Outcome::Failed,
@@ -217,7 +277,9 @@ impl Backups {
             }
             Err(error) => tracing::warn!(%error, "backup: cannot log a run that did not start"),
         }
-        self.tell(name, Outcome::Failed, end.error.as_deref(), 0, 0).await;
+        if !self.tried_again(task, noted, error).await {
+            self.tell(task.name(), Outcome::Failed, end.error.as_deref(), 0, 0).await;
+        }
     }
 
     /// Where a task's run goes, as the host reaches it now.
@@ -267,11 +329,13 @@ impl Backups {
         self.reach(place, context).await
     }
 
-    /// Claims the task, plans its run and starts it as a job.
+    /// Claims the task, plans its run and starts it as a job; `noted` when
+    /// a run on schedule was counted as run.
     async fn start(
         &self,
         task: Task,
         trigger: Trigger,
+        noted: Option<Timestamp>,
         actor: Option<&Actor>,
         context: &RequestContext,
     ) -> Result<Job, BackupError> {
@@ -288,7 +352,8 @@ impl Backups {
             .start("backup.run", Some(name), actor, move |progress| async move {
                 let job_id = progress.id().get();
                 let steps = JobSteps::new(progress);
-                this.carry_out(&task, &plan, secrets, trigger, who.as_ref(), job_id, &steps, &context, claim)
+                let who = who.as_ref();
+                this.carry_out(&task, &plan, secrets, trigger, noted, who, job_id, &steps, &context, claim)
                     .await
             })
             .await?;
@@ -304,6 +369,7 @@ impl Backups {
         plan: &RunPlan,
         secrets: Secrets,
         trigger: Trigger,
+        noted: Option<Timestamp>,
         actor: Option<&Actor>,
         job_id: i64,
         steps: &JobSteps,
@@ -349,11 +415,18 @@ impl Backups {
         };
         if let Ok(report) = &done {
             steps.step("pruning", None);
-            self.retain(task, plan, report, &secrets, context).await;
+            self.retain(task, plan, report, secrets, context).await;
         }
         if let Err(error) = self.ports.runs.finish(run, &end).await {
             tracing::error!(%error, task = task.id, "backup: cannot log how the run ended");
         }
+        let again = match &done {
+            Err(error) if !stopping => self.tried_again(task, noted, error).await,
+            _ => {
+                self.again.forget(&task.id.to_string());
+                false
+            }
+        };
         drop(claim);
         let action_outcome = if end.outcome.complete() {
             zendiloos_kernel::Outcome::Success
@@ -362,6 +435,7 @@ impl Backups {
         };
         self.audit("backup.run", action_outcome, task.name(), actor, context).await;
         if end.outcome != Outcome::Stopped
+            && !again
             && (end.outcome != Outcome::Succeeded || task.settings.notify_success)
         {
             self.tell(task.name(), end.outcome, end.error.as_deref(), end.files, end.bytes).await;
@@ -383,7 +457,7 @@ impl Backups {
         task: &Task,
         plan: &RunPlan,
         report: &RunReport,
-        secrets: &Secrets,
+        mut secrets: Secrets,
         context: &RequestContext,
     ) {
         let state = TargetState::of(&report.entries);
@@ -401,7 +475,7 @@ impl Backups {
                 names.extend(state.incomplete.iter().filter(|name| **name != own).cloned());
             }
             Mode::Mirror { keep_changed_days: Some(days) } => {
-                let removed = self.kept_changes(task, &plan.target, secrets, context).await;
+                let removed = self.kept_changes(task, &plan.target, &secrets, context).await;
                 names.extend(
                     removed_beyond(&removed, days, now)
                         .into_iter()
@@ -410,21 +484,24 @@ impl Backups {
             }
             Mode::Mirror { keep_changed_days: None } => {}
         }
-        if names.is_empty() {
-            return;
-        }
-        let pruned = self.ports.host.prune(task.id, &plan.target, &names, secrets, context).await;
-        match pruned {
-            Ok(token) => {
-                self.keep_token(task, token.as_ref()).await;
-                tracing::info!(
-                    task = task.id,
-                    removed = names.len(),
-                    "backup: retention removed old versions"
-                )
-            }
-            Err(error) => {
-                tracing::warn!(%error, task = task.id, "backup: retention could not remove old versions")
+        // Oldest first, as many as the host takes at once.
+        for names in names.chunks(PRUNED_AT_ONCE) {
+            match self.ports.host.prune(task.id, &plan.target, names, &secrets, context).await {
+                Ok(token) => {
+                    self.keep_token(task, token.as_ref()).await;
+                    if let (Some(token), Some(cloud)) = (token, &mut secrets.cloud) {
+                        cloud.token = token;
+                    }
+                    tracing::info!(
+                        task = task.id,
+                        removed = names.len(),
+                        "backup: retention removed old versions"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%error, task = task.id, "backup: retention could not remove old versions");
+                    return;
+                }
             }
         }
     }
@@ -493,16 +570,54 @@ impl Backups {
         Ok((found, transfers))
     }
 
-    /// Runs that were going when zendiloosd stopped are interrupted; once,
-    /// at the start.
-    pub async fn recover(&self) -> u64 {
-        match self.ports.runs.interrupt_running(self.now()).await {
-            Ok(count) => count,
+    /// Runs that were going when zendiloosd stopped are interrupted and
+    /// told, and those that started on their own made up; once, at the
+    /// start. How many.
+    pub async fn recover(&self) -> usize {
+        let cut_off = match self.ports.runs.interrupt_running(self.now()).await {
+            Ok(runs) => runs,
             Err(error) => {
                 tracing::warn!(%error, "backup: cannot mark runs cut off");
-                0
+                return 0;
+            }
+        };
+        for run in &cut_off {
+            match self.ports.tasks.find(run.task_id).await {
+                Ok(Some(task)) => {
+                    self.tell(task.name(), Outcome::Interrupted, Some(CUT_OFF), 0, 0).await;
+                    if let Err(error) = self.make_up(&task, run).await {
+                        tracing::warn!(%error, task = task.id, "backup: cannot note that it is due again");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, task = run.task_id, "backup: cannot read the task"),
             }
         }
+        cut_off.len()
+    }
+
+    /// Has the run cut off made up: due from before the time it ran for, or
+    /// for its drive as if it was plugged in now. Not after several in a
+    /// row were cut off, nor if the task was changed since.
+    async fn make_up(&self, task: &Task, run: &Run) -> Result<(), BackupError> {
+        let last = self.ports.runs.list(Some(task.id), CUT_OFF_IN_A_ROW as u32).await?;
+        if last.len() == CUT_OFF_IN_A_ROW && last.iter().all(|run| run.outcome == Outcome::Interrupted) {
+            tracing::warn!(task = task.id, "backup: cut off again and again; waits for its next time");
+            return Ok(());
+        }
+        match (run.trigger, task.settings.schedule) {
+            (Trigger::Schedule, Some(schedule)) if task.since <= run.started_at => {
+                let offsets = |at| self.ports.clock.utc_offset(at);
+                let time = schedule.latest(run.started_at, &offsets);
+                let before = Timestamp::from_unix_seconds(time.unix_seconds() - 1);
+                self.ports.tasks.due_again(task.id, task.since, before).await?;
+            }
+            (Trigger::Plug, _) if task.settings.on_plug => {
+                self.ports.tasks.plugged(task.id, None).await?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Forgets runs older than the settings keep; daily.

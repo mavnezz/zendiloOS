@@ -129,10 +129,41 @@ impl PlanRepository for SqliteConfigurationPlans {
         Ok(())
     }
 
+    async fn begin(&self, at: Timestamp, scheduled: bool) -> Result<(), PortError> {
+        let (at, running) = (at.unix_seconds(), if scheduled { "schedule" } else { "manual" });
+        sqlx::query!("UPDATE configuration_backup SET since = ?, running = ? WHERE id = 1", at, running)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn under_way(&self) -> Result<Option<bool>, PortError> {
+        let running = sqlx::query_scalar!("SELECT running FROM configuration_backup WHERE id = 1")
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(running.flatten().map(|running| running == "schedule"))
+    }
+
+    async fn due_again(&self, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let (noted, since) = (noted.unix_seconds(), since.unix_seconds());
+        let done = sqlx::query!(
+            "UPDATE configuration_backup SET since = ? WHERE id = 1 AND since = ?",
+            since,
+            noted
+        )
+        .execute(self.db.pool())
+        .await
+        .map_err(db_error)?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn record(&self, run: &LastRun) -> Result<(), PortError> {
         let at = run.at.unix_seconds();
         sqlx::query!(
-            "UPDATE configuration_backup SET last_at = ?, last_ok = ?, last_file = ?, last_error = ? WHERE id = 1",
+            "UPDATE configuration_backup
+             SET last_at = ?, last_ok = ?, last_file = ?, last_error = ?, running = NULL WHERE id = 1",
             at,
             run.succeeded,
             run.file,
@@ -253,6 +284,15 @@ mod tests {
             last: None,
         };
         plans.save(&plan).await.unwrap();
+        assert_eq!(plans.under_way().await.unwrap(), None);
+        for scheduled in [false, true] {
+            plans.begin(Timestamp::from_unix_seconds(1_800_000_050), scheduled).await.unwrap();
+            assert_eq!(plans.under_way().await.unwrap(), Some(scheduled));
+        }
+        assert_eq!(plans.get().await.unwrap().since.unix_seconds(), 1_800_000_050);
+        assert!(!plans.due_again(plan.since, plan.since).await.unwrap(), "noted anew meanwhile");
+        assert!(plans.due_again(Timestamp::from_unix_seconds(1_800_000_050), plan.since).await.unwrap());
+        assert_eq!(plans.get().await.unwrap().since, plan.since);
         plans
             .record(&LastRun {
                 at: Timestamp::from_unix_seconds(1_800_000_100),
@@ -262,6 +302,7 @@ mod tests {
             })
             .await
             .unwrap();
+        assert_eq!(plans.under_way().await.unwrap(), None, "recorded: it ended");
         plans.save(&Plan { keep: 3, ..plan.clone() }).await.unwrap();
 
         let kept = plans.get().await.unwrap();

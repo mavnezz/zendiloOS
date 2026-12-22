@@ -936,6 +936,12 @@ impl BackupRepository for MemoryBackups {
         Ok(())
     }
 
+    async fn due_again(&self, volume: &str, noted: Timestamp, since: Timestamp) -> Result<bool, PortError> {
+        let mut plans = self.plans.lock().unwrap();
+        let plan = plans.iter_mut().find(|p| p.volume == volume && p.since == noted && !p.paused);
+        Ok(plan.map(|plan| plan.since = since).is_some())
+    }
+
     async fn pause_plan(&self, volume: &str, paused: bool, at: Timestamp) -> Result<(), PortError> {
         for plan in self.plans.lock().unwrap().iter_mut().filter(|p| p.volume == volume) {
             plan.paused = paused;

@@ -519,6 +519,16 @@ pub trait BackupRepository: Send + Sync {
     /// Runs of the plan are due from `at` on.
     async fn ran(&self, volume: &str, at: zendiloos_kernel::Timestamp) -> Result<(), PortError>;
 
+    /// Runs of the plan are due from `since` on again, if they still are
+    /// from `noted`; `false` if it was changed, paused or deleted meanwhile,
+    /// which then holds.
+    async fn due_again(
+        &self,
+        volume: &str,
+        noted: zendiloos_kernel::Timestamp,
+        since: zendiloos_kernel::Timestamp,
+    ) -> Result<bool, PortError>;
+
     /// Pauses the volume's plan, or resumes it with runs due from `at` on.
     async fn pause_plan(
         &self,

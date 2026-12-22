@@ -1,7 +1,7 @@
 //! What this context needs from the outside world.
 
 use async_trait::async_trait;
-use zendiloos_kernel::{AuditEntry, PortError, RequestContext};
+use zendiloos_kernel::{AuditEntry, PortError, RequestContext, Timestamp};
 
 use crate::domain::{FolderFile, LastRun, Manifest, Passphrase, Plan, Target, WrittenBackup};
 
@@ -81,7 +81,16 @@ pub trait PlanRepository: Send + Sync {
     async fn get(&self) -> Result<Plan, PortError>;
     /// Everything but the last run.
     async fn save(&self, plan: &Plan) -> Result<(), PortError>;
+    /// A backup starts, `scheduled` or by hand: the plan is due from `at`,
+    /// and the run is under way until it is recorded.
+    async fn begin(&self, at: Timestamp, scheduled: bool) -> Result<(), PortError>;
+    /// How the run ended; none is under way any more.
     async fn record(&self, run: &LastRun) -> Result<(), PortError>;
+    /// The run under way, if one is, and whether it was scheduled.
+    async fn under_way(&self) -> Result<Option<bool>, PortError>;
+    /// The plan is due from `since` again, if it still is from `noted`:
+    /// `false` if it was changed meanwhile, which then holds.
+    async fn due_again(&self, noted: Timestamp, since: Timestamp) -> Result<bool, PortError>;
 
     /// The backups recorded as written into `target`, in the order they
     /// were written.

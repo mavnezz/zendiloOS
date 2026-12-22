@@ -422,6 +422,167 @@ async fn plugging_in_its_drive_starts_a_task() {
     assert_eq!(fakes.runs.all()[0].trigger, Trigger::Plug);
 }
 
+fn hourly() -> Option<Schedule> {
+    Some(Schedule { frequency: Frequency::Hourly, hour: 0, minute: 0 })
+}
+
+/// A run whose time came while the network was not up yet, or a pool still
+/// being imported, is made up in some minutes rather than a period later.
+#[tokio::test]
+async fn a_run_on_schedule_that_fails_is_tried_again_before_it_is_told() {
+    let (backups, fakes) = backups();
+    let settings = TaskSettings { schedule: hourly(), ..local("albums") };
+    let id = backups.create(settings, None, None, &alice(), &context()).await.unwrap().task.id;
+    let fail = |fakes: &Fakes| {
+        *fakes.host.fail_next.lock().unwrap() =
+            Some(HostError::Failed("temporary failure in name resolution".into()));
+    };
+    let start = NOW + 3600;
+    fakes.clock.set(start);
+    fail(&fakes);
+    let job = backups.run_due().await.pop().unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Failed);
+    assert!(codes(&fakes).is_empty(), "not told yet");
+    fakes.clock.set(start + 9 * 60);
+    assert!(backups.run_due().await.is_empty(), "not at once");
+    fakes.clock.set(start + 10 * 60);
+    let job = backups.run_due().await.pop().unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    assert!(codes(&fakes).is_empty());
+    fakes.clock.set(start + 30 * 60);
+    assert!(backups.run_due().await.is_empty(), "made up once");
+
+    // It keeps failing: told once, and due again at its next time.
+    for minutes in [60, 70, 80, 90] {
+        assert!(codes(&fakes).is_empty(), "{minutes}");
+        fakes.clock.set(start + minutes * 60);
+        fail(&fakes);
+        let job = backups.run_due().await.pop().unwrap();
+        finished(&fakes, &job).await;
+    }
+    assert_eq!(codes(&fakes), ["backup_failed"]);
+    fakes.clock.set(start + 110 * 60);
+    assert!(backups.run_due().await.is_empty());
+
+    // What someone has to put right is told at once; and a schedule set
+    // meanwhile holds.
+    fakes.clock.set(start + 120 * 60);
+    *fakes.host.fail_next.lock().unwrap() = Some(HostError::HostKeyChanged("nas2.lan".into()));
+    let job = backups.run_due().await.pop().unwrap();
+    finished(&fakes, &job).await;
+    assert_eq!(codes(&fakes).len(), 2);
+    fakes.clock.set(start + 180 * 60);
+    fail(&fakes);
+    let job = backups.run_due().await.pop().unwrap();
+    fakes.clock.set(start + 181 * 60);
+    fakes.tasks.noted(id, Timestamp::from_unix_seconds(start + 181 * 60)).await.unwrap();
+    finished(&fakes, &job).await;
+    assert_eq!(codes(&fakes).len(), 3);
+    fakes.clock.set(start + 200 * 60);
+    assert!(backups.run_due().await.is_empty());
+}
+
+/// Its plugging in would start the task, but it is plugged in already.
+#[tokio::test]
+async fn a_scheduled_run_to_a_drive_plugged_in_but_not_mounted_fails_and_is_told() {
+    let (backups, fakes) = backups();
+    fakes.drives.plug(DISK, "ext4", "boot1:100");
+    let mut settings = local("to disk");
+    settings.target = Place::Nas(NasPlace::Drive { drive: DISK.into(), path: "nas".into() });
+    (settings.on_plug, settings.schedule) = (true, hourly());
+    let id = backups.create(settings, None, None, &alice(), &context()).await.unwrap().task.id;
+    fakes.drives.unmount(DISK);
+    assert!(matches!(backups.run_now(id, &alice(), &context()).await, Err(BackupError::DriveNotMounted)));
+    for minutes in [0, 10, 20, 30] {
+        assert!(codes(&fakes).is_empty(), "{minutes}");
+        fakes.clock.set(NOW + 3600 + minutes * 60);
+        assert!(backups.run_due().await.is_empty());
+    }
+    assert_eq!(codes(&fakes), ["backup_failed"]);
+    let runs = fakes.runs.all();
+    assert_eq!(runs.len(), 4);
+    assert!(runs.iter().all(|run| run.outcome == Outcome::Failed));
+    assert!(runs[0].error.as_deref().unwrap().contains("not mounted"));
+
+    // Not there at all: it waits for the drive.
+    fakes.drives.pull(DISK);
+    fakes.clock.set(NOW + 2 * 3600);
+    assert!(backups.run_due().await.is_empty());
+    assert_eq!((fakes.runs.all().len(), codes(&fakes).len()), (4, 1));
+}
+
+/// The log's runs of `trigger` still going when zendiloosd stopped.
+async fn cut_off(fakes: &Fakes, task: i64, trigger: Trigger, at: i64) {
+    let started_at = Timestamp::from_unix_seconds(at);
+    let run = NewRun { task_id: task, trigger, by: None, started_at, job_id: None };
+    fakes.runs.start(&run).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_cut_off_is_told_and_one_on_its_own_made_up() {
+    let (backups, fakes) = backups();
+    fakes.drives.plug(DISK, "ext4", "boot1:100");
+    let weekly = Schedule { frequency: Frequency::Weekly { weekday: 2 }, hour: 9, minute: 0 };
+    let mut settings = local("albums");
+    settings.schedule = Some(weekly);
+    let id = backups.create(settings, None, None, &alice(), &context()).await.unwrap().task.id;
+    let mut to_disk = local("to disk");
+    to_disk.target = Place::Nas(NasPlace::Drive { drive: DISK.into(), path: "nas".into() });
+    to_disk.on_plug = true;
+    let plugged = backups.create(to_disk, None, None, &alice(), &context()).await.unwrap().task.id;
+    let start = NOW + 2 * 3600;
+    fakes.tasks.noted(id, Timestamp::from_unix_seconds(start)).await.unwrap();
+    cut_off(&fakes, id, Trigger::Schedule, start).await;
+    cut_off(&fakes, plugged, Trigger::Plug, start).await;
+    fakes.clock.set(start + 600);
+    assert!(backups.run_due().await.is_empty());
+
+    assert_eq!(backups.recover().await, 2);
+    assert_eq!(codes(&fakes), ["backup_failed", "backup_failed"]);
+    let jobs = backups.run_due().await;
+    assert_eq!(jobs.len(), 2, "both made up");
+    for job in &jobs {
+        finished(&fakes, job).await;
+    }
+    fakes.clock.set(start + 1200);
+    assert!(backups.run_due().await.is_empty(), "once");
+
+    // By hand: told, not made up. Cut off again and again: neither.
+    cut_off(&fakes, id, Trigger::Manual, start + 1200).await;
+    assert_eq!(backups.recover().await, 1);
+    assert!(backups.run_due().await.is_empty());
+    for _ in 0..2 {
+        fakes.tasks.noted(id, Timestamp::from_unix_seconds(start + 1200)).await.unwrap();
+        cut_off(&fakes, id, Trigger::Schedule, start + 1200).await;
+        backups.recover().await;
+    }
+    assert!(backups.run_due().await.is_empty(), "the third in a row waits for its next time");
+    assert_eq!(codes(&fakes).len(), 5);
+}
+
+#[tokio::test]
+async fn retention_removes_more_than_the_host_takes_at_once() {
+    let (backups, fakes) = backups();
+    let id = backups.create(local("albums"), None, None, &alice(), &context()).await.unwrap().task.id;
+    let folder_at = Location::Share { volume: 2, share: "backups".into(), path: "albums".into() };
+    let at = |hours: i64| version_name(Timestamp::from_unix_seconds(NOW - hours * 3600));
+    fakes.host.put(&folder_at, (1..=1500).map(|hours| folder(&at(hours))).collect());
+    let job = backups.run_now(id, &alice(), &context()).await.unwrap();
+    assert_eq!(finished(&fakes, &job).await.state, JobState::Succeeded);
+    let pruned: Vec<Vec<String>> = fakes
+        .host
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            HostCall::Prune(_, names) => Some(names),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pruned.iter().map(Vec::len).collect::<Vec<_>>(), [1000, 499]);
+    assert_eq!(pruned[0][0], at(1500), "oldest first");
+    assert_eq!(backups.versions(id, &context()).await.unwrap().versions.len(), 2);
+}
+
 /// A drive is not ejected while a run writes to it or a restore reads from
 /// it or writes to it: each names the task.
 #[tokio::test]

@@ -451,6 +451,13 @@ async fn a_restored_database_forgets_what_the_backed_up_machine_was_in_the_middl
                 (1, 2, 0, 'error', 'disk_failing', '{}', 'failed', 3, 0)",
         "INSERT INTO configuration_backup_files (target_kind, share_id, folder, name, bytes)
          VALUES ('share', 2, 'zendiloOS', 'zendiloos-config-nas-20261112T030000Z.tar.zst.age', 1)",
+        // The backup restored was itself under way, and so was a task's run.
+        "INSERT INTO configuration_backup (id, enabled, frequency, hour, minute, folder, keep, since, running)
+         VALUES (1, 1, 'daily', 3, 0, '', 7, 0, 'schedule')",
+        "INSERT INTO backup_tasks (id, name, folder, source_kind, source_share, source_path, target_kind,
+             target_share, target_path, mode, on_plug, excludes, hidden, notify_success, since, created_at)
+         VALUES (1, 'Photos', 'Photos', 'share', 2, '', 'share', 2, '', 'mirror', 0, '', 0, 0, 0, 0)",
+        "INSERT INTO backup_runs (task_id, cause, started_at, outcome) VALUES (1, 'schedule', 60, 'running')",
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
@@ -483,6 +490,8 @@ async fn a_restored_database_forgets_what_the_backed_up_machine_was_in_the_middl
     assert_eq!(count("SELECT count(*) FROM vm_images").await, 1);
     assert_eq!(count("SELECT count(*) FROM notification_deliveries").await, 1, "the failed one stays");
     assert_eq!(count("SELECT count(*) FROM configuration_backup_files").await, 0);
+    assert_eq!(count("SELECT count(*) FROM configuration_backup WHERE running IS NULL").await, 1);
+    assert_eq!(count("SELECT count(*) FROM backup_runs WHERE outcome = 'interrupted'").await, 1);
     assert_eq!(forget_unfinished_work(&db).await.unwrap(), Forgotten::default(), "done twice, nothing more");
 }
 

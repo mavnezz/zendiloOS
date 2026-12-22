@@ -11,16 +11,16 @@ use async_trait::async_trait;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use zendiloos_agent_proto::{
-    AgentTransport, BACKUP_HOST_KEY_CHANGED, BackupCloud, BackupCloudAccess, BackupCloudWord, BackupCrypt,
-    BackupEnd, BackupExisting, BackupFolder, BackupHostKey, BackupHostName, BackupMode, BackupPassword,
-    BackupPattern, BackupPruned, BackupRemotePath, BackupRestore, BackupRoot, BackupRun, BackupSecret,
-    BackupSecrets, BackupServer, BackupStamp, BackupTaskId, BackupTransport, BackupWord, ErrorCode,
-    PackageRunState, PackageTask, RemovableId, Report, Request, Response, ShareLocation, ShareName,
-    SharePath, VolumeNumber,
+    AgentTransport, BACKUP_HOST_KEY_CHANGED, BACKUP_PRUNE_MAX, BackupCloud, BackupCloudAccess,
+    BackupCloudWord, BackupCrypt, BackupEnd, BackupExisting, BackupFolder, BackupHostKey, BackupHostName,
+    BackupMode, BackupPassword, BackupPattern, BackupPruned, BackupRemotePath, BackupRestore, BackupRoot,
+    BackupRun, BackupSecret, BackupSecrets, BackupServer, BackupStamp, BackupTaskId, BackupTransport,
+    BackupWord, ErrorCode, PackageRunState, PackageTask, RemovableId, Report, Request, Response,
+    ShareLocation, ShareName, SharePath, VolumeNumber,
 };
 use zendiloos_backup::application::{
-    BackupHost, HostError, HostFacts, HostKey, Listing, Location, RestorePlan, RestoreReport, RunMode,
-    RunPlan, RunReport, Secrets, Steps,
+    BackupHost, HostError, HostFacts, HostKey, Listing, Location, PRUNED_AT_ONCE, RestorePlan, RestoreReport,
+    RunMode, RunPlan, RunReport, Secrets, Steps,
 };
 use zendiloos_backup::domain::{Entry, EntryKind, Existing, Provider, Server, Transfer, Transport};
 use zendiloos_kernel::{PortError, RequestContext, Secret, UtcTime};
@@ -29,6 +29,7 @@ use super::{WHAT, agent_error, call, call_raw, call_raw_reporting, unexpected};
 
 const PACKAGES_POLL: Duration = Duration::from_secs(2);
 const PACKAGES_TIMEOUT: Duration = Duration::from_secs(3600);
+const _: () = assert!(PRUNED_AT_ONCE <= BACKUP_PRUNE_MAX, "the agent refuses more names at once");
 
 pub struct AgentBackup {
     transport: Arc<dyn AgentTransport>,

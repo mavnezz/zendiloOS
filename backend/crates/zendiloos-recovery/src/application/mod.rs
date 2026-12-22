@@ -8,6 +8,7 @@ use std::sync::Arc;
 use zendiloos_jobs::{Job, JobError, Jobs};
 use zendiloos_kernel::{
     Actor, AuditEntry, AuditLog, Clock, Outcome, PortError, RequestContext, RunningWork, Secret, Timestamp,
+    TryAgain,
 };
 use zendiloos_notify::{Level, NewNotification, Notifier};
 
@@ -32,6 +33,17 @@ fn reason(error: &RecoveryError) -> String {
         source = cause.source();
     }
     text
+}
+
+/// How a run that zendiloosd's end cut off is recorded and told.
+const CUT_OFF: &str = "zendiloosd stopped while it ran";
+/// What the backup is called among what is tried again.
+const BACKUP: &str = "backup";
+
+/// Whether `error` may be gone in some minutes (a pool still being
+/// imported): not one that someone has to put right.
+fn may_pass(error: &RecoveryError) -> bool {
+    matches!(error, RecoveryError::Port(_))
 }
 
 /// What the use cases need.
@@ -125,11 +137,13 @@ pub struct PlanChange {
 #[derive(Clone)]
 pub struct Recovery {
     ports: RecoveryPorts,
+    /// The scheduled backup, if it failed and is tried again shortly.
+    again: Arc<TryAgain>,
 }
 
 impl Recovery {
     pub fn new(ports: RecoveryPorts) -> Self {
-        Self { ports }
+        Self { ports, again: Arc::default() }
     }
 
     async fn audit(&self, entry: AuditEntry) {
@@ -220,11 +234,12 @@ impl Recovery {
             return Err(RecoveryError::NotPlanned);
         }
         self.audit(self.entry("configuration.backup", Outcome::Success, request).by(actor)).await;
-        Ok(self.start(plan, Some(actor)).await?)
+        self.start(plan, Some(actor)).await
     }
 
     /// A backup whose time came (a missed one, the NAS was off, at once);
-    /// zendiloosd looks every minute.
+    /// zendiloosd looks every minute. One that failed for what may pass is
+    /// tried again a few times ([`TryAgain`]) before that is told.
     pub async fn run_due(&self) -> Option<Job> {
         let plan = match self.ports.plans.get().await {
             Ok(plan) => plan,
@@ -248,7 +263,7 @@ impl Recovery {
             }
             return None;
         }
-        if !plan.schedule.is_due(plan.since, now, &offsets) {
+        if !plan.schedule.is_due(plan.since, now, &offsets) || self.again.waits(BACKUP, now) {
             return None;
         }
         // An update installing or a restore: due once it is done.
@@ -265,13 +280,77 @@ impl Recovery {
         }
     }
 
-    async fn start(&self, plan: Plan, actor: Option<&Actor>) -> Result<Job, PortError> {
-        // Started: not due again before its next time, also if it fails.
-        let started = Plan { since: self.ports.clock.now(), ..plan.clone() };
-        self.ports.plans.save(&started).await?;
+    /// The backup that was under way when zendiloosd stopped is recorded as
+    /// failed and told, and one on schedule made up, unless the one before
+    /// was cut off as well; once, at the start. Whether there was one.
+    pub async fn recover(&self) -> Result<bool, RecoveryError> {
+        let Some(scheduled) = self.ports.plans.under_way().await? else { return Ok(false) };
+        let plan = self.ports.plans.get().await?;
+        let twice = plan.last.as_ref().is_some_and(|last| last.error.as_deref() == Some(CUT_OFF));
+        if scheduled && !twice {
+            let offsets = |at| self.ports.clock.utc_offset(at);
+            let time = plan.schedule.latest(plan.since, &offsets);
+            let before = Timestamp::from_unix_seconds(time.unix_seconds() - 1);
+            self.ports.plans.due_again(plan.since, before).await?;
+        }
+        self.failed(CUT_OFF).await;
+        self.tell(CUT_OFF).await;
+        Ok(true)
+    }
+
+    /// Records a run that failed.
+    async fn failed(&self, reason: &str) {
+        let last = LastRun {
+            at: self.ports.clock.now(),
+            succeeded: false,
+            file: None,
+            error: Some(reason.to_owned()),
+        };
+        self.record(&last).await;
+    }
+
+    async fn record(&self, last: &LastRun) {
+        if let Err(error) = self.ports.plans.record(last).await {
+            tracing::warn!(%error, "configuration backup: cannot note the run");
+        }
+    }
+
+    async fn tell(&self, reason: &str) {
+        let told = NewNotification::new(Level::Error, "configuration_backup_failed").with("reason", reason);
+        self.ports.notifier.notify(told).await;
+    }
+
+    /// Whether the scheduled run noted at `noted` that failed is tried again
+    /// shortly: the plan is due as it was before, from `since` (kept in the
+    /// database, so also after a restart).
+    async fn tried_again(&self, noted: Timestamp, since: Timestamp, error: &RecoveryError) -> bool {
+        if may_pass(error) && self.again.failed(BACKUP, self.ports.clock.now()) {
+            match self.ports.plans.due_again(noted, since).await {
+                Ok(true) => {
+                    tracing::info!(%error, "configuration backup: failed; tried again in some minutes");
+                    return true;
+                }
+                // Changed meanwhile: its new schedule holds.
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "configuration backup: cannot note that it is due again");
+                }
+            }
+        }
+        self.again.forget(BACKUP);
+        false
+    }
+
+    async fn start(&self, plan: Plan, actor: Option<&Actor>) -> Result<Job, RecoveryError> {
+        // Started: not due again before its next time, unless it is tried
+        // again.
+        let (noted, since, scheduled) = (self.ports.clock.now(), plan.since, actor.is_none());
+        self.ports.plans.begin(noted, scheduled).await?;
         let this = self.clone();
         let target = plan.target.as_ref().map(|target| target.folder().to_owned());
-        self.ports
+        let last = plan.last.clone();
+        let started = self
+            .ports
             .jobs
             .start("configuration.backup", target, actor, move |progress| async move {
                 progress.step("backing_up", Some(0.1)).await;
@@ -282,25 +361,39 @@ impl Recovery {
                     file: done.as_ref().ok().cloned(),
                     error: done.as_ref().err().map(reason),
                 };
-                if let Err(error) = this.ports.plans.record(&last).await {
-                    tracing::warn!(%error, "configuration backup: cannot note the run");
-                }
-                match done {
-                    Ok(_) => Ok(()),
-                    Err(error) => {
-                        let reason = reason(&error);
-                        this.ports
-                            .notifier
-                            .notify(
-                                NewNotification::new(Level::Error, "configuration_backup_failed")
-                                    .with("reason", &reason),
-                            )
-                            .await;
-                        Err(JobError::new("backup_failed", Some(reason)))
+                let again = match &done {
+                    Err(error) => scheduled && this.tried_again(noted, since, error).await,
+                    Ok(_) => {
+                        this.again.forget(BACKUP);
+                        false
                     }
+                };
+                this.record(&last).await;
+                let Err(error) = done else { return Ok(()) };
+                let reason = reason(&error);
+                if !again {
+                    this.tell(&reason).await;
                 }
+                Err(JobError::new("backup_failed", Some(reason)))
             })
-            .await
+            .await;
+        let error = match started {
+            Ok(job) => return Ok(job),
+            Err(error) => RecoveryError::from(error),
+        };
+        if scheduled {
+            let again = self.tried_again(noted, since, &error).await;
+            self.failed(&reason(&error)).await;
+            if !again {
+                self.tell(&reason(&error)).await;
+            }
+        } else if let Some(last) = last {
+            // Nothing ran: what is known of the run before stays.
+            self.record(&last).await;
+        } else {
+            self.failed(&reason(&error)).await;
+        }
+        Err(error)
     }
 
     /// Writes a backup into the plan's folder and records it, then removes

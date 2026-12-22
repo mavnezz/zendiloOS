@@ -5494,6 +5494,8 @@ const en = {
     restore_running: 'A restore of this task is under way.',
     share_missing: 'The share is gone.',
     drive_missing: 'The USB drive is not plugged in.',
+    drive_not_mounted:
+      'The USB drive is plugged in but not mounted. Mount it in the file explorer, or plug it in again.',
     drive_read_only: 'The USB drive is write-protected.',
     host_key_changed:
       "The server's host key is not the one pinned: if the server was set up anew, pin its new key in the task; otherwise someone may be posing as it",
