@@ -1,7 +1,8 @@
 //! The connection log: an entry per connection, query and gateway request
 //! of every sandbox, to every control client (zendiloosd keeps it) and,
-//! refused ones, to the journal. Never with a key: the entries have no
-//! field one could be in.
+//! refused ones, to the journal, one line a minute per CID, service and
+//! reason with how many it stands for, so that no sandbox fills the
+//! journal. Never with a key: the entries have no field one could be in.
 //!
 //! What a peer can make as fast as it likes is bounded twice, so it floods
 //! neither the journal nor the clients nor what they keep:
@@ -16,6 +17,12 @@
 //!   to a closed address or requests that are none, again and again) is
 //!   counted, and said as one `dropped` message per CID every
 //!   [`DROPPED_EVERY`] at most.
+//!
+//! What was carried out of a sandbox (its TCP connections and gateway
+//! requests) has a bucket of its own, so no flood of queries or refusals
+//! hides it, and what goes beyond that one is not dropped but gathered by
+//! destination, one entry for each every [`DROPPED_EVERY`] with the bytes
+//! of all.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -40,8 +47,12 @@ pub const BURST: u32 = 1000;
 pub const RATE: u32 = 20;
 /// How often the entries left out are said, per CID at most.
 pub const DROPPED_EVERY: Duration = Duration::from_secs(10);
-/// CIDs a bucket is kept for at most: full ones with nothing to say go
-/// first (a full bucket is as good as none).
+/// Destinations one CID's carried connections beyond its bucket are
+/// gathered by at most; further ones are gathered as one without a
+/// destination.
+const GATHERED: usize = 64;
+/// Buckets kept at most: full ones with nothing to say go first (a full
+/// bucket is as good as none).
 const BUCKETS: usize = 4096;
 
 /// Whether refusals for `reason` are logged once a minute only: those a
@@ -50,15 +61,38 @@ fn throttled(reason: Reason) -> bool {
     matches!(reason, Reason::UnknownPeer | Reason::TooMany | Reason::NoRoute)
 }
 
+/// Whose bucket an entry passes: what a sandbox carried, or all else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Class {
+    Carried,
+    Other,
+}
+
+impl Class {
+    fn of(entry: &Connection) -> Self {
+        if entry.outcome == Outcome::Ok && entry.service != Service::Dns {
+            Self::Carried
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ConnectionLog {
     sender: broadcast::Sender<Message>,
     /// When a throttled refusal of a CID, service and reason was last
     /// logged, and how many were left out since.
-    shown: Mutex<HashMap<(u32, Service, Reason), Shown>>,
-    /// Each CID's token bucket, and what it left out since it was said.
-    buckets: Mutex<HashMap<u32, Bucket>>,
+    shown: OnceAMinute,
+    /// The same for what the journal is told of the others.
+    journaled: OnceAMinute,
+    /// Each CID's token buckets, and what they left out since it was said.
+    buckets: Mutex<HashMap<(u32, Class), Bucket>>,
 }
+
+/// What was said at most a minute ago, by CID, service and reason.
+#[derive(Debug, Default)]
+struct OnceAMinute(Mutex<HashMap<(u32, Service, Reason), Shown>>);
 
 #[derive(Debug, Clone, Copy)]
 struct Shown {
@@ -74,11 +108,13 @@ struct Bucket {
     /// Left out since the last `dropped` said, and whose they were.
     dropped: u64,
     sandbox: Option<String>,
+    /// Carried ones beyond the bucket, by service and destination.
+    gathered: HashMap<(Service, Option<String>), Connection>,
 }
 
 impl Bucket {
     fn full(now: Instant) -> Self {
-        Self { tokens: f64::from(BURST), at: now, dropped: 0, sandbox: None }
+        Self { tokens: f64::from(BURST), at: now, dropped: 0, sandbox: None, gathered: HashMap::new() }
     }
 
     /// Filled up for the time since it was last looked at.
@@ -88,15 +124,52 @@ impl Bucket {
         self.at = now;
     }
 
+    /// Nothing left out that is still to be said.
+    fn quiet(&self) -> bool {
+        self.dropped == 0 && self.gathered.is_empty()
+    }
+
     /// Nothing to say and nothing spent: as good as none.
     fn idle(&self) -> bool {
-        self.dropped == 0 && self.tokens >= f64::from(BURST)
+        self.quiet() && self.tokens >= f64::from(BURST)
+    }
+
+    /// Adds a carried connection to the entry of its destination, which
+    /// says as `suppressed` how many more like it there were.
+    fn gather(&mut self, mut entry: Connection) {
+        let mut key = (entry.service, entry.destination.clone());
+        if self.gathered.len() >= GATHERED && !self.gathered.contains_key(&key) {
+            entry.destination = None;
+            entry.name = None;
+            key.1 = None;
+        }
+        let Some(sum) = self.gathered.get_mut(&key) else {
+            self.gathered.insert(key, entry);
+            return;
+        };
+        let end = (sum.started_ms + sum.duration_ms).max(entry.started_ms + entry.duration_ms);
+        sum.started_ms = sum.started_ms.min(entry.started_ms);
+        sum.duration_ms = end - sum.started_ms;
+        sum.up = sum.up.saturating_add(entry.up);
+        sum.down = sum.down.saturating_add(entry.down);
+        sum.suppressed += entry.suppressed + 1;
+        if sum.name != entry.name {
+            sum.name = None;
+        }
+        if sum.status != entry.status {
+            sum.status = None;
+        }
     }
 }
 
 impl Default for ConnectionLog {
     fn default() -> Self {
-        Self { sender: broadcast::channel(BACKLOG).0, shown: Mutex::default(), buckets: Mutex::default() }
+        Self {
+            sender: broadcast::channel(BACKLOG).0,
+            shown: OnceAMinute::default(),
+            journaled: OnceAMinute::default(),
+            buckets: Mutex::default(),
+        }
     }
 }
 
@@ -109,14 +182,20 @@ impl ConnectionLog {
         if let Some(reason) = entry.reason
             && throttled(reason)
         {
-            match self.admit(entry.cid, entry.service, reason, now) {
+            match self.shown.admit(entry.cid, entry.service, reason, now) {
                 Some(left_out) => entry.suppressed = left_out,
                 None => return,
             }
         }
-        if !self.pass(entry.cid, entry.sandbox.as_deref(), now) {
-            return;
-        }
+        let Some(entry) = self.pass(entry, now) else { return };
+        self.journal(&entry, now);
+        // Without a client nobody keeps it.
+        let _ = self.sender.send(Message::Connection(entry));
+    }
+
+    /// One line of the journal for the entry; for what was not carried,
+    /// once a minute only.
+    fn journal(&self, entry: &Connection, now: Instant) {
         let sandbox = entry.sandbox.as_deref().unwrap_or("-");
         let destination = entry.destination.as_deref().unwrap_or("-");
         let name = entry.name.as_deref().unwrap_or("-");
@@ -125,60 +204,83 @@ impl ConnectionLog {
                 sandbox, cid = entry.cid, service = ?entry.service, destination, name,
                 up = entry.up, down = entry.down, "connection"
             ),
-            outcome => tracing::info!(
-                sandbox, cid = entry.cid, service = ?entry.service, destination, name, ?outcome,
-                reason = entry.reason.map(Reason::code).unwrap_or("-"), suppressed = entry.suppressed,
-                "connection not carried"
-            ),
+            outcome => {
+                let left_out = match entry.reason {
+                    Some(reason) => self.journaled.admit(entry.cid, entry.service, reason, now),
+                    None => Some(0),
+                };
+                let Some(left_out) = left_out else { return };
+                tracing::info!(
+                    sandbox, cid = entry.cid, service = ?entry.service, destination, name, ?outcome,
+                    reason = entry.reason.map(Reason::code).unwrap_or("-"),
+                    suppressed = entry.suppressed + left_out,
+                    "connection not carried"
+                );
+            }
         }
-        // Without a client nobody keeps it.
-        let _ = self.sender.send(Message::Connection(entry));
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Message> {
         self.sender.subscribe()
     }
 
-    /// Whether an entry of `cid` passes its bucket at `now`; one that does
-    /// not is counted, to be said by [`Self::say_dropped`].
-    fn pass(&self, cid: u32, sandbox: Option<&str>, now: Instant) -> bool {
+    /// The entry, if it passes its bucket at `now`; one that does not is
+    /// gathered or counted, to be said by [`Self::say_dropped`].
+    fn pass(&self, entry: Connection, now: Instant) -> Option<Connection> {
+        let class = Class::of(&entry);
+        let key = (entry.cid, class);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        if !buckets.contains_key(&cid) && buckets.len() >= BUCKETS {
+        if !buckets.contains_key(&key) && buckets.len() >= BUCKETS {
             buckets.retain(|_, bucket| {
                 bucket.refill(now);
                 !bucket.idle()
             });
             if buckets.len() >= BUCKETS {
-                buckets.retain(|_, bucket| bucket.dropped > 0);
+                buckets.retain(|_, bucket| !bucket.quiet());
             }
         }
-        let bucket = buckets.entry(cid).or_insert_with(|| Bucket::full(now));
+        let bucket = buckets.entry(key).or_insert_with(|| Bucket::full(now));
         bucket.refill(now);
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
-            return true;
+            return Some(entry);
         }
-        bucket.dropped += 1;
-        bucket.sandbox = sandbox.map(str::to_owned);
-        false
+        match class {
+            Class::Carried => bucket.gather(entry),
+            Class::Other => {
+                bucket.dropped += 1;
+                bucket.sandbox = entry.sandbox;
+            }
+        }
+        None
     }
 
-    /// Says, for each CID whose entries were left out since, how many (one
+    /// Says, for each CID whose entries were left out since, what was
+    /// gathered of those carried and how many others there were (one
     /// `dropped` each); buckets as good as none are forgotten.
     pub fn say_dropped(&self, now: Instant) {
-        let said: Vec<(Option<String>, u32, u64)> = {
+        let (gathered, said) = {
             let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-            let said = buckets
+            let gathered: Vec<Connection> = buckets
+                .values_mut()
+                .flat_map(|bucket| std::mem::take(&mut bucket.gathered))
+                .map(|(_, e)| e)
+                .collect();
+            let said: Vec<(Option<String>, u32, u64)> = buckets
                 .iter_mut()
                 .filter(|(_, bucket)| bucket.dropped > 0)
-                .map(|(cid, bucket)| (bucket.sandbox.take(), *cid, std::mem::take(&mut bucket.dropped)))
+                .map(|((cid, _), bucket)| (bucket.sandbox.take(), *cid, std::mem::take(&mut bucket.dropped)))
                 .collect();
             buckets.retain(|_, bucket| {
                 bucket.refill(now);
                 !bucket.idle()
             });
-            said
+            (gathered, said)
         };
+        for entry in gathered {
+            self.journal(&entry, now);
+            let _ = self.sender.send(Message::Connection(entry));
+        }
         for (sandbox, cid, entries) in said {
             tracing::warn!(
                 sandbox = sandbox.as_deref().unwrap_or("-"),
@@ -199,12 +301,14 @@ impl ConnectionLog {
             self.say_dropped(Instant::now());
         }
     }
+}
 
+impl OnceAMinute {
     /// Whether a refusal of `cid`'s `service` for `reason` is logged at
     /// `now`, with how many like it were left out since the last one;
     /// `None` if it is left out itself.
     fn admit(&self, cid: u32, service: Service, reason: Reason, now: Instant) -> Option<u64> {
-        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(last) = shown.get_mut(&(cid, service, reason)) {
             if now.saturating_duration_since(last.at) < EVERY {
                 last.left_out += 1;
@@ -315,25 +419,25 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let unknown = Reason::UnknownPeer;
-        assert_eq!(log.admit(1, Service::Tcp, unknown, at(0)), Some(0));
-        assert_eq!(log.admit(1, Service::Tcp, unknown, at(1)), None);
-        assert_eq!(log.admit(1, Service::Tcp, unknown, at(59)), None);
+        assert_eq!(log.shown.admit(1, Service::Tcp, unknown, at(0)), Some(0));
+        assert_eq!(log.shown.admit(1, Service::Tcp, unknown, at(1)), None);
+        assert_eq!(log.shown.admit(1, Service::Tcp, unknown, at(59)), None);
         // Another service, another peer, another reason: their own minute.
-        assert_eq!(log.admit(1, Service::Dns, unknown, at(1)), Some(0));
-        assert_eq!(log.admit(7, Service::Tcp, unknown, at(1)), Some(0));
-        assert_eq!(log.admit(1, Service::Tcp, Reason::TooMany, at(1)), Some(0));
-        assert_eq!(log.admit(1, Service::Tcp, unknown, at(60)), Some(2));
-        assert_eq!(log.admit(1, Service::Tcp, unknown, at(61)), None);
-        assert_eq!(log.admit(1, Service::Tcp, unknown, at(200)), Some(1));
+        assert_eq!(log.shown.admit(1, Service::Dns, unknown, at(1)), Some(0));
+        assert_eq!(log.shown.admit(7, Service::Tcp, unknown, at(1)), Some(0));
+        assert_eq!(log.shown.admit(1, Service::Tcp, Reason::TooMany, at(1)), Some(0));
+        assert_eq!(log.shown.admit(1, Service::Tcp, unknown, at(60)), Some(2));
+        assert_eq!(log.shown.admit(1, Service::Tcp, unknown, at(61)), None);
+        assert_eq!(log.shown.admit(1, Service::Tcp, unknown, at(200)), Some(1));
         // What is remembered is bounded: those quiet for a minute go first.
         for cid in 100..100 + REMEMBERED as u32 {
-            log.admit(cid, Service::Gateway, unknown, at(300));
+            log.shown.admit(cid, Service::Gateway, unknown, at(300));
         }
-        assert!(log.shown.lock().unwrap().len() <= REMEMBERED);
-        log.admit(5, Service::Gateway, unknown, at(300));
-        assert!(log.shown.lock().unwrap().len() <= REMEMBERED);
-        log.admit(6, Service::Gateway, unknown, at(301));
-        assert!(log.shown.lock().unwrap().len() <= REMEMBERED);
+        assert!(log.shown.0.lock().unwrap().len() <= REMEMBERED);
+        log.shown.admit(5, Service::Gateway, unknown, at(300));
+        assert!(log.shown.0.lock().unwrap().len() <= REMEMBERED);
+        log.shown.admit(6, Service::Gateway, unknown, at(301));
+        assert!(log.shown.0.lock().unwrap().len() <= REMEMBERED);
     }
 
     #[test]
@@ -487,11 +591,118 @@ mod tests {
         assert!(log.buckets.lock().unwrap().len() <= BUCKETS);
         // One with entries left out to say is kept.
         for _ in 0..=BURST {
-            log.record_at(began.entry(None, 2, Service::Tcp), now);
+            log.record_at(began.entry(None, 2, Service::Dns), now);
         }
         for cid in 10_000..10_000 + 2 * BUCKETS as u32 {
             log.record_at(began.entry(None, cid, Service::Tcp), now);
         }
-        assert_eq!(log.buckets.lock().unwrap()[&2].dropped, 1);
+        assert_eq!(log.buckets.lock().unwrap()[&(2, Class::Other)].dropped, 1);
+    }
+
+    /// Queries in a loop take nothing from what is told of the connections
+    /// that carried something out.
+    #[test]
+    fn a_flood_of_queries_hides_no_connection() {
+        let log = ConnectionLog::default();
+        let mut client = log.subscribe();
+        let began = Began::now();
+        let now = Instant::now();
+        let id = Some("0123456789ab");
+        for _ in 0..2 * BURST {
+            log.record_at(began.entry(id, 42, Service::Dns), now);
+        }
+        let upload = Connection { up: 5_000_000, ..began.entry(id, 42, Service::Tcp) };
+        log.record_at(upload.clone(), now);
+        let mut last = None;
+        while let Ok(message) = client.try_recv() {
+            last = Some(connection(message));
+        }
+        assert_eq!(last, Some(upload));
+    }
+
+    /// Carried connections beyond the bucket: none is lost, they are said
+    /// by destination with their bytes, and as one beyond so many of them.
+    #[test]
+    fn carried_connections_beyond_the_bucket_are_gathered_by_destination() {
+        let log = ConnectionLog::default();
+        let mut client = log.subscribe();
+        let began = Began::now();
+        let now = Instant::now();
+        let carried = |destination: &str, up| Connection {
+            destination: Some(destination.to_owned()),
+            name: Some("example.com".to_owned()),
+            up,
+            down: 1,
+            ..began.entry(Some("0123456789ab"), 42, Service::Tcp)
+        };
+        for _ in 0..BURST {
+            log.record_at(carried("198.51.100.1:443", 1), now);
+        }
+        while client.try_recv().is_ok() {}
+        for _ in 0..3 {
+            log.record_at(carried("203.0.113.7:443", 700), now);
+        }
+        assert!(client.try_recv().is_err());
+        log.say_dropped(now);
+        let gathered = next(&mut client);
+        assert_eq!(gathered.destination.as_deref(), Some("203.0.113.7:443"));
+        assert_eq!(gathered.name.as_deref(), Some("example.com"));
+        assert_eq!((gathered.up, gathered.down, gathered.suppressed), (2100, 3, 2));
+        assert!(client.try_recv().is_err(), "nothing was dropped");
+        for n in 0..GATHERED + 10 {
+            log.record_at(carried(&format!("203.0.113.7:{}", 1000 + n), 5), now);
+        }
+        log.say_dropped(now);
+        let mut entries = Vec::new();
+        while let Ok(message) = client.try_recv() {
+            entries.push(connection(message));
+        }
+        assert_eq!(entries.len(), GATHERED + 1);
+        assert_eq!(entries.iter().map(|entry| entry.up).sum::<u64>(), 5 * (GATHERED as u64 + 10));
+        let rest = entries.iter().find(|entry| entry.destination.is_none()).unwrap();
+        assert_eq!((rest.suppressed, rest.up), (9, 50));
+    }
+
+    /// The journal hears of a flood of refusals once a minute, with how
+    /// many it stands for, though each is an entry of the log.
+    #[test]
+    fn the_journal_hears_of_a_kind_of_refusal_once_a_minute() {
+        #[derive(Clone, Default)]
+        struct Lines(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber =
+            tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let log = ConnectionLog::default();
+            let mut client = log.subscribe();
+            let began = Began::now();
+            let now = Instant::now();
+            for second in 0..=60 {
+                log.record_at(
+                    began.refused(
+                        Some("0123456789ab"),
+                        42,
+                        Service::Tcp,
+                        Outcome::Refused,
+                        Reason::ClosedAddress,
+                    ),
+                    now + Duration::from_secs(second),
+                );
+            }
+            assert_eq!(std::iter::from_fn(|| client.try_recv().ok()).count(), 61);
+        });
+        let said = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(said.lines().count(), 2, "{said}");
+        assert!(said.lines().last().unwrap().contains("suppressed=59"), "{said}");
     }
 }

@@ -1,27 +1,53 @@
 //! A guest's stream as the relay carries it: counted both ways, and its
-//! first bytes looked at for the name the connection is for.
+//! first bytes looked at for the name the connection is for. What was
+//! counted ([`Meter`]) can be read while the stream is still carried.
 
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::sniff::Sniffer;
 
+/// What a stream carried so far.
+#[derive(Debug, Default)]
+pub struct Meter {
+    /// Bytes read from the guest.
+    up: AtomicU64,
+    /// Bytes written to the guest.
+    down: AtomicU64,
+    name: OnceLock<String>,
+}
+
+impl Meter {
+    /// Bytes from the guest and to it.
+    pub fn bytes(&self) -> (u64, u64) {
+        (self.up.load(Ordering::Relaxed), self.down.load(Ordering::Relaxed))
+    }
+
+    /// The name the connection is for, once one was seen.
+    pub fn name(&self) -> Option<String> {
+        self.name.get().cloned()
+    }
+}
+
 #[derive(Debug)]
 pub struct Metered<S> {
     inner: S,
-    /// Bytes read from the guest.
-    pub up: u64,
-    /// Bytes written to the guest.
-    pub down: u64,
-    pub sniffer: Sniffer,
+    meter: Arc<Meter>,
+    sniffer: Sniffer,
 }
 
 impl<S> Metered<S> {
     pub fn new(inner: S) -> Self {
-        Self { inner, up: 0, down: 0, sniffer: Sniffer::default() }
+        Self { inner, meter: Arc::default(), sniffer: Sniffer::default() }
+    }
+
+    pub fn meter(&self) -> Arc<Meter> {
+        Arc::clone(&self.meter)
     }
 }
 
@@ -34,9 +60,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Metered<S> {
         let before = buf.filled().len();
         ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
         let read = &buf.filled()[before..];
-        self.up += read.len() as u64;
+        self.meter.up.fetch_add(read.len() as u64, Ordering::Relaxed);
         if self.sniffer.wants_more() {
             self.sniffer.feed(read);
+            if let Some(name) = self.sniffer.name() {
+                let _ = self.meter.name.set(name);
+            }
         }
         Poll::Ready(Ok(()))
     }
@@ -45,7 +74,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Metered<S> {
 impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         let written = ready!(Pin::new(&mut self.inner).poll_write(cx, buf))?;
-        self.down += written as u64;
+        self.meter.down.fetch_add(written as u64, Ordering::Relaxed);
         Poll::Ready(Ok(written))
     }
 
@@ -78,7 +107,8 @@ mod tests {
         metered.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
         metered.flush().await.unwrap();
         metered.shutdown().await.unwrap();
-        assert_eq!((metered.up, metered.down), (request.len() as u64, 17));
-        assert_eq!(metered.sniffer.name().as_deref(), Some("example.org"));
+        let meter = metered.meter();
+        assert_eq!(meter.bytes(), (request.len() as u64, 17));
+        assert_eq!(meter.name().as_deref(), Some("example.org"));
     }
 }

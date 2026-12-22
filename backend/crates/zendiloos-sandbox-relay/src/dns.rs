@@ -71,7 +71,7 @@ where
         if !matches!(timeout(IDLE, stream.read_exact(&mut message)).await, Ok(Ok(_))) {
             return;
         }
-        let answered = answer(relay, &message).await;
+        let answered = answer(relay, cid, &message).await;
         let mut entry = began.entry(id, cid, Service::Dns);
         entry.name = answered.name;
         entry.outcome = answered.outcome;
@@ -96,7 +96,7 @@ struct Answered {
     reason: Option<Reason>,
 }
 
-async fn answer(relay: &Relay, message: &[u8]) -> Answered {
+async fn answer(relay: &Relay, cid: u32, message: &[u8]) -> Answered {
     let query = match dns::parse_query(message) {
         Ok(query) => query,
         Err(error) => {
@@ -120,6 +120,18 @@ async fn answer(relay: &Relay, message: &[u8]) -> Answered {
     }
     if query.qtype == dns::TYPE_AAAA {
         return Answered { answer: Some(query.empty_answer()), name, outcome: Outcome::Ok, reason: None };
+    }
+    // In its turn: the resolver sees every query as the host's own.
+    let Some(wait) = relay.dns_pace.take(cid, std::time::Instant::now()) else {
+        return Answered {
+            answer: Some(query.servfail()),
+            name,
+            outcome: Outcome::Refused,
+            reason: Some(Reason::TooMany),
+        };
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
     }
     match ask(relay.resolver(), &query.upstream(), &query).await {
         Ok(answer) => Answered { answer: Some(answer), name, outcome: Outcome::Ok, reason: None },
