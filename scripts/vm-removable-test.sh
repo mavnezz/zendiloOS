@@ -197,6 +197,12 @@ fat=$(drive ZFAT | jq -er .path)
 vm "printf '#!/bin/sh\\necho ran\\n' | sudo tee '$fat/run.sh' >/dev/null && sudo chmod +x '$fat/run.sh' 2>/dev/null; ! sudo '$fat/run.sh' 2>/dev/null" \
     || fail "a script ran from the drive"
 [[ $(vm "sudo cat '$(drive ZEXT4 | jq -er .path)/note.txt'") == 'from elsewhere' ]] || fail "ext4's file"
+# Another drive attached makes the bus answer the next command of each drive
+# there with "LUNs changed". ext4 reads its block bitmap in the background
+# after the mount: when that very read gets it, the group counts as broken
+# and the drive as full. Read here, before the next drive comes.
+vm "sudo cat /proc/fs/ext4/\$(basename \$(findmnt -no SOURCE '$(drive ZEXT4 | jq -er .path)'))/mb_groups >/dev/null" \
+    || fail "ext4's block groups"
 drive ZFAT | jq -e '.used_bytes != null and .available_bytes > 0 and .read_only == false' >/dev/null \
     || fail "FAT's figures: $(drive ZFAT)"
 
@@ -377,11 +383,13 @@ pull zexfat
 
 say "4. Pulled out unannounced"
 place=$(drive ZNTFS | jq -er .path)
-before=$(call GET /notifications | jq '[.notifications[] | select(.code == "removable_pulled")] | length')
+# By the newest one's id: the list is cut, so its length may stay the same.
+newest='[.notifications[] | select(.code == "removable_pulled") | .id] | max // 0'
+before=$(call GET /notifications | jq "$newest")
 pull zntfs
 wait_for "the drive to leave the list" "! drive ZNTFS" 90
 wait_for "its place to be cleaned up" "vm \"! findmnt '$place' >/dev/null && test ! -e '$place'\"" 90
-wait_for "the notification" "[[ \$(call GET /notifications | jq '[.notifications[] | select(.code == \"removable_pulled\")] | length') -gt $before ]]" 90
+wait_for "the notification" "[[ \$(call GET /notifications | jq '$newest') -gt $before ]]" 90
 
 say "5. A disk of a pool is never offered"
 vm "truncate -s 128M /tmp/zpool.img && sudo zpool create -f zremovabletest /tmp/zpool.img && sudo zpool export zremovabletest"

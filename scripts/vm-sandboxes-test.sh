@@ -581,10 +581,11 @@ gateway_answers() {
 }
 gateway_answers
 # The agent: Claude Code from its publisher, onto the home disk, as agent.
-# An installer that writes nothing for three minutes is ended and tried
-# again, three times at most: twenty minutes in all.
+# One that writes nothing for a while is ended and tried again; the guest
+# gives up after half an hour. On a fast machine it takes a minute, on a slow
+# one, a guest in a guest, more than ten.
 installed=""
-for _ in $(seq 240); do
+for _ in $(seq 384); do
     installed=$(call GET "/sandboxes/$id" | jq -r '.agent_status.state // empty')
     [[ $installed == installed || $installed == failed ]] && break
     sleep 5
