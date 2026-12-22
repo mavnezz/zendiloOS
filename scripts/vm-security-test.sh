@@ -207,7 +207,8 @@ ip netns exec $netns ip link set lo up
 ip netns exec $netns ip addr add $smb_client/24 dev ${netns}g
 ip netns exec $netns ip link set ${netns}g up
 EOF
-smb_secret='a password only smbguess has'
+# Without the account's name in it, which the password rules refuse.
+smb_secret='only one client knows this'
 # ACCOUNT PASSWORD [TIMES]: signs in over SMB from the client, each time
 # over a new connection; prints what smbclient says.
 smb_from_client() {
