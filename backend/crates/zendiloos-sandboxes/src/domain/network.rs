@@ -5,12 +5,18 @@
 /// How long the connection log keeps an entry, in days.
 pub const LOG_KEEP_DAYS: i64 = 14;
 /// The most entries the connection log keeps: a busy `npm install` makes
-/// thousands of connections; the oldest go first.
+/// thousands of connections; queries and refusals go first, then the oldest
+/// of what was carried ([`LogEntry::carried`]).
 pub const LOG_KEEP_ENTRIES: u32 = 100_000;
-/// The most entries of one sandbox the connection log keeps, its oldest
-/// going first: one that makes many cannot push every other's out.
-pub const LOG_KEEP_PER_SANDBOX: u32 = 25_000;
-/// Entries of one sandbox kept at once before its steady rate applies, as
+/// The most entries of one sandbox the connection log keeps of what it
+/// carried, its oldest going first: one that makes many cannot push every
+/// other's out.
+pub const LOG_KEEP_CARRIED: u32 = 15_000;
+/// The same for its queries, refusals and failures, counted for themselves:
+/// no flood of them pushes out what the sandbox sent.
+pub const LOG_KEEP_OTHERS: u32 = 10_000;
+/// Entries of one sandbox and kind (carried, all else) kept at once before
+/// its steady rate applies, as
 /// they come from the relay (which bounds them itself, tighter: this is
 /// the second line).
 pub const LOG_BURST: u32 = 2_000;
@@ -98,7 +104,8 @@ pub struct Connection {
     /// The relay's word for a refusal or failure: `closed_address`,
     /// `host_address`, `unknown_peer`, `timeout`, …
     pub reason: Option<String>,
-    /// Refusals like it the relay left out since its last entry.
+    /// Refusals like it the relay left out since its last entry; carried
+    /// ones to the same destination this entry stands for besides.
     pub suppressed: u64,
 }
 
@@ -131,6 +138,13 @@ pub enum LogEntry {
 }
 
 impl LogEntry {
+    /// Whether it says what a sandbox carried out or in: a TCP connection or
+    /// a gateway request that went through.
+    pub fn carried(&self) -> bool {
+        matches!(self, Self::Connection(connection)
+            if connection.outcome == Outcome::Ok && connection.service != Service::Dns)
+    }
+
     /// Entries read too slowly, said at `at_ms`.
     pub fn lagged(at_ms: i64, entries: u64) -> Self {
         Self::Lost { at_ms, entries, why: LostWhy::Lagged, sandbox: None, cid: 0 }
@@ -138,12 +152,15 @@ impl LogEntry {
 }
 
 /// What the connection log keeps: entries begun at `before_ms` or later,
-/// the newest `keep` of them, and of each sandbox's the newest `keep_each`.
+/// `keep` of them (carried ones before others, newer ones before older),
+/// and of each sandbox's the newest `keep_carried` carried and the newest
+/// `keep_others` others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogRetention {
     pub before_ms: i64,
     pub keep: u32,
-    pub keep_each: u32,
+    pub keep_carried: u32,
+    pub keep_others: u32,
 }
 
 /// An entry as it is kept, with its place in the log.

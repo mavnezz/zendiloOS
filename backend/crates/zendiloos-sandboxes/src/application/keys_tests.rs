@@ -262,8 +262,8 @@ async fn the_connection_log_is_kept_and_its_oldest_forgotten_now_and_then() {
     let prunes = fakes.connections.prunes.lock().unwrap().clone();
     assert_eq!(prunes.len(), 1);
     assert_eq!(
-        (prunes[0].keep, prunes[0].keep_each),
-        (crate::domain::LOG_KEEP_ENTRIES, crate::domain::LOG_KEEP_PER_SANDBOX)
+        (prunes[0].keep, prunes[0].keep_carried, prunes[0].keep_others),
+        (crate::domain::LOG_KEEP_ENTRIES, crate::domain::LOG_KEEP_CARRIED, crate::domain::LOG_KEEP_OTHERS)
     );
     let query = LogQuery { sandbox: Some(id.clone()), refused: false, before: None, limit: 9999 };
     let view = use_cases.connections(query).await.unwrap();
