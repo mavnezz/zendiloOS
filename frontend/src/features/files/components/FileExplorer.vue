@@ -21,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-vue-next'
-import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiProblem, api, unwrap } from '@/shared/api/client'
@@ -35,6 +35,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { ContextMenu, type MenuAction } from '@/shared/ui/context-menu'
+import { LoadState } from '@/shared/ui/load-state'
 import { Meter } from '@/shared/ui/meter'
 
 import {
@@ -120,7 +121,7 @@ const actions = useFileActions()
 const shareActions = useShareActions()
 const { data: places, error: placesError } = useMyShares()
 const { data: volumes, error: volumesError, isPending: volumesPending } = useFileVolumes()
-const { data: favourites } = useFavourites()
+const { data: favourites, refetch: readFavourites } = useFavourites()
 const setFavourites = useSetFavourites()
 const managed = useShares({ enabled: computed(() => props.canManage === true) })
 const { data: drives } = useRemovableDrives(computed(() => props.canManageStorage === true))
@@ -198,7 +199,12 @@ const pathRef = computed(() => {
 const snapshotRef = computed(() =>
   location.value.kind === 'folder' ? location.value.snapshot : null,
 )
-const { data: folder, error: folderError, isFetching } = useFolder(shareRef, pathRef, snapshotRef)
+const {
+  data: folder,
+  error: folderError,
+  isFetching,
+  isPending: folderPending,
+} = useFolder(shareRef, pathRef, snapshotRef)
 const { data: snapshots } = useShareSnapshots(
   computed(() => {
     const share = shareRef.value
@@ -374,6 +380,17 @@ const items = computed(() => {
   )
 })
 
+/** What is shown is still being read: nothing can be said of it yet. */
+const loading = computed(() => {
+  const at = location.value
+  if (at.kind === 'private') return false
+  if (at.kind === 'folder' || binShare.value !== null) {
+    return results.value === undefined && folderPending.value
+  }
+  if (at.kind === 'bin') return !places.value || bins.value.some((query) => query.isPending)
+  return volumesPending.value
+})
+
 // Choosing entries.
 const selected = ref(new Set<string>())
 let anchor: string | null = null
@@ -386,6 +403,26 @@ watch(location, () => {
   search.value = ''
 })
 const chosen = computed(() => items.value.filter((i) => !i.unreadable && selected.value.has(i.key)))
+
+// The keys go where the focus is. It moves with the entry they choose, so
+// Enter opens that one; when the entry with the focus goes (deleted, or
+// another folder shown), the entries as a whole keep it.
+const entriesBox = ref<HTMLElement | null>(null)
+async function focusEntry(key: string): Promise<void> {
+  await nextTick()
+  const shown = entriesBox.value?.querySelectorAll<HTMLElement>('[data-key]') ?? []
+  const button = [...shown].find((entry) => entry.dataset.key === key)?.querySelector('button')
+  button?.focus({ preventScroll: true })
+  button?.scrollIntoView?.({ block: 'nearest' })
+}
+watch(items, (now) => {
+  const focused = document.activeElement
+  if (!focused || !entriesBox.value?.contains(focused)) return
+  const key = focused.closest<HTMLElement>('[data-key]')?.dataset.key
+  if (key !== undefined && !now.some((item) => item.key === key)) {
+    entriesBox.value.focus({ preventScroll: true })
+  }
+})
 
 function pick(item: Item, event: MouseEvent): void {
   if (event.shiftKey && anchor) {
@@ -693,10 +730,21 @@ async function restoreAll(list: Item[]): Promise<void> {
 async function toggleFavourite(target: Target): Promise<void> {
   const folderOf = favouriteFolder(target)
   if (!folderOf) return
-  const list = (favourites.value ?? []).map(({ share_id, path }) => ({ share_id, path }))
-  const next = isFavourite(folderOf.share, folderOf.path)
-    ? list.filter((f) => f.share_id !== folderOf.share || f.path !== folderOf.path)
-    : [...list, { share_id: folderOf.share, path: folderOf.path }]
+  const removing = isFavourite(folderOf.share, folderOf.path)
+  // The list is saved as a whole: without the others it would lose them.
+  let known = favourites.value
+  if (!known) {
+    const read = await readFavourites()
+    known = read.data
+    if (!known) {
+      fail(read.error)
+      return
+    }
+  }
+  const others = known
+    .filter((f) => f.share_id !== folderOf.share || f.path !== folderOf.path)
+    .map(({ share_id, path }) => ({ share_id, path }))
+  const next = removing ? others : [...others, { share_id: folderOf.share, path: folderOf.path }]
   try {
     await setFavourites(next)
   } catch (failure) {
@@ -1112,6 +1160,7 @@ function keydown(event: KeyboardEvent): void {
         selected.value = new Set([next.key])
         anchor = next.key
         event.preventDefault()
+        void focusEntry(next.key)
       }
     }
     return
@@ -1377,6 +1426,7 @@ provide(EXPLORER, {
         @select="(id) => choose(id, treeTarget ?? here)"
       >
         <div
+          ref="entriesBox"
           class="relative min-h-0 flex-1 overflow-auto outline-none"
           tabindex="0"
           :aria-busy="isFetching || searchBusy"
@@ -1429,6 +1479,7 @@ provide(EXPLORER, {
           <Alert v-else-if="viewError" variant="destructive" class="m-4">{{
             problemMessage(viewError)
           }}</Alert>
+          <LoadState v-else-if="loading && !items.length" :loaded="false" class="m-4" />
           <template v-else>
             <GridView
               v-if="view === 'grid'"

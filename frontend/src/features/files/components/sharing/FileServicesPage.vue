@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
 import { Copy, FolderSync, Settings2 } from 'lucide-vue-next'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api, unwrap } from '@/shared/api/client'
+import { useQuery } from '@/shared/api/query'
 import type { FileServices } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
 import { useNotifications } from '@/shared/lib/notifications'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import {
   ComingLater,
@@ -33,7 +34,7 @@ const props = defineProps<{ canManage: boolean; hostname?: string; address?: str
 
 const { t } = useI18n()
 const notifications = useNotifications()
-const { data, isPending } = useFileServices()
+const { data, error: unread, refetch } = useFileServices()
 const setServices = useSetFileServices()
 const { data: shares } = useQuery({
   queryKey: ['shares'],
@@ -122,7 +123,13 @@ const isSoon = (id: string): id is keyof typeof soon => id in soon
     <PageHeader :title="t('fileServices.title')" :description="t('fileServices.description')" />
     <PageTabs v-model="tab" :label="t('fileServices.title')" :tabs="tabs" />
 
-    <div v-if="isPending || !draft" class="h-64 max-w-2xl animate-pulse rounded-lg bg-muted" />
+    <LoadState
+      v-if="!draft"
+      :loaded="false"
+      :error="unread"
+      :retry="refetch"
+      class="h-64 max-w-2xl"
+    />
 
     <template v-else-if="tab === 'smb'">
       <PageDescription>

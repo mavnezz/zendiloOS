@@ -216,6 +216,40 @@ describe('the properties of a folder on a volume', () => {
     })
   })
 
+  it('leave the quota to the byte as it was while something else is changed', async () => {
+    const bytes = 1.25 * 1024 ** 3 + 7
+    on('PATCH', '/api/v1/shares/10', () => photos)
+    await properties({ ...photos, settings: { ...photos.settings, quota_bytes: bytes } })
+    expect(document.body.querySelector<HTMLInputElement>('#share-quota')!.value).toBe('1.25')
+    await type('#share-description', 'Holidays')
+    await click('Save')
+    const body = callsTo('PATCH', '/api/v1/shares/10')[0]!.body as {
+      settings: { quota_bytes: number | null }
+    }
+    expect(body.settings.quota_bytes).toBe(bytes)
+  })
+
+  it('take no quota that is no number, rather than dropping it', async () => {
+    on('PATCH', '/api/v1/shares/10', () => photos)
+    await properties()
+    const save = () =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('button[type="submit"]')].find(
+        (b) => b.textContent?.trim() === 'Save',
+      )!
+    for (const typed of ['50 GB', '0', '-3', '1e3']) {
+      await type('#share-quota', typed)
+      expect(page()).toContain('The quota is a number of GiB')
+      expect(save().disabled).toBe(true)
+    }
+    await submit('#share-quota')
+    expect(callsTo('PATCH', '/api/v1/shares/10')).toHaveLength(0)
+    await type('#share-quota', '2,5')
+    await click('Save')
+    expect(callsTo('PATCH', '/api/v1/shares/10')[0]!.body).toMatchObject({
+      settings: { quota_bytes: 2.5 * 1024 ** 3 },
+    })
+  })
+
   it('open on the tab asked for, and show a refusal', async () => {
     on('PATCH', '/api/v1/shares/11', () => problem(409, 'refused', 'Macs back up to empty'))
     await properties(empty, 'sharing')
@@ -252,12 +286,39 @@ describe('the snapshots dialog', () => {
     expect(document.body.querySelector<HTMLInputElement>('#snapshot-note')!.value).toBe('')
   })
 
-  it('deletes a snapshot after a second click, or not', async () => {
+  it('shows the schedules that hold when opened again, not those left unsaved', async () => {
+    const wrapper = mountApp(SnapshotsDialog, { props: { share: photos, open: false } })
+    await wrapper.setProps({ open: true })
+    await settle()
+    await tick('Every hour')
+    await tick('Every month')
+    expect(document.body.querySelector<HTMLInputElement>('#keep-monthly')!.value).toBe('12')
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await settle()
+    expect(document.body.querySelector<HTMLInputElement>('#keep-hourly')!.disabled).toBe(true)
+    expect(document.body.querySelector<HTMLInputElement>('#keep-daily')!.disabled).toBe(false)
+  })
+
+  it('takes one snapshot at a time, and says that it does', async () => {
+    let done: (value: unknown) => void = () => undefined
+    on('POST', '/api/v1/shares/10/snapshots', () => new Promise((resolve) => (done = resolve)))
+    await snapshotsOf()
+    await submit('#snapshot-note')
+    expect(page()).toContain('Taking …')
+    await submit('#snapshot-note')
+    expect(callsTo('POST', '/api/v1/shares/10/snapshots')).toHaveLength(1)
+    done(snapshots.snapshots[0])
+    await settle()
+    expect(page()).not.toContain('Taking …')
+  })
+
+  it('deletes a snapshot after asking, or not', async () => {
     on('POST', /\/api\/v1\/shares\/10\/snapshots\/.*\/delete/, () => undefined)
     await snapshotsOf()
     const deleteButtons = () => [
       ...document.body.querySelectorAll<HTMLButtonElement>(
-        '[role="dialog"] button[aria-label="Delete"]',
+        '[role="dialog"] button[aria-label="Delete snapshot"]',
       ),
     ]
     deleteButtons()[0]!.click()
@@ -265,11 +326,10 @@ describe('the snapshots dialog', () => {
     await click('Cancel')
     deleteButtons()[0]!.click()
     await settle()
-    const confirm = [
-      ...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ].find((b) => b.textContent?.trim() === 'Delete')!
-    confirm.click()
-    await settle()
+    expect(document.body.querySelector('[role="alertdialog"]')!.textContent).toContain(
+      'Delete the snapshot of',
+    )
+    await click('Delete snapshot')
     expect(callsTo('POST', /\/delete$/)[0]!.path).toBe(
       '/api/v1/shares/10/snapshots/zdl-2026-11-07_10.00.00/delete',
     )

@@ -15,7 +15,7 @@ import { useI18n } from 'vue-i18n'
 
 import type { NfsRule, Share, ShareCompressionKind, ShareRule } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
-import { formatBytes, formatDateTime } from '@/shared/lib/format'
+import { formatBytes, formatDateTime, formatNumber } from '@/shared/lib/format'
 import { useNotifications } from '@/shared/lib/notifications'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
@@ -35,9 +35,9 @@ export type PropertiesTab = 'general' | 'permissions' | 'sharing' | 'nfs'
 const props = defineProps<{ share: Share | null; tab?: PropertiesTab }>()
 const open = defineModel<boolean>('open', { default: false })
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 /** A count as the interface's language writes it. */
-const count = (value: number) => value.toLocaleString(locale.value)
+const count = (value: number) => formatNumber(value)
 const actions = useShareActions()
 const notifications = useNotifications()
 const { accounts, groups } = useSubjects()
@@ -48,6 +48,8 @@ const shared = ref(true)
 const recycleBin = ref(true)
 /** In GiB as typed; empty means no quota. */
 const quota = ref('')
+/** The field as it was filled: left so, the stored quota stays to the byte. */
+const quotaBefore = ref('')
 const compression = ref<ShareCompressionKind>('lz4')
 const recordSize = ref(131072)
 const GIB = 1024 ** 3
@@ -86,8 +88,9 @@ watch(open, (isOpen) => {
   shared.value = share.shared
   recycleBin.value = share.recycle_bin
   quota.value = share.settings.quota_bytes
-    ? String(Math.round((share.settings.quota_bytes / GIB) * 10) / 10)
+    ? String(Number((share.settings.quota_bytes / GIB).toFixed(3)))
     : ''
+  quotaBefore.value = quota.value
   compression.value = share.settings.compression
   recordSize.value = share.settings.record_size_bytes
   levels.value = Object.fromEntries(
@@ -149,10 +152,20 @@ function rules(): ShareRule[] {
     })
 }
 
+/** The quota as typed, `null` for none; `undefined` for what is no size of at least 1 GiB. */
+const quotaBytes = computed<number | null | undefined>(() => {
+  const typed = quota.value.trim()
+  if (typed === quotaBefore.value) return props.share?.settings.quota_bytes ?? null
+  if (typed === '') return null
+  if (!/^\d+([.,]\d+)?$/.test(typed)) return undefined
+  const gib = Number(typed.replace(',', '.'))
+  return gib >= 1 ? Math.round(gib * GIB) : undefined
+})
+const quotaValid = computed(() => quotaBytes.value !== undefined)
+
 function settings() {
-  const gib = Number(quota.value.replace(',', '.'))
   return {
-    quota_bytes: quota.value.trim() === '' || !Number.isFinite(gib) ? null : Math.round(gib * GIB),
+    quota_bytes: quotaBytes.value ?? null,
     compression: compression.value,
     record_size_bytes: recordSize.value,
   }
@@ -180,7 +193,7 @@ async function copy(text: string): Promise<void> {
 
 async function submit(): Promise<void> {
   const share = props.share
-  if (!share) return
+  if (!share || !quotaValid.value) return
   pending.value = true
   error.value = null
   try {
@@ -212,6 +225,7 @@ const cell = 'px-2 py-1.5'
 <template>
   <ModalDialog
     v-model:open="open"
+    keeps-input
     wide
     :title="t('explorer.properties.title', { name: share?.name })"
     :close-label="t('desktop.close')"
@@ -339,8 +353,16 @@ const cell = 'px-2 py-1.5'
               v-model="quota"
               inputmode="decimal"
               :placeholder="t('shares.storage.noQuota')"
+              :aria-invalid="!quotaValid"
+              aria-describedby="share-quota-hint"
             />
-            <p class="text-xs text-muted-foreground">{{ t('shares.storage.quotaHint') }}</p>
+            <p
+              id="share-quota-hint"
+              class="text-xs"
+              :class="quotaValid ? 'text-muted-foreground' : 'text-destructive'"
+            >
+              {{ quotaValid ? t('shares.storage.quotaHint') : t('shares.storage.quotaInvalid') }}
+            </p>
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="grid grid-cols-1 gap-1">
@@ -545,7 +567,11 @@ const cell = 'px-2 py-1.5'
         <Button type="button" variant="outline" @click="open = false">
           {{ t('desktop.cancel') }}
         </Button>
-        <Button type="submit" :disabled="pending">{{ t('users.save') }}</Button>
+        <!-- On another tab the field is out of sight. -->
+        <p v-if="!quotaValid && active !== 'general'" class="mr-auto text-xs text-destructive">
+          {{ t('shares.storage.quotaInvalid') }}
+        </p>
+        <Button type="submit" :disabled="pending || !quotaValid">{{ t('users.save') }}</Button>
       </div>
     </form>
     <NfsRuleDialog
