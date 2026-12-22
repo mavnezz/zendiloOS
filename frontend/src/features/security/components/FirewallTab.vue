@@ -20,6 +20,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
+import { LoadState } from '@/shared/ui/load-state'
 import { PageDescription, PageFooter, SettingRow } from '@/shared/ui/page'
 import { RadioGroup, RadioGroupItem } from '@/shared/ui/radio-group'
 import { Switch } from '@/shared/ui/switch'
@@ -41,7 +42,7 @@ import FirewallAllowDialog from './FirewallAllowDialog.vue'
 import FirewallRuleDialog from './FirewallRuleDialog.vue'
 
 const { t } = useI18n()
-const { data: setup, error: loadError } = useFirewall()
+const { data: setup, error: loadError, refetch } = useFirewall()
 const actions = useFirewallActions()
 
 /** What is in force: a change waiting for confirmation, or the settings kept. */
@@ -255,7 +256,7 @@ function servicePorts(service: FirewallService): string {
     <p>{{ t('firewall.help') }}</p>
   </PageDescription>
   <div class="grid max-w-5xl gap-6">
-    <Alert v-if="loadError" variant="destructive">{{ problemMessage(loadError) }}</Alert>
+    <Alert v-if="loadError && draft" variant="destructive">{{ problemMessage(loadError) }}</Alert>
     <div
       v-if="setup?.pending"
       class="grid gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm"
@@ -325,7 +326,7 @@ function servicePorts(service: FirewallService): string {
       </ul>
     </section>
 
-    <div v-if="!draft" class="h-48 animate-pulse rounded-lg bg-muted" />
+    <LoadState v-if="!draft" :loaded="false" :error="loadError" :retry="refetch" class="h-48" />
     <template v-else>
       <SettingRow :label="t('firewall.title')" for="firewall-enabled">
         <label class="flex items-center gap-3 pt-1 text-sm">

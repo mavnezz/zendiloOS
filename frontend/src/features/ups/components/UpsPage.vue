@@ -17,6 +17,7 @@ import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { InfoList, type InfoItem } from '@/shared/ui/info-list'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { PageCard, PageDescription, PageFooter, PageHeader, SettingRow } from '@/shared/ui/page'
 import { RadioGroup, RadioGroupItem } from '@/shared/ui/radio-group'
@@ -34,7 +35,7 @@ const props = defineProps<{ canManage: boolean; address?: string }>()
 const { t } = useI18n()
 const client = useQueryClient()
 const jobs = useJobsStore()
-const { data: overview, error: loadError } = useUps()
+const { data: overview, error: loadError, refetch } = useUps()
 const setUps = useSetUps()
 
 type Kind = 'none' | UpsSourceInput['kind']
@@ -339,8 +340,16 @@ const hint = 'text-xs text-muted-foreground'
       <Alert v-if="loadError && overview?.reading?.shutting_down" data-testid="ups-gone-down">{{
         t('ups.status.goneDown')
       }}</Alert>
-      <Alert v-else-if="loadError" variant="destructive">{{ problemMessage(loadError) }}</Alert>
-      <div v-if="!overview" class="h-48 animate-pulse rounded-lg bg-muted" />
+      <Alert v-else-if="loadError && overview" variant="destructive">{{
+        problemMessage(loadError)
+      }}</Alert>
+      <LoadState
+        v-if="!overview"
+        :loaded="false"
+        :error="loadError"
+        :retry="refetch"
+        class="h-48"
+      />
 
       <PageCard v-else-if="!overview.installed" :title="t('ups.install.title')">
         <div class="grid gap-3">

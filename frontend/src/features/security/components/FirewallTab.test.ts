@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { FirewallSettings, FirewallSetup } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
@@ -89,6 +89,9 @@ beforeEach(() => {
   reset()
   on('GET', '/api/v1/security/firewall', setup())
 })
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('the firewall tab', () => {
   it('shows the rules in their order with their ports', async () => {
@@ -166,6 +169,8 @@ describe('the firewall tab', () => {
   })
 
   it('counts down a change waiting and keeps it', async () => {
+    // The clock stands still, however long mounting takes.
+    vi.useFakeTimers({ toFake: ['Date'] })
     on(
       'GET',
       '/api/v1/security/firewall',
@@ -176,7 +181,7 @@ describe('the firewall tab', () => {
     on('POST', '/api/v1/security/firewall/confirm', null)
     await mountApp(FirewallTab)
     expect(page()).toContain(t('firewall.pending.title'))
-    expect(page()).toMatch(/go back by themselves in (59|60) seconds/)
+    expect(page()).toContain('go back by themselves in 60 seconds')
     expect(labelled(t('firewall.moveDown')).disabled).toBe(true)
     await click(t('firewall.pending.confirm'))
     expect(called('POST', '/api/v1/security/firewall/confirm')).toHaveLength(1)

@@ -5,7 +5,13 @@ import { useI18n } from 'vue-i18n'
 
 import { live } from '@/shared/api/live'
 import type { Metrics, Pool } from '@/shared/api/types'
-import { formatBytes, formatDateTime, formatDuration, formatPercent } from '@/shared/lib/format'
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatNumber,
+  formatPercent,
+} from '@/shared/lib/format'
 import { PROJECT_URL } from '@/shared/lib/star-prompt'
 import { Button } from '@/shared/ui/button'
 import { Meter } from '@/shared/ui/meter'
@@ -31,7 +37,9 @@ const uptime = computed(() => latest.value?.uptime_seconds ?? info.value?.uptime
 const since = computed(() =>
   uptime.value === undefined ? null : formatDateTime(Date.now() - uptime.value * 1000),
 )
-const load = computed(() => latest.value?.load_average.map((value) => value.toFixed(2)).join(' · '))
+const load = computed(() =>
+  latest.value?.load_average.map((value) => formatNumber(value, 2, true)).join(' · '),
+)
 const machine = computed(
   () => [info.value?.vendor, info.value?.product].filter(Boolean).join(' ') || null,
 )

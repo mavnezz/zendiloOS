@@ -8,6 +8,7 @@ import { formatDateTime } from '@/shared/lib/format'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { PageDescription, PageFooter, PageHeader, SettingRow } from '@/shared/ui/page'
 import { Switch } from '@/shared/ui/switch'
@@ -18,7 +19,7 @@ import { useWebCertificates, useWebServer, useWebServerActions } from '../api'
 const props = defineProps<{ canManage: boolean }>()
 
 const { t } = useI18n()
-const { data: setup, error: loadError } = useWebServer()
+const { data: setup, error: loadError, refetch } = useWebServer()
 const { data: certificates } = useWebCertificates(() => props.canManage)
 const actions = useWebServerActions()
 
@@ -207,7 +208,7 @@ const number = 'w-24 font-mono text-dense'
       <p>{{ t('webServer.help') }}</p>
     </PageDescription>
     <div class="grid max-w-3xl gap-6">
-      <Alert v-if="loadError" variant="destructive">{{ problemMessage(loadError) }}</Alert>
+      <Alert v-if="loadError && draft" variant="destructive">{{ problemMessage(loadError) }}</Alert>
       <div
         v-if="setup?.pending"
         class="grid gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm"
@@ -226,7 +227,7 @@ const number = 'w-24 font-mono text-dense'
         </div>
       </div>
 
-      <div v-if="!draft" class="h-48 animate-pulse rounded-lg bg-muted" />
+      <LoadState v-if="!draft" :loaded="false" :error="loadError" :retry="refetch" class="h-48" />
       <template v-else>
         <SettingRow :label="t('webServer.http')" for="web-http">
           <label class="flex items-center gap-3 pt-1 text-sm">

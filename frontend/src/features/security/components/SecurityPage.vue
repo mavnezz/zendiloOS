@@ -7,6 +7,7 @@ import { problemMessage } from '@/shared/i18n'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { PageFooter, PageHeader, PageTabs, SettingRow } from '@/shared/ui/page'
 import { Switch } from '@/shared/ui/switch'
@@ -18,8 +19,9 @@ import BlockedAddressesDialog from './BlockedAddressesDialog.vue'
 import FirewallTab from './FirewallTab.vue'
 
 const { t } = useI18n()
-const { data: settings, isPending } = useSecuritySettings()
-const { data: tls } = useTls()
+const { data: settings, error: settingsUnread, refetch: readSettings } = useSecuritySettings()
+const { data: tls, error: tlsUnread, refetch: readTls } = useTls()
+const read = () => Promise.all([readSettings(), readTls()])
 const { data: blocked } = useBlocked()
 const setSettings = useSetSecuritySettings()
 const setTls = useSetTls()
@@ -92,9 +94,12 @@ const line = 'flex flex-wrap items-center gap-2 text-sm'
     <PageHeader :title="t('security.title')" :description="t('security.description')" />
     <PageTabs v-model="tab" :label="t('security.title')" :tabs="tabs" />
 
-    <div
-      v-if="(tab === 'general' || tab === 'accounts') && (isPending || !draft)"
-      class="h-64 max-w-2xl animate-pulse rounded-lg bg-muted"
+    <LoadState
+      v-if="(tab === 'general' || tab === 'accounts') && !draft"
+      :loaded="false"
+      :error="settingsUnread ?? tlsUnread"
+      :retry="read"
+      class="h-64 max-w-2xl"
     />
 
     <div v-else-if="tab === 'general' && draft" class="grid max-w-3xl gap-6">

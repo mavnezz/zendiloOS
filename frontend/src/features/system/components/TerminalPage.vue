@@ -5,11 +5,13 @@ import { useI18n } from 'vue-i18n'
 
 import type { SshState } from '@/shared/api/types'
 import { problemMessage } from '@/shared/i18n'
+import { formatMoment } from '@/shared/lib/format'
 import { useNotifications } from '@/shared/lib/notifications'
 import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { PageDescription, PageFooter, PageHeader, SettingRow } from '@/shared/ui/page'
 import { Switch } from '@/shared/ui/switch'
@@ -21,9 +23,9 @@ import SshOptionsDialog from './SshOptionsDialog.vue'
 /** Where clients reach the NAS: its name, and its address if known. */
 const props = defineProps<{ hostname?: string; address?: string }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const notifications = useNotifications()
-const { data, isPending } = useSsh()
+const { data, error: unread, refetch } = useSsh()
 const setSsh = useSetSsh()
 
 const advanced = ref(false)
@@ -63,9 +65,7 @@ function apply(ssh: SshDraft | undefined = draft.value): void {
 }
 
 function clockTime(seconds: number): string {
-  return new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit' }).format(
-    seconds * 1000,
-  )
+  return formatMoment(seconds * 1000, undefined, 'short')
 }
 const offAt = computed(() => (data.value?.off_at != null ? clockTime(data.value.off_at) : null))
 
@@ -103,9 +103,12 @@ async function copy(text: string): Promise<void> {
   <div class="flex min-h-full flex-col">
     <PageHeader :title="t('terminal.title')" :description="t('terminal.description')" />
 
-    <div
-      v-if="isPending || !draft || !data"
-      class="h-64 max-w-2xl animate-pulse rounded-lg bg-muted"
+    <LoadState
+      v-if="!draft || !data"
+      :loaded="false"
+      :error="unread"
+      :retry="refetch"
+      class="h-64 max-w-2xl"
     />
 
     <template v-else>

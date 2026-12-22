@@ -9,6 +9,7 @@ import { fromWallTime, toWallTime } from '@/shared/lib/time-zone'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
+import { LoadState } from '@/shared/ui/load-state'
 import { NativeSelect } from '@/shared/ui/native-select'
 import { PageDescription, PageFooter } from '@/shared/ui/page'
 import { RadioGroup, RadioGroupItem } from '@/shared/ui/radio-group'
@@ -21,7 +22,7 @@ const MAX_SERVERS = 4
 defineProps<{ canManage: boolean }>()
 
 const { t, locale } = useI18n()
-const { data, isPending } = useTime()
+const { data, error, refetch } = useTime()
 const setTime = useSetTime()
 
 /**
@@ -130,8 +131,8 @@ function apply(): void {
 
 <!-- The NAS's time zone, and whether time servers keep its clock or it is set by hand. -->
 <template>
-  <div v-if="isPending" class="h-64 max-w-xl animate-pulse rounded-lg bg-muted" />
-  <template v-else-if="data">
+  <LoadState v-if="!data" :loaded="false" :error="error" :retry="refetch" class="h-64 max-w-xl" />
+  <template v-else>
     <PageDescription>
       <p>{{ t('clock.explanation') }}</p>
       <p>{{ t('clock.serversExplanation') }}</p>

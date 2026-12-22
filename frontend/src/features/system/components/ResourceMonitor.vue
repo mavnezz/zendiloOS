@@ -3,7 +3,13 @@ import { LoaderCircle } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { formatBytes, formatDuration, formatPercent, formatRate } from '@/shared/lib/format'
+import {
+  formatBytes,
+  formatDuration,
+  formatNumber,
+  formatPercent,
+  formatRate,
+} from '@/shared/lib/format'
 import { cn } from '@/shared/lib/utils'
 import { TimeChart } from '@/shared/ui/chart'
 import { InfoList } from '@/shared/ui/info-list'
@@ -37,7 +43,9 @@ const memoryPercent = computed(() =>
     ? (memory.value.used_bytes / memory.value.total_bytes) * 100
     : 0,
 )
-const load = computed(() => latest.value?.load_average.map((value) => value.toFixed(2)) ?? [])
+const load = computed(
+  () => latest.value?.load_average.map((value) => formatNumber(value, 2, true)) ?? [],
+)
 const uptime = computed(() => latest.value?.uptime_seconds ?? info.value?.uptime_seconds)
 const received = computed(() =>
   sum(latest.value?.network.map((n) => n.received_bytes_per_second) ?? []),
@@ -95,7 +103,7 @@ function heat(celsius: number): string {
   return 'bg-primary'
 }
 
-const percent = (value: number) => `${value.toFixed(0)} %`
+const percent = (value: number) => formatPercent(value, 0)
 const chart = { capacity: HISTORY, interval: 2 }
 </script>
 
@@ -188,7 +196,7 @@ const chart = { capacity: HISTORY, interval: 2 }
               <span class="truncate font-mono text-xs text-muted-foreground">{{
                 sensor.label
               }}</span>
-              <span class="font-medium tabular-nums">{{ sensor.celsius.toFixed(0) }} °C</span>
+              <span class="font-medium tabular-nums">{{ formatNumber(sensor.celsius) }} °C</span>
               <span class="col-span-2 h-1 overflow-hidden rounded-full bg-muted">
                 <span
                   :class="cn('block h-full rounded-full', heat(sensor.celsius))"
@@ -270,7 +278,7 @@ const chart = { capacity: HISTORY, interval: 2 }
         />
         <StatTile
           :label="t('dashboard.temperature')"
-          :value="cpuTemperature ? `${cpuTemperature.celsius.toFixed(0)} °C` : '–'"
+          :value="cpuTemperature ? `${formatNumber(cpuTemperature.celsius)} °C` : '–'"
           :hint="cpuTemperature?.label"
           :tone="cpuTemperature && cpuTemperature.celsius >= 80 ? 'destructive' : 'muted'"
         />
