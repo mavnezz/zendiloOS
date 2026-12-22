@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from 'reka-ui'
 
-import { type GuardProps, useGuard } from './guard'
+import { type GuardProps, startInField, useGuard } from './guard'
 import LeaveQuestion from './LeaveQuestion.vue'
 
 /** `wide` for content such as pictures. */
@@ -35,6 +35,7 @@ const { typed, asking, beside, escape, close } = useGuard(props, open)
           $slots.footer ? 'flex flex-col' : 'grid gap-4 overflow-y-auto p-6',
         ]"
         v-bind="description ? {} : { 'aria-describedby': undefined }"
+        @open-auto-focus="startInField"
         @escape-key-down="escape"
         @interact-outside="beside"
         @input="typed = true"

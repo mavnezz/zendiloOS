@@ -284,6 +284,20 @@ describe('the sandbox terminal window', () => {
     expect(FakeSocket.made).toHaveLength(5)
   })
 
+  it('tries again anew once the sandbox had answered', async () => {
+    await mountWindow()
+    for (let restart = 1; restart <= 5; restart++) {
+      vi.useFakeTimers()
+      const socket = FakeSocket.made.at(-1)!
+      socket.onmessage?.({ data: new Uint8Array([36]).buffer })
+      socket.onmessage?.({ data: JSON.stringify({ type: 'error', message: 'not ready' }) })
+      vi.advanceTimersByTime(3000)
+      vi.useRealTimers()
+      await settle()
+    }
+    expect(FakeSocket.made).toHaveLength(6)
+  })
+
   it('takes the keyboard only while its window is in front', async () => {
     const front = ref(false)
     section.value = 'sb-web'

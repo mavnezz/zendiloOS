@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Component, h } from 'vue'
 
 import { i18n } from '@/shared/i18n'
-import { click, mountApp, page, press, settle, type } from '@/shared/test-support/mount'
+import { click, mountApp, page, press, screen, settle, type } from '@/shared/test-support/mount'
 
 import { ModalDialog, StepDialog } from './index'
 
@@ -19,7 +19,11 @@ async function dialog(component: Component, props: Record<string, unknown> = {})
     },
     slots: { default: () => h('input', { id: 'field' }) },
   })
-  return { shown: () => page().includes('A long form') }
+  const set = async (to: Record<string, unknown>) => {
+    await wrapper.setProps(to)
+    await settle()
+  }
+  return { shown: () => page().includes('A long form'), set }
 }
 
 async function escape(): Promise<void> {
@@ -47,7 +51,10 @@ async function typed(): Promise<void> {
   await settle()
 }
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  screen.touch = false
+})
 
 describe.each([
   ['a dialog', ModalDialog],
@@ -78,6 +85,33 @@ describe.each([
     await press('Close')
     await click(t('common.leave.discard'))
     expect(shown()).toBe(false)
+  })
+
+  it('asks as well when only its buttons changed something', async () => {
+    const { shown } = await dialog(component, { keepsInput: true, changed: true })
+    await beside()
+    await escape()
+    expect(shown()).toBe(true)
+    expect(page()).toContain(t('common.leave.title'))
+  })
+
+  it('starts in its first field', async () => {
+    await dialog(component)
+    expect(document.activeElement?.id).toBe('field')
+  })
+
+  it('does not bring up the keyboard of a touch screen', async () => {
+    screen.touch = true
+    await dialog(component)
+    expect(document.activeElement?.id).not.toBe('field')
+  })
+
+  it('has nothing left to ask once what ran has ended', async () => {
+    const { set } = await dialog(component, { running: 'The upload stops.' })
+    await escape()
+    await set({ running: null })
+    expect(page()).not.toContain(t('common.leave.title'))
+    expect(page()).not.toContain(t('common.leave.runningTitle'))
   })
 
   it('asks before it stops what runs in it', async () => {

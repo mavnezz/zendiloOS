@@ -413,6 +413,46 @@ describe('the Backup app', () => {
     expect(browser()).not.toContain('new.txt')
   })
 
+  it('reads the files of the next task’s version though it is called the same, and restores it beside the first', async () => {
+    const versions = { current: false, versions: [1_790_000_000] }
+    on('GET', '/api/v1/backup/tasks/1/versions', versions)
+    on('GET', '/api/v1/backup/tasks/2/versions', versions)
+    on('GET', '/api/v1/backup/tasks/1/browse', [
+      { name: 'first.txt', kind: 'file', bytes: 10, modified: null },
+    ])
+    on('GET', '/api/v1/backup/tasks/2/browse', [
+      { name: 'second.txt', kind: 'file', bytes: 10, modified: null },
+    ])
+    on('POST', '/api/v1/backup/tasks/1/restore', {
+      id: 10,
+      kind: 'backup.restore',
+      target: 'Albums',
+      state: 'running',
+      created_at: 1,
+      updated_at: 1,
+    })
+    await mountBackup('restore')
+    const start = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('button')]
+        .filter((candidate) => candidate.textContent?.trim() === t('backup.restore.start'))
+        .at(-1)!
+    start().click()
+    await settle()
+    expect(page()).toContain(t('backup.restore.running'))
+    await type('#restore-task', '2')
+    expect(page()).not.toContain(t('backup.restore.running'))
+    expect(start().disabled).toBe(false)
+
+    ;[...document.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+      .find((input) => input.parentElement?.textContent?.includes(t('backup.restore.some')))!
+      .click()
+    await settle()
+    const browser = () => document.querySelector('[data-testid="restore-browser"]')!.textContent
+    expect(browser()).toContain('second.txt')
+    await type('#restore-task', '1')
+    expect(browser()).toContain('first.txt')
+  })
+
   it('says when a task’s target holds nothing to restore', async () => {
     on('GET', '/api/v1/backup/tasks/1/versions', { current: false, versions: [] })
     await mountBackup('restore')

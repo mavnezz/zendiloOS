@@ -57,6 +57,9 @@ const RECORD_SIZES = [16384, 131072, 1048576]
 /** `account:3` or `group:5` → level. */
 const levels = ref<Record<string, Level>>({})
 const nfs = ref<NfsRule[]>([])
+/** The rules as they were read: they change by buttons alone. */
+const rulesBefore = ref('')
+const rulesNow = computed(() => JSON.stringify([levels.value, nfs.value]))
 /** The NFS rule being edited by its place in the list, `-1` a new one. */
 const editing = ref<number | null>(null)
 /** Groups opened to show their members. */
@@ -102,6 +105,7 @@ watch(open, (isOpen) => {
     async: rule.async ?? false,
     insecure: rule.insecure ?? false,
   }))
+  rulesBefore.value = rulesNow.value
   expanded.clear()
   editing.value = null
   error.value = null
@@ -226,6 +230,7 @@ const cell = 'px-2 py-1.5'
   <ModalDialog
     v-model:open="open"
     keeps-input
+    :changed="rulesNow !== rulesBefore"
     wide
     :title="t('explorer.properties.title', { name: share?.name })"
     :close-label="t('desktop.close')"

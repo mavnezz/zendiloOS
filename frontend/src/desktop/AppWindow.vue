@@ -8,6 +8,7 @@ import { WINDOW_SECTION } from '@/shared/lib/window-section'
 
 import { type AppDefinition, findApp } from './apps'
 import AppTile from './AppTile.vue'
+import { byTab } from './lastInput'
 import { type Geometry, shownGeometry, type WindowState } from './windowManager'
 import { useWindows } from './windows'
 
@@ -151,7 +152,7 @@ const control =
     "
     :style="style"
     @pointerdown="windows.focus(app.id)"
-    @focusin="!active && windows.focus(app.id)"
+    @focusin="!active && byTab() && windows.focus(app.id)"
   >
     <header
       :class="

@@ -55,7 +55,8 @@ async function opened(compact = false) {
       windows.open(app)
       return () => {
         const window = windows.state.windows.find((entry) => entry.appId === app.id)
-        return window ? h(AppWindow, { app, window, layer: 0, active: true, compact }) : null
+        const active = windows.active === app.id
+        return window ? h(AppWindow, { app, window, layer: 0, active, compact }) : null
       }
     },
   })
@@ -137,6 +138,23 @@ describe('a window', () => {
     windows.close('files')
     await settle()
     expect(document.activeElement).toBe(icon)
+  })
+
+  it('comes to the front when Tab leads into it, not when a dialog gives the focus back', async () => {
+    const { wrapper, windows } = await opened()
+    windows.open(findApp('docker')!)
+    await settle()
+    const inside = wrapper.get<HTMLElement>(`[aria-label="${t('desktop.close')}"]`).element
+    const focus = async (key: string) => {
+      inside.blur()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key }))
+      inside.focus()
+      await settle()
+    }
+    await focus('Enter')
+    expect(windows.active).toBe('docker')
+    await focus('Tab')
+    expect(windows.active).toBe('files')
   })
 
   it('moves and grows by the arrow keys on its title bar', async () => {

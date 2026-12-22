@@ -4,7 +4,7 @@ import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } f
 
 import { cn } from '@/shared/lib/utils'
 
-import { type GuardProps, useGuard } from './guard'
+import { type GuardProps, startInField, useGuard } from './guard'
 import LeaveQuestion from './LeaveQuestion.vue'
 
 /**
@@ -45,6 +45,7 @@ const { typed, asking, beside, escape, close } = useGuard(props, open)
               : 'h-[min(40rem,calc(100dvh-2rem))] max-w-3xl',
           )
         "
+        @open-auto-focus="startInField"
         @escape-key-down="escape"
         @interact-outside="beside"
         @input="typed = true"

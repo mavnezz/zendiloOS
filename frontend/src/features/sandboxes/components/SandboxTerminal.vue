@@ -22,7 +22,11 @@ import { sandboxTerminalUrl } from '../api'
  * is in front.
  */
 const props = defineProps<{ sandbox: string; session: string; active: boolean }>()
-const emit = defineEmits<{ state: [state: 'open' | 'ended' | 'failed', reason?: string] }>()
+/** `works`: the sandbox answered, not only the NAS's side of the connection. */
+const emit = defineEmits<{
+  state: [state: 'open' | 'ended' | 'failed', reason?: string]
+  works: []
+}>()
 
 const { t } = useI18n()
 const front = useWindowFront()
@@ -78,8 +82,11 @@ onMounted(() => {
   )
   socket.binaryType = 'arraybuffer'
   socket.onopen = () => emit('state', 'open')
+  let quiet = true
   socket.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
     if (typeof event.data !== 'string') {
+      if (quiet) emit('works')
+      quiet = false
       terminal?.write(new Uint8Array(event.data))
       return
     }
@@ -109,11 +116,18 @@ onMounted(() => {
   if (props.active && front.value) terminal.focus()
 })
 
-watch([() => props.active, front], async ([active, inFront]) => {
+/** The keyboard came to a button of this window: it stays there. */
+function onControl(): boolean {
+  const frame = box.value?.closest('[role=dialog]')
+  const focused = document.activeElement
+  return !!frame && frame !== focused && frame.contains(focused)
+}
+
+watch([() => props.active, front], async ([active, inFront], [wasActive]) => {
   if (!active) return
   await nextTick()
   resize()
-  if (inFront) terminal?.focus()
+  if (inFront && !(wasActive && onControl())) terminal?.focus()
 })
 
 onBeforeUnmount(() => {

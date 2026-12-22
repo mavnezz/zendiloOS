@@ -46,8 +46,8 @@ const picking = ref(false)
 const existing = ref<'skip' | 'replace'>('skip')
 const pending = ref(false)
 const confirming = ref(false)
-/** The restore started here last. */
-const started = ref<number | null>(null)
+/** The restore started here last, and the task it is of. */
+const started = ref<{ job: number; task: number } | null>(null)
 
 const task = computed(
   () => props.tasks.find((candidate) => candidate.id === chosenTask.value) ?? null,
@@ -84,6 +84,8 @@ async function look(): Promise<void> {
     if (mine !== looking) return
     held.value = found
     version.value = found.current ? 'current' : String(found.versions[0] ?? 'current')
+    // The version may be called the same as the task's before: read anyway.
+    if (!everything.value) void open('')
   } catch (problem) {
     if (mine === looking) failure.value = problemMessage(problem)
   } finally {
@@ -142,7 +144,8 @@ const restoring = computed(() =>
   jobs.running.some(
     (job) =>
       job.kind === 'backup.restore' &&
-      (job.id === started.value || job.target === task.value?.name),
+      (job.target === task.value?.name ||
+        (job.id === started.value?.job && started.value.task === chosenTask.value)),
   ),
 )
 /** What is missing before it can start. */
@@ -168,12 +171,13 @@ function ask(): void {
 
 async function start(): Promise<void> {
   if (!task.value || !ready.value || pending.value) return
+  const of = task.value.id
   pending.value = true
   failure.value = null
   notice.value = null
   try {
     const target = splitPlace(destination.value)
-    const job = await actions.restore(task.value.id, {
+    const job = await actions.restore(of, {
       version: versionTime.value,
       paths: everything.value ? [] : restorePaths(chosen.value),
       to: elsewhere.value
@@ -181,7 +185,7 @@ async function start(): Promise<void> {
         : null,
       existing: existing.value,
     })
-    started.value = job.id
+    started.value = { job: job.id, task: of }
     jobs.update(job)
     notice.value = t('backup.restore.started')
   } catch (problem) {

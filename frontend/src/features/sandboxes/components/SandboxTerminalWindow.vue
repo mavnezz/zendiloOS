@@ -232,6 +232,7 @@ const dot = (state: Tab['state']) =>
           :session="tab.session"
           :active="active === tab.key"
           @state="(state) => changed(tab, state)"
+          @works="tab.retries = 0"
         />
         <p
           v-else-if="overview"
