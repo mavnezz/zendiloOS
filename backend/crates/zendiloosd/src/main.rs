@@ -329,6 +329,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let setup = announce_setup(&config, &identity).await?;
     let purge = spawn_session_purge(identity.purge_expired_sessions.clone());
     let smb_sign_ins = if background { spawn_smb_sign_ins(identity.follow_smb.clone()) } else { left_out() };
+    let sharing_retry = if background { spawn_sharing_retry(sharing.clone()) } else { left_out() };
     let files = FilesUseCases::new(sharing_ports);
     // Uploads that began before now were cut off when zendiloosd stopped:
     // their hidden files go.
@@ -709,6 +710,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     }
     purge.abort();
     smb_sign_ins.abort();
+    sharing_retry.abort();
     sampler.abort();
     container_sampler.abort();
     image_updates.abort();
@@ -809,6 +811,38 @@ async fn stop(restart: ProcessRestart) {
         () = shutdown_requested() => {}
         () = restart.requested() => {}
     }
+}
+
+/// Every fifteen seconds: Samba and NFS are given the shares and who may
+/// use them again, should that have failed after a change, so that nobody
+/// goes on with an access taken away. Said once, until it works.
+fn spawn_sharing_retry(sharing: SharingUseCases) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(15));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failing = false;
+        loop {
+            every.tick().await;
+            match sharing.apply_again(&RequestContext::default()).await {
+                Ok(false) => failing = false,
+                Ok(true) => {
+                    tracing::info!("the sharing configuration is applied after all");
+                    failing = false;
+                }
+                Err(error) if failing => {
+                    tracing::debug!(error = %error_chain(&error), "the sharing configuration is not applied")
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error_chain(&error),
+                        "the sharing configuration is not applied: who may do less since a change goes on as \
+                         before over SMB; tried again"
+                    );
+                    failing = true;
+                }
+            }
+        }
+    })
 }
 
 /// Every three seconds: the wrong passwords given over SMB since, and whom

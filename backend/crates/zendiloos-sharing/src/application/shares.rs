@@ -353,6 +353,9 @@ pub struct SharingUseCases {
     pub(super) ports: SharingPorts,
     /// Changes and server configuration, one at a time.
     pub(super) changes: Arc<tokio::sync::Mutex<()>>,
+    /// Set while the servers may not have what the database says: the
+    /// shares whose connections are still to end ([`Self::apply_again`]).
+    unapplied: Arc<std::sync::Mutex<Option<BTreeSet<ShareName>>>>,
     /// Shares whose scheduled snapshot failed; reported once until one works.
     pub(super) snapshot_failures: Arc<std::sync::Mutex<std::collections::HashSet<ShareId>>>,
     pub(super) migrations: Arc<Migrations>,
@@ -372,6 +375,7 @@ impl SharingUseCases {
         Self {
             ports,
             changes: Arc::new(tokio::sync::Mutex::new(())),
+            unapplied: Arc::default(),
             snapshot_failures: Arc::default(),
             migrations: Arc::default(),
         }
@@ -426,6 +430,23 @@ impl SharingUseCases {
         Ok(())
     }
 
+    /// Writes the servers' configuration again where that failed or was cut
+    /// off, and ends the connections that should have ended with it: who
+    /// may do less since goes on as before until then. Whether there was
+    /// something to do.
+    pub async fn apply_again(&self, request: &RequestContext) -> Result<bool, SharingError> {
+        let _changes = self.changes.lock().await;
+        if self.unapplied().is_none() {
+            return Ok(false);
+        }
+        self.apply_locked(&[], request).await?;
+        Ok(true)
+    }
+
+    fn unapplied(&self) -> std::sync::MutexGuard<'_, Option<BTreeSet<ShareName>>> {
+        self.unapplied.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// What each share holds and may still take; shares whose volume is
     /// not there are left out.
     pub async fn usage(&self, request: &RequestContext) -> Result<Vec<(ShareId, ShareUsage)>, SharingError> {
@@ -441,12 +462,15 @@ impl SharingUseCases {
     }
 
     /// Writes the servers' configuration from the database; then the open
-    /// SMB connections of `close` end. Called with `changes` held.
+    /// SMB connections of `close` end, and those an earlier try left open.
+    /// Called with `changes` held. Until it is through, it counts as not
+    /// done: a request given up on ends it anywhere.
     pub(super) async fn apply_locked(
         &self,
         close: &[ShareName],
         request: &RequestContext,
     ) -> Result<(), SharingError> {
+        self.unapplied().get_or_insert_default().extend(close.iter().cloned());
         let shares = self.ports.shares.list().await?;
         let names = self.ports.directory.names().await?;
         let services = self.ports.shares.file_services().await?;
@@ -466,8 +490,18 @@ impl SharingUseCases {
             }
             None => None,
         };
+        // One deleted since has no connections, nor a name Samba knows.
+        let mut close: Vec<ShareName> = close.to_vec();
+        for share in self.unapplied().iter().flatten() {
+            let there = shares.iter().any(|known| known.name == *share)
+                || (homes.is_some() && *share == ShareName::personal_folders());
+            if there && !close.contains(share) {
+                close.push(share.clone());
+            }
+        }
         let config = config(&shares, &names, services, homes);
-        self.ports.host.apply(&config, close, request).await?;
+        self.ports.host.apply(&config, &close, request).await?;
+        *self.unapplied() = None;
         Ok(())
     }
 

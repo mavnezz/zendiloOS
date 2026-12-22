@@ -852,7 +852,10 @@ TLS is rustls with ring and the system's certificate authorities
 - **Following groups and accounts.** The Sharing context hears from the
   Identity context (`GroupObserver`, `AccountObserver`, bridged in
   infrastructure) after a group's members changed, and before and after an
-  account is disabled, enabled again, given another role or deleted.
+  account is disabled, enabled again, given another role or deleted. Should
+  Samba not take it (the agent or smbd not answering), the change stands all
+  the same, and the configuration is written again every fifteen seconds
+  until it does, with the connections ended that should have ended then.
   Nothing in the files
   follows: Samba's configuration is written again, and where someone may do
   less now the share's open connections end: a member who left a group that
@@ -1412,7 +1415,8 @@ TLS is rustls with ring and the system's certificate authorities
   IPv6 address counts against its /64 as well, with 100 failures (five
   times as many, since every device of the LAN is in it), so a device that
   takes a new address before each one reaches its limits is still stopped;
-  that /64 is only throttled, never blocked. An allowed address does not
+  that /64 is only throttled, never blocked (for wrong passwords over SMB,
+  which cannot be throttled, it is in the end, below). An allowed address does not
   count against it, nor does the password check of a session already
   signed in (a password change, the second factor's changes; those count
   against the address and the account): one device stepping through
@@ -1464,8 +1468,20 @@ TLS is rustls with ring and the system's certificate authorities
     without end is blocked in the end; somebody who tries one password after
     another is blocked after about a hundred of them. Samba does not say
     whether two passwords were the same, so nothing else tells the two apart.
-    With a limit set as low as five or fewer within five minutes, a computer
-    with an old password is blocked.
+    A limit of as many failures as its window has minutes, or fewer (five
+    within five, ten within fifteen), blocks a computer that keeps trying an
+    old password, for the web interface too.
+  - *One address after another.* An IPv6 address on a network of the NAS is
+    blocked alone, and a device there can take the next one. After five
+    addresses of one /64 blocked for wrong passwords over SMB within a day,
+    the next takes the /64 whole: then no device in it signs in over IPv6 until the block ends, except from allowed
+    addresses, but guessing does not go on, nor does the list of blocks grow
+    without end.
+  - *What Samba does not tell.* A signed-in account can also try another
+    account's password through SMB's own call for changing a password (SAMR),
+    and those tries are in no log of Samba's (4.22). They are not counted:
+    this limit holds against whoever has no account, not against people who
+    do.
   - *What it does not do.* These failures block an address; they neither lock
     the account nor slow the web interface's logins down. The account lock
     holds at the web interface only: it would not stop the guessing over SMB,
@@ -1497,7 +1513,9 @@ TLS is rustls with ring and the system's certificate authorities
     a `hosts deny` beside it would let in whoever it does not name; the
     blocked go into that list instead (`hosts allow = <theirs> EXCEPT
     <blocked>`). A `hosts deny`, or a list with an `EXCEPT` already, stays as
-    it is, and the agent's journal says that blocks do not reach SMB.
+    it is, and the agent's journal says that blocks do not reach SMB. The
+    agent is told whom to refuse again every minute, so what is changed there
+    while somebody is blocked is taken up.
   - *Removing the package* removes the file: nothing would let an address in
     again when its block is over.
 - **TLS:** nginx accepts TLS 1.2 and 1.3, or 1.3 alone, as set under

@@ -263,6 +263,8 @@ vm "(sleep 15; echo ls; sleep 1) | sudo ip netns exec $netns timeout 40 \
     smbclient '//$smb_server/IPC\$' -U 'smbguess%$smb_secret' >/tmp/security-smb.txt 2>&1 || true" &
 held=$!
 sleep 5
+[[ -n $(vm "sudo smbstatus -b 2>/dev/null" | grep -F "$smb_client" || true) ]] \
+    || fail "no connection from $smb_client is open to try it with"
 [[ $(status admin POST /security/blocked "{\"address\":\"$smb_client\"}") == 201 ]] || fail "cannot block by hand"
 smb_refuses || fail "an address blocked by hand signs in over SMB"
 [[ -z $(vm "sudo smbstatus -b 2>/dev/null" | grep -F "$smb_client" || true) ]] \

@@ -28,7 +28,7 @@ pub use repeats::{REPEATED_AT_MOST, REPEATED_WITHIN, Repeats};
 pub use role::{Permission, Role};
 pub use security::{
     AddressRange, AutoBlock, BlockReason, BlockedAddress, FailureLimit, InvalidAddressRange,
-    InvalidSecuritySettings, MAX_ALLOWED, SecuritySettings, is_blocked, refuses_requests,
+    InvalidSecuritySettings, MAX_ALLOWED, SecuritySettings, is_blocked, range_to_block, refuses_requests,
 };
 pub use session::{NewSession, Session, SessionDetails, SessionId, SessionPolicy, TokenHash};
 pub use setup_code::SetupCode;

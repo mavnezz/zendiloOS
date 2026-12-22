@@ -909,7 +909,7 @@ const de: Messages = {
     releaseDays: 'Tagen',
     days: 'Tagen',
     blockHint:
-      'Gilt für die Weboberfläche und SMB gemeinsam: Fehlgeschlagene Anmeldungen und falsche Passwörter über SMB zählen für dieselbe Grenze, und eine gesperrte Adresse kann sich an beiden nicht mehr anmelden; wer von dort angemeldet ist, arbeitet weiter. Eine von Hand gesperrte wird ganz abgewiesen. Ein Rechner, der über SMB immer wieder ein altes Passwort versucht, zählt etwa einmal je Minute. Eine IPv6-Adresse in einem Netz dieses NAS wird allein gesperrt, jede andere mit ihrem /64-Netz, das ein Anbieter einem Anschluss ganz gibt. Dieses Gerät selbst und freigegebene Adressen werden nie gesperrt.',
+      'Gilt für die Weboberfläche und SMB gemeinsam: Fehlgeschlagene Anmeldungen und falsche Passwörter über SMB zählen für dieselbe Grenze, und eine gesperrte Adresse kann sich an beiden nicht mehr anmelden; wer von dort angemeldet ist, arbeitet weiter. Eine von Hand gesperrte wird ganz abgewiesen. Ein Rechner, der über SMB immer wieder ein altes Passwort versucht, zählt etwa einmal je Minute; erlauben Sie deshalb mehr Fehlversuche, als die Zeit Minuten hat, sonst wird er gesperrt. Eine IPv6-Adresse in einem Netz dieses NAS wird allein gesperrt (nach mehreren an einem Tag über SMB ihr /64-Netz), jede andere mit ihrem /64-Netz, das ein Anbieter einem Anschluss ganz gibt. Dieses Gerät selbst und freigegebene Adressen werden nie gesperrt.',
     manageBlocks: 'Gesperrte Adressen verwalten',
     tls: 'TLS-Version',
     tls12: 'TLS 1.2 und neuer (empfohlen)',

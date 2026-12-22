@@ -886,7 +886,7 @@ const en = {
     releaseDays: 'Days',
     days: 'days',
     blockHint:
-      'For the web interface and SMB together: failed logins and wrong passwords over SMB count towards the same limit, and a blocked address can sign in to neither, while who is signed in from there carries on; one you block by hand is refused everything. A computer that keeps trying an old password over SMB counts about once a minute. An IPv6 address on a network of this NAS is blocked alone, any other with its /64 network, which a provider gives one connection whole. This device itself and allowed addresses are never blocked.',
+      'For the web interface and SMB together: failed logins and wrong passwords over SMB count towards the same limit, and a blocked address can sign in to neither, while who is signed in from there carries on; one you block by hand is refused everything. A computer that keeps trying an old password over SMB counts about once a minute, so allow more failures than the time has minutes, or it is blocked. An IPv6 address on a network of this NAS is blocked alone (after several in a day over SMB, their /64 network), any other with its /64 network, which a provider gives one connection whole. This device itself and allowed addresses are never blocked.',
     manageBlocks: 'Manage blocked addresses',
     tls: 'TLS version',
     tls12: 'TLS 1.2 and newer (recommended)',

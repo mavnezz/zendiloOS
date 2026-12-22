@@ -1890,6 +1890,32 @@ async fn an_account_whose_role_comes_to_only_read_loses_the_connections_it_could
 }
 
 #[tokio::test]
+async fn an_access_taken_away_reaches_samba_later_if_not_at_once() {
+    use std::sync::atomic::Ordering;
+    let people = Arc::new(People::new());
+    let s = setup_with(people.clone());
+    let request = RequestContext::default();
+    changing(&s).await;
+    assert!(!s.sharing.apply_again(&request).await.unwrap(), "nothing is left to do");
+
+    let reached = s.sharing.account_changing(1, AccountChange::OnlyReads).await.unwrap();
+    assert_eq!(reached, [name("photos")]);
+    people.change(|names| {
+        names.read_only.insert(1);
+    });
+    s.host.refuse_apply.store(true, Ordering::Relaxed);
+    s.sharing.account_changed(1, AccountChange::OnlyReads, &reached, &request).await.unwrap_err();
+    s.sharing.apply_again(&request).await.unwrap_err();
+
+    s.host.refuse_apply.store(false, Ordering::Relaxed);
+    assert!(s.sharing.apply_again(&request).await.unwrap());
+
+    let calls = s.host.calls();
+    assert!(calls.ends_with(&["apply 1".to_owned(), "close photos".to_owned()]), "{calls:?}");
+    assert!(!s.sharing.apply_again(&request).await.unwrap(), "done once");
+}
+
+#[tokio::test]
 async fn a_deleted_accounts_connections_end_and_its_name_goes() {
     let people = Arc::new(People::new());
     let s = setup_with(people.clone());

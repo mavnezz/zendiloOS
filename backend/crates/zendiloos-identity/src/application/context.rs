@@ -13,9 +13,11 @@ use crate::domain::{
     Account, AccountId, AccountName, AddressRange, AuditAction, BlockReason, BlockedAddress, FailureLimit,
     LoginThrottle, NewSession, PasswordHash, Permission, Role, SecuritySettings, SessionId, SessionPolicy,
     ThrottleKey, ThrottlePolicy, TokenHash, TotpSecret, TwoFactor, TypedCode, is_blocked, matching_step,
-    refuses_requests, time_step,
+    range_to_block, refuses_requests, time_step,
 };
 
+/// SMB is told whom it refuses again after this, changed or not.
+const SMB_TOLD_AGAIN: Duration = Duration::from_secs(60);
 /// How long a sign-in waits for its second factor.
 pub(crate) const PENDING_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Sign-ins waiting at most at a time; the oldest go first.
@@ -235,7 +237,7 @@ pub(crate) struct Context {
     defences: Mutex<Option<Arc<Defences>>>,
     /// Whom SMB was last told to refuse; `None` if that is not known, as
     /// after a start.
-    told_smb: tokio::sync::Mutex<Option<SmbRefusal>>,
+    told_smb: tokio::sync::Mutex<Option<(SmbRefusal, Timestamp)>>,
     /// Held while accounts and groups change, so that checks such as "an
     /// administrator remains" cannot be raced by a concurrent change.
     pub(crate) changes: tokio::sync::Mutex<()>,
@@ -657,7 +659,7 @@ impl Context {
         }
         let release = |days: u16| now.saturating_add(Duration::from_secs(u64::from(days) * 86_400));
         let block = BlockedAddress {
-            range: self.client_range(ip).await,
+            range: range_to_block(ip, self.client_range(ip).await, reason, &defences.blocked, now),
             blocked_at: now,
             until: auto.release_after_days.map(release),
             reason,
@@ -693,7 +695,9 @@ impl Context {
     }
 
     /// Has SMB refuse whoever is blocked now, if it was last told something
-    /// else, and end the connections open from `close`.
+    /// else or a while ago (what an administrator changed in Samba's own
+    /// configuration since may bear on it), and end the connections open
+    /// from `close`.
     pub(crate) async fn tell_smb(&self, close: &[AddressRange]) -> Result<(), PortError> {
         // One at a time, so that what is told last is what holds.
         let mut told = self.told_smb.lock().await;
@@ -706,13 +710,16 @@ impl Context {
             refused: blocks.iter().map(|block| block.range).collect(),
             allowed: defences.settings.allowed.clone(),
         };
-        if told.as_ref() == Some(&refusal) && close.is_empty() {
+        let knows = told.as_ref().is_some_and(|(last, at)| {
+            *last == refusal && now >= *at && now.duration_since(*at) < SMB_TOLD_AGAIN
+        });
+        if knows && close.is_empty() {
             return Ok(());
         }
         // Not known until it is answered.
         *told = None;
         self.ports.smb.refuse(&refusal, close).await?;
-        *told = Some(refusal);
+        *told = Some((refusal, now));
         Ok(())
     }
 

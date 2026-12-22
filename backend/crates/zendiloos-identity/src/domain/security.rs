@@ -285,6 +285,37 @@ impl BlockedAddress {
     }
 }
 
+/// So many addresses of one /64 blocked for wrong passwords over SMB within
+/// [`STEPPING_WITHIN`], and the next takes the /64 whole.
+pub const STEPPING_ADDRESSES: usize = 5;
+/// A day: a computer whose address changes by itself does so about daily,
+/// and one with an old password is no device that steps through addresses.
+pub const STEPPING_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What to block for the failures of `ip`, which counts as `client`: that,
+/// or for an IPv6 address counted by itself its /64, where a device takes
+/// one address after another to go on. Only over SMB: the web interface
+/// slows such a /64 down ([`super::ThrottleKey::Network`]), Samba cannot.
+pub fn range_to_block(
+    ip: IpAddr,
+    client: AddressRange,
+    reason: BlockReason,
+    blocked: &[BlockedAddress],
+    now: Timestamp,
+) -> AddressRange {
+    let network = AddressRange::client(ip);
+    if network == client || reason != BlockReason::SmbSignIns {
+        return client;
+    }
+    let stepped = blocked.iter().filter(|block| {
+        block.reason == reason
+            && block.range.is_single()
+            && network.contains(block.range.network())
+            && now.duration_since(block.blocked_at) < STEPPING_WITHIN
+    });
+    if stepped.count() >= STEPPING_ADDRESSES { network } else { client }
+}
+
 /// Whether sign-ins from `ip` are refused: by any block in force.
 pub fn is_blocked(
     ip: IpAddr,

@@ -195,3 +195,43 @@ async fn an_ipv6_client_is_its_64_unless_it_is_on_the_nas_own_network() {
     let addresses: Vec<String> = blocked(&t).into_iter().map(|(address, _)| address).collect();
     assert_eq!(addresses, ["2001:db8:1::7", "2001:db8:2::/64"]);
 }
+
+#[tokio::test]
+async fn a_device_that_takes_one_address_after_another_is_blocked_with_its_network() {
+    let t = started().await;
+    *t.networks.0.lock().unwrap() = vec![AddressRange::parse("2001:db8:0:1::/64").unwrap()];
+    // Five on the day before do not matter: a computer whose address changes daily.
+    for last in 1..=5 {
+        fail(&t, &format!("2001:db8:0:1::a{last}"), "anna", 100).await;
+    }
+    t.clock.advance(Duration::from_secs(86_400));
+    for last in 1..=5 {
+        fail(&t, &format!("2001:db8:0:1::{last}"), "anna", 100).await;
+    }
+    let ranges =
+        |t: &TestIdentity| -> Vec<String> { blocked(t).into_iter().map(|(range, _)| range).collect() };
+    assert!(ranges(&t).iter().all(|range| !range.contains('/')), "{:?}", ranges(&t));
+
+    fail(&t, "2001:db8:0:1::6", "anna", 100).await;
+
+    assert!(ranges(&t).contains(&"2001:db8:0:1::/64".to_owned()), "{:?}", ranges(&t));
+    let count = ranges(&t).len();
+    fail(&t, "2001:db8:0:1::7", "anna", 1000).await;
+    assert_eq!(ranges(&t).len(), count, "no block more, whatever address comes next");
+}
+
+#[tokio::test]
+async fn smb_is_told_again_each_minute() {
+    let t = started().await;
+    fail(&t, CLIENT, "anna", 100).await;
+    t.smb.take_calls();
+
+    t.clock.advance(Duration::from_secs(59));
+    follow(&t).await;
+    assert!(t.smb.take_calls().is_empty());
+
+    // An administrator may have changed smb.conf, which only the agent reads.
+    t.clock.advance(Duration::from_secs(1));
+    follow(&t).await;
+    assert_eq!(t.smb.take_calls(), [format!("refuse {CLIENT}")]);
+}

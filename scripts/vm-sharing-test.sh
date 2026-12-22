@@ -519,7 +519,8 @@ out=$(smb_home 'put hello.txt mine.txt')
 vm "cd /tmp && (sleep 12; echo 'put hello.txt held.txt'; sleep 1) \
     | timeout 60 smbclient //localhost/photos -U 'ben%$ben_pw' >/dev/null 2>&1 || true" &
 held=$!
-sleep 4
+ben_connected() { vm "sudo smbstatus -S 2>/dev/null" | grep -E '^photos[[:space:]]' >/dev/null; }
+wait_for "ben's connection to photos" ben_connected 8
 [[ $(status_as admin PATCH "/accounts/$ben" -H 'Content-Type: application/json' -d '{"role":"readonly"}') == 200 ]] \
     || fail "role: $(cat "$work/body")"
 smb_ok ben "$ben_pw" 'get ben-wrote.txt ben-copy.txt'
