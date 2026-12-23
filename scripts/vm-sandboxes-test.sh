@@ -556,10 +556,10 @@ fi
 nas=$(vm "ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
 for closed in "$nas" 192.168.1.1; do
     # curl's exit status behind a marker (tmux's status line can be drawn
-    # into its message): 7, not connected; 56, reset; 52, nothing came.
+    # into its message): 7, not connected; 55 and 56, reset; 52, nothing came.
     in_sandbox "$id" "curl -sS -m 10 -o /dev/null http://$closed/; echo ZDLCURL=\$?" 60 \
         || fail "$closed: the probe: $(cat "$work/probe")"
-    grep -Eq 'ZDLCURL=(7|52|56)([^0-9]|$)' "$work/probe" || fail "$closed was not refused: $(cat "$work/probe")"
+    grep -Eq 'ZDLCURL=(7|52|55|56)([^0-9]|$)' "$work/probe" || fail "$closed was not refused: $(cat "$work/probe")"
 done
 note "the share's file is $owner; a public host answered, $nas and 192.168.1.1 were refused"
 
@@ -711,13 +711,14 @@ lan_up || fail "no device in the LAN to try"
 wait_for "the LAN device's and the NAS's servers" \
     "vm 'curl -sf -m 2 http://192.168.77.2:8080/ >/dev/null && curl -sf -m 2 http://127.0.0.1:18080/ >/dev/null'" 30
 # What curl in the sandbox says of a destination: its HTTP code, or its
-# exit status (7, 52, 56: refused, nothing came, reset).
+# exit status (7, 52, 55, 56: refused, nothing came, reset while sending,
+# reset while receiving).
 reach() {
     in_sandbox "$id" "curl -sS -m 10 -o /dev/null -w 'ZDLCODE=%{http_code}\\n' http://$1/; echo ZDLCURL=\$?" 60 \
         || fail "$1: the probe: $(cat "$work/probe")"
 }
 reached() { reach "$1"; grep -q 'ZDLCODE=200' "$work/probe"; }
-refused() { reach "$1"; grep -Eq 'ZDLCURL=(7|52|56)([^0-9]|$)' "$work/probe"; }
+refused() { reach "$1"; grep -Eq 'ZDLCURL=(7|52|55|56)([^0-9]|$)' "$work/probe"; }
 open_to() {
     local code
     code=$(status PUT "/sandboxes/$id/openings" "$(jq -nc '{openings: $ARGS.positional}' --args "$@")")
