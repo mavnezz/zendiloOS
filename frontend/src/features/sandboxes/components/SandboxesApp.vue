@@ -53,8 +53,18 @@ const groups = computed<NavGroup[]>(() => [
       data-testid="sandboxes-not-ready"
     >
       <SquareTerminal class="size-8 text-muted-foreground" />
-      <p class="text-muted-foreground">{{ t('sandboxes.notReady') }}</p>
-      <Button v-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'sandboxes')">
+      <p class="text-muted-foreground">
+        {{ plugin.installed ? t('sandboxes.notSetUp') : t('sandboxes.notReady') }}
+      </p>
+      <Button
+        v-if="openApp && plugin.installed"
+        size="sm"
+        variant="outline"
+        @click="openApp('settings', 'service-sandboxes')"
+      >
+        {{ t('sandboxes.toSettings') }}
+      </Button>
+      <Button v-else-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'sandboxes')">
         {{ t('sandboxes.toAppCenter') }}
       </Button>
     </div>

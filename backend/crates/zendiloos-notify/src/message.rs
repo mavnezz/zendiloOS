@@ -467,15 +467,16 @@ pub fn message(notification: &Notification, host: &str, language: Language) -> M
         "certificate_not_taken" if german => (
             format!("Neues Zertifikat für {} nicht übernommen", param("name")),
             format!(
-                "{}\nDie Weboberfläche zeigt weiter das bisherige. Im ACME-Client (App Center) lässt es sich \
-                 erneut ausstellen.",
+                "{}\nDie Weboberfläche zeigt weiter das bisherige. In der Systemsteuerung unter Dienste, \
+                 Let’s Encrypt, lässt es sich erneut ausstellen.",
                 param("reason")
             ),
         ),
         "certificate_not_taken" => (
             format!("New certificate for {} not taken", param("name")),
             format!(
-                "{}\nThe web interface still shows the one before. Issue it again in the ACME client (App Center).",
+                "{}\nThe web interface still shows the one before. Issue it again in the control panel under \
+                 Services, Let’s Encrypt.",
                 param("reason")
             ),
         ),

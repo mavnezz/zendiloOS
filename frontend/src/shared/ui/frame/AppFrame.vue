@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { List, Search } from 'lucide-vue-next'
+import { ChevronRight, List, Search } from 'lucide-vue-next'
 import { computed, type HTMLAttributes, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -8,6 +8,7 @@ import { cn } from '@/shared/lib/utils'
 import { Input } from '@/shared/ui/input'
 
 import type { NavGroup } from '.'
+import { useFolding } from './folding'
 
 const props = defineProps<{
   /** Navigation; without it the page fills the window. */
@@ -17,6 +18,12 @@ const props = defineProps<{
    * narrows the items to those it finds by name, group or keywords.
    */
   search?: string
+  /**
+   * The groups with a label fold, for a navigation of many pages; which are
+   * open is kept in the browser under this name. In a narrow window's row
+   * nothing folds.
+   */
+  foldable?: string
   /** No padding around the page: for tables and lists edge to edge. */
   flush?: boolean
   panelClass?: HTMLAttributes['class']
@@ -52,6 +59,14 @@ const shown = computed(() => {
     .filter((group) => group.items.length)
 })
 
+const folding = useFolding(
+  props.foldable,
+  () => props.groups?.find((group) => group.items.some((item) => item.id === section.value))?.id,
+)
+/** What a search found shows wherever it is. */
+const isOpen = (group: NavGroup) =>
+  !group.label || Boolean(query.value.trim()) || folding.isOpen(group.id)
+
 function openFirst(): void {
   const first = shown.value[0]?.items[0]
   if (first) choose(first.id)
@@ -86,7 +101,7 @@ watch(section, () => nextTick(reveal))
 <!--
   The inside of a window. Apps with pages get a navigation: a column on the
   left in wide windows, a scrollable row on top in narrow ones. One with many
-  pages can have it searched.
+  pages can have it searched, and its groups folded.
 -->
 <template>
   <div class="@container/app h-full">
@@ -155,10 +170,30 @@ watch(section, () => nextTick(reveal))
         <div
           v-for="group in shown"
           :key="group.id"
-          class="flex shrink-0 gap-1 @2xl/app:flex-col @2xl/app:gap-0.5 @2xl/app:not-first:mt-2"
+          class="flex shrink-0 gap-1 @2xl/app:flex-col @2xl/app:gap-0.5"
+          :class="foldable ? '@2xl/app:not-first:mt-1' : '@2xl/app:not-first:mt-2'"
         >
+          <button
+            v-if="group.label && foldable"
+            type="button"
+            class="hidden w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm font-medium outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring @2xl/app:flex"
+            :aria-expanded="isOpen(group)"
+            :data-testid="`group-${group.id}`"
+            @click="folding.toggle(group.id)"
+          >
+            <ChevronRight
+              class="size-3.5 shrink-0 text-muted-foreground transition-transform"
+              :class="isOpen(group) && 'rotate-90'"
+            />
+            <span class="min-w-0 flex-1">{{ group.label }}</span>
+            <span
+              v-if="!isOpen(group) && group.items.some((item) => item.alert)"
+              class="size-1.5 shrink-0 rounded-full bg-destructive"
+              aria-hidden="true"
+            />
+          </button>
           <div
-            v-if="group.label"
+            v-else-if="group.label"
             class="hidden px-2.5 pb-0.5 text-xs font-medium text-muted-foreground @2xl/app:block"
           >
             {{ group.label }}
@@ -171,6 +206,8 @@ watch(section, () => nextTick(reveal))
             :class="
               cn(
                 'flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm whitespace-nowrap outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring @2xl/app:items-start @2xl/app:py-1 @2xl/app:whitespace-normal',
+                foldable && group.label && '@2xl/app:ml-3',
+                !isOpen(group) && '@2xl/app:hidden',
                 section === item.id && 'bg-primary/10 font-medium text-primary hover:bg-primary/15',
               )
             "

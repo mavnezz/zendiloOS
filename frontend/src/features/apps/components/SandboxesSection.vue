@@ -23,6 +23,7 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ModalDialog } from '@/shared/ui/dialog'
 import { Label } from '@/shared/ui/label'
+import { PageHeader } from '@/shared/ui/page'
 
 import {
   buildSandboxBase,
@@ -35,6 +36,9 @@ import {
   setUpSandboxStorage,
   useSandboxPlugin,
 } from '../sandboxes'
+
+/** Its settings, a page of the control panel, or else what it is and its installation. */
+const props = defineProps<{ settings?: boolean }>()
 
 const { t } = useI18n()
 const client = useQueryClient()
@@ -55,9 +59,10 @@ const settingUp = computed(() => storageJob.value?.state === 'running')
 const building = computed(
   () => imageJob.value?.state === 'running' || plugin.value?.building != null,
 )
-const failedJob = computed(() =>
-  [installJob.value, storageJob.value].find((job) => job?.state === 'failed'),
-)
+const failedJob = computed(() => {
+  const job = props.settings ? storageJob.value : installJob.value
+  return job?.state === 'failed' ? job : null
+})
 /** The latest build failed, and left no base behind. */
 const failedBuild = computed(() => {
   const job = imageJob.value
@@ -284,7 +289,39 @@ const select =
 <template>
   <div class="grid gap-6">
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <header class="flex flex-wrap items-center gap-5 px-2">
+    <PageHeader
+      v-if="settings"
+      class="mb-0!"
+      :title="t('appStore.sandboxes.name')"
+      :description="t('appStore.sandboxes.settings')"
+    >
+      <span v-if="settingUp" class="flex items-center gap-2 text-sm text-muted-foreground">
+        <LoaderCircle class="size-4 animate-spin" />
+        {{ t('appStore.sandboxes.settingUp') }}
+      </span>
+      <Button
+        v-else-if="stage === 'storage'"
+        data-testid="sandboxes-storage"
+        :disabled="!plugin?.pools.length || busy"
+        @click="choose"
+        >{{ t('appStore.vms.choosePlace') }}</Button
+      >
+      <Button
+        v-else-if="stage === 'base' && !building"
+        data-testid="sandboxes-build"
+        :disabled="busy"
+        @click="build"
+        >{{ t('appStore.sandboxes.build') }}</Button
+      >
+      <Button
+        v-else-if="stage === 'ready' && openApp"
+        variant="outline"
+        data-testid="sandboxes-open"
+        @click="openApp('sandboxes')"
+        >{{ t('appStore.sandboxes.toApp') }}</Button
+      >
+    </PageHeader>
+    <header v-else class="flex flex-wrap items-center gap-5 px-2">
       <span
         class="grid size-20 shrink-0 place-items-center rounded-tile bg-linear-to-br from-zinc-600 to-zinc-900 text-white shadow-sm"
       >
@@ -294,12 +331,9 @@ const select =
         <h2 class="display text-xl">{{ t('appStore.sandboxes.name') }}</h2>
         <p class="text-sm text-muted-foreground">{{ t('appStore.sandboxes.subtitle') }}</p>
       </div>
-      <span
-        v-if="installing || settingUp"
-        class="flex items-center gap-2 text-sm text-muted-foreground"
-      >
+      <span v-if="installing" class="flex items-center gap-2 text-sm text-muted-foreground">
         <LoaderCircle class="size-4 animate-spin" />
-        {{ installing ? t('appStore.sandboxes.installing') : t('appStore.sandboxes.settingUp') }}
+        {{ t('appStore.sandboxes.installing') }}
       </span>
       <Button
         v-else-if="stage === 'install' || stage === 'impossible'"
@@ -310,36 +344,27 @@ const select =
         @click="install"
         >{{ t('appStore.install') }}</Button
       >
-      <Button
-        v-else-if="stage === 'storage'"
-        size="lg"
-        class="rounded-full px-6"
-        data-testid="sandboxes-storage"
-        :disabled="!plugin?.pools.length || busy"
-        @click="choose"
-        >{{ t('appStore.vms.choosePlace') }}</Button
-      >
-      <Button
-        v-else-if="stage === 'base' && !building"
-        size="lg"
-        class="rounded-full px-6"
-        data-testid="sandboxes-build"
-        :disabled="busy"
-        @click="build"
-        >{{ t('appStore.sandboxes.build') }}</Button
-      >
-      <Button
-        v-else-if="stage === 'ready' && openApp"
-        size="lg"
-        variant="outline"
-        class="rounded-full px-6"
-        data-testid="sandboxes-open"
-        @click="openApp('sandboxes')"
-        >{{ t('appStore.sandboxes.toApp') }}</Button
-      >
+      <template v-else-if="plugin?.installed && openApp">
+        <Button
+          v-if="stage === 'ready'"
+          size="lg"
+          variant="outline"
+          class="rounded-full px-6"
+          data-testid="sandboxes-open"
+          @click="openApp('sandboxes')"
+          >{{ t('appStore.sandboxes.toApp') }}</Button
+        >
+        <Button
+          size="lg"
+          class="rounded-full px-6"
+          data-testid="plugin-configure"
+          @click="openApp('settings', 'service-sandboxes')"
+          >{{ t('appStore.plugins.configure') }}</Button
+        >
+      </template>
     </header>
 
-    <section class="grid gap-3" aria-labelledby="sandboxes-hardware">
+    <section v-if="!settings" class="grid gap-3" aria-labelledby="sandboxes-hardware">
       <h3 id="sandboxes-hardware" :class="heading" class="px-2">
         {{ t('appStore.vms.hardware') }}
       </h3>
@@ -405,11 +430,11 @@ const select =
         ? t('appStore.sandboxes.noKvm')
         : t('appStore.sandboxes.architectureOff', { architecture: plugin?.hardware.architecture })
     }}</Alert>
-    <Alert v-if="stage === 'storage' && !plugin?.pools.length">
+    <Alert v-if="settings && stage === 'storage' && !plugin?.pools.length">
       <HardDrive />
       {{ t('appStore.sandboxes.noPool') }}
     </Alert>
-    <Alert v-if="installAgain && !installing" data-testid="sandboxes-install-again">
+    <Alert v-if="!settings && installAgain && !installing" data-testid="sandboxes-install-again">
       <span class="flex flex-wrap items-center gap-2">
         {{ t('appStore.sandboxes.hostUnprepared') }}
         <Button size="sm" variant="outline" :disabled="busy" @click="install">{{
@@ -417,7 +442,7 @@ const select =
         }}</Button>
       </span>
     </Alert>
-    <Alert v-if="plugin?.unused_storage.length" data-testid="sandboxes-unused-storage">
+    <Alert v-if="settings && plugin?.unused_storage.length" data-testid="sandboxes-unused-storage">
       <HardDrive />
       {{
         t(
@@ -444,12 +469,12 @@ const select =
     </div>
 
     <section
-      v-if="plugin?.storage"
+      v-if="settings && plugin?.storage"
       class="grid gap-3"
       aria-labelledby="sandboxes-bases"
       data-testid="sandboxes-bases"
     >
-      <div class="flex flex-wrap items-center gap-3 px-2">
+      <div class="flex flex-wrap items-center gap-3">
         <h3 id="sandboxes-bases" :class="heading" class="flex-1">
           {{ t('appStore.sandboxes.bases') }}
         </h3>
@@ -472,7 +497,7 @@ const select =
           >{{ t('appStore.sandboxes.storageRemove') }}</Button
         >
       </div>
-      <p class="px-2 text-sm text-muted-foreground">{{ t('appStore.sandboxes.basesAbout') }}</p>
+      <p class="text-sm text-muted-foreground">{{ t('appStore.sandboxes.basesAbout') }}</p>
       <Alert v-if="failedBuild" variant="destructive" data-testid="sandboxes-build-failed">
         <span class="flex flex-wrap items-center gap-2">
           {{ t('appStore.sandboxes.buildFailed') }}
@@ -527,12 +552,12 @@ const select =
           >
         </li>
       </ul>
-      <p v-else-if="!building" class="px-2 text-sm text-muted-foreground">
+      <p v-else-if="!building" class="text-sm text-muted-foreground">
         {{ t('appStore.sandboxes.noBase') }}
       </p>
     </section>
 
-    <section class="grid gap-2 border-b pb-6">
+    <section v-if="!settings" class="grid gap-2 border-b pb-6">
       <h3 :class="heading">{{ t('appStore.description') }}</h3>
       <p class="text-sm leading-relaxed text-muted-foreground">
         {{ t('appStore.sandboxes.about') }}
@@ -544,7 +569,7 @@ const select =
         {{ t('appStore.sandboxes.aboutLater') }}
       </p>
     </section>
-    <section class="grid gap-2 text-sm">
+    <section v-if="!settings" class="grid gap-2 text-sm">
       <h3 :class="heading">{{ t('appStore.needs') }}</h3>
       <ul class="grid list-disc gap-1.5 pl-5 text-muted-foreground">
         <li>{{ t('appStore.sandboxes.needsKvm') }}</li>

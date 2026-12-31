@@ -212,6 +212,9 @@ const en = {
       description: 'What extends the NAS beyond its own functions. More are to come.',
       installing: 'Installing',
       needsSetUp: 'Not set up',
+      configure: 'Set up in the control panel',
+      keywords:
+        "plugin Docker Let's Encrypt ACME certificates virtual machines VM KVM sandboxes agents backup rsync install",
       certificates: 'No certificates | One certificate | {n} certificates',
     },
     vms: {
@@ -269,6 +272,7 @@ const en = {
       needsKvm: 'A CPU with VT-x or AMD-V, turned on in the firmware',
       needsPool: 'A pool for the VMs’ disks',
       toApp: 'Open Virtual machines',
+      settings: 'Where the virtual machines’ disks are kept',
       count: 'No virtual machines | One virtual machine | {n} virtual machines',
     },
     sandboxes: {
@@ -355,13 +359,14 @@ const en = {
       needsPool: 'A pool for the sandboxes’ disks and base images (about 1 GB for each image)',
       needsMemory: '8 GB of memory are recommended',
       toApp: 'Open Sandboxes',
+      settings: 'Their storage, and the base images they are made from',
     },
     acme: {
-      name: 'ACME client',
-      subtitle: "Certificates from Let's Encrypt for the web interface, renewed by themselves",
+      name: "Let's Encrypt",
+      subtitle: 'Certificates for the web interface that browsers trust, renewed by themselves',
       notInstalled: 'Not installed',
       installed: 'Installed',
-      failed: 'The ACME client could not be installed. What apt said:',
+      failed: 'Let’s Encrypt could not be installed. What apt said:',
       installing: 'Installing acme.sh …',
       about:
         "The ACME client gets certificates from Let's Encrypt, which browsers trust, for the names the NAS is reached by, and renews each a month before it ends. It is acme.sh from Debian, and it runs under an account of its own, never as root.",
@@ -455,6 +460,8 @@ const en = {
       place: 'Location',
       source: 'Source',
       choosePlace: 'Choose a location',
+      settings: 'Where Docker’s data is kept',
+      toApp: 'Open Docker',
       toStore: 'To the apps',
       first: 'Apps from the store run with Docker. Install Docker first.',
       setUp: 'Set up Docker',
@@ -688,6 +695,7 @@ const en = {
     groupGeneral: 'General',
     groupStorage: 'Storage',
     groupServices: 'Connectivity & access',
+    groupPlugins: 'Services',
     groupMonitoring: 'Monitoring',
     groupSecurity: 'Security',
     monitor: 'Resource monitor',
@@ -726,6 +734,11 @@ const en = {
         'SMB Samba NFS rsync shares Windows macOS Time Machine workgroup Bonjour Avahi WS-Discovery discovery',
       'web-interface': "HTTP HTTPS port certificate TLS SSL redirect Let's Encrypt ACME",
       terminal: 'SSH shell command line console root key port',
+      'service-docker': 'plugin containers place data pool volume Compose',
+      'service-acme':
+        'plugin ACME acme.sh certificate TLS SSL HTTPS domain DNS challenge account renew',
+      'service-vms': 'plugin VM KVM QEMU libvirt place disks pool storage',
+      'service-sandboxes': 'plugin agent Claude Codex base image storage pool',
       monitor: 'CPU processor load memory RAM swap network temperature disks usage performance',
       journal: 'system log journal kernel errors warnings',
       audit: 'audit log changes sign-ins history CSV export who',
@@ -1961,8 +1974,9 @@ const en = {
     own: "This NAS's own (self-signed)",
     issued: '{name}, valid until {date}',
     certificateHint:
-      'Browsers trust a certificate for its names only: reach the NAS by one of them. Certificates come from the ACME client in the App Center.',
-    noCertificates: 'Certificates browsers trust come from the ACME client in the App Center.',
+      'Browsers trust a certificate for its names only: reach the NAS by one of them. Certificates come from Let’s Encrypt, under Services.',
+    noCertificates:
+      'Certificates browsers trust come from Let’s Encrypt: install it in the App Center, then it is here under Services.',
     invalidPort: 'A port is a number from 1 to 65535.',
     samePorts: 'HTTP and HTTPS need different ports.',
     hsts: 'HTTPS only (HSTS)',
@@ -3064,7 +3078,7 @@ const en = {
       containers_data_move: 'Docker’s data moved',
       containers_updates_settings: 'Image update settings changed',
       containers_volume_import: 'Volume backups imported',
-      certificates_acme_install: 'ACME client installed',
+      certificates_acme_install: 'Let’s Encrypt installed',
       certificates_account_create: 'ACME account created',
       certificates_account_change: 'ACME account changed',
       certificates_account_delete: 'ACME account deleted',
@@ -3133,7 +3147,7 @@ const en = {
       containers_volume_import: 'Import backups',
       apps_update: 'Update app',
       apps_uninstall: 'Remove app',
-      certificates_acme_install: 'Install the ACME client',
+      certificates_acme_install: 'Install Let’s Encrypt',
       certificates_issue: 'Issue certificate',
       vms_install: 'Install libvirt and QEMU',
       sandboxes_install: 'Install the sandboxes’ packages',
@@ -3611,7 +3625,10 @@ const en = {
     empty: 'No virtual machine yet.',
     emptyHint:
       'A VM runs another operating system on the NAS. Put its installation ISO into the library under Images, then create it.',
-    notReady: 'Install the Virtual machines plugin in the App Center and choose its storage first.',
+    notReady: 'Virtual machines is a plugin of the App Center: install it there first.',
+    toSettings: 'Set up in the control panel',
+    notSetUp:
+      'Choose where the virtual machines’ disks go first, in the control panel under Services.',
     toAppCenter: 'Open the App Center',
     restored: {
       notInstalled:
@@ -4200,9 +4217,12 @@ const en = {
       keys: 'API key token Anthropic OpenAI Claude subscription secret gateway',
       log: 'audit history who changes',
     },
-    notReady: 'Install the Sandboxes plugin in the App Center and choose its storage first.',
+    notReady: 'Sandboxes is a plugin of the App Center: install it there first.',
+    toSettings: 'Set up in the control panel',
+    notSetUp: 'Choose the sandboxes’ storage first, in the control panel under Services.',
     toAppCenter: 'Open the App Center',
-    noBase: 'There is no base image yet, so no sandbox can be made: build one in the App Center.',
+    noBase:
+      'There is no base image yet, so no sandbox can be made: build one in the control panel.',
     relayAbsent:
       'Sandboxes cannot start: the relay, their only way out, is not running. Install the plugin again in the App Center, or restart the NAS.',
     summary: '{running} running · {given} of {total} memory given',
@@ -4426,7 +4446,7 @@ const en = {
       disks:
         'Its disks are not on the sandboxes’ storage (a configuration restored onto a NAS installed afresh): it can only be removed.',
       storage:
-        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the App Center. If the pool is gone for good, the sandbox can only be removed.',
+        'The sandboxes’ storage is not there: import its pool {detail} on the Storage page, or set the storage up again in the control panel. If the pool is gone for good, the sandbox can only be removed.',
       failed: 'Its virtual machine could not be defined again: {detail}',
     },
     unrecorded: {
@@ -4836,7 +4856,7 @@ const en = {
     },
     certificate_not_taken: {
       title: 'New certificate for {name} not taken',
-      body: '{reason} The web interface still shows the one before; it takes the new one at the daily look for renewals, or issue it again in the ACME client (App Center).',
+      body: '{reason} The web interface still shows the one before; it takes the new one at the daily look for renewals, or issue it again in the control panel under Services, Let’s Encrypt.',
     },
     backup_failed: {
       title: 'Backup "{task}" failed',
@@ -5492,8 +5512,8 @@ const en = {
     invalid_operation: 'This is not possible.',
     network: 'The server cannot be reached.',
     in_use: 'It is still in use',
-    acme_installed: 'The ACME client is installed already.',
-    acme_not_installed: 'Install the ACME client first.',
+    acme_installed: 'Let’s Encrypt is installed already.',
+    acme_not_installed: 'Install Let’s Encrypt in the App Center first.',
     web_server_failed: 'nginx did not take the settings; nothing changed',
     would_lock_out: 'These rules would keep this browser out.',
     other_host:
@@ -5522,7 +5542,7 @@ const en = {
     sandbox_relay_absent:
       'The relay, the sandboxes’ only way out, is not running: install the plugin again in the App Center, or restart the NAS.',
     sandbox_memory: 'Starting it would leave the NAS too little memory',
-    sandbox_no_base: 'There is no base image yet: build one in the App Center.',
+    sandbox_no_base: 'There is no base image yet: build one in the control panel.',
     sandbox_no_folder: 'The sandbox works on no folder, so it has no checkpoints.',
     sandbox_disks_missing: 'The sandbox’s disks are not there: it can only be removed.',
     sandbox_storage_missing: 'The sandboxes’ storage is not there: import its pool first',

@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import {
-  ChevronRight,
   Container,
   FileBadge,
   HardDriveDownload,
   MonitorCog,
   SquareTerminal,
 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { type Component, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { useJobsStore } from '@/shared/jobs/store'
@@ -19,8 +18,15 @@ import { useBackupPlugin } from '../backup'
 import { sandboxesStage, useSandboxPlugin } from '../sandboxes'
 import { useVmPlugin, vmsReady } from '../vms'
 
+type PluginId = 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup'
+/** A plugin's state in a word, and how it is shown. */
+interface State {
+  text: string
+  variant: 'success' | 'secondary' | 'warning'
+}
+
 /** What extends the NAS beyond its own functions; one opens its page. */
-const emit = defineEmits<{ open: [plugin: 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup'] }>()
+const emit = defineEmits<{ open: [plugin: PluginId] }>()
 
 const { t } = useI18n()
 const { data: docker } = useDocker()
@@ -33,8 +39,8 @@ const { data: certificates } = useCertificates(() => acmeInstalled.value)
 const running = (kind: string) =>
   jobs.list.some((job) => job.kind === kind && job.state === 'running')
 const installing = computed(() => running('apps.docker_install'))
-/** Docker's state in a word, and how it is shown. */
-const dockerState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(() => {
+/** Docker's state in a word. */
+const dockerState = computed<State>(() => {
   if (installing.value) return { text: t('appStore.plugins.installing'), variant: 'warning' }
   if (!docker.value?.installed)
     return { text: t('appStore.docker.notInstalled'), variant: 'secondary' }
@@ -44,7 +50,7 @@ const dockerState = computed<{ text: string; variant: 'success' | 'secondary' | 
     : { text: t('appStore.docker.stopped'), variant: 'secondary' }
 })
 /** The ACME client's state in a word, with its certificates once installed. */
-const acmeState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(() => {
+const acmeState = computed<State>(() => {
   if (running('certificates.acme_install'))
     return { text: t('appStore.plugins.installing'), variant: 'warning' }
   if (!acmeInstalled.value) return { text: t('appStore.acme.notInstalled'), variant: 'secondary' }
@@ -54,7 +60,7 @@ const acmeState = computed<{ text: string; variant: 'success' | 'secondary' | 'w
 const { data: vms } = useVmPlugin()
 /** The virtual machines' plugin in a word: not possible without KVM, nor
  * on an architecture VMs are not offered on. */
-const vmsState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(() => {
+const vmsState = computed<State>(() => {
   if (running('vms.install')) return { text: t('appStore.plugins.installing'), variant: 'warning' }
   if (!vms.value) return { text: '–', variant: 'secondary' }
   if (!vms.value.installed)
@@ -68,29 +74,27 @@ const vmsState = computed<{ text: string; variant: 'success' | 'secondary' | 'wa
 const { data: sandboxes } = useSandboxPlugin()
 /** The Sandboxes plugin in a word: not possible without KVM or on another
  * architecture; set up in three steps, each saying it is not done yet. */
-const sandboxesState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(
-  () => {
-    if (running('sandboxes.install'))
-      return { text: t('appStore.plugins.installing'), variant: 'warning' }
-    switch (sandboxesStage(sandboxes.value)) {
-      case 'impossible':
-        return { text: t('appStore.vms.notPossible'), variant: 'secondary' }
-      case 'install':
-        return { text: t('appStore.vms.notInstalled'), variant: 'secondary' }
-      case 'storage':
-      case 'base':
-        return { text: t('appStore.plugins.needsSetUp'), variant: 'warning' }
-      case 'ready':
-        return { text: t('appStore.vms.ready'), variant: 'success' }
-      default:
-        return { text: '–', variant: 'secondary' }
-    }
-  },
-)
+const sandboxesState = computed<State>(() => {
+  if (running('sandboxes.install'))
+    return { text: t('appStore.plugins.installing'), variant: 'warning' }
+  switch (sandboxesStage(sandboxes.value)) {
+    case 'impossible':
+      return { text: t('appStore.vms.notPossible'), variant: 'secondary' }
+    case 'install':
+      return { text: t('appStore.vms.notInstalled'), variant: 'secondary' }
+    case 'storage':
+    case 'base':
+      return { text: t('appStore.plugins.needsSetUp'), variant: 'warning' }
+    case 'ready':
+      return { text: t('appStore.vms.ready'), variant: 'success' }
+    default:
+      return { text: '–', variant: 'secondary' }
+  }
+})
 
 const { data: backup } = useBackupPlugin()
 /** The Backup plugin in a word. */
-const backupState = computed<{ text: string; variant: 'success' | 'secondary' | 'warning' }>(() => {
+const backupState = computed<State>(() => {
   if (running('backup.install'))
     return { text: t('appStore.plugins.installing'), variant: 'warning' }
   if (!backup.value) return { text: '–', variant: 'secondary' }
@@ -98,125 +102,99 @@ const backupState = computed<{ text: string; variant: 'success' | 'secondary' | 
     ? { text: t('appStore.backup.ready'), variant: 'success' }
     : { text: t('appStore.backup.notInstalled'), variant: 'secondary' }
 })
+
+interface Plugin {
+  id: PluginId
+  name: string
+  subtitle: string
+  icon: Component
+  /** The colours its icon stands on. */
+  colours: string
+  state: State
+  /** What there is of it, once installed. */
+  note?: string
+}
+const plugins = computed<Plugin[]>(() => [
+  {
+    id: 'docker',
+    name: 'Docker',
+    subtitle: t('appStore.docker.subtitle'),
+    icon: Container,
+    colours: 'from-sky-400 to-blue-600',
+    state: dockerState.value,
+  },
+  {
+    id: 'acme',
+    name: t('appStore.acme.name'),
+    subtitle: t('appStore.acme.subtitle'),
+    icon: FileBadge,
+    colours: 'from-emerald-400 to-teal-600',
+    state: acmeState.value,
+    note:
+      acmeInstalled.value && certificates.value
+        ? t('appStore.plugins.certificates', certificates.value.length)
+        : undefined,
+  },
+  {
+    id: 'vms',
+    name: t('appStore.vms.name'),
+    subtitle: t('appStore.vms.subtitle'),
+    icon: MonitorCog,
+    colours: 'from-violet-400 to-indigo-600',
+    state: vmsState.value,
+  },
+  {
+    id: 'sandboxes',
+    name: t('appStore.sandboxes.name'),
+    subtitle: t('appStore.sandboxes.subtitle'),
+    icon: SquareTerminal,
+    colours: 'from-zinc-600 to-zinc-900',
+    state: sandboxesState.value,
+  },
+  {
+    id: 'backup',
+    name: t('appStore.backup.name'),
+    subtitle: t('appStore.backup.subtitle'),
+    icon: HardDriveDownload,
+    colours: 'from-amber-400 to-orange-600',
+    state: backupState.value,
+  },
+])
 </script>
 
-<!-- The plugins: Docker, the ACME client, virtual machines, sandboxes and backup. -->
+<!-- The plugins as tiles, as many side by side as the window has room for. -->
 <template>
   <div class="grid gap-4">
-    <header class="grid gap-1 px-2">
+    <header class="grid gap-1">
       <h2 class="display text-xl">{{ t('appStore.plugins.title') }}</h2>
       <p class="text-sm text-muted-foreground">{{ t('appStore.plugins.description') }}</p>
     </header>
-    <ul class="grid gap-3">
-      <li>
+    <ul class="grid gap-4 @xl:grid-cols-2 @4xl:grid-cols-3">
+      <li v-for="plugin in plugins" :key="plugin.id">
         <button
           type="button"
-          class="flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-          @click="emit('open', 'docker')"
+          class="flex size-full flex-col gap-3 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
+          :data-testid="`plugin-${plugin.id}`"
+          @click="emit('open', plugin.id)"
         >
-          <span
-            class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br from-sky-400 to-blue-600 text-white"
-          >
-            <Container class="size-6" />
-          </span>
-          <span class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex flex-wrap items-center gap-2">
-              <span class="font-medium">Docker</span>
-              <Badge :variant="dockerState.variant">{{ dockerState.text }}</Badge>
+          <span class="flex w-full items-center gap-3">
+            <span
+              class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br text-white"
+              :class="plugin.colours"
+            >
+              <component :is="plugin.icon" class="size-6" />
             </span>
-            <span class="text-sm text-muted-foreground">{{ t('appStore.docker.subtitle') }}</span>
-          </span>
-          <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          class="flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-          @click="emit('open', 'acme')"
-        >
-          <span
-            class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br from-emerald-400 to-teal-600 text-white"
-          >
-            <FileBadge class="size-6" />
-          </span>
-          <span class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex flex-wrap items-center gap-2">
-              <span class="font-medium">{{ t('appStore.acme.name') }}</span>
-              <Badge :variant="acmeState.variant">{{ acmeState.text }}</Badge>
-              <span v-if="acmeInstalled && certificates" class="text-xs text-muted-foreground">{{
-                t('appStore.plugins.certificates', certificates.length)
-              }}</span>
+            <span class="grid min-w-0 flex-1 gap-1">
+              <span class="font-medium">{{ plugin.name }}</span>
+              <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Badge :variant="plugin.state.variant">{{ plugin.state.text }}</Badge>
+                <span v-if="plugin.note" class="text-xs text-muted-foreground">{{
+                  plugin.note
+                }}</span>
+              </span>
             </span>
-            <span class="text-sm text-muted-foreground">{{ t('appStore.acme.subtitle') }}</span>
           </span>
-          <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          class="flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-          @click="emit('open', 'vms')"
-        >
-          <span
-            class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br from-violet-400 to-indigo-600 text-white"
-          >
-            <MonitorCog class="size-6" />
-          </span>
-          <span class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex flex-wrap items-center gap-2">
-              <span class="font-medium">{{ t('appStore.vms.name') }}</span>
-              <Badge :variant="vmsState.variant">{{ vmsState.text }}</Badge>
-            </span>
-            <span class="text-sm text-muted-foreground">{{ t('appStore.vms.subtitle') }}</span>
-          </span>
-          <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          class="flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid="plugin-sandboxes"
-          @click="emit('open', 'sandboxes')"
-        >
-          <span
-            class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br from-zinc-600 to-zinc-900 text-white"
-          >
-            <SquareTerminal class="size-6" />
-          </span>
-          <span class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex flex-wrap items-center gap-2">
-              <span class="font-medium">{{ t('appStore.sandboxes.name') }}</span>
-              <Badge :variant="sandboxesState.variant">{{ sandboxesState.text }}</Badge>
-            </span>
-            <span class="text-sm text-muted-foreground">{{
-              t('appStore.sandboxes.subtitle')
-            }}</span>
-          </span>
-          <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          class="flex w-full items-center gap-4 rounded-xl border bg-card p-4 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-          @click="emit('open', 'backup')"
-        >
-          <span
-            class="grid size-12 shrink-0 place-items-center rounded-xl bg-linear-to-br from-amber-400 to-orange-600 text-white"
-          >
-            <HardDriveDownload class="size-6" />
-          </span>
-          <span class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex flex-wrap items-center gap-2">
-              <span class="font-medium">{{ t('appStore.backup.name') }}</span>
-              <Badge :variant="backupState.variant">{{ backupState.text }}</Badge>
-            </span>
-            <span class="text-sm text-muted-foreground">{{ t('appStore.backup.subtitle') }}</span>
-          </span>
-          <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
+          <span class="text-sm text-muted-foreground">{{ plugin.subtitle }}</span>
         </button>
       </li>
     </ul>

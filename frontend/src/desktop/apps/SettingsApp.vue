@@ -3,6 +3,10 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import UsersPage from '@/features/accounts/components/UsersPage.vue'
+import AcmeSection from '@/features/apps/components/AcmeSection.vue'
+import DockerSection from '@/features/apps/components/DockerSection.vue'
+import SandboxesPluginSection from '@/features/apps/components/SandboxesSection.vue'
+import VmsSection from '@/features/apps/components/VmsSection.vue'
 import { useSessionStore } from '@/features/auth/store'
 import ChannelsSection from '@/features/channels/components/ChannelsSection.vue'
 import ConfigurationBackupPage from '@/features/configuration/components/ConfigurationBackupPage.vue'
@@ -25,16 +29,22 @@ import { AppFrame, type NavGroup } from '@/shared/ui/frame'
 import { ComingLater, PageDescription, PageHeader } from '@/shared/ui/page'
 
 import { MONITOR_SECTION, SETTINGS_SECTIONS } from '../apps'
+import { usePlugins } from '../plugins'
 import AppearancePage from './settings/AppearancePage.vue'
 import LocalePage from './settings/LocalePage.vue'
 import UpdatePage from './settings/UpdatePage.vue'
 
 const { t } = useI18n()
 const session = useSessionStore()
+const plugins = usePlugins()
 
 /** The pages this account may open, in the navigation's groups. */
 const sections = computed(() =>
-  SETTINGS_SECTIONS.filter((section) => !section.permission || session.can(section.permission)),
+  SETTINGS_SECTIONS.filter(
+    (section) =>
+      (!section.permission || session.can(section.permission)) &&
+      (!section.requires || plugins.installed(section.requires)),
+  ),
 )
 const groups = computed<NavGroup[]>(() => {
   const grouped: NavGroup[] = []
@@ -90,7 +100,12 @@ const { data: pools } = useQuery({
 
 <!-- The control panel: the NAS's settings and the account's. -->
 <template>
-  <AppFrame v-model:section="section" :groups="groups" :search="t('controlPanel.search')">
+  <AppFrame
+    v-model:section="section"
+    :groups="groups"
+    :search="t('controlPanel.search')"
+    foldable="settings"
+  >
     <ComingLater
       v-if="current?.soon"
       :icon="current.icon"
@@ -145,6 +160,10 @@ const { data: pools } = useQuery({
       v-else-if="section === 'web-interface'"
       :can-manage="session.can('system.manage')"
     />
+    <DockerSection v-else-if="section === 'service-docker'" settings />
+    <AcmeSection v-else-if="section === 'service-acme'" settings />
+    <VmsSection v-else-if="section === 'service-vms'" settings />
+    <SandboxesPluginSection v-else-if="section === 'service-sandboxes'" settings />
     <SecurityPage v-else-if="section === 'security'" />
     <div v-else-if="section === 'notifications'">
       <PageHeader

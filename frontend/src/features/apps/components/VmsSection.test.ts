@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 
 import type { VmPlugin } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
 import { formatBytes } from '@/shared/lib/format'
+import { WINDOW_SECTION } from '@/shared/lib/window-section'
 import { button, click, mountApp, page, submit } from '@/shared/test-support/mount'
 import { called, on, reset } from '@/shared/test-support/server'
 
@@ -212,12 +214,38 @@ describe('the Virtual machines plugin', () => {
       '/api/v1/vms/plugin/storage',
       plugin({ installed: true, storage: { pool: 'tank', volume: 1 } }),
     )
-    await mountApp(VmsSection)
+    await mountApp(VmsSection, { props: { settings: true } })
     expect(page()).toContain(t('appStore.vms.notSetUp'))
     await click(t('appStore.vms.choosePlace'))
     expect(document.querySelector<HTMLSelectElement>('#vms-pool')?.value).toBe('tank')
     await submit('#vms-place')
     expect(called('POST', '/api/v1/vms/plugin/storage')[0]?.body).toEqual({ pool: 'tank' })
     expect(page()).toContain(t('appStore.placeVolume', { number: 1, pool: 'tank' }))
+  })
+
+  it('leads to its settings once installed, and to the app once its storage is chosen', async () => {
+    const openApp = vi.fn()
+    const options = {
+      global: {
+        provide: {
+          [WINDOW_SECTION as symbol]: { section: ref(undefined), navigate: () => {}, openApp },
+        },
+      },
+    }
+    on('GET', '/api/v1/vms/plugin', plugin({ installed: true }))
+    const before = await mountApp(VmsSection, options)
+    expect(page()).not.toContain(t('appStore.vms.choosePlace'))
+    expect(page()).not.toContain(t('appStore.vms.toApp'))
+    await click(t('appStore.plugins.configure'))
+    expect(openApp).toHaveBeenCalledWith('settings', 'service-vms')
+    before.wrapper.unmount()
+    on(
+      'GET',
+      '/api/v1/vms/plugin',
+      plugin({ installed: true, storage: { pool: 'tank', volume: 1 } }),
+    )
+    await mountApp(VmsSection, options)
+    await click(t('appStore.vms.toApp'))
+    expect(openApp).toHaveBeenCalledWith('vms')
   })
 })
