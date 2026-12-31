@@ -5144,6 +5144,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tailscale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether Tailscale is installed, where the NAS stands in its network, and
+         *     the network's devices. Needs `system.manage`: whoever has the page to
+         *     sign in at can take the NAS into a network of their own.
+         */
+        get: operations["tailscale"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tailscale/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connects the NAS to its network. One that is not signed in gets a page
+         *     of Tailscale's to do that at (`sign_in_url`), at once or a moment later.
+         *     Needs `system.manage`.
+         */
+        post: operations["connect_tailscale"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tailscale/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disconnects the NAS from its network; it stays signed in. Needs
+         *     `system.manage`.
+         */
+        post: operations["disconnect_tailscale"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tailscale/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds Tailscale's archive and installs Tailscale from it, as a job. Needs
+         *     `system.manage`.
+         */
+        post: operations["install_tailscale"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tailscale/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Signs the NAS out and removes Tailscale, its archive and the NAS's key,
+         *     as a job. Needs `system.manage`.
+         */
+        post: operations["remove_tailscale"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tailscale/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Signs the NAS out of its network: its key is void. Needs
+         *     `system.manage`.
+         */
+        post: operations["sign_out_tailscale"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ups": {
         parameters: {
             query?: never;
@@ -10585,6 +10707,48 @@ export interface components {
             /** @description Version of Zendiloos. */
             version: string;
         };
+        /** @description Another device of the network. */
+        TailscaleDevice: {
+            account?: string | null;
+            addresses: string[];
+            /**
+             * Format: int64
+             * @description When it was last there, Unix seconds, where that is known.
+             */
+            last_seen?: number | null;
+            name: string;
+            online: boolean;
+            os: string;
+        };
+        /** @description The NAS in its network. */
+        TailscaleNode: {
+            account?: string | null;
+            addresses: string[];
+            devices: components["schemas"]["TailscaleDevice"][];
+            key_expired: boolean;
+            /**
+             * Format: int64
+             * @description When its key expires, Unix seconds; null for one that does not.
+             */
+            key_expires_at?: number | null;
+            /** @description Its name in the network, where devices find it. */
+            name?: string | null;
+            network?: string | null;
+            /** @description What Tailscale itself complains about, in its words. */
+            problems: string[];
+            /**
+             * @description The page of Tailscale's to sign the NAS in at; there once someone
+             *     asked to connect it, and until it is signed in.
+             */
+            sign_in_url?: string | null;
+            state: components["schemas"]["TailscaleState"];
+        };
+        TailscaleOverview: {
+            installed: boolean;
+            node?: components["schemas"]["TailscaleNode"] | null;
+        };
+        /** @enum {string} */
+        TailscaleState: "not_running" | "signed_out" | "needs_approval" | "disconnected" | "connecting" | "connected";
         TakeSnapshotRequest: {
             /** @description Up to 200 characters, one line. */
             note?: string;
@@ -10917,6 +11081,11 @@ export interface components {
             run?: components["schemas"]["UpdateRun"] | null;
             running_kernel?: string | null;
             settings: components["schemas"]["UpdateSettings"];
+            /**
+             * @description The archives beside Debian's that apt could not read at the last
+             *     check, by host: whether they have updates is not known.
+             */
+            skipped_archives: string[];
             /**
              * @description The ZFS module is built for the newest kernel. Without it GRUB keeps
              *     starting an older kernel that has it (`boot`), or, where zendiloOS
@@ -23578,6 +23747,255 @@ export interface operations {
             };
             /** @description `refused`: nothing waits */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    tailscale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleOverview"];
+                };
+            };
+            /** @description `forbidden` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_failed` */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    connect_tailscale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleOverview"];
+                };
+            };
+            /** @description `forbidden`, `csrf_rejected` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `tailscale_not_installed`, `refused` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_failed` */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    disconnect_tailscale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleOverview"];
+                };
+            };
+            /** @description `forbidden`, `csrf_rejected` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `tailscale_not_installed`, `refused` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_failed` */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    install_tailscale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `forbidden`, `csrf_rejected` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `tailscale_installed` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_tailscale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description `forbidden`, `csrf_rejected` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `tailscale_not_installed` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sign_out_tailscale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleOverview"];
+                };
+            };
+            /** @description `forbidden`, `csrf_rejected` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `tailscale_not_installed`, `refused` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_failed` */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

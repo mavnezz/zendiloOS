@@ -56,6 +56,8 @@ impl Host {
             upsd: "/bin/false".into(),
             upsmon: "/bin/false".into(),
             nut_scanner: "/bin/false".into(),
+            tailscale: "/bin/false".into(),
+            tailscaled: "/bin/false".into(),
             rclone: "/bin/false".into(),
             systemd_mount: "/bin/false".into(),
             umount: "/bin/false".into(),

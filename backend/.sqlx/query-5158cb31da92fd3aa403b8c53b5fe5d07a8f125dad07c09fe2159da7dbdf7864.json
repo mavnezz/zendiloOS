@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tailscale_key (id, expires_at, told) VALUES (1, ?, ?)\n             ON CONFLICT (id) DO UPDATE SET expires_at = excluded.expires_at, told = excluded.told",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "5158cb31da92fd3aa403b8c53b5fe5d07a8f125dad07c09fe2159da7dbdf7864"
+}

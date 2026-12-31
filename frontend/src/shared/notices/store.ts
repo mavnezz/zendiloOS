@@ -50,8 +50,10 @@ export function wording(notification: ServerNotification): { title: string; body
     }
   }
   if (notification.code === 'ups_shutdown' && params.why === 'time') body = `${key}.bodyTime`
+  const title =
+    notification.code === 'tailscale_key_expires' && params.days === '1' ? 'titleDay' : 'title'
   return {
-    title: t(`${key}.title`, params),
+    title: t(`${key}.${title}`, params),
     body: te(body) ? t(body, params, count) : undefined,
   }
 }

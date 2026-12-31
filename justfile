@@ -328,6 +328,10 @@ vm-notify-test:
 vm-ups-test:
     scripts/vm-ups-test.sh
 
+# Tailscale's plugin in the second VM: installed and pinned, the sign-in page, a broken archive, the firewall over Tailscale's accept, removed
+vm-tailscale-test:
+    scripts/vm-tailscale-test.sh
+
 # The firewall in the second VM: rules for SMB and a project, open connections while a change waits, new Docker bridges, the lock-out check, going back, a reboot
 vm-firewall-test:
     scripts/vm-firewall-test.sh

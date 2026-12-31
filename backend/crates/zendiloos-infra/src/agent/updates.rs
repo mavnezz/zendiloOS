@@ -93,6 +93,7 @@ fn report(report: PackageReport) -> HostReport {
         zfs_ready: report.zfs_ready,
         interrupted: report.interrupted,
         boot: report.boot.map(boot),
+        skipped_archives: report.skipped_archives,
     }
 }
 

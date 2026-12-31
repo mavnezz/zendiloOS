@@ -9,11 +9,12 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-vue-next'
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiProblem } from '@/shared/api/client'
 import type { FirewallRule, FirewallService } from '@/shared/api/types'
+import { PendingRules, useFirewall, useFirewallActions } from '@/shared/firewall'
 import { problemMessage } from '@/shared/i18n'
 import { formatDateTime } from '@/shared/lib/format'
 import { Alert } from '@/shared/ui/alert'
@@ -26,7 +27,6 @@ import { RadioGroup, RadioGroupItem } from '@/shared/ui/radio-group'
 import { Switch } from '@/shared/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table'
 
-import { useFirewall, useFirewallActions } from '../firewall'
 import {
   type FirewallDraft,
   fromDraft,
@@ -171,24 +171,6 @@ async function forgetRestored(): Promise<void> {
   }
 }
 
-async function confirm(): Promise<void> {
-  failure.value = null
-  try {
-    await actions.confirm()
-  } catch (error) {
-    failure.value = problemMessage(error)
-  }
-}
-
-// A clock for the countdown.
-const now = ref(Date.now())
-const ticking = setInterval(() => (now.value = Date.now()), 1000)
-onUnmounted(() => clearInterval(ticking))
-const secondsLeft = computed(() => {
-  const at = setup.value?.pending?.revert_at
-  return at ? Math.max(0, Math.round(at - now.value / 1000)) : 0
-})
-
 // Services nobody reaches, let through from the top of the list.
 const blocked = computed(() =>
   (setup.value?.blocked ?? [])
@@ -257,17 +239,7 @@ function servicePorts(service: FirewallService): string {
   </PageDescription>
   <div class="grid max-w-5xl gap-6">
     <Alert v-if="loadError && draft" variant="destructive">{{ problemMessage(loadError) }}</Alert>
-    <div
-      v-if="setup?.pending"
-      class="grid gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm"
-      role="status"
-    >
-      <p class="font-medium">{{ t('firewall.pending.title') }}</p>
-      <p>{{ t('firewall.pending.hint', { seconds: secondsLeft }) }}</p>
-      <div class="flex justify-end">
-        <Button size="sm" @click="confirm">{{ t('firewall.pending.confirm') }}</Button>
-      </div>
-    </div>
+    <PendingRules />
     <section
       v-if="restored && !pending"
       class="grid gap-2 rounded-xl border bg-card p-4 text-sm"

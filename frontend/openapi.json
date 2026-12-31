@@ -16323,6 +16323,306 @@
         ]
       }
     },
+    "/api/v1/tailscale": {
+      "get": {
+        "tags": [
+          "tailscale"
+        ],
+        "summary": "Whether Tailscale is installed, where the NAS stands in its network, and\nthe network's devices. Needs `system.manage`: whoever has the page to\nsign in at can take the NAS into a network of their own.",
+        "operationId": "tailscale",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleOverview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`agent_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tailscale/connect": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "summary": "Connects the NAS to its network. One that is not signed in gets a page\nof Tailscale's to do that at (`sign_in_url`), at once or a moment later.\nNeeds `system.manage`.",
+        "operationId": "connect_tailscale",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleOverview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`tailscale_not_installed`, `refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`agent_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tailscale/disconnect": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "summary": "Disconnects the NAS from its network; it stays signed in. Needs\n`system.manage`.",
+        "operationId": "disconnect_tailscale",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleOverview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`tailscale_not_installed`, `refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`agent_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tailscale/install": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "summary": "Adds Tailscale's archive and installs Tailscale from it, as a job. Needs\n`system.manage`.",
+        "operationId": "install_tailscale",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`tailscale_installed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tailscale/remove": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "summary": "Signs the NAS out and removes Tailscale, its archive and the NAS's key,\nas a job. Needs `system.manage`.",
+        "operationId": "remove_tailscale",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`tailscale_not_installed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tailscale/sign-out": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "summary": "Signs the NAS out of its network: its key is void. Needs\n`system.manage`.",
+        "operationId": "sign_out_tailscale",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleOverview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`tailscale_not_installed`, `refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`agent_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/ups": {
       "get": {
         "tags": [
@@ -31577,6 +31877,152 @@
           }
         }
       },
+      "TailscaleDevice": {
+        "type": "object",
+        "description": "Another device of the network.",
+        "required": [
+          "name",
+          "os",
+          "addresses",
+          "online"
+        ],
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_seen": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last there, Unix seconds, where that is known."
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "os": {
+            "type": "string"
+          }
+        }
+      },
+      "TailscaleNode": {
+        "type": "object",
+        "description": "The NAS in its network.",
+        "required": [
+          "state",
+          "addresses",
+          "key_expired",
+          "problems",
+          "devices"
+        ],
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TailscaleDevice"
+            }
+          },
+          "key_expired": {
+            "type": "boolean"
+          },
+          "key_expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When its key expires, Unix seconds; null for one that does not."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name in the network, where devices find it."
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What Tailscale itself complains about, in its words."
+          },
+          "sign_in_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page of Tailscale's to sign the NAS in at; there once someone\nasked to connect it, and until it is signed in."
+          },
+          "state": {
+            "$ref": "#/components/schemas/TailscaleState"
+          }
+        }
+      },
+      "TailscaleOverview": {
+        "type": "object",
+        "required": [
+          "installed"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "node": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TailscaleNode",
+                "description": "Null while it is not installed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TailscaleState": {
+        "type": "string",
+        "enum": [
+          "not_running",
+          "signed_out",
+          "needs_approval",
+          "disconnected",
+          "connecting",
+          "connected"
+        ]
+      },
       "TakeSnapshotRequest": {
         "type": "object",
         "properties": {
@@ -32398,7 +32844,8 @@
           "packages",
           "restart_needed",
           "zfs_ready",
-          "interrupted"
+          "interrupted",
+          "skipped_archives"
         ],
         "properties": {
           "boot": {
@@ -32502,6 +32949,13 @@
           },
           "settings": {
             "$ref": "#/components/schemas/UpdateSettings"
+          },
+          "skipped_archives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The archives beside Debian's that apt could not read at the last\ncheck, by host: whether they have updates is not known."
           },
           "zfs_ready": {
             "type": "boolean",
@@ -35312,6 +35766,10 @@
     {
       "name": "ups",
       "description": "A UPS through Network UPS Tools: where it is, when the NAS shuts down on battery, the devices that follow it"
+    },
+    {
+      "name": "tailscale",
+      "description": "The Tailscale plugin: the NAS signed in to its owner's network, connected, and that network's devices"
     }
   ]
 }

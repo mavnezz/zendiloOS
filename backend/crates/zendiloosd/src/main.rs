@@ -28,9 +28,9 @@ use zendiloos_infra::SystemClock;
 use zendiloos_infra::agent::{
     AgentAcme, AgentApps, AgentBackup, AgentCheckpoints, AgentDockerData, AgentDockerEngine, AgentFiles,
     AgentFirewall, AgentHostName, AgentNetwork, AgentPowerControl, AgentSandboxRuntime, AgentSandboxes,
-    AgentSharing, AgentSmbSignIns, AgentSsh, AgentStorage, AgentSystemAccounts, AgentTime, AgentUpdates,
-    AgentUps, AgentVms, AgentVolumeArchiver, AgentWebTls, ChannelsFollowHostName, RandomPlanTokens,
-    RandomVmIds, agent_version,
+    AgentSharing, AgentSmbSignIns, AgentSsh, AgentStorage, AgentSystemAccounts, AgentTailscale, AgentTime,
+    AgentUpdates, AgentUps, AgentVms, AgentVolumeArchiver, AgentWebTls, ChannelsFollowHostName,
+    RandomPlanTokens, RandomVmIds, agent_version,
 };
 use zendiloos_infra::apps::{
     CatalogPolicy, ContainersForApps, FilesForApps, HttpsCatalogs, RandomSecrets, SharingForApps, YamlFiller,
@@ -62,9 +62,9 @@ use zendiloos_infra::sqlite::{
     SqliteNotifications, SqliteOperators, SqlitePoolErrorsTold, SqlitePreferences, SqliteProjects,
     SqliteSandboxBases, SqliteSandboxConnections, SqliteSandboxKeys, SqliteSandboxPlaces,
     SqliteSandboxSettings, SqliteSandboxes, SqliteSecurity, SqliteSelfTestPlans, SqliteSessions,
-    SqliteShareProjects, SqliteShares, SqliteSystemUpdates, SqliteTwoFactor, SqliteUpdateSettings,
-    SqliteUpsSettings, SqliteVmBackups, SqliteVmImages, SqliteVmLocations, SqliteVmSchedules, SqliteVms,
-    SqliteVolumeBackups,
+    SqliteShareProjects, SqliteShares, SqliteSystemUpdates, SqliteTailscaleKey, SqliteTwoFactor,
+    SqliteUpdateSettings, SqliteUpsSettings, SqliteVmBackups, SqliteVmImages, SqliteVmLocations,
+    SqliteVmSchedules, SqliteVms, SqliteVolumeBackups,
 };
 use zendiloos_infra::updates::{GitHubReleases, installed_notes};
 use zendiloos_jobs::Jobs;
@@ -82,6 +82,7 @@ use zendiloos_storage::application::removable::RemovableDrives;
 use zendiloos_storage::application::self_tests::SelfTestSchedule;
 use zendiloos_storage::application::{StoragePorts, StorageUseCases};
 use zendiloos_system::application::{SystemPorts, SystemUseCases};
+use zendiloos_tailscale::application::{Tailscale, TailscalePorts};
 use zendiloos_updates::application::{Updates, UpdatesPorts};
 use zendiloos_ups::application::{Ups, UpsPorts};
 use zendiloos_vms::application::{Vms, VmsPorts};
@@ -458,6 +459,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         audit: audit.clone(),
         clock: Arc::new(SystemClock),
     });
+    // Tailscale: tailscaled does the work; zendiloOS signs the NAS in and
+    // out and tells when its key expires.
+    let tailscale = Tailscale::new(TailscalePorts {
+        store: Arc::new(SqliteTailscaleKey::new(database.clone())),
+        host: Arc::new(AgentTailscale::new(agent.clone())),
+        jobs: jobs.clone(),
+        notifier: notifier.clone(),
+        audit: audit.clone(),
+        clock: Arc::new(SystemClock),
+    });
+    let tailscale_watch = if background { spawn_tailscale_watch(tailscale.clone()) } else { left_out() };
     let firewall = Firewall::new(FirewallPorts {
         repository: Arc::new(SqliteFirewall::new(database.clone())),
         facts: Arc::new(ServicesForFirewall::new(
@@ -684,6 +696,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         backup,
         recovery,
         ups,
+        tailscale,
     };
     let state = ApiState::new(use_cases, config.secure_cookies);
     let state = if recovery_mode { state.in_recovery_mode() } else { state };
@@ -732,6 +745,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     vm_start_failures.abort();
     backup_schedule.abort();
     ups_watch.abort();
+    tailscale_watch.abort();
     configuration_backups.abort();
     migrations.abort();
     self_tests.abort();
@@ -893,6 +907,18 @@ fn spawn_ups_watch(ups: Ups) -> JoinHandle<()> {
         loop {
             let pause = if ups.watch().await { 3 } else { 10 };
             tokio::time::sleep(Duration::from_secs(pause)).await;
+        }
+    })
+}
+
+/// Every hour, the first time a few minutes after the start: whether the
+/// NAS's key for Tailscale is about to expire, or has.
+fn spawn_tailscale_watch(tailscale: Tailscale) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        tokio::time::sleep(MADE_UP_AFTER).await;
+        loop {
+            tailscale.watch().await;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     })
 }

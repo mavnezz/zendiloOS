@@ -55,6 +55,8 @@ const CODES = [
   'ups_snmp_missing',
   'ups_password_needed',
   'ups_community_needed',
+  'tailscale_not_installed',
+  'tailscale_installed',
   'folder_taken',
   'task_running',
   'task_not_running',

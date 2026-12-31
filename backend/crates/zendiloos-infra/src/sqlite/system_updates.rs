@@ -86,6 +86,9 @@ struct StoredReport {
     /// Kept from 0.5.0 on.
     #[serde(default)]
     boot: Option<StoredBoot>,
+    /// Kept from 0.7.0 on.
+    #[serde(default)]
+    skipped_archives: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,6 +140,7 @@ impl From<&HostReport> for StoredReport {
                 reason: boot.reason.as_str().to_owned(),
                 detail: boot.detail.clone(),
             }),
+            skipped_archives: host.skipped_archives.clone(),
         }
     }
 }
@@ -162,6 +166,7 @@ impl From<StoredReport> for HostReport {
                     detail: boot.detail,
                 })
             }),
+            skipped_archives: host.skipped_archives,
         }
     }
 }
@@ -382,6 +387,7 @@ mod tests {
                     reason: BootReason::NewestLacksZfs,
                     detail: None,
                 }),
+                skipped_archives: vec!["pkgs.tailscale.com".into()],
             }),
             host_error: Some("nothing".into()),
         };

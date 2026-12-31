@@ -41,6 +41,8 @@ use crate::boot::{Boot, has_zfs};
 use crate::operations::OperationError;
 use crate::pools::HostPaths;
 
+mod tailscale_archive;
+
 /// The unit a run of apt goes in.
 const UNIT: &str = "zendiloos-packages.service";
 const STATE_FILE: &str = "run.json";
@@ -259,12 +261,19 @@ struct Debian {
     systemctl: PathBuf,
     udevadm: PathBuf,
     systemd_tmpfiles: PathBuf,
+    timeout: PathBuf,
     modules: PathBuf,
     etc: PathBuf,
     /// QEMU's folder of libvirt's, where each domain keeps its state.
     libvirt_qemu: PathBuf,
     /// The units packages bring: the relay's among them.
     units: PathBuf,
+    /// Tailscale's own program, there once its plugin is installed.
+    tailscale: PathBuf,
+    /// Where tailscaled keeps the NAS's key.
+    tailscale_state: PathBuf,
+    /// The key of Tailscale's archive, as zendiloOS's package brings it.
+    tailscale_key: PathBuf,
     boot: Boot,
 }
 
@@ -279,10 +288,14 @@ impl Default for Debian {
             systemctl: "/usr/bin/systemctl".into(),
             udevadm: "/usr/bin/udevadm".into(),
             systemd_tmpfiles: "/usr/bin/systemd-tmpfiles".into(),
+            timeout: "/usr/bin/timeout".into(),
             modules: "/lib/modules".into(),
             etc: "/etc".into(),
             libvirt_qemu: "/var/lib/libvirt/qemu".into(),
             units: "/usr/lib/systemd/system".into(),
+            tailscale: "/usr/bin/tailscale".into(),
+            tailscale_state: "/var/lib/tailscale".into(),
+            tailscale_key: "/usr/share/zendiloos/tailscale-archive-keyring.gpg".into(),
             boot: Boot::default(),
         }
     }
@@ -370,12 +383,13 @@ impl Debian {
     ) -> Result<(), String> {
         // apt's lists, fetched anew; what an interrupted run left half done
         // is finished first, but for a check, which changes nothing.
+        // Returns the archives beside Debian's it went without.
         let lists = |step: &mut dyn FnMut(&str) -> Result<(), String>| {
             step("lists")?;
             if task != PackageTask::Check {
                 self.finish_interrupted()?;
             }
-            self.apt(&["update"])
+            self.fetch_lists()
         };
         match task {
             PackageTask::InstallDocker => {
@@ -464,6 +478,8 @@ impl Debian {
                 }
                 Ok(())
             }
+            PackageTask::InstallTailscale => self.install_tailscale(&mut step),
+            PackageTask::RemoveTailscale => self.remove_tailscale(&mut step),
             PackageTask::InstallNetworkd => {
                 lists(&mut step)?;
                 step("install")?;
@@ -487,8 +503,8 @@ impl Debian {
                 installed.and(taken_back)
             }
             PackageTask::Check => {
-                lists(&mut step)?;
-                *report = Some(self.host_report()?);
+                let skipped_archives = lists(&mut step)?;
+                *report = Some(PackageReport { skipped_archives, ..self.host_report()? });
                 Ok(())
             }
             PackageTask::Update => {
@@ -497,7 +513,7 @@ impl Debian {
                 if let Some(release) = release {
                     self.for_this_machine(&release.package)?;
                 }
-                lists(&mut step)?;
+                let skipped_archives = lists(&mut step)?;
                 step("debian")?;
                 self.started_safely(self.apt(&["--with-new-pkgs", "--yes", "upgrade"]))?;
                 if let Some(release) = release {
@@ -505,7 +521,7 @@ impl Debian {
                     self.install_release(paths, release)?;
                 }
                 step("modules")?;
-                let checked = self.host_report()?;
+                let checked = PackageReport { skipped_archives, ..self.host_report()? };
                 *report = Some(checked.clone());
                 zfs_checked(&checked)
             }
@@ -846,7 +862,15 @@ impl Debian {
         // since (installed by hand, a module built by hand), and the page
         // says which one starts.
         let boot = Some(self.boot.choose());
-        Ok(PackageReport { upgradable, running_kernel, newest_kernel, zfs_ready, interrupted, boot })
+        Ok(PackageReport {
+            upgradable,
+            running_kernel,
+            newest_kernel,
+            zfs_ready,
+            interrupted,
+            boot,
+            skipped_archives: Vec::new(),
+        })
     }
 
     /// Whether dpkg left packages unpacked, half installed or half
@@ -1168,6 +1192,13 @@ mod tests {
              *--simulate*) [ -e $R/simulate-fails ] && exit 100\n\
                echo 'Inst openssl [3.5.1-1] (3.5.4-1~deb13u1 Debian-Security:13/stable-security [amd64])' ;;\n\
              *install*systemd-resolved) [ -e $R/install-fails ] && { echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100; } ;;\n\
+             *update) echo 'Hit:1 https://pkgs.tailscale.com/stable/debian trixie InRelease'\n\
+               case \"$*\" in *Error-Mode=any*)\n\
+               [ -e $R/tailscale-archive-fails ] && grep -qs 'Enabled: yes' $R/etc/apt/sources.list.d/*.sources \\\n\
+               && { echo 'E: Failed to fetch https://pkgs.tailscale.com/stable/debian/dists/trixie/InRelease' >&2; exit 100; }\n\
+               [ -e $R/mirror-lags ] && { echo 'E: Failed to fetch https://deb.debian.org/debian' >&2; exit 100; } ;;\n\
+               esac\n\
+               [ -e $R/apt-fails ] && { echo 'E: Unable to fetch some archives' >&2; exit 100; } ;;\n\
              *) [ -e $R/apt-fails ] && { echo 'E: Unable to fetch some archives' >&2; exit 100; } ;;\n\
              esac\nexit 0",
         );
@@ -1209,6 +1240,10 @@ mod tests {
             "systemd-tmpfiles",
             "[ -e $R/swtpm-permissions-fail ] && { echo 'cannot prepare the TPM CA' >&2; exit 1; }; exit 0",
         );
+        let timeout = script("timeout", "shift; exec \"$@\"");
+        let tailscale = script("tailscale", "[ -e $R/logout-fails ] && exit 1; exit 0");
+        let tailscale_key = root.join("tailscale-archive-keyring.gpg");
+        fs::write(&tailscale_key, "the archive's key").unwrap();
         let kernel = "6.12.57+deb13-amd64";
         let boot = crate::boot::tests::machine(root, &[kernel], &[kernel]);
         let modules = boot.modules.clone();
@@ -1227,12 +1262,16 @@ mod tests {
             etc,
             libvirt_qemu,
             units,
+            timeout,
+            tailscale,
+            tailscale_state: root.join("tailscale-state"),
+            tailscale_key,
             boot,
         }
     }
 
     /// A NAS of fake tools in `root`, with the release 9.9.9 downloaded.
-    fn host(root: &Path) -> (HostPaths, Debian) {
+    pub(super) fn host(root: &Path) -> (HostPaths, Debian) {
         let spool = root.join("spool");
         fs::create_dir_all(&spool).unwrap();
         fs::write(root.join("release.pub"), KEY).unwrap();
@@ -1248,11 +1287,11 @@ mod tests {
         (paths, fake_debian(root))
     }
 
-    fn called(root: &Path) -> Vec<String> {
+    pub(super) fn called(root: &Path) -> Vec<String> {
         fs::read_to_string(root.join("debian.log")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 
-    fn recorded(paths: &HostPaths, file: &str) -> PackageRun {
+    pub(super) fn recorded(paths: &HostPaths, file: &str) -> PackageRun {
         serde_json::from_str(&fs::read_to_string(paths.packages.join(file)).unwrap()).unwrap()
     }
 

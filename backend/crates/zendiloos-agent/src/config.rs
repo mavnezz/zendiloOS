@@ -138,6 +138,11 @@ pub struct Tools {
     pub upsd: PathBuf,
     pub upsmon: PathBuf,
     pub nut_scanner: PathBuf,
+    /// Tailscale's command line and its service's program, which are
+    /// missing until the App Center's plugin is installed; the second is
+    /// only looked for.
+    pub tailscale: PathBuf,
+    pub tailscaled: PathBuf,
 }
 
 impl Default for Tools {
@@ -196,6 +201,8 @@ impl Default for Tools {
             upsd: PathBuf::from("/usr/sbin/upsd"),
             upsmon: PathBuf::from("/usr/sbin/upsmon"),
             nut_scanner: PathBuf::from("/usr/bin/nut-scanner"),
+            tailscale: PathBuf::from("/usr/bin/tailscale"),
+            tailscaled: PathBuf::from("/usr/sbin/tailscaled"),
         }
     }
 }

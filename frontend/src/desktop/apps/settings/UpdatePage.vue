@@ -411,6 +411,10 @@ const cell = 'px-3 py-1.5 text-left'
         <TriangleAlert />
         {{ t('updates.releaseError', { reason: overview.release_error }) }}
       </Alert>
+      <Alert v-if="overview.skipped_archives.length">
+        <TriangleAlert />
+        {{ t('updates.skippedArchives', { hosts: overview.skipped_archives.join(', ') }) }}
+      </Alert>
       <Alert v-if="overview.packages_error">
         <TriangleAlert />
         {{ t('updates.packagesError', { reason: overview.packages_error }) }}

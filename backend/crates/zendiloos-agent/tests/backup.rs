@@ -87,6 +87,8 @@ fn host(installed: bool) -> Host {
         upsd: "/bin/false".into(),
         upsmon: "/bin/false".into(),
         nut_scanner: "/bin/false".into(),
+        tailscale: "/bin/false".into(),
+        tailscaled: "/bin/false".into(),
         ..Tools::default()
     };
     let paths = Paths {

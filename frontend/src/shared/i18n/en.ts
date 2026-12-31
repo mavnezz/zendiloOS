@@ -207,6 +207,103 @@ const en = {
     website: 'Website',
     sourceCode: 'Source code',
     compose: 'Compose file',
+    tailscale: {
+      name: 'Tailscale',
+      subtitle:
+        'Reach the NAS from your own devices anywhere, without opening a port on the router',
+      notInstalled: 'Not installed',
+      installed: 'Installed',
+      installing: 'Installing Tailscale…',
+      removing: 'Removing Tailscale…',
+      installFailed: 'Tailscale could not be installed.',
+      removeFailed: 'Tailscale could not be removed.',
+      remove: 'Remove',
+      removeTitle: 'Remove Tailscale?',
+      removeText:
+        'The NAS is signed out, and Tailscale, its package source and the key of the NAS are deleted. Whoever is connected through Tailscale, perhaps you, loses the connection at once.',
+      about:
+        'Tailscale connects your devices into a private, encrypted network. With the NAS in it, your phone and your computers reach its web interface, its shared folders and its apps from anywhere, also behind a router that lets nothing in. You need an account with Tailscale, and its app on each device.',
+      aboutPrivacy:
+        'Tailscale Inc. runs the coordination: it knows the devices, their names and addresses, and who may talk to whom, but not what they send. The NAS sends it no logs. The free plan is for private use.',
+      aboutLimits:
+        'Only the NAS itself is reached. It forwards nothing into your home network, takes no routes and no name servers from Tailscale, and leaves Tailscale’s own SSH access off.',
+      needsAccount: 'An account with Tailscale (tailscale.com).',
+      needsPackages:
+        'The package tailscale from Tailscale’s own source, installed with the plugin. It is the only package taken from there, and it is updated with the system.',
+      states: {
+        not_running: 'Not running',
+        signed_out: 'Not signed in',
+        needs_approval: 'Waits for approval',
+        disconnected: 'Disconnected',
+        connecting: 'Connecting',
+        connected: 'Connected',
+      },
+      hints: {
+        not_running: 'Tailscale’s service does not answer. Connecting starts it.',
+        signed_out: 'Sign the NAS in to your Tailscale account to reach it from your devices.',
+        needs_approval:
+          'The NAS is signed in, but your network admits new devices only once they are approved. Approve it in Tailscale’s admin console.',
+        disconnected: 'The NAS is signed in, but not reachable through Tailscale.',
+        connecting: 'The NAS is connecting to your network.',
+        connected: 'Your devices reach the NAS through Tailscale.',
+      },
+      expiredHint:
+        'The key of the NAS has expired, so it is no longer reachable through Tailscale. Sign it in again.',
+      restoredHint:
+        'A configuration backup does not hold the key: after a restore, the NAS is signed in anew.',
+      signIn: 'Sign in',
+      connect: 'Connect',
+      disconnect: 'Disconnect',
+      signOut: 'Sign out',
+      working: 'Asking Tailscale…',
+      signInTitle: 'Sign the NAS in',
+      signInText:
+        'Open this page of Tailscale and sign in there, here or on your phone. zendiloOS never sees your password. This page notices by itself once it is done.',
+      signInOpen: 'Open the sign-in page',
+      signInCode: 'QR code of the sign-in page',
+      console: 'Open the admin console',
+      thisNas: 'This NAS',
+      nameInNetwork: 'Name in the network',
+      addresses: 'Addresses',
+      network: 'Network',
+      account: 'Signed in as',
+      key: 'Key',
+      keyUntil: 'Valid until {date}',
+      keyExpired: 'Expired',
+      keyForever: 'Does not expire',
+      keyHint:
+        'Then the NAS is no longer reachable through Tailscale until it is signed in again. In the admin console, “Disable key expiry” in the menu of the NAS prevents that.',
+      reachAt: 'Web interface: {url}',
+      problems: 'Tailscale reports',
+      devices: 'Devices in the network',
+      noDevices: 'No other device yet. Install Tailscale’s app on your phone or computer.',
+      online: 'Online',
+      offline: 'Offline',
+      lastSeen: 'Last seen {date}',
+      disconnectTitle: 'Disconnect the NAS from Tailscale?',
+      disconnectText:
+        'It stays signed in and connects again when you ask it to here. Whoever is connected through Tailscale, perhaps you, loses the connection at once.',
+      signOutTitle: 'Sign the NAS out of Tailscale?',
+      signOutText:
+        'Its key becomes void; to connect it again, you sign in anew. Whoever is connected through Tailscale, perhaps you, loses the connection at once.',
+      access: {
+        title: 'What your devices reach',
+        open: 'Every device in your Tailscale network reaches every service of the NAS, SSH and the ports of Docker containers included.',
+        ruled:
+          'The firewall has rules for Tailscale (connection {name}): they decide what your devices reach.',
+        denied:
+          'The firewall refuses what no rule allows. Your devices reach what a rule for all connections or for {name} allows.',
+        limit: 'Only the web interface and files',
+        rules: 'Firewall rules',
+        limitConfirm: 'Apply',
+        limitTitle: 'Allow only the web interface and files?',
+        limitText:
+          'Four rules for {name} go to the top of the firewall’s list: the web interface, SMB and NFS are allowed, everything else is refused. Rules for the home network stay as they are.',
+        turnsOn: 'The firewall is off: it is switched on.',
+        turnsOnRules:
+          'The firewall is off: it is switched on, and its rules and what it does when none matches apply to all connections again. Look through them first.',
+      },
+    },
     plugins: {
       title: 'Plugins',
       description: 'What extends the NAS beyond its own functions. More are to come.',
@@ -214,7 +311,7 @@ const en = {
       needsSetUp: 'Not set up',
       configure: 'Set up in the control panel',
       keywords:
-        "plugin Docker Let's Encrypt ACME certificates virtual machines VM KVM sandboxes agents backup rsync install",
+        "plugin Docker Let's Encrypt ACME certificates virtual machines VM KVM sandboxes agents backup rsync install Tailscale VPN",
       certificates: 'No certificates | One certificate | {n} certificates',
     },
     vms: {
@@ -739,6 +836,7 @@ const en = {
         'plugin ACME acme.sh certificate TLS SSL HTTPS domain DNS challenge account renew',
       'service-vms': 'plugin VM KVM QEMU libvirt place disks pool storage',
       'service-sandboxes': 'plugin agent Claude Codex base image storage pool',
+      'service-tailscale': 'Plugin Tailscale VPN WireGuard tailnet remote access from outside away',
       monitor: 'CPU processor load memory RAM swap network temperature disks usage performance',
       journal: 'system log journal kernel errors warnings',
       audit: 'audit log changes sign-ins history CSV export who',
@@ -1845,6 +1943,8 @@ const en = {
         ups_on_mains: 'Power is back',
         ups_unreachable: 'UPS does not answer',
         ups_replace_battery: 'UPS asks for a new battery',
+        tailscale_key_expires: 'Tailscale key expires soon',
+        tailscale_key_expired: 'Tailscale key expired',
         certificate_renewed: 'Certificate renewed',
         certificate_renewal_failed: 'Certificate not renewed',
         certificate_not_taken: 'New certificate not taken',
@@ -3108,6 +3208,11 @@ const en = {
       backup_cloud_delete: 'Cloud account removed',
       ups_install: 'Network UPS Tools installed',
       ups_update: 'UPS settings changed',
+      tailscale_install: 'Tailscale installed',
+      tailscale_remove: 'Tailscale removed',
+      tailscale_connect: 'Tailscale connected',
+      tailscale_disconnect: 'Tailscale disconnected',
+      tailscale_sign_out: 'Signed out of Tailscale',
     },
   },
   jobs: {
@@ -3166,6 +3271,8 @@ const en = {
       vms_restore: 'Restore virtual machine',
       network_take_over: 'Let zendiloOS manage the network',
       ups_install: 'Install the Network UPS Tools',
+      tailscale_install: 'Install Tailscale',
+      tailscale_remove: 'Remove Tailscale',
     },
     errors: {
       canceled: 'Canceled.',
@@ -4677,6 +4784,8 @@ const en = {
     upToDate: 'Everything is current',
     upToDateHint: 'There is nothing new for zendiloOS or the Debian packages.',
     releaseError: "zendiloOS's releases could not be fetched: {reason}",
+    skippedArchives:
+      'These package sources did not answer or were not valid, so nothing from them was looked at: {hosts}. Debian’s own updates are not affected.',
     packagesError: 'apt could not look for updates: {reason}',
     kernelWaits: 'The new kernel {kernel} waits for the NAS to restart.',
     zfsMissing:
@@ -4970,6 +5079,15 @@ const en = {
     ups_replace_battery: {
       title: 'The UPS asks for a new battery',
       body: 'Until it is replaced, the UPS may not carry the NAS through a power cut.',
+    },
+    tailscale_key_expires: {
+      title: 'The Tailscale key of the NAS expires in {days} days',
+      titleDay: 'The Tailscale key of the NAS expires within a day',
+      body: 'Then the NAS is no longer reachable through Tailscale until it is signed in again. In Tailscale’s admin console, the key can be renewed or its expiry switched off for the NAS.',
+    },
+    tailscale_key_expired: {
+      title: 'The Tailscale key of the NAS has expired',
+      body: 'The NAS is no longer reachable through Tailscale. Control panel → Services → Tailscale signs it in again.',
     },
     snapshot_failed: {
       title: 'No snapshot of {share}',
@@ -5573,6 +5691,8 @@ const en = {
     ups_snmp_missing: "NUT's SNMP driver is not installed (the package nut-snmp).",
     ups_password_needed: 'Enter the password.',
     ups_community_needed: 'Enter the community.',
+    tailscale_not_installed: 'Install Tailscale first.',
+    tailscale_installed: 'Tailscale is installed already.',
     folder_taken: 'Another task backs up into that folder',
     task_running: 'The task is running; wait until it has ended, or stop it.',
     task_not_running: 'The task is not running.',

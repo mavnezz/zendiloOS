@@ -353,6 +353,11 @@ fn local_networks_come_from_the_interfaces() {
             addresses: vec![(ip("192.168.1.21"), 24), (ip("169.254.3.3"), 16)],
         },
         LocalInterface { name: "lo".into(), addresses: vec![(ip("127.0.0.1"), 8)] },
+        // Tailscale gives the NAS its address alone, with no network around it.
+        LocalInterface {
+            name: "tailscale0".into(),
+            addresses: vec![(ip("100.101.102.103"), 32), (ip("fd7a:115c:a1e0::1"), 128)],
+        },
     ];
     let networks: Vec<String> = local_networks(&interfaces).iter().map(ToString::to_string).collect();
     assert_eq!(networks, ["192.168.1.0/24", "fd00:1::/64"]);
