@@ -275,6 +275,10 @@ fi
 vm "sudo dd if=/tmp/zdl-shim/esp.img of=/dev/zvol/$pool/zendiloos.vms/$sid-disk0 bs=1M conv=notrunc,fsync status=none" \
     || fail "the boot loader cannot be written onto the VM's disk"
 ran() { vm "sudo virt-fw-vars --input $nvram --print 2>/dev/null | grep -q SbatLevel"; }
+# The start above was cut off seconds into the VM's first one, while the
+# firmware writes its variables. Left half written, they keep it from ever
+# getting to the boot loader: fresh ones, from the template it started with.
+vm "sudo cp $template $nvram" || fail "no fresh UEFI variables"
 if ran; then fail "SbatLevel is in the variables before the boot loader ran"; fi
 [[ $(status POST "/vms/$sid/start") == 200 ]] || fail "start with the boot loader: $(cat "$work/last")"
 wait_for "the boot loader signed with Microsoft's UEFI CA 2023 to start" ran 90
