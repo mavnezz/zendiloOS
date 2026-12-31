@@ -693,6 +693,7 @@ mod tests {
                 "updates_failed",
                 "configuration_backup_failed",
                 "ups_shutdown",
+                "tailscale_key_expired",
                 "certificate_renewal_failed",
                 "certificate_not_taken",
                 "docker_backup_failed",

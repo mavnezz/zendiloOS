@@ -27,6 +27,7 @@ mod sandboxes;
 mod services;
 mod smb;
 mod ssh;
+mod tailscale;
 mod time;
 mod ups;
 mod vms;
@@ -116,6 +117,7 @@ pub use smb::{
     SmbSignInPosition, SmbWrongPasswords, TooManySmbClientRanges,
 };
 pub use ssh::{InvalidOffAfter, InvalidSshPort, OffAfter, RootLogin, SshConfig, SshPort};
+pub use tailscale::{TAILSCALE_INTERFACE, TailscaleDevice, TailscaleState, TailscaleStatus};
 pub use time::{
     ClockTime, InvalidClockTime, InvalidTimeServer, InvalidTimeServers, InvalidTimeZone, MAX_TIME_SERVERS,
     TimeServer, TimeServers, TimeZone,
@@ -676,6 +678,20 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         put_back: bool,
     },
+    /// Whether Tailscale is installed, and where it stands. Answers
+    /// [`Response::Tailscale`].
+    TailscaleState {},
+    /// Connects the NAS to its Tailscale network, or asks for the page to
+    /// sign it in at where it is not signed in. It never takes routes or
+    /// name servers from the network, and offers none. Answers
+    /// [`Response::Tailscale`]; the page's address may come only a moment
+    /// later, with [`Request::TailscaleState`].
+    ConnectTailscale {},
+    /// Disconnects the NAS from the network; it stays signed in. Answers
+    /// [`Response::Tailscale`].
+    DisconnectTailscale {},
+    /// Signs the NAS out: its key is void. Answers [`Response::Tailscale`].
+    SignOutTailscale {},
     /// The web interface's TLS settings zendiloOS wrote. Answers
     /// [`Response::WebTlsState`].
     WebTlsState {},
@@ -1667,6 +1683,10 @@ impl Request {
             Request::UpsFacts {} => "ups_facts",
             Request::ScanUps {} => "scan_ups",
             Request::SetUps { .. } => "set_ups",
+            Request::TailscaleState {} => "tailscale_state",
+            Request::ConnectTailscale {} => "connect_tailscale",
+            Request::DisconnectTailscale {} => "disconnect_tailscale",
+            Request::SignOutTailscale {} => "sign_out_tailscale",
             Request::WebTlsState {} => "web_tls_state",
             Request::SetWebTls { .. } => "set_web_tls",
             Request::AcmeState {} => "acme_state",
@@ -2232,6 +2252,11 @@ pub enum Response {
     UpsFound {
         devices: Vec<FoundUps>,
     },
+    Tailscale {
+        installed: bool,
+        /// None while it is not installed.
+        node: Option<TailscaleStatus>,
+    },
     SshState {
         /// The server is installed.
         installed: bool,
@@ -2761,6 +2786,7 @@ impl Request {
                 | Request::SshState { .. }
                 | Request::UpsFacts { .. }
                 | Request::ScanUps { .. }
+                | Request::TailscaleState { .. }
                 | Request::PackagesState { .. }
                 | Request::WebTlsState { .. }
                 | Request::AcmeState { .. }

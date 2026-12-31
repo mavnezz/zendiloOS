@@ -32,6 +32,7 @@ function overview(extra: Partial<UpdatesOverview> = {}): UpdatesOverview {
       { name: 'curl', from: '8.1', to: '8.2', security: false },
     ],
     packages_error: null,
+    skipped_archives: [],
     release: {
       version: '0.2.0',
       tag: 'v0.2.0',
@@ -158,6 +159,13 @@ describe('the update page', () => {
     confirm(wrapper)
     await settle()
     expect(request).toHaveBeenCalledWith('reboot')
+  })
+
+  it('names a package source that was left out', async () => {
+    const skipped_archives = ['pkgs.tailscale.com']
+    on('GET', '/api/v1/system/updates', overview({ skipped_archives }))
+    await mountApp(UpdatePage)
+    expect(page()).toContain(t('updates.skippedArchives', { hosts: 'pkgs.tailscale.com' }))
   })
 
   it('says what went wrong, and that the ZFS module is not ready', async () => {

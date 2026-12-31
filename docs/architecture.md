@@ -92,6 +92,7 @@ The Debian package `zendiloos` (built with `just deb`) installs:
 | `/etc/zendiloos/sandboxes/`, `/run/zendiloos-sandboxes/<id>/` | each sandbox's domain as the agent defined it last, its settings and whether it starts with the NAS (`zendiloos-sandbox-<id>.xml`, `.json`, `.autostart`); while it runs, its run directory (root's, 0700, passed through by its QEMU's group and `zendiloos-files` by ACL) with its terminal's and its folder's sockets, its serial log, its guest's configuration and its folder pinned (4.17) |
 | `/etc/zendiloos/id-high-water` | the highest UID and GID the agent ever handed out (4.2) |
 | `/etc/nut/` | Network UPS Tools' own files, written whole by the agent once a UPS is set (4.16); what stood in one before is kept beside it as `<name>.before-zendiloos` |
+| `/etc/apt/sources.list.d/zendiloos-tailscale.sources`, `/etc/apt/preferences.d/zendiloos-tailscale`, `/etc/apt/keyrings/zendiloos-tailscale.gpg`, `/etc/systemd/system/tailscaled.service.d/zendiloos.conf` | Tailscale's archive, what may come from it, its key and tailscaled's settings, there while the plugin is installed (4.19) |
 | `/var/lib/zendiloos-backup/` | the backup plugin's SSH key pair (`id_ed25519`), root's alone (0700), made by a unit of its own; reaches a run's unit only as its credential (4.14) |
 | `/var/lib/zendiloos-acme/` | acme.sh's accounts, certificates and files for HTTP challenges, owned by the system user `zendiloos-acme`; a DNS provider's credentials only while it runs, in `/run/zendiloos-acme/` (4.11) |
 | `/run/zendiloos-removable/` | the places removable drives are mounted at, a folder each, named by the UUID of their file system |
@@ -173,6 +174,7 @@ tests in `zendiloos-architecture` catch, as part of `cargo test`.
 | `zendiloos-backup` | backup tasks: the plugin (rsync, the SSH client and rclone installed, the NAS's SSH key), tasks from a share to another share or a removable drive, to an rsync server (daemon or SSH with the host key pinned) or from one, to Google Drive or OneDrive (accounts signed in to with OAuth), encrypted with rclone's crypt if wished, mirrors and dated versions with retention, schedules and "when its drive is plugged in", runs as jobs with their log and transfer lists, restores (4.14) | kernel, jobs, notify |
 | `zendiloos-recovery` | the configuration backup: the archive made of the database, the host's files and settings and the accounts' Linux users, encrypted with a passphrase; downloaded, or written on a schedule into a folder of a share or a removable drive with the newest kept; restored on this or a fresh installation, also instead of the first setup (4.15) | kernel, jobs, notify |
 | `zendiloos-ups` | the uninterruptible power supply: where it is (USB, SNMP, another device's NUT server), when the NAS shuts down on battery, whether the UPS cuts its output afterwards and whether other devices may follow it through the NAS; Network UPS Tools installed from Debian; its state read and a power cut, its end, a low battery, a battery to replace and a UPS gone silent told (4.16) | kernel, jobs, notify |
+| `zendiloos-tailscale` | the NAS in its owner's Tailscale network: the plugin installed and removed, connecting with the page to sign in at, disconnecting, signing out, where it stands and which devices are there, and its key's expiry told (4.19) | kernel, jobs, notify |
 | `zendiloos-infra` | all secondary adapters, SQLite migrations | kernel, jobs, notify, contexts, agent-proto, sandbox-proto, exec; in tests also sim |
 | `zendiloos-api` | primary adapter: axum routes, DTOs, OpenAPI, auth middleware, WebSocket | kernel, jobs, notify, contexts |
 | `zendiloosd` | composition root (binary) | everything except agent, sandbox-relay and sandbox-guest |
@@ -342,6 +344,25 @@ frontend/src/
   `logs.view`); features hand them over as pages, never with a frame of
   their own, so a window has one navigation. The dock's resource meters
   open the monitor's page.
+- **Plugins are installed in the App Center and set up in the control
+  panel.** The App Center's page *Plugins* shows them as tiles; a plugin's
+  page there says what it is, what it needs and how its installation goes,
+  and leads on once it is installed. What there is to set is a page in the
+  control panel's group *Services* (`service-docker`, `service-acme`,
+  `service-vms`, `service-sandboxes` in `desktop/apps.ts`): where Docker's
+  data goes, Let's Encrypt's certificates, accounts and challenges, the
+  storage of virtual machines, that of sandboxes with their base images.
+  Such a page names the plugin it needs (`requires`) and is in the
+  navigation and in the launcher's search only while the plugin is
+  installed (`desktop/plugins.ts` asks each under the key its own pages
+  use) and the account may set it up. Backup has nothing to set beside its
+  own app, so it has no page there.
+- The control panel's **groups fold** (`AppFrame`'s `foldable`), as it has
+  many pages: at first only the group of the page shown is open, one opened
+  stays open, and a page reached from elsewhere opens its group. Which are
+  open is kept in the browser (`localStorage`), not with the account. A
+  search shows what it finds in closed groups too; a narrow window's row
+  and its list of all pages do not fold.
 - The account's **interface preferences** (`account_preferences`,
   `GET/PATCH /api/v1/preferences`) are language, scheme, background, widgets
   and the order of the icons, kept with the account so that every browser
@@ -587,7 +608,8 @@ fixed arguments; name servers come from `/etc/resolv.conf`, or from
 systemd-resolved's own list when that file only names its stub. Reading
 needs netlink but no capability, so `zendiloosd` may open `AF_NETLINK`
 sockets. The agent cannot do this: it has a network namespace of its own.
-Loopback, `veth`, `tun`/`tap` and Docker's bridges are left out.
+Loopback, `veth`, `tun`/`tap` and Docker's bridges are left out; Tailscale's
+end is kept for the firewall's rules alone (4.19).
 
 A UPS's state is read over Network UPS Tools' own protocol (TCP, `LIST
 VAR`), from NUT's server on this machine (127.0.0.1:3493) or from the
@@ -2845,8 +2867,9 @@ images.
 
 ### 4.11 Certificates and the web interface
 
-**The ACME client is a plugin** of the App Center, beside Docker: acme.sh
-from Debian, installed by the package runner (task `install-acme`, as
+**The ACME client is a plugin** of the App Center, beside Docker, named
+*Let's Encrypt* in the interface and set up in the control panel under
+*Services*: acme.sh from Debian, installed by the package runner (task `install-acme`, as
 Docker's) when an administrator asks. Its context, `zendiloos-certificates`,
 keeps three things in the database (migration 0033, which also holds the
 web interface's settings in `web_server`): **accounts** at an ACME
@@ -6353,6 +6376,100 @@ guest) is the VM test group `sandboxes`, with the plugin.
 GitHub tokens through the gateway (phase 2); IPv6 for the sandboxes; the
 agents' installers, the sandboxes' keys and the connection log kept and
 shown (later parts of phase 1).
+
+### 4.19 Tailscale
+
+**What it is.** A plugin of the App Center that makes the NAS a device of
+its owner's Tailscale network, so that their phone and computers reach it
+from anywhere without a port opened on the router. Its context is
+`zendiloos-tailscale` (migration 0080: when the NAS's key expires as last
+seen, and what of that was told). The App Center installs and removes it,
+the control panel's *Services → Tailscale* does the rest; all of it needs
+`system.manage`, reading too: whoever has the page to sign in at can take
+the NAS into a network of their own.
+
+**Only the NAS, never the network behind it.** zendiloOS offers no routes
+and no exit node, and sets that anew at every connection
+(`--advertise-exit-node=false`, `--advertise-routes=`). Nor does it take
+anything over: no routes (`--accept-routes=false`) and no name servers
+(`--accept-dns=false`). Tailscale's own SSH stays off (it would go round
+the SSH switch and the accounts), and Serve and Funnel are not offered:
+what comes through them arrives from the loopback, which zendiloOS takes
+for the NAS itself.
+
+**The one archive beside Debian's.** Debian has no package. The package
+runner (4.10; task `install-tailscale`) adds
+`https://pkgs.tailscale.com/stable/debian`, the first software zendiloOS
+installs that is neither Debian's nor its own, and it runs as root:
+
+- the archive's key ships in zendiloOS's package
+  (`/usr/share/zendiloos/tailscale-archive-keyring.gpg`) and is never
+  fetched along with the archive; apt reads a copy in `/etc/apt/keyrings`,
+  so its sources stay readable should zendiloOS be removed;
+- a preferences file lets apt take `tailscale` from there and nothing else,
+  whatever the archive offers (every other package has priority -1);
+- tailscaled is told by a drop-in to send Tailscale no logs
+  (`TS_NO_LOGS_NO_SUPPORT`), written before the package, which starts it at
+  once. `/etc/default/tailscaled` is left alone: it is a conffile, and a
+  changed one can hold an upgrade up with a question;
+- an installation that fails takes all of that away again.
+
+It is updated with the system. **A broken archive never holds Debian's
+updates back, nor grows old unnoticed:** when one archive is gone or cannot
+be verified, `apt-get update` fails as a whole, or merely warns and keeps
+the lists it had. The runner has it fail on both (`Error-Mode=any`); where
+apt blames this archive, the lists are fetched once more with it switched
+off, and the *Updates* page names it (`skipped_archives`). It is asked again
+the next time.
+
+**Signing in** is done at Tailscale, in the owner's browser. The agent runs
+`tailscale up` for a few seconds; tailscaled gets the address of a page to
+sign in at, which the page shows as a link and a QR code and asks after until
+the NAS is connected. zendiloOS never sees the password. The
+address is taken only as `https`, and shown only once someone asked to
+connect: tailscaled has one ready on its own. An auth key is not offered, as
+it would be a secret to keep.
+
+**Where it stands** is read from `tailscale status --json` over
+tailscaled's socket, by the agent, which needs no network for that: not
+signed in, waiting for approval, disconnected, connecting or connected, the
+NAS's name and addresses, the network, the account, the devices, and what
+Tailscale itself complains about. Disconnecting keeps the NAS signed in;
+signing out makes its key void; removing does both and deletes the package,
+the archive and `/var/lib/tailscale`. Each of them cuts off whoever is
+connected through Tailscale, which is said before.
+
+**The key expires**, after 180 days unless the owner switches that off at
+Tailscale, and then the NAS is gone from the network, perhaps while its
+owner is away. zendiloosd looks once an hour and tells it 14 and 3 days
+before, and when it happened (`tailscale_key_expires`,
+`tailscale_key_expired`), each once, also across restarts.
+
+**What the devices reach** is the firewall's to decide (4.12): `tailscale0`
+is a connection its rules can name, though the network page does not list
+it. Tailscale adds rules of its own that accept what comes from there, but
+in chains of theirs: a drop in zendiloOS's table is final. Without rules
+every device of the network reaches every service, and the page says so. It
+offers four rules for the top of the list: the web interface, SMB and NFS
+allowed on `tailscale0`, all else there refused. They are applied as any
+change of the firewall is, going back unless confirmed. The address on
+`tailscale0` is a network of one and so no local network the firewall page
+offers as a source.
+
+**Not in the configuration backup.** `/var/lib/tailscale` holds the NAS's
+private key; restored beside a running original there would be two machines
+with one identity. After a restore the plugin is installed and signed in
+anew, and the page says so.
+
+**Tests.** The runner's part runs with a stand-in for apt (the pin, a failed
+installation, a broken archive during an update, the removal), the agent's
+against a stand-in `tailscale`. The VM test `tailscale` installs the real
+package: nothing else comes from its archive, the page to sign in at
+appears, a dead and a wrongly signed archive do not stop a check for updates
+and are named, and nothing is left after the removal. It does not sign in,
+which takes an account; that the firewall's refusal stands against
+Tailscale's accept is tried with a network namespace behind an interface
+named `tailscale0` and Tailscale's rule put in by hand.
 
 ---
 

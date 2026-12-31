@@ -215,11 +215,113 @@ const de: Messages = {
     website: 'Website',
     sourceCode: 'Quellcode',
     compose: 'Compose-Datei',
+    tailscale: {
+      name: 'Tailscale',
+      subtitle:
+        'Das NAS mit eigenen Geräten von überall erreichen, ohne einen Port am Router zu öffnen',
+      notInstalled: 'Nicht installiert',
+      installed: 'Installiert',
+      installing: 'Tailscale wird installiert…',
+      removing: 'Tailscale wird entfernt…',
+      installFailed: 'Tailscale konnte nicht installiert werden.',
+      removeFailed: 'Tailscale konnte nicht entfernt werden.',
+      remove: 'Entfernen',
+      removeTitle: 'Tailscale entfernen?',
+      removeText:
+        'Das NAS wird abgemeldet; Tailscale, seine Paketquelle und der Schlüssel des NAS werden gelöscht. Wer über Tailscale verbunden ist, vielleicht Sie selbst, verliert sofort die Verbindung.',
+      about:
+        'Tailscale verbindet Ihre Geräte zu einem privaten, verschlüsselten Netz. Ist das NAS darin, erreichen Handy und Computer seine Weboberfläche, seine Freigaben und seine Apps von überall, auch hinter einem Router, der nichts hereinlässt. Sie brauchen ein Konto bei Tailscale und dessen App auf jedem Gerät.',
+      aboutPrivacy:
+        'Die Vermittlung betreibt Tailscale Inc.: Die Firma kennt die Geräte, ihre Namen und Adressen und wer mit wem sprechen darf, aber nicht den Inhalt. Das NAS schickt ihr keine Protokolle. Der kostenlose Tarif gilt für private Nutzung.',
+      aboutLimits:
+        'Erreichbar ist nur das NAS selbst. Es leitet nichts in Ihr Heimnetz weiter, übernimmt von Tailscale weder Routen noch Nameserver, und Tailscales eigener SSH-Zugang bleibt aus.',
+      needsAccount: 'Ein Konto bei Tailscale (tailscale.com).',
+      needsPackages:
+        'Das Paket tailscale aus Tailscales eigener Quelle, mit dem Plugin installiert. Nur dieses Paket kommt von dort, und es wird mit dem System aktualisiert.',
+      states: {
+        not_running: 'Läuft nicht',
+        signed_out: 'Nicht angemeldet',
+        needs_approval: 'Wartet auf Freigabe',
+        disconnected: 'Getrennt',
+        connecting: 'Verbindet',
+        connected: 'Verbunden',
+      },
+      hints: {
+        not_running: 'Der Dienst von Tailscale antwortet nicht. Verbinden startet ihn.',
+        signed_out:
+          'Melden Sie das NAS bei Ihrem Tailscale-Konto an, um es von Ihren Geräten aus zu erreichen.',
+        needs_approval:
+          'Das NAS ist angemeldet, aber Ihr Netz nimmt neue Geräte erst nach einer Freigabe auf. Geben Sie es in der Verwaltung von Tailscale frei.',
+        disconnected: 'Das NAS ist angemeldet, über Tailscale aber nicht erreichbar.',
+        connecting: 'Das NAS verbindet sich mit Ihrem Netz.',
+        connected: 'Ihre Geräte erreichen das NAS über Tailscale.',
+      },
+      expiredHint:
+        'Der Schlüssel des NAS ist abgelaufen, deshalb ist es über Tailscale nicht mehr erreichbar. Melden Sie es neu an.',
+      restoredHint:
+        'Eine Konfigurationssicherung enthält den Schlüssel nicht: Nach einer Wiederherstellung wird das NAS neu angemeldet.',
+      signIn: 'Anmelden',
+      connect: 'Verbinden',
+      disconnect: 'Trennen',
+      signOut: 'Abmelden',
+      working: 'Tailscale wird gefragt…',
+      signInTitle: 'Das NAS anmelden',
+      signInText:
+        'Öffnen Sie diese Seite von Tailscale und melden Sie sich dort an, hier oder am Handy. zendiloOS sieht Ihr Passwort nie. Diese Seite merkt von selbst, wenn es erledigt ist.',
+      signInOpen: 'Anmeldeseite öffnen',
+      signInCode: 'QR-Code der Anmeldeseite',
+      console: 'Tailscale-Verwaltung öffnen',
+      thisNas: 'Dieses NAS',
+      nameInNetwork: 'Name im Netz',
+      addresses: 'Adressen',
+      network: 'Netz',
+      account: 'Angemeldet als',
+      key: 'Schlüssel',
+      keyUntil: 'Gültig bis {date}',
+      keyExpired: 'Abgelaufen',
+      keyForever: 'Läuft nicht ab',
+      keyHint:
+        'Danach ist das NAS über Tailscale nicht mehr erreichbar, bis es neu angemeldet wird. In der Tailscale-Verwaltung verhindert das „Disable key expiry“ im Menü des NAS.',
+      reachAt: 'Weboberfläche: {url}',
+      problems: 'Tailscale meldet',
+      devices: 'Geräte im Netz',
+      noDevices:
+        'Noch kein anderes Gerät. Installieren Sie die App von Tailscale auf Handy oder Computer.',
+      online: 'Online',
+      offline: 'Offline',
+      lastSeen: 'Zuletzt gesehen {date}',
+      disconnectTitle: 'Das NAS von Tailscale trennen?',
+      disconnectText:
+        'Es bleibt angemeldet und verbindet sich wieder, wenn Sie es hier verlangen. Wer über Tailscale verbunden ist, vielleicht Sie selbst, verliert sofort die Verbindung.',
+      signOutTitle: 'Das NAS bei Tailscale abmelden?',
+      signOutText:
+        'Sein Schlüssel wird ungültig; zum Verbinden melden Sie es neu an. Wer über Tailscale verbunden ist, vielleicht Sie selbst, verliert sofort die Verbindung.',
+      access: {
+        title: 'Was Ihre Geräte erreichen',
+        open: 'Jedes Gerät in Ihrem Tailscale-Netz erreicht jeden Dienst des NAS, auch SSH und die Ports der Docker-Container.',
+        ruled:
+          'Die Firewall hat Regeln für Tailscale (Verbindung {name}): Sie bestimmen, was Ihre Geräte erreichen.',
+        denied:
+          'Die Firewall verweigert, was keine Regel erlaubt. Ihre Geräte erreichen, was eine Regel für alle Verbindungen oder für {name} erlaubt.',
+        limit: 'Nur Weboberfläche und Dateien',
+        rules: 'Firewall-Regeln',
+        limitConfirm: 'Übernehmen',
+        limitTitle: 'Nur Weboberfläche und Dateien erlauben?',
+        limitText:
+          'Vier Regeln für {name} kommen an den Anfang der Firewall-Liste: Weboberfläche, SMB und NFS werden erlaubt, alles andere verweigert. Regeln für das Heimnetz bleiben, wie sie sind.',
+        turnsOn: 'Die Firewall ist aus: Sie wird eingeschaltet.',
+        turnsOnRules:
+          'Die Firewall ist aus: Sie wird eingeschaltet, und ihre Regeln und was sie tut, wenn keine passt, gelten wieder für alle Verbindungen. Sehen Sie sie vorher durch.',
+      },
+    },
     plugins: {
       title: 'Plugins',
       description: 'Was das NAS über seine eigenen Funktionen hinaus erweitert. Weitere folgen.',
       installing: 'Wird installiert',
       needsSetUp: 'Nicht eingerichtet',
+      configure: 'In der Systemsteuerung einrichten',
+      keywords:
+        "Plugin Docker Let's Encrypt ACME Zertifikate virtuelle Maschinen VM KVM Sandboxen Agenten Sicherung Backup rsync installieren Tailscale VPN",
       certificates: 'Keine Zertifikate | Ein Zertifikat | {n} Zertifikate',
     },
     vms: {
@@ -280,6 +382,7 @@ const de: Messages = {
       needsKvm: 'Eine CPU mit VT-x oder AMD-V, in der Firmware eingeschaltet',
       needsPool: 'Ein Pool für die Festplatten der VMs',
       toApp: 'Virtuelle Maschinen öffnen',
+      settings: 'Wo die Platten der virtuellen Maschinen liegen',
       count: 'Keine virtuellen Maschinen | Eine virtuelle Maschine | {n} virtuelle Maschinen',
     },
     sandboxes: {
@@ -369,13 +472,15 @@ const de: Messages = {
       needsPool: 'Ein Pool für die Festplatten und Basis-Images der Sandboxen (etwa 1 GB je Image)',
       needsMemory: 'Empfohlen sind 8 GB Arbeitsspeicher',
       toApp: 'Sandboxen öffnen',
+      settings: 'Ihr Speicher und die Basis-Images, aus denen sie entstehen',
     },
     acme: {
-      name: 'ACME-Client',
-      subtitle: "Zertifikate von Let's Encrypt für die Weboberfläche, die sich selbst erneuern",
+      name: "Let's Encrypt",
+      subtitle:
+        'Zertifikate für die Weboberfläche, denen Browser vertrauen und die sich selbst erneuern',
       notInstalled: 'Nicht installiert',
       installed: 'Installiert',
-      failed: 'Der ACME-Client konnte nicht installiert werden. Was apt meldete:',
+      failed: 'Let’s Encrypt konnte nicht installiert werden. Was apt meldete:',
       installing: 'acme.sh wird installiert …',
       about:
         "Der ACME-Client holt Zertifikate von Let's Encrypt, denen Browser vertrauen, für die Namen, unter denen das NAS erreichbar ist, und erneuert jedes einen Monat vor seinem Ablauf. Es ist acme.sh aus Debian; es läuft unter einem eigenen Konto, nie als root.",
@@ -470,6 +575,8 @@ const de: Messages = {
       place: 'Speicherort',
       source: 'Quelle',
       choosePlace: 'Speicherort wählen',
+      settings: 'Wo die Daten von Docker liegen',
+      toApp: 'Docker öffnen',
       toStore: 'Zu den Apps',
       first: 'Apps aus dem Store laufen mit Docker. Installieren Sie zuerst Docker.',
       setUp: 'Docker einrichten',
@@ -707,6 +814,7 @@ const de: Messages = {
     groupGeneral: 'Allgemein',
     groupStorage: 'Speicher',
     groupServices: 'Konnektivität & Zugriff',
+    groupPlugins: 'Dienste',
     groupMonitoring: 'Überwachung',
     groupSecurity: 'Sicherheit',
     monitor: 'Ressourcenmonitor',
@@ -747,6 +855,12 @@ const de: Messages = {
         'SMB Samba NFS rsync Freigaben Windows macOS Time Machine Arbeitsgruppe Bonjour Avahi WS-Discovery Erkennung',
       'web-interface': "HTTP HTTPS Port Zertifikat TLS SSL Umleitung Let's Encrypt ACME",
       terminal: 'SSH Shell Kommandozeile Konsole root Schlüssel Port',
+      'service-docker': 'Plugin Container Speicherort Daten Pool Volume Compose',
+      'service-acme':
+        'Plugin ACME acme.sh Zertifikat TLS SSL HTTPS Domain DNS Challenge Konto erneuern',
+      'service-vms': 'Plugin VM KVM QEMU libvirt Speicherort Platten Pool',
+      'service-sandboxes': 'Plugin Agent Claude Codex Basis-Image Speicher Pool',
+      'service-tailscale': 'Plugin Tailscale VPN WireGuard Tailnet Fernzugriff unterwegs von außen',
       monitor:
         'CPU Prozessor Last Arbeitsspeicher RAM Swap Netzwerk Temperatur Datenträger Auslastung Leistung',
       journal: 'Systemprotokoll Journal Log Kernel Fehler Warnungen',
@@ -1874,6 +1988,8 @@ const de: Messages = {
         ups_on_mains: 'Strom ist zurück',
         ups_unreachable: 'USV antwortet nicht',
         ups_replace_battery: 'USV verlangt einen neuen Akku',
+        tailscale_key_expires: 'Tailscale-Schlüssel läuft bald ab',
+        tailscale_key_expired: 'Tailscale-Schlüssel abgelaufen',
         certificate_renewed: 'Zertifikat erneuert',
         certificate_renewal_failed: 'Zertifikat nicht erneuert',
         certificate_not_taken: 'Neues Zertifikat nicht übernommen',
@@ -2005,8 +2121,9 @@ const de: Messages = {
     own: 'Das eigene dieses NAS (selbst signiert)',
     issued: '{name}, gültig bis {date}',
     certificateHint:
-      'Browser vertrauen einem Zertifikat nur für seine Namen: Rufen Sie das NAS unter einem davon auf. Zertifikate kommen vom ACME-Client im App Center.',
-    noCertificates: 'Zertifikate, denen Browser vertrauen, kommen vom ACME-Client im App Center.',
+      'Browser vertrauen einem Zertifikat nur für seine Namen: Rufen Sie das NAS unter einem davon auf. Zertifikate kommen von Let’s Encrypt, unter Dienste.',
+    noCertificates:
+      'Zertifikate, denen Browser vertrauen, kommen von Let’s Encrypt: Installieren Sie es im App Center, dann steht es hier unter Dienste.',
     invalidPort: 'Ein Port ist eine Zahl von 1 bis 65535.',
     samePorts: 'HTTP und HTTPS brauchen verschiedene Ports.',
     hsts: 'Nur HTTPS (HSTS)',
@@ -3122,7 +3239,7 @@ const de: Messages = {
       containers_data_move: 'Daten von Docker verschoben',
       containers_updates_settings: 'Einstellungen der Image-Updates geändert',
       containers_volume_import: 'Volume-Sicherungen importiert',
-      certificates_acme_install: 'ACME-Client installiert',
+      certificates_acme_install: 'Let’s Encrypt installiert',
       certificates_account_create: 'ACME-Konto angelegt',
       certificates_account_change: 'ACME-Konto geändert',
       certificates_account_delete: 'ACME-Konto gelöscht',
@@ -3152,6 +3269,11 @@ const de: Messages = {
       backup_cloud_delete: 'Cloud-Konto entfernt',
       ups_install: 'Network UPS Tools installiert',
       ups_update: 'USV-Einstellungen geändert',
+      tailscale_install: 'Tailscale installiert',
+      tailscale_remove: 'Tailscale entfernt',
+      tailscale_connect: 'Mit Tailscale verbunden',
+      tailscale_disconnect: 'Von Tailscale getrennt',
+      tailscale_sign_out: 'Bei Tailscale abgemeldet',
     },
   },
   jobs: {
@@ -3191,9 +3313,11 @@ const de: Messages = {
       containers_volume_import: 'Sicherungen importieren',
       apps_update: 'App aktualisieren',
       apps_uninstall: 'App entfernen',
-      certificates_acme_install: 'ACME-Client installieren',
+      certificates_acme_install: 'Let’s Encrypt installieren',
       network_take_over: 'zendiloOS das Netz verwalten lassen',
       ups_install: 'Network UPS Tools installieren',
+      tailscale_install: 'Tailscale installieren',
+      tailscale_remove: 'Tailscale entfernen',
       certificates_issue: 'Zertifikat ausstellen',
       vms_install: 'libvirt und QEMU installieren',
       sandboxes_install: 'Pakete der Sandboxen installieren',
@@ -3678,7 +3802,10 @@ const de: Messages = {
     emptyHint:
       'Eine VM betreibt ein anderes Betriebssystem auf dem NAS. Legen Sie ihr Installations-ISO unter Images in die Bibliothek und dann die VM an.',
     notReady:
-      'Installieren Sie zuerst im App Center das Plugin Virtuelle Maschinen und wählen Sie seinen Speicher.',
+      'Virtuelle Maschinen ist ein Plugin des App Centers: Installieren Sie es zuerst dort.',
+    toSettings: 'In der Systemsteuerung einrichten',
+    notSetUp:
+      'Wählen Sie zuerst den Speicher der virtuellen Maschinen, in der Systemsteuerung unter Dienste.',
     toAppCenter: 'App Center öffnen',
     restored: {
       notInstalled:
@@ -4278,11 +4405,12 @@ const de: Messages = {
       keys: 'API-Schlüssel Token Anthropic OpenAI Claude Abo Geheimnis Gateway',
       log: 'Audit Verlauf wer Änderungen',
     },
-    notReady:
-      'Installieren Sie zuerst im App Center das Plugin Sandboxen und wählen Sie seinen Speicher.',
+    notReady: 'Sandboxen ist ein Plugin des App Centers: Installieren Sie es zuerst dort.',
+    toSettings: 'In der Systemsteuerung einrichten',
+    notSetUp: 'Wählen Sie zuerst den Speicher der Sandboxen, in der Systemsteuerung unter Dienste.',
     toAppCenter: 'App Center öffnen',
     noBase:
-      'Es gibt noch kein Basis-Image, daher lässt sich keine Sandbox anlegen: Bauen Sie eines im App Center.',
+      'Es gibt noch kein Basis-Image, daher lässt sich keine Sandbox anlegen: Bauen Sie eines in der Systemsteuerung.',
     relayAbsent:
       'Sandboxen können nicht starten: Das Relay, ihr einziger Weg nach draußen, läuft nicht. Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
     summary:
@@ -4518,7 +4646,7 @@ const de: Messages = {
       disks:
         'Ihre Festplatten sind nicht auf dem Speicher der Sandboxen (eine Konfiguration, wiederhergestellt auf einem neu installierten NAS): Sie lässt sich nur noch entfernen.',
       storage:
-        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein. Ist der Pool endgültig weg, lässt sich die Sandbox nur noch entfernen.',
+        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher in der Systemsteuerung neu ein. Ist der Pool endgültig weg, lässt sich die Sandbox nur noch entfernen.',
       failed: 'Ihre virtuelle Maschine konnte nicht neu definiert werden: {detail}',
     },
     unrecorded: {
@@ -4751,6 +4879,8 @@ const de: Messages = {
     upToDate: 'Alles ist aktuell',
     upToDateHint: 'Für zendiloOS und die Debian-Pakete gibt es nichts Neues.',
     releaseError: 'Die Releases von zendiloOS waren nicht abrufbar: {reason}',
+    skippedArchives:
+      'Diese Paketquellen haben nicht geantwortet oder waren nicht gültig, deshalb wurde dort nichts nachgesehen: {hosts}. Die Updates von Debian selbst sind davon nicht betroffen.',
     packagesError: 'apt konnte nicht nach Updates suchen: {reason}',
     kernelWaits: 'Der neue Kernel {kernel} wartet auf einen Neustart des NAS.',
     zfsMissing:
@@ -4933,7 +5063,7 @@ const de: Messages = {
     },
     certificate_not_taken: {
       title: 'Neues Zertifikat für {name} nicht übernommen',
-      body: '{reason} Die Weboberfläche zeigt weiter das bisherige; sie übernimmt das neue bei der täglichen Prüfung auf Erneuerungen, oder es lässt sich im ACME-Client (App Center) erneut ausstellen.',
+      body: '{reason} Die Weboberfläche zeigt weiter das bisherige; sie übernimmt das neue bei der täglichen Prüfung auf Erneuerungen, oder es lässt sich in der Systemsteuerung unter Dienste, Let’s Encrypt, erneut ausstellen.',
     },
     backup_failed: {
       title: 'Sicherung „{task}“ fehlgeschlagen',
@@ -5048,6 +5178,15 @@ const de: Messages = {
     ups_replace_battery: {
       title: 'Die USV verlangt einen neuen Akku',
       body: 'Bis er ersetzt ist, hält die USV einen Stromausfall womöglich nicht mehr durch.',
+    },
+    tailscale_key_expires: {
+      title: 'Der Tailscale-Schlüssel des NAS läuft in {days} Tagen ab',
+      titleDay: 'Der Tailscale-Schlüssel des NAS läuft bis morgen ab',
+      body: 'Danach ist das NAS über Tailscale nicht mehr erreichbar, bis es neu angemeldet wird. In der Tailscale-Verwaltung lässt sich der Schlüssel verlängern oder sein Ablauf für das NAS abschalten.',
+    },
+    tailscale_key_expired: {
+      title: 'Der Tailscale-Schlüssel des NAS ist abgelaufen',
+      body: 'Das NAS ist über Tailscale nicht mehr erreichbar. Unter Systemsteuerung → Dienste → Tailscale melden Sie es neu an.',
     },
     snapshot_failed: {
       title: 'Kein Snapshot von {share}',
@@ -5606,8 +5745,8 @@ const de: Messages = {
     invalid_operation: 'Das ist nicht möglich.',
     network: 'Der Server ist nicht erreichbar.',
     in_use: 'Es wird noch genutzt',
-    acme_installed: 'Der ACME-Client ist schon installiert.',
-    acme_not_installed: 'Installieren Sie zuerst den ACME-Client.',
+    acme_installed: 'Let’s Encrypt ist schon installiert.',
+    acme_not_installed: 'Installieren Sie zuerst Let’s Encrypt im App Center.',
     web_server_failed: 'nginx hat die Einstellungen nicht übernommen; nichts wurde geändert',
     would_lock_out: 'Diese Regeln würden diesen Browser aussperren.',
     other_host:
@@ -5638,7 +5777,7 @@ const de: Messages = {
     sandbox_relay_absent:
       'Das Relay, der einzige Weg der Sandboxen nach draußen, läuft nicht: Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
     sandbox_memory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher',
-    sandbox_no_base: 'Es gibt noch kein Basis-Image: Bauen Sie eines im App Center.',
+    sandbox_no_base: 'Es gibt noch kein Basis-Image: Bauen Sie eines in der Systemsteuerung.',
     sandbox_no_folder: 'Die Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
     sandbox_disks_missing:
       'Die Festplatten der Sandbox sind nicht da: Sie lässt sich nur noch entfernen.',
@@ -5674,6 +5813,8 @@ const de: Messages = {
     ups_snmp_missing: 'Der SNMP-Treiber von NUT ist nicht installiert (das Paket nut-snmp).',
     ups_password_needed: 'Geben Sie das Passwort ein.',
     ups_community_needed: 'Geben Sie die Community ein.',
+    tailscale_not_installed: 'Installieren Sie zuerst Tailscale.',
+    tailscale_installed: 'Tailscale ist bereits installiert.',
     folder_taken: 'Eine andere Aufgabe sichert in diesen Ordner',
     task_running: 'Die Aufgabe läuft; warten Sie, bis sie fertig ist, oder stoppen Sie sie.',
     task_not_running: 'Die Aufgabe läuft nicht.',

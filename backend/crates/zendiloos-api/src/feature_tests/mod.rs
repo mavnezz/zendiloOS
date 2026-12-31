@@ -12,6 +12,7 @@ mod network;
 mod pools;
 mod sandbox_keys;
 mod sandboxes;
+mod tailscale;
 mod two_factor;
 mod ups;
 mod vm_backups;

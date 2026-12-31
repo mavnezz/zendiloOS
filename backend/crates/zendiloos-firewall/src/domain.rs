@@ -811,7 +811,8 @@ pub struct LocalInterface {
 }
 
 /// The networks the NAS is in, for rules about "the local network": its
-/// addresses' networks, but loopback and link-local ones.
+/// addresses' networks, but loopback and link-local ones, and those of a
+/// single address, which hold nobody but the NAS (Tailscale's).
 pub fn local_networks(interfaces: &[LocalInterface]) -> Vec<Source> {
     let mut networks = Vec::new();
     for (ip, prefix) in interfaces.iter().flat_map(|i| i.addresses.iter()) {
@@ -819,7 +820,8 @@ pub fn local_networks(interfaces: &[LocalInterface]) -> Vec<Source> {
             IpAddr::V4(v4) => v4.is_link_local(),
             IpAddr::V6(v6) => v6.is_unicast_link_local(),
         };
-        if ip.is_loopback() || link_local {
+        let only_the_nas = *prefix == if ip.is_ipv4() { 32 } else { 128 };
+        if ip.is_loopback() || link_local || only_the_nas {
             continue;
         }
         if let Ok(network) = Source::network(*ip, *prefix)

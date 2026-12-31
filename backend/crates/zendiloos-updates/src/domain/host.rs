@@ -29,6 +29,9 @@ pub struct HostReport {
     pub interrupted: bool,
     /// Which kernel the NAS starts next; none from a NAS that did not say.
     pub boot: Option<BootChoice>,
+    /// The archives beside Debian's that could not be read, by host: their
+    /// packages were not looked at.
+    pub skipped_archives: Vec<String>,
 }
 
 /// Which kernel GRUB starts next, and why: the newest one with its ZFS

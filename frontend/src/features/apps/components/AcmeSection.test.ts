@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 
 import type { AcmePlugin, Certificate } from '@/shared/api/types'
 import { i18n } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
+import { WINDOW_SECTION } from '@/shared/lib/window-section'
 import { click, mountApp, page, settle, submit, type } from '@/shared/test-support/mount'
 import { called, on, problem, reset } from '@/shared/test-support/server'
 import { job } from '@/shared/testing/fixtures'
@@ -104,7 +106,7 @@ beforeEach(() => {
   on('GET', '/api/v1/certificates', [issued])
 })
 
-describe('the ACME client plugin', () => {
+describe('the Let’s Encrypt plugin', () => {
   it('is installed from Debian in a job', async () => {
     on('GET', '/api/v1/certificates/plugin', plugin(false))
     on('POST', '/api/v1/certificates/plugin/install', job(7, 'certificates.acme_install'))
@@ -122,8 +124,23 @@ describe('the ACME client plugin', () => {
     expect(page()).toContain('E: no acme.sh')
   })
 
+  it('leads to its page in the control panel once installed, and has no settings of its own', async () => {
+    const openApp = vi.fn()
+    await mountApp(AcmeSection, {
+      global: {
+        provide: {
+          [WINDOW_SECTION as symbol]: { section: ref(undefined), navigate: () => {}, openApp },
+        },
+      },
+    })
+    expect(page()).toContain(t('appStore.acme.about'))
+    expect(page()).not.toContain('nas.example.org')
+    await click(t('appStore.plugins.configure'))
+    expect(openApp).toHaveBeenCalledWith('settings', 'service-acme')
+  })
+
   it('shows the certificates with their state, and the accounts and challenges', async () => {
-    await mountApp(AcmeSection)
+    await mountApp(AcmeSection, { props: { settings: true } })
     expect(page()).toContain('nas.example.org')
     expect(page()).toContain('+1')
     expect(page()).toContain(t('appStore.acme.autoRenew'))
@@ -135,7 +152,7 @@ describe('the ACME client plugin', () => {
   it('adds an account and a DNS challenge, keeping a saved secret when left empty', async () => {
     on('POST', '/api/v1/certificates/accounts', { id: 4 })
     on('PUT', '/api/v1/certificates/challenges/2', null)
-    await mountApp(AcmeSection)
+    await mountApp(AcmeSection, { props: { settings: true } })
     const add = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(
       (b) => b.textContent?.trim() === t('appStore.acme.add'),
     )
@@ -166,7 +183,7 @@ describe('the ACME client plugin', () => {
   })
 
   it('finds a DNS provider by a word of its name, and shows what its values look like', async () => {
-    await mountApp(AcmeSection)
+    await mountApp(AcmeSection, { props: { settings: true } })
     const add = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(
       (b) => b.textContent?.trim() === t('appStore.acme.add'),
     )
@@ -198,7 +215,7 @@ describe('the ACME client plugin', () => {
       '/api/v1/certificates/3/issue',
       job(9, 'certificates.issue', { target: 'nas.example.org' }),
     )
-    await mountApp(AcmeSection)
+    await mountApp(AcmeSection, { props: { settings: true } })
     await menu('nas.example.org', t('appStore.acme.renew'))
     expect(called('POST', '/api/v1/certificates/3/issue')).toHaveLength(1)
     expect(page()).toContain(t('appStore.acme.logWaiting'))
@@ -231,7 +248,7 @@ describe('the ACME client plugin', () => {
       '/api/v1/certificates/3',
       problem(409, 'in_use', 'still used by the web interface'),
     )
-    await mountApp(AcmeSection)
+    await mountApp(AcmeSection, { props: { settings: true } })
     await menu('nas.example.org', t('appStore.acme.log'))
     expect(document.querySelector('[data-testid="acme-output"]')?.textContent).toContain(
       'Cert success.',
@@ -251,7 +268,7 @@ describe('the ACME client plugin', () => {
       '/api/v1/certificates/5/issue',
       job(10, 'certificates.issue', { target: '*.example.org' }),
     )
-    await mountApp(AcmeSection)
+    await mountApp(AcmeSection, { props: { settings: true } })
     const add = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
       (b) => b.textContent?.trim() === t('appStore.acme.add'),
     )

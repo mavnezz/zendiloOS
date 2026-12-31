@@ -163,14 +163,22 @@ beforeEach(() => {
 })
 
 describe('the Virtual machines app', () => {
-  it('points to the App Center until the plugin is set up', async () => {
-    on('GET', '/api/v1/vms/plugin', { ...PLUGIN, storage: null })
+  it('points to the App Center until the plugin is installed', async () => {
+    on('GET', '/api/v1/vms/plugin', { ...PLUGIN, installed: false, storage: null })
     await mountVms()
     expect(page()).toContain(t('vms.notReady'))
     expect(called('GET', '/api/v1/vms')).toHaveLength(0)
     expect(document.querySelector('nav')).toBeNull()
     await click(t('vms.toAppCenter'))
     expect(openApp).toHaveBeenCalledWith('apps', 'vms')
+  })
+
+  it('points to its page in the control panel until its storage is chosen', async () => {
+    on('GET', '/api/v1/vms/plugin', { ...PLUGIN, storage: null })
+    await mountVms()
+    expect(page()).toContain(t('vms.notSetUp'))
+    await click(t('vms.toSettings'))
+    expect(openApp).toHaveBeenCalledWith('settings', 'service-vms')
   })
 
   it('says that the VMs of a restored configuration wait for the plugin or their storage', async () => {

@@ -16,6 +16,7 @@ zendiloos-firewall.workspace = true
 zendiloos-containers.workspace = true
 zendiloos-updates.workspace = true
 zendiloos-ups.workspace = true
+zendiloos-tailscale.workspace = true
 zendiloos-identity.workspace = true
 zendiloos-jobs.workspace = true
 zendiloos-notify.workspace = true
@@ -48,6 +49,7 @@ zendiloos-firewall = { workspace = true, features = ["testing"] }
 zendiloos-containers = { workspace = true, features = ["testing"] }
 zendiloos-updates = { workspace = true, features = ["testing"] }
 zendiloos-ups = { workspace = true, features = ["testing"] }
+zendiloos-tailscale = { workspace = true, features = ["testing"] }
 tokio-tungstenite = "0.29"
 zendiloos-identity = { workspace = true, features = ["testing"] }
 zendiloos-storage = { workspace = true, features = ["testing"] }

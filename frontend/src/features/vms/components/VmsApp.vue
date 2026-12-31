@@ -69,7 +69,9 @@ const groups = computed<NavGroup[]>(() => [
       data-testid="vms-not-ready"
     >
       <MonitorCog class="size-8 text-muted-foreground" />
-      <p class="text-muted-foreground">{{ t('vms.notReady') }}</p>
+      <p class="text-muted-foreground">
+        {{ plugin.installed ? t('vms.notSetUp') : t('vms.notReady') }}
+      </p>
       <p v-if="waiting" class="text-muted-foreground" data-testid="vms-waiting">
         {{
           plugin.installed
@@ -78,7 +80,15 @@ const groups = computed<NavGroup[]>(() => [
         }}
       </p>
       <div class="flex flex-wrap gap-2">
-        <Button v-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'vms')">
+        <Button
+          v-if="openApp && plugin.installed"
+          size="sm"
+          variant="outline"
+          @click="openApp('settings', 'service-vms')"
+        >
+          {{ t('vms.toSettings') }}
+        </Button>
+        <Button v-else-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'vms')">
           {{ t('vms.toAppCenter') }}
         </Button>
         <Button

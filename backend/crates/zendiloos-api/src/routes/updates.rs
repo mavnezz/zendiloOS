@@ -216,6 +216,9 @@ pub struct UpdatesOverview {
     /// Which kernel starts next and why; null until a check of this
     /// version said.
     pub boot: Option<UpdateBoot>,
+    /// The archives beside Debian's that apt could not read at the last
+    /// check, by host: whether they have updates is not known.
+    pub skipped_archives: Vec<String>,
     pub run: Option<UpdateRun>,
 }
 
@@ -278,6 +281,7 @@ fn overview_dto(overview: UpdateOverview) -> UpdatesOverview {
         restart_needed: host.as_ref().is_some_and(updates::HostReport::restart_needed),
         zfs_ready: host.as_ref().is_none_or(|host| host.zfs_ready),
         interrupted: host.as_ref().is_some_and(|host| host.interrupted),
+        skipped_archives: host.as_ref().map(|host| host.skipped_archives.clone()).unwrap_or_default(),
         boot: host.as_ref().and_then(|host| host.boot.as_ref()).map(boot_dto),
         run: overview.run.map(|run| UpdateRun {
             restart_needed: run.report.as_ref().is_some_and(updates::HostReport::restart_needed),

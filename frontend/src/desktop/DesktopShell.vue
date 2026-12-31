@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
 import { forgetAccount } from '@/shared/lib/forget'
-import { useSandboxPlugin } from '@/features/apps/sandboxes'
 import { useSessionStore } from '@/features/auth/store'
 import { api, unwrap } from '@/shared/api/client'
 import { live } from '@/shared/api/live'
@@ -22,6 +21,7 @@ import DesktopIcons from './DesktopIcons.vue'
 import NotificationCenter from './NotificationCenter.vue'
 import PowerOverlay from './PowerOverlay.vue'
 import DesktopDock from './DesktopDock.vue'
+import { usePlugins } from './plugins'
 import StarPrompt from './StarPrompt.vue'
 import ToastStack from './ToastStack.vue'
 import UserMenu from './UserMenu.vue'
@@ -56,39 +56,11 @@ watch(visible, async (area) => {
   document.activeElement?.scrollIntoView?.({ block: 'nearest' })
 })
 
-/** Whether Docker is installed: the App Store's question, shared with it. */
-const docker = useQuery({
-  queryKey: ['apps', 'docker'],
-  queryFn: () => unwrap(api.GET('/api/v1/apps/docker')),
-  enabled: computed(() => session.can('containers.manage')),
-})
-
-/** Whether virtual machines can run: the plugin installed and its storage set up. */
-const vms = useQuery({
-  queryKey: ['vms', 'plugin'],
-  queryFn: () => unwrap(api.GET('/api/v1/vms/plugin')),
-  enabled: computed(() => session.can('vms.manage')),
-})
-/** Whether sandboxes can be kept: the plugin installed and its storage set up. */
-const sandboxes = useSandboxPlugin(() => session.can('sandboxes.manage'))
-/** Whether backup tasks can run: rsync installed. */
-const backup = useQuery({
-  queryKey: ['backup', 'plugin'],
-  queryFn: () => unwrap(api.GET('/api/v1/backup/plugin')),
-  enabled: computed(() => session.can('backup.manage')),
-})
-/** Whether what an app needs is on the NAS. */
-function present(app: AppDefinition): boolean {
-  if (app.requires === 'docker') return Boolean(docker.data.value?.installed)
-  if (app.requires === 'vms') return Boolean(vms.data.value?.installed && vms.data.value.storage)
-  if (app.requires === 'sandboxes')
-    return Boolean(sandboxes.data.value?.installed && sandboxes.data.value.storage)
-  if (app.requires === 'backup') return Boolean(backup.data.value?.installed)
-  return true
-}
+/** What of the App Center's plugins is on the NAS: their apps are listed with it. */
+const plugins = usePlugins()
 /** Only apps this account may use and the NAS has; the server enforces the same. */
 function usable(app: AppDefinition): boolean {
-  return session.can(app.permission) && present(app)
+  return session.can(app.permission) && (!app.requires || plugins.ready(app.requires))
 }
 /** What the desktop lists: a VM's console and a sandbox's terminal open from their apps only. */
 const apps = computed(() => APPS.filter((app) => usable(app) && !app.hidden))
@@ -289,7 +261,13 @@ async function signOut(): Promise<void> {
         v-show="!widgetsCovered"
         class="absolute top-0 right-0 max-h-full"
       />
-      <AppLauncher v-if="launcherOpen" :apps="apps" @close="launcherOpen = false" @open="open" />
+      <AppLauncher
+        v-if="launcherOpen"
+        :apps="apps"
+        :installed="plugins.installed"
+        @close="launcherOpen = false"
+        @open="open"
+      />
     </div>
   </div>
   <ToastStack>

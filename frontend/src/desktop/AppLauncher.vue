@@ -7,10 +7,14 @@ import { useSessionStore } from '@/features/auth/store'
 import { matchesWords } from '@/shared/lib/search'
 import { cn } from '@/shared/lib/utils'
 
-import type { AppDefinition, AppSection } from './apps'
+import type { AppDefinition, AppSection, PluginId } from './apps'
 import AppTile from './AppTile.vue'
 
-const props = defineProps<{ apps: AppDefinition[] }>()
+const props = defineProps<{
+  apps: AppDefinition[]
+  /** Whether a plugin is on the NAS, which some pages need. */
+  installed: (plugin: PluginId) => boolean
+}>()
 const emit = defineEmits<{ close: []; open: [app: AppDefinition, section?: string] }>()
 
 const { t } = useI18n()
@@ -37,6 +41,7 @@ const targets = computed<Target[]>(() =>
     const name = t(`apps.${app.id}`)
     const pages = (app.sections ?? [])
       .filter((section) => !section.permission || session.can(section.permission))
+      .filter((section) => !section.requires || props.installed(section.requires))
       .map((section) => {
         const label = t(section.label)
         const more = [section.group, section.keywords].map((key) => (key ? t(key) : ''))

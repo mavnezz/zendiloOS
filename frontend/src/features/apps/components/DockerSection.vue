@@ -6,19 +6,24 @@ import { useI18n } from 'vue-i18n'
 
 import { problemMessage } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
+import { useOpenApp } from '@/shared/lib/window-section'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
 import { ModalDialog } from '@/shared/ui/dialog'
 import { Label } from '@/shared/ui/label'
+import { PageHeader } from '@/shared/ui/page'
 
 import { installDocker, useDocker, useEnableDocker } from '../api'
 
+/** Its settings, a page of the control panel, or else what it is and its installation. */
+defineProps<{ settings?: boolean }>()
 const emit = defineEmits<{ store: [] }>()
 
 const { t } = useI18n()
 const client = useQueryClient()
 const { data: docker, error } = useDocker()
 const enable = useEnableDocker()
+const openApp = useOpenApp()
 const jobs = useJobsStore()
 
 const choosing = ref(false)
@@ -84,11 +89,24 @@ const select =
   'h-10 w-full appearance-none rounded-lg border-transparent bg-foreground/[0.05] px-3 pr-9 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
 </script>
 
-<!-- Docker itself: installed from Debian, its data on a pool, before any app. -->
+<!-- Docker itself: installed from Debian, before any app; as settings, the pool its data is on. -->
 <template>
   <div class="grid gap-6">
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <header class="flex flex-wrap items-center gap-5 px-2">
+    <PageHeader
+      v-if="settings"
+      class="mb-0!"
+      title="Docker"
+      :description="t('appStore.docker.settings')"
+    >
+      <Button v-if="docker && !docker.volume" :disabled="!docker.volumes.length" @click="choose">{{
+        t('appStore.docker.choosePlace')
+      }}</Button>
+      <Button v-else-if="ready && openApp" variant="outline" @click="openApp('docker')">{{
+        t('appStore.docker.toApp')
+      }}</Button>
+    </PageHeader>
+    <header v-else class="flex flex-wrap items-center gap-5 px-2">
       <span
         class="grid size-20 shrink-0 place-items-center rounded-tile bg-linear-to-br from-sky-400 to-blue-600 text-white shadow-sm"
       >
@@ -110,22 +128,24 @@ const select =
         @click="choose"
         >{{ t('appStore.install') }}</Button
       >
-      <Button
-        v-else-if="docker && !docker.volume"
-        size="lg"
-        class="rounded-full px-6"
-        :disabled="!docker.volumes.length"
-        @click="choose"
-        >{{ t('appStore.docker.choosePlace') }}</Button
-      >
-      <Button
-        v-else-if="ready"
-        size="lg"
-        variant="outline"
-        class="rounded-full px-6"
-        @click="emit('store')"
-        >{{ t('appStore.docker.toStore') }}</Button
-      >
+      <template v-else-if="docker">
+        <Button
+          v-if="ready"
+          size="lg"
+          variant="outline"
+          class="rounded-full px-6"
+          @click="emit('store')"
+          >{{ t('appStore.docker.toStore') }}</Button
+        >
+        <Button
+          v-if="openApp"
+          size="lg"
+          class="rounded-full px-6"
+          data-testid="plugin-configure"
+          @click="openApp('settings', 'service-docker')"
+          >{{ t('appStore.plugins.configure') }}</Button
+        >
+      </template>
     </header>
 
     <dl class="grid grid-cols-2 gap-y-4 border-y py-4 text-sm @2xl:grid-cols-4">
@@ -151,7 +171,7 @@ const select =
       <Container />
       {{ t('appStore.docker.noPool') }}
     </Alert>
-    <div v-if="failed" class="grid gap-2">
+    <div v-if="failed && !settings" class="grid gap-2">
       <Alert variant="destructive">{{ t('appStore.docker.failed') }}</Alert>
       <pre
         v-if="failed.error_detail"
@@ -159,14 +179,14 @@ const select =
         >{{ failed.error_detail }}</pre>
     </div>
 
-    <section class="grid gap-2 border-b pb-6">
+    <section v-if="!settings" class="grid gap-2 border-b pb-6">
       <h3 :class="heading">{{ t('appStore.description') }}</h3>
       <p class="text-sm leading-relaxed text-muted-foreground">{{ t('appStore.docker.about') }}</p>
       <p class="text-sm leading-relaxed text-muted-foreground">
         {{ t('appStore.docker.aboutData') }}
       </p>
     </section>
-    <section class="grid gap-2 text-sm">
+    <section v-if="!settings" class="grid gap-2 text-sm">
       <h3 :class="heading">{{ t('appStore.needs') }}</h3>
       <ul class="grid list-disc gap-1.5 pl-5 text-muted-foreground">
         <li>{{ t('appStore.docker.needsPackages') }}</li>

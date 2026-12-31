@@ -131,6 +131,7 @@ impl ServiceFacts for ServicesForFirewall {
             Ok(network) => network
                 .interfaces
                 .into_iter()
+                .chain(network.private_networks)
                 .map(|interface| LocalInterface {
                     name: interface.name,
                     addresses: interface.addresses.iter().map(|a| (a.ip, a.prefix)).collect(),

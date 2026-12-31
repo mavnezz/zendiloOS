@@ -26,6 +26,7 @@ zendiloos-sandbox-relay = { path = "crates/zendiloos-sandbox-relay" }
 zendiloos-containers = { path = "crates/zendiloos-containers" }
 zendiloos-updates = { path = "crates/zendiloos-updates" }
 zendiloos-ups = { path = "crates/zendiloos-ups" }
+zendiloos-tailscale = { path = "crates/zendiloos-tailscale" }
 zendiloos-exec = { path = "crates/zendiloos-exec" }
 zendiloos-fileops = { path = "crates/zendiloos-fileops" }
 zendiloos-identity = { path = "crates/zendiloos-identity" }

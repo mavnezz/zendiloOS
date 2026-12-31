@@ -443,6 +443,36 @@ pub fn message(notification: &Notification, host: &str, language: Language) -> M
              power cut."
                 .to_owned(),
         ),
+        "tailscale_key_expires" if german => (
+            match param("days") {
+                "1" => "Der Tailscale-Schlüssel des NAS läuft bis morgen ab".to_owned(),
+                days => format!("Der Tailscale-Schlüssel des NAS läuft in {days} Tagen ab"),
+            },
+            "Danach ist das NAS über Tailscale nicht mehr erreichbar, bis es neu angemeldet wird. In der \
+             Tailscale-Verwaltung lässt sich der Schlüssel verlängern oder sein Ablauf für das NAS abschalten."
+                .to_owned(),
+        ),
+        "tailscale_key_expires" => (
+            match param("days") {
+                "1" => "The NAS's Tailscale key expires within a day".to_owned(),
+                days => format!("The NAS's Tailscale key expires in {days} days"),
+            },
+            "The NAS can then no longer be reached through Tailscale until it is signed in anew. Tailscale's \
+             admin console can extend the key, or switch its expiry off for the NAS."
+                .to_owned(),
+        ),
+        "tailscale_key_expired" if german => (
+            "Der Tailscale-Schlüssel des NAS ist abgelaufen".to_owned(),
+            "Das NAS ist über Tailscale nicht mehr erreichbar. Unter Systemsteuerung → Dienste → Tailscale \
+             lässt es sich aus dem eigenen Netz neu anmelden."
+                .to_owned(),
+        ),
+        "tailscale_key_expired" => (
+            "The NAS's Tailscale key has expired".to_owned(),
+            "The NAS can no longer be reached through Tailscale. Control panel → Services → Tailscale signs it \
+             in anew, from your own network."
+                .to_owned(),
+        ),
         "certificate_renewed" if german => (
             format!("Zertifikat für {} erneuert", param("name")),
             "Let's Encrypt hat das Zertifikat erneuert; zeigt die Weboberfläche es, nutzt sie es schon."
@@ -467,15 +497,16 @@ pub fn message(notification: &Notification, host: &str, language: Language) -> M
         "certificate_not_taken" if german => (
             format!("Neues Zertifikat für {} nicht übernommen", param("name")),
             format!(
-                "{}\nDie Weboberfläche zeigt weiter das bisherige. Im ACME-Client (App Center) lässt es sich \
-                 erneut ausstellen.",
+                "{}\nDie Weboberfläche zeigt weiter das bisherige. In der Systemsteuerung unter Dienste, \
+                 Let’s Encrypt, lässt es sich erneut ausstellen.",
                 param("reason")
             ),
         ),
         "certificate_not_taken" => (
             format!("New certificate for {} not taken", param("name")),
             format!(
-                "{}\nThe web interface still shows the one before. Issue it again in the ACME client (App Center).",
+                "{}\nThe web interface still shows the one before. Issue it again in the control panel under \
+                 Services, Let’s Encrypt.",
                 param("reason")
             ),
         ),
@@ -829,6 +860,18 @@ mod tests {
                 vec![],
                 "The UPS asks for a new battery",
                 "Die USV verlangt einen neuen Akku",
+            ),
+            (
+                "tailscale_key_expires",
+                vec![("days", "14")],
+                "The NAS's Tailscale key expires in 14 days",
+                "Der Tailscale-Schlüssel des NAS läuft in 14 Tagen ab",
+            ),
+            (
+                "tailscale_key_expired",
+                vec![],
+                "The NAS's Tailscale key has expired",
+                "Der Tailscale-Schlüssel des NAS ist abgelaufen",
             ),
             (
                 "pools_not_imported",

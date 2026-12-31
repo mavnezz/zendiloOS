@@ -153,6 +153,48 @@ describe('the control panel', () => {
     expect(access).toContain(t('controlPanel.accounts'))
   })
 
+  it('has the installed plugins under services, each with its settings', async () => {
+    on('GET', '/api/v1/apps/docker', { installed: true, running: true, volume: null, volumes: [] })
+    on('GET', '/api/v1/certificates/plugin', { installed: true, version: '3.1', providers: [] })
+    on('GET', '/api/v1/certificates', [])
+    on('GET', '/api/v1/certificates/accounts', [])
+    on('GET', '/api/v1/certificates/challenges', [])
+    on('GET', '/api/v1/vms/plugin', { installed: false, storage: null })
+    const wrapper = await open('device')
+    const services = () =>
+      [...document.querySelectorAll('nav > div')]
+        .map((group) => group.textContent ?? '')
+        .find((text) => text.startsWith(t('controlPanel.groupPlugins')))
+    expect(services()).toContain('Docker')
+    expect(services()).toContain(t('appStore.acme.name'))
+    expect(services()).not.toContain(t('appStore.vms.name'))
+    section.value = 'service-docker'
+    await settle()
+    expect(wrapper.findComponent({ name: 'DockerSection' }).props('settings')).toBe(true)
+    section.value = 'service-acme'
+    await settle()
+    expect(wrapper.findComponent({ name: 'AcmeSection' }).props('settings')).toBe(true)
+    wrapper.unmount()
+
+    // No plugin, no group.
+    on('GET', '/api/v1/apps/docker', { installed: false, running: false, volumes: [] })
+    on('GET', '/api/v1/certificates/plugin', { installed: false, providers: [] })
+    await open('device')
+    expect(services()).toBeUndefined()
+  })
+
+  it('folds its groups, the one of the page shown open', async () => {
+    localStorage.clear()
+    await open('device')
+    const heading = (id: string) => document.querySelector(`[data-testid="group-${id}"]`)
+    const headings = [...document.querySelectorAll('[data-testid^="group-"]')]
+    expect(headings.length).toBeGreaterThan(3)
+    expect(headings.filter((it) => it.getAttribute('aria-expanded') === 'true')).toHaveLength(1)
+    section.value = 'security'
+    await settle()
+    expect(heading('controlPanel.groupSecurity')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
   it('opens the other pages', async () => {
     on('GET', '/api/v1/security/settings', problem(503, 'unavailable'))
     on('GET', '/api/v1/notifications/channels', [])

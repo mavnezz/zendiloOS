@@ -24,6 +24,7 @@ mod security;
 mod shares;
 mod storage;
 mod system;
+mod tailscale;
 pub(crate) mod terminal;
 mod two_factor;
 mod updates;
@@ -59,6 +60,7 @@ pub(crate) fn v1() -> OpenApiRouter<ApiState> {
         .merge(docker_volumes::routes())
         .merge(updates::routes())
         .merge(ups::routes())
+        .merge(tailscale::routes())
         .merge(certificates::routes())
         .merge(firewall::routes())
         .merge(vms::routes())

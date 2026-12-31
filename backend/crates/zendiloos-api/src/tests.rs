@@ -355,6 +355,8 @@ pub(crate) struct Harness {
     /// NUT's host and the UPS's answers, pretended.
     pub(crate) ups_host: Arc<zendiloos_ups::testing::FakeHost>,
     pub(crate) ups_link: Arc<zendiloos_ups::testing::FakeLink>,
+    /// Tailscale on the NAS, pretended.
+    pub(crate) tailscale_host: Arc<zendiloos_tailscale::testing::FakeHost>,
     /// The configuration backup's ports, pretended; its audit and jobs its own.
     pub(crate) recovery: zendiloos_recovery::testing::Fakes,
     /// The network's host, pretended: managed by systemd-networkd unless a
@@ -692,6 +694,17 @@ impl Harness {
             audit: identity.audit.clone(),
             clock: identity.clock.clone(),
         });
+        let tailscale_host = Arc::new(zendiloos_tailscale::testing::FakeHost::default());
+        let tailscale = zendiloos_tailscale::application::Tailscale::new(
+            zendiloos_tailscale::application::TailscalePorts {
+                store: Arc::new(zendiloos_tailscale::testing::MemoryWatch::default()),
+                host: tailscale_host.clone(),
+                jobs: jobs.clone(),
+                notifier: notifier.clone(),
+                audit: identity.audit.clone(),
+                clock: identity.clock.clone(),
+            },
+        );
         let sandbox_fakes = zendiloos_sandboxes::testing::Fakes {
             jobs: Arc::new(zendiloos_jobs::testing::MemoryJobs::default()),
             ..Default::default()
@@ -732,6 +745,7 @@ impl Harness {
             backup,
             recovery,
             ups,
+            tailscale,
             certificates,
             firewall: firewall.clone(),
             containers: docker_test.containers,
@@ -820,6 +834,7 @@ impl Harness {
             backup_drives,
             ups_host,
             ups_link,
+            tailscale_host,
             recovery: recovery_fakes,
             network_host,
             network_source,
@@ -2424,6 +2439,12 @@ fn openapi_documents_every_route() {
             "/api/v1/system/updates/settings",
             "/api/v1/system/web-server",
             "/api/v1/system/web-server/confirm",
+            "/api/v1/tailscale",
+            "/api/v1/tailscale/connect",
+            "/api/v1/tailscale/disconnect",
+            "/api/v1/tailscale/install",
+            "/api/v1/tailscale/remove",
+            "/api/v1/tailscale/sign-out",
             "/api/v1/ups",
             "/api/v1/ups/install",
             "/api/v1/ups/scan",
