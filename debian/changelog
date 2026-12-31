@@ -1,3 +1,47 @@
+zendiloos (0.6.1) unstable; urgency=medium
+
+  * Tailscale: an App Center plugin that puts the NAS into your own
+    Tailscale network, reached from your phone and computers anywhere
+    without a port opened on the router. Signed in with a link or a QR
+    code on Tailscale's own page. What the devices reach is up to the
+    firewall: without rules, every service; the page offers rules for the
+    web interface, SMB and NFS only. The NAS offers no routes into the
+    home network and is no exit node. A notification comes before its key
+    expires. After a configuration restore one signs in anew.
+  * App Center and control panel: plugins are tiles and are only installed
+    and removed in the App Center; their settings are in the control
+    panel's new group "Services". The control panel's groups fold.
+  * Recovery: the boot menu has an entry "zendiloOS (recovery)" that
+    starts without the pools and the services on them and restores a
+    configuration backup.
+  * SMB: an account with the role "Read only" can no longer write over
+    SMB, whatever its rules or groups allow. Wrong passwords over SMB
+    count like those at the web interface, and a blocked address is
+    refused over SMB as well.
+  * Pools: one that is gone for good can be forgotten, with its shares.
+    A missing pool no longer keeps every virtual machine off, and
+    importing it starts Docker again if its data is there. Files ZFS
+    cannot repair are told as a notification.
+  * Backups and schedules: what was missed while the NAS was off is made
+    up, a run on schedule that failed is tried again, and one cut off by a
+    restart is told. Schedules that fail (snapshots of virtual machines,
+    updates of Docker images) are told. Share snapshots on schedule go on
+    with tens of thousands of snapshots there, and files whose names begin
+    with "#" or ";" are no longer left out of a restore.
+  * Jobs: searches no longer wait behind the same user's copy, and a file
+    job ends once its account is disabled or lost its access.
+  * Sandboxes: one sandbox can no longer take the relay from the others,
+    taking an opening away ends its connections, and a sandbox paused by a
+    full pool can go on. Storage on a pool that is gone for good can be
+    set up elsewhere.
+  * Web interface: it no longer shows or acts on the data of the folder,
+    task or snapshot opened before, tells a failed load from an empty
+    list, asks before it discards what was typed, and keeps an
+    interface's own name servers when it is edited. What the system agent
+    refused or failed at is said in its words.
+
+ -- zendiloOS <github.com@stuch.me>  Thu, 31 Dec 2026 21:18:19 +0000
+
 zendiloos (0.6.0) unstable; urgency=medium
 
   * Sandboxes (preview, administrators only): an App Center plugin that
