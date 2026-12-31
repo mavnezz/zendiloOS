@@ -137,9 +137,13 @@ function reset(): void {
     <Alert v-if="noBase" data-testid="sandboxes-no-base">
       <span class="flex flex-wrap items-center gap-2">
         {{ t('sandboxes.noBase') }}
-        <Button v-if="openApp" size="sm" variant="outline" @click="openApp('apps', 'sandboxes')">{{
-          t('sandboxes.toAppCenter')
-        }}</Button>
+        <Button
+          v-if="openApp"
+          size="sm"
+          variant="outline"
+          @click="openApp('settings', 'service-sandboxes')"
+          >{{ t('sandboxes.toSettings') }}</Button
+        >
       </span>
     </Alert>
     <Alert v-if="failure" variant="destructive" data-testid="sandboxes-failure">{{

@@ -12,6 +12,7 @@ import {
   Database,
   DatabaseBackup,
   Disc3,
+  FileBadge,
   FolderOpen,
   Globe,
   HardDrive,
@@ -29,6 +30,7 @@ import {
   Network,
   Palette,
   RefreshCw,
+  Puzzle,
   ScrollText,
   Server,
   Settings,
@@ -57,6 +59,9 @@ export type AppId =
   | 'sandbox-terminal'
   | 'backup'
 
+/** What the App Center installs beside its apps. */
+export type PluginId = 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup'
+
 /** A page inside an app: found by the launcher's search, opened directly. */
 export interface AppSection {
   id: string
@@ -72,6 +77,8 @@ export interface AppSection {
   group?: string
   /** Accounts without it do not see the page. */
   permission?: string
+  /** Shown only once this plugin is installed. */
+  requires?: PluginId
   /** Planned: listed, the page says what is coming. */
   soon?: boolean
 }
@@ -84,7 +91,7 @@ export interface AppDefinition {
   /** Accounts without it do not see the app. The server checks anyway. */
   permission: string
   /** Shown only once this is on the NAS (installed from the App Store). */
-  requires?: 'docker' | 'vms' | 'sandboxes' | 'backup'
+  requires?: PluginId
   /** Opened by another app only, never listed: the console of a VM, a sandbox's terminal. */
   hidden?: boolean
   /** Size of a newly opened window. */
@@ -184,6 +191,39 @@ const SETTINGS_PAGES: AppSection[] = [
     group: 'controlPanel.groupServices',
     permission: 'system.manage',
   },
+  // What the App Center installed, set up here: listed once it is there.
+  {
+    id: 'service-docker',
+    label: 'apps.docker',
+    icon: Container,
+    group: 'controlPanel.groupPlugins',
+    permission: 'containers.manage',
+    requires: 'docker',
+  },
+  {
+    id: 'service-acme',
+    label: 'appStore.acme.name',
+    icon: FileBadge,
+    group: 'controlPanel.groupPlugins',
+    permission: 'system.manage',
+    requires: 'acme',
+  },
+  {
+    id: 'service-vms',
+    label: 'appStore.vms.name',
+    icon: MonitorCog,
+    group: 'controlPanel.groupPlugins',
+    permission: 'vms.manage',
+    requires: 'vms',
+  },
+  {
+    id: 'service-sandboxes',
+    label: 'appStore.sandboxes.name',
+    icon: Terminal,
+    group: 'controlPanel.groupPlugins',
+    permission: 'sandboxes.manage',
+    requires: 'sandboxes',
+  },
   {
     id: MONITOR_SECTION,
     label: 'controlPanel.monitor',
@@ -267,6 +307,12 @@ export const APPS: AppDefinition[] = [
     minimum: { width: 360, height: 320 },
     sections: [
       { id: 'store', label: 'appStore.sections.store', icon: Store },
+      {
+        id: 'plugins',
+        label: 'appStore.plugins.title',
+        icon: Puzzle,
+        keywords: 'appStore.plugins.keywords',
+      },
       { id: 'installed', label: 'appStore.sections.installed', icon: LayoutGrid },
       { id: 'sources', label: 'appStore.sections.sources', icon: LibraryBig },
     ],

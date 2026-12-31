@@ -342,6 +342,25 @@ frontend/src/
   `logs.view`); features hand them over as pages, never with a frame of
   their own, so a window has one navigation. The dock's resource meters
   open the monitor's page.
+- **Plugins are installed in the App Center and set up in the control
+  panel.** The App Center's page *Plugins* shows them as tiles; a plugin's
+  page there says what it is, what it needs and how its installation goes,
+  and leads on once it is installed. What there is to set is a page in the
+  control panel's group *Services* (`service-docker`, `service-acme`,
+  `service-vms`, `service-sandboxes` in `desktop/apps.ts`): where Docker's
+  data goes, Let's Encrypt's certificates, accounts and challenges, the
+  storage of virtual machines, that of sandboxes with their base images.
+  Such a page names the plugin it needs (`requires`) and is in the
+  navigation and in the launcher's search only while the plugin is
+  installed (`desktop/plugins.ts` asks each under the key its own pages
+  use) and the account may set it up. Backup has nothing to set beside its
+  own app, so it has no page there.
+- The control panel's **groups fold** (`AppFrame`'s `foldable`), as it has
+  many pages: at first only the group of the page shown is open, one opened
+  stays open, and a page reached from elsewhere opens its group. Which are
+  open is kept in the browser (`localStorage`), not with the account. A
+  search shows what it finds in closed groups too; a narrow window's row
+  and its list of all pages do not fold.
 - The account's **interface preferences** (`account_preferences`,
   `GET/PATCH /api/v1/preferences`) are language, scheme, background, widgets
   and the order of the icons, kept with the account so that every browser
@@ -2845,8 +2864,9 @@ images.
 
 ### 4.11 Certificates and the web interface
 
-**The ACME client is a plugin** of the App Center, beside Docker: acme.sh
-from Debian, installed by the package runner (task `install-acme`, as
+**The ACME client is a plugin** of the App Center, beside Docker, named
+*Let's Encrypt* in the interface and set up in the control panel under
+*Services*: acme.sh from Debian, installed by the package runner (task `install-acme`, as
 Docker's) when an administrator asks. Its context, `zendiloos-certificates`,
 keeps three things in the database (migration 0033, which also holds the
 web interface's settings in `web_server`): **accounts** at an ACME

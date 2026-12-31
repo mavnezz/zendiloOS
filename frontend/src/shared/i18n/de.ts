@@ -220,6 +220,9 @@ const de: Messages = {
       description: 'Was das NAS über seine eigenen Funktionen hinaus erweitert. Weitere folgen.',
       installing: 'Wird installiert',
       needsSetUp: 'Nicht eingerichtet',
+      configure: 'In der Systemsteuerung einrichten',
+      keywords:
+        "Plugin Docker Let's Encrypt ACME Zertifikate virtuelle Maschinen VM KVM Sandboxen Agenten Sicherung Backup rsync installieren",
       certificates: 'Keine Zertifikate | Ein Zertifikat | {n} Zertifikate',
     },
     vms: {
@@ -280,6 +283,7 @@ const de: Messages = {
       needsKvm: 'Eine CPU mit VT-x oder AMD-V, in der Firmware eingeschaltet',
       needsPool: 'Ein Pool für die Festplatten der VMs',
       toApp: 'Virtuelle Maschinen öffnen',
+      settings: 'Wo die Platten der virtuellen Maschinen liegen',
       count: 'Keine virtuellen Maschinen | Eine virtuelle Maschine | {n} virtuelle Maschinen',
     },
     sandboxes: {
@@ -369,13 +373,15 @@ const de: Messages = {
       needsPool: 'Ein Pool für die Festplatten und Basis-Images der Sandboxen (etwa 1 GB je Image)',
       needsMemory: 'Empfohlen sind 8 GB Arbeitsspeicher',
       toApp: 'Sandboxen öffnen',
+      settings: 'Ihr Speicher und die Basis-Images, aus denen sie entstehen',
     },
     acme: {
-      name: 'ACME-Client',
-      subtitle: "Zertifikate von Let's Encrypt für die Weboberfläche, die sich selbst erneuern",
+      name: "Let's Encrypt",
+      subtitle:
+        'Zertifikate für die Weboberfläche, denen Browser vertrauen und die sich selbst erneuern',
       notInstalled: 'Nicht installiert',
       installed: 'Installiert',
-      failed: 'Der ACME-Client konnte nicht installiert werden. Was apt meldete:',
+      failed: 'Let’s Encrypt konnte nicht installiert werden. Was apt meldete:',
       installing: 'acme.sh wird installiert …',
       about:
         "Der ACME-Client holt Zertifikate von Let's Encrypt, denen Browser vertrauen, für die Namen, unter denen das NAS erreichbar ist, und erneuert jedes einen Monat vor seinem Ablauf. Es ist acme.sh aus Debian; es läuft unter einem eigenen Konto, nie als root.",
@@ -470,6 +476,8 @@ const de: Messages = {
       place: 'Speicherort',
       source: 'Quelle',
       choosePlace: 'Speicherort wählen',
+      settings: 'Wo die Daten von Docker liegen',
+      toApp: 'Docker öffnen',
       toStore: 'Zu den Apps',
       first: 'Apps aus dem Store laufen mit Docker. Installieren Sie zuerst Docker.',
       setUp: 'Docker einrichten',
@@ -707,6 +715,7 @@ const de: Messages = {
     groupGeneral: 'Allgemein',
     groupStorage: 'Speicher',
     groupServices: 'Konnektivität & Zugriff',
+    groupPlugins: 'Dienste',
     groupMonitoring: 'Überwachung',
     groupSecurity: 'Sicherheit',
     monitor: 'Ressourcenmonitor',
@@ -747,6 +756,11 @@ const de: Messages = {
         'SMB Samba NFS rsync Freigaben Windows macOS Time Machine Arbeitsgruppe Bonjour Avahi WS-Discovery Erkennung',
       'web-interface': "HTTP HTTPS Port Zertifikat TLS SSL Umleitung Let's Encrypt ACME",
       terminal: 'SSH Shell Kommandozeile Konsole root Schlüssel Port',
+      'service-docker': 'Plugin Container Speicherort Daten Pool Volume Compose',
+      'service-acme':
+        'Plugin ACME acme.sh Zertifikat TLS SSL HTTPS Domain DNS Challenge Konto erneuern',
+      'service-vms': 'Plugin VM KVM QEMU libvirt Speicherort Platten Pool',
+      'service-sandboxes': 'Plugin Agent Claude Codex Basis-Image Speicher Pool',
       monitor:
         'CPU Prozessor Last Arbeitsspeicher RAM Swap Netzwerk Temperatur Datenträger Auslastung Leistung',
       journal: 'Systemprotokoll Journal Log Kernel Fehler Warnungen',
@@ -2005,8 +2019,9 @@ const de: Messages = {
     own: 'Das eigene dieses NAS (selbst signiert)',
     issued: '{name}, gültig bis {date}',
     certificateHint:
-      'Browser vertrauen einem Zertifikat nur für seine Namen: Rufen Sie das NAS unter einem davon auf. Zertifikate kommen vom ACME-Client im App Center.',
-    noCertificates: 'Zertifikate, denen Browser vertrauen, kommen vom ACME-Client im App Center.',
+      'Browser vertrauen einem Zertifikat nur für seine Namen: Rufen Sie das NAS unter einem davon auf. Zertifikate kommen von Let’s Encrypt, unter Dienste.',
+    noCertificates:
+      'Zertifikate, denen Browser vertrauen, kommen von Let’s Encrypt: Installieren Sie es im App Center, dann steht es hier unter Dienste.',
     invalidPort: 'Ein Port ist eine Zahl von 1 bis 65535.',
     samePorts: 'HTTP und HTTPS brauchen verschiedene Ports.',
     hsts: 'Nur HTTPS (HSTS)',
@@ -3122,7 +3137,7 @@ const de: Messages = {
       containers_data_move: 'Daten von Docker verschoben',
       containers_updates_settings: 'Einstellungen der Image-Updates geändert',
       containers_volume_import: 'Volume-Sicherungen importiert',
-      certificates_acme_install: 'ACME-Client installiert',
+      certificates_acme_install: 'Let’s Encrypt installiert',
       certificates_account_create: 'ACME-Konto angelegt',
       certificates_account_change: 'ACME-Konto geändert',
       certificates_account_delete: 'ACME-Konto gelöscht',
@@ -3191,7 +3206,7 @@ const de: Messages = {
       containers_volume_import: 'Sicherungen importieren',
       apps_update: 'App aktualisieren',
       apps_uninstall: 'App entfernen',
-      certificates_acme_install: 'ACME-Client installieren',
+      certificates_acme_install: 'Let’s Encrypt installieren',
       network_take_over: 'zendiloOS das Netz verwalten lassen',
       ups_install: 'Network UPS Tools installieren',
       certificates_issue: 'Zertifikat ausstellen',
@@ -3678,7 +3693,10 @@ const de: Messages = {
     emptyHint:
       'Eine VM betreibt ein anderes Betriebssystem auf dem NAS. Legen Sie ihr Installations-ISO unter Images in die Bibliothek und dann die VM an.',
     notReady:
-      'Installieren Sie zuerst im App Center das Plugin Virtuelle Maschinen und wählen Sie seinen Speicher.',
+      'Virtuelle Maschinen ist ein Plugin des App Centers: Installieren Sie es zuerst dort.',
+    toSettings: 'In der Systemsteuerung einrichten',
+    notSetUp:
+      'Wählen Sie zuerst den Speicher der virtuellen Maschinen, in der Systemsteuerung unter Dienste.',
     toAppCenter: 'App Center öffnen',
     restored: {
       notInstalled:
@@ -4278,11 +4296,12 @@ const de: Messages = {
       keys: 'API-Schlüssel Token Anthropic OpenAI Claude Abo Geheimnis Gateway',
       log: 'Audit Verlauf wer Änderungen',
     },
-    notReady:
-      'Installieren Sie zuerst im App Center das Plugin Sandboxen und wählen Sie seinen Speicher.',
+    notReady: 'Sandboxen ist ein Plugin des App Centers: Installieren Sie es zuerst dort.',
+    toSettings: 'In der Systemsteuerung einrichten',
+    notSetUp: 'Wählen Sie zuerst den Speicher der Sandboxen, in der Systemsteuerung unter Dienste.',
     toAppCenter: 'App Center öffnen',
     noBase:
-      'Es gibt noch kein Basis-Image, daher lässt sich keine Sandbox anlegen: Bauen Sie eines im App Center.',
+      'Es gibt noch kein Basis-Image, daher lässt sich keine Sandbox anlegen: Bauen Sie eines in der Systemsteuerung.',
     relayAbsent:
       'Sandboxen können nicht starten: Das Relay, ihr einziger Weg nach draußen, läuft nicht. Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
     summary:
@@ -4518,7 +4537,7 @@ const de: Messages = {
       disks:
         'Ihre Festplatten sind nicht auf dem Speicher der Sandboxen (eine Konfiguration, wiederhergestellt auf einem neu installierten NAS): Sie lässt sich nur noch entfernen.',
       storage:
-        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher im App Center neu ein. Ist der Pool endgültig weg, lässt sich die Sandbox nur noch entfernen.',
+        'Der Speicher der Sandboxen ist nicht da: Importieren Sie seinen Pool {detail} auf der Seite Speicher, oder richten Sie den Speicher in der Systemsteuerung neu ein. Ist der Pool endgültig weg, lässt sich die Sandbox nur noch entfernen.',
       failed: 'Ihre virtuelle Maschine konnte nicht neu definiert werden: {detail}',
     },
     unrecorded: {
@@ -4933,7 +4952,7 @@ const de: Messages = {
     },
     certificate_not_taken: {
       title: 'Neues Zertifikat für {name} nicht übernommen',
-      body: '{reason} Die Weboberfläche zeigt weiter das bisherige; sie übernimmt das neue bei der täglichen Prüfung auf Erneuerungen, oder es lässt sich im ACME-Client (App Center) erneut ausstellen.',
+      body: '{reason} Die Weboberfläche zeigt weiter das bisherige; sie übernimmt das neue bei der täglichen Prüfung auf Erneuerungen, oder es lässt sich in der Systemsteuerung unter Dienste, Let’s Encrypt, erneut ausstellen.',
     },
     backup_failed: {
       title: 'Sicherung „{task}“ fehlgeschlagen',
@@ -5606,8 +5625,8 @@ const de: Messages = {
     invalid_operation: 'Das ist nicht möglich.',
     network: 'Der Server ist nicht erreichbar.',
     in_use: 'Es wird noch genutzt',
-    acme_installed: 'Der ACME-Client ist schon installiert.',
-    acme_not_installed: 'Installieren Sie zuerst den ACME-Client.',
+    acme_installed: 'Let’s Encrypt ist schon installiert.',
+    acme_not_installed: 'Installieren Sie zuerst Let’s Encrypt im App Center.',
     web_server_failed: 'nginx hat die Einstellungen nicht übernommen; nichts wurde geändert',
     would_lock_out: 'Diese Regeln würden diesen Browser aussperren.',
     other_host:
@@ -5638,7 +5657,7 @@ const de: Messages = {
     sandbox_relay_absent:
       'Das Relay, der einzige Weg der Sandboxen nach draußen, läuft nicht: Installieren Sie das Plugin im App Center erneut oder starten Sie das NAS neu.',
     sandbox_memory: 'Ein Start ließe dem NAS zu wenig Arbeitsspeicher',
-    sandbox_no_base: 'Es gibt noch kein Basis-Image: Bauen Sie eines im App Center.',
+    sandbox_no_base: 'Es gibt noch kein Basis-Image: Bauen Sie eines in der Systemsteuerung.',
     sandbox_no_folder: 'Die Sandbox arbeitet an keinem Ordner und hat daher keine Prüfpunkte.',
     sandbox_disks_missing:
       'Die Festplatten der Sandbox sind nicht da: Sie lässt sich nur noch entfernen.',

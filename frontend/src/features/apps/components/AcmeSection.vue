@@ -18,10 +18,12 @@ import type { AcmeAccount, AcmeChallenge, Certificate } from '@/shared/api/types
 import { problemMessage } from '@/shared/i18n'
 import { useJobsStore } from '@/shared/jobs/store'
 import { formatDateTime } from '@/shared/lib/format'
+import { useOpenApp } from '@/shared/lib/window-section'
 import { ActionMenu, type Action } from '@/shared/ui/action-menu'
 import { Alert } from '@/shared/ui/alert'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
+import { PageHeader } from '@/shared/ui/page'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { PanelSection } from '@/shared/ui/section'
 
@@ -39,7 +41,11 @@ import AcmeCertificateDialog from './AcmeCertificateDialog.vue'
 import AcmeChallengeDialog from './AcmeChallengeDialog.vue'
 import AcmeLogDialog from './AcmeLogDialog.vue'
 
+/** Its settings, a page of the control panel, or else what it is and its installation. */
+defineProps<{ settings?: boolean }>()
+
 const { t } = useI18n()
+const openApp = useOpenApp()
 const client = useQueryClient()
 const jobs = useJobsStore()
 const actions = useAcmeActions()
@@ -205,7 +211,13 @@ const row = 'flex items-center gap-3 rounded-lg border bg-card px-3 py-2.5'
 <template>
   <div class="grid gap-6">
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <header class="flex flex-wrap items-center gap-5 px-2">
+    <PageHeader
+      v-if="settings"
+      class="mb-0!"
+      :title="t('appStore.acme.name')"
+      :description="t('appStore.acme.subtitle')"
+    />
+    <header v-else class="flex flex-wrap items-center gap-5 px-2">
       <span
         class="grid size-20 shrink-0 place-items-center rounded-tile bg-linear-to-br from-emerald-400 to-teal-600 text-white shadow-sm"
       >
@@ -226,9 +238,17 @@ const row = 'flex items-center gap-3 rounded-lg border bg-card px-3 py-2.5'
         @click="install"
         >{{ t('appStore.install') }}</Button
       >
+      <Button
+        v-else-if="installed && openApp"
+        size="lg"
+        class="rounded-full px-6"
+        data-testid="plugin-configure"
+        @click="openApp('settings', 'service-acme')"
+        >{{ t('appStore.plugins.configure') }}</Button
+      >
     </header>
 
-    <dl class="grid grid-cols-3 gap-y-4 border-y py-4 text-sm">
+    <dl v-if="!settings" class="grid grid-cols-3 gap-y-4 border-y py-4 text-sm">
       <div :class="fact">
         <dt class="text-xs text-muted-foreground">{{ t('appStore.docker.status') }}</dt>
         <dd class="font-medium">
@@ -260,7 +280,7 @@ const row = 'flex items-center gap-3 rounded-lg border bg-card px-3 py-2.5'
         >{{ installFailed.error_detail }}</pre>
     </div>
 
-    <template v-if="installed">
+    <template v-if="settings && installed">
       <PanelSection :title="t('appStore.acme.certificates')">
         <template #actions>
           <Button size="sm" variant="secondary" :disabled="!ready" @click="editCertificate(null)">
@@ -390,12 +410,12 @@ const row = 'flex items-center gap-3 rounded-lg border bg-card px-3 py-2.5'
       </div>
     </template>
 
-    <section class="grid gap-2 border-b pb-6">
+    <section v-if="!settings" class="grid gap-2 border-b pb-6">
       <h3 :class="heading">{{ t('appStore.description') }}</h3>
       <p class="text-sm leading-relaxed text-muted-foreground">{{ t('appStore.acme.about') }}</p>
       <p class="text-sm leading-relaxed text-muted-foreground">{{ t('appStore.acme.aboutUse') }}</p>
     </section>
-    <section class="grid gap-2 text-sm">
+    <section v-if="!settings" class="grid gap-2 text-sm">
       <h3 :class="heading">{{ t('appStore.needs') }}</h3>
       <ul class="grid list-disc gap-1.5 pl-5 text-muted-foreground">
         <li>{{ t('appStore.acme.needsPackages') }}</li>

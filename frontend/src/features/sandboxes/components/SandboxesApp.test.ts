@@ -97,14 +97,26 @@ beforeEach(() => {
 })
 
 describe('the Sandboxes app', () => {
-  it('points to the App Center until the plugin and its storage are set up', async () => {
-    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ storage: null, ready: false }))
+  it('points to the App Center until the plugin is installed', async () => {
+    on(
+      'GET',
+      '/api/v1/sandboxes/plugin',
+      sandboxPlugin({ installed: false, storage: null, ready: false }),
+    )
     await mountSandboxes()
     expect(page()).toContain(t('sandboxes.notReady'))
     expect(called('GET', '/api/v1/sandboxes')).toHaveLength(0)
     expect(document.querySelector('nav')).toBeNull()
     await click(t('sandboxes.toAppCenter'))
     expect(openApp).toHaveBeenCalledWith('apps', 'sandboxes')
+  })
+
+  it('points to its page in the control panel until its storage is set up', async () => {
+    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ storage: null, ready: false }))
+    await mountSandboxes()
+    expect(page()).toContain(t('sandboxes.notSetUp'))
+    await click(t('sandboxes.toSettings'))
+    expect(openApp).toHaveBeenCalledWith('settings', 'service-sandboxes')
   })
 
   it('says what the sandboxes take of the machine, and has them and their log in its sidebar', async () => {
@@ -247,14 +259,14 @@ describe('the Sandboxes app', () => {
     expect(within('sb-api', t('sandboxes.start')).disabled).toBe(false)
   })
 
-  it('makes none until a base image is built, and points to the App Center for it', async () => {
+  it('makes none until a base image is built, and points to the control panel for it', async () => {
     on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ready: false }))
     await mountSandboxes()
     expect(page()).toContain(t('sandboxes.noBase'))
     expect(button(new RegExp(t('sandboxes.create'))).disabled).toBe(true)
     const alert = document.querySelector('[data-testid="sandboxes-no-base"]')!
     ;[...alert.querySelectorAll('button')][0]!.click()
-    expect(openApp).toHaveBeenCalledWith('apps', 'sandboxes')
+    expect(openApp).toHaveBeenCalledWith('settings', 'service-sandboxes')
   })
 
   it('offers to make the first one', async () => {

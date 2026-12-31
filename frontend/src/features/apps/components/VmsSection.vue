@@ -13,8 +13,12 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ModalDialog } from '@/shared/ui/dialog'
 import { Label } from '@/shared/ui/label'
+import { PageHeader } from '@/shared/ui/page'
 
 import { installVms, setUpVmStorage, useVmPlugin, vmsReady } from '../vms'
+
+/** Its settings, a page of the control panel, or else what it is and its installation. */
+defineProps<{ settings?: boolean }>()
 
 const { t } = useI18n()
 const client = useQueryClient()
@@ -114,7 +118,20 @@ const select =
 <template>
   <div class="grid gap-6">
     <Alert v-if="error" variant="destructive">{{ problemMessage(error) }}</Alert>
-    <header class="flex flex-wrap items-center gap-5 px-2">
+    <PageHeader
+      v-if="settings"
+      class="mb-0!"
+      :title="t('appStore.vms.name')"
+      :description="t('appStore.vms.settings')"
+    >
+      <Button v-if="plugin && !plugin.storage" :disabled="!plugin.pools.length" @click="choose">{{
+        t('appStore.vms.choosePlace')
+      }}</Button>
+      <Button v-else-if="ready && openApp" variant="outline" @click="openApp('vms')">{{
+        t('appStore.vms.toApp')
+      }}</Button>
+    </PageHeader>
+    <header v-else class="flex flex-wrap items-center gap-5 px-2">
       <span
         class="grid size-20 shrink-0 place-items-center rounded-tile bg-linear-to-br from-violet-400 to-indigo-600 text-white shadow-sm"
       >
@@ -136,25 +153,26 @@ const select =
         @click="install"
         >{{ t('appStore.install') }}</Button
       >
-      <Button
-        v-else-if="plugin && !plugin.storage"
-        size="lg"
-        class="rounded-full px-6"
-        :disabled="!plugin.pools.length"
-        @click="choose"
-        >{{ t('appStore.vms.choosePlace') }}</Button
-      >
-      <Button
-        v-else-if="ready && openApp"
-        size="lg"
-        variant="outline"
-        class="rounded-full px-6"
-        @click="openApp('vms')"
-        >{{ t('appStore.vms.toApp') }}</Button
-      >
+      <template v-else-if="plugin && openApp">
+        <Button
+          v-if="ready"
+          size="lg"
+          variant="outline"
+          class="rounded-full px-6"
+          @click="openApp('vms')"
+          >{{ t('appStore.vms.toApp') }}</Button
+        >
+        <Button
+          size="lg"
+          class="rounded-full px-6"
+          data-testid="plugin-configure"
+          @click="openApp('settings', 'service-vms')"
+          >{{ t('appStore.plugins.configure') }}</Button
+        >
+      </template>
     </header>
 
-    <section class="grid gap-3" aria-labelledby="vms-hardware">
+    <section v-if="!settings" class="grid gap-3" aria-labelledby="vms-hardware">
       <h3 id="vms-hardware" :class="heading" class="px-2">{{ t('appStore.vms.hardware') }}</h3>
       <ul class="grid gap-2 text-sm">
         <li class="flex items-start gap-3 rounded-lg border p-3" data-testid="vms-kvm">
@@ -295,12 +313,12 @@ const select =
     <Alert v-else-if="plugin && !kvm && !plugin.installed" variant="destructive">{{
       t('appStore.vms.noKvm')
     }}</Alert>
-    <Alert v-if="plugin?.installed && !plugin.storage && !plugin.pools.length">
+    <Alert v-if="settings && plugin?.installed && !plugin.storage && !plugin.pools.length">
       <MonitorCog />
       {{ t('appStore.vms.noPool') }}
     </Alert>
-    <Alert v-if="failure" variant="destructive">{{ failure }}</Alert>
-    <div v-if="failed" class="grid gap-2">
+    <Alert v-if="failure && !choosing" variant="destructive">{{ failure }}</Alert>
+    <div v-if="failed && !settings" class="grid gap-2">
       <Alert variant="destructive">{{ t('appStore.vms.failed') }}</Alert>
       <pre
         v-if="failed.error_detail"
@@ -308,7 +326,7 @@ const select =
         >{{ failed.error_detail }}</pre>
     </div>
 
-    <section class="grid gap-2 border-b pb-6">
+    <section v-if="!settings" class="grid gap-2 border-b pb-6">
       <h3 :class="heading">{{ t('appStore.description') }}</h3>
       <p class="text-sm leading-relaxed text-muted-foreground">{{ t('appStore.vms.about') }}</p>
       <p class="text-sm leading-relaxed text-muted-foreground">
@@ -318,7 +336,7 @@ const select =
         {{ t('appStore.vms.proofOfConcept') }}
       </p>
     </section>
-    <section class="grid gap-2 text-sm">
+    <section v-if="!settings" class="grid gap-2 text-sm">
       <h3 :class="heading">{{ t('appStore.needs') }}</h3>
       <ul class="grid list-disc gap-1.5 pl-5 text-muted-foreground">
         <li>{{ t('appStore.vms.needsKvm') }}</li>

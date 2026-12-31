@@ -284,16 +284,6 @@ describe('the App Center', () => {
     expect(page()).toContain(t('appStore.docker.steps.packages'))
   })
 
-  it('puts Docker’s data on a pool once it is installed', async () => {
-    on('GET', '/api/v1/apps/docker', { ...ready, volume: null })
-    on('POST', '/api/v1/apps/docker', problem(409, 'refused', 'Docker is missing'))
-    await open('docker')
-    await click(t('appStore.docker.choosePlace'))
-    await submit('#docker-place')
-    expect(called('POST', '/api/v1/apps/docker')[0]?.body).toEqual({ pool: 'tank' })
-    expect(page()).toContain(t('errors.refused'))
-  })
-
   it('lists Docker among the plugins, opens it and leads back', async () => {
     await open('plugins')
     expect(page()).toContain(t('appStore.plugins.title'))

@@ -110,16 +110,24 @@ describe('the Sandboxes page', () => {
     expect(text('sandboxes-memory')).toContain(t('appStore.sandboxes.memoryLow'))
   })
 
-  it('puts the storage on a chosen pool as a job, and says when the relay is missing', async () => {
+  it('says when the relay is missing', async () => {
     on(
       'GET',
       '/api/v1/sandboxes/plugin',
       sandboxPlugin({ ...installed, relay: false, relay_enabled: false }),
     )
-    on('POST', '/api/v1/sandboxes/plugin/storage', job('sandboxes.storage', 'tank'))
     await mountApp(SandboxesSection)
     expect(text('sandboxes-relay')).toContain(t('appStore.sandboxes.relayOff'))
     expect(document.querySelector('[data-testid="sandboxes-install-again"]')).toBeNull()
+    // The storage is a setting: the control panel's.
+    expect(page()).not.toContain(t('appStore.vms.choosePlace'))
+  })
+
+  it('puts the storage on a chosen pool as a job', async () => {
+    on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin(installed))
+    on('POST', '/api/v1/sandboxes/plugin/storage', job('sandboxes.storage', 'tank'))
+    await mountApp(SandboxesSection, { props: { settings: true } })
+    expect(document.querySelector('[data-testid="sandboxes-kvm"]')).toBeNull()
     await click(t('appStore.vms.choosePlace'))
     const select = document.querySelector<HTMLSelectElement>('#sandboxes-pool')
     expect(select?.value).toBe('tank')
@@ -135,7 +143,7 @@ describe('the Sandboxes page', () => {
       '/api/v1/sandboxes/bases',
       job('sandboxes.image', 'base-1', { output: ['I: downloading packages with apt...'] }),
     )
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     expect(text('sandboxes-bases')).toContain(t('appStore.sandboxes.noBase'))
     await click(t('appStore.sandboxes.build'))
     expect(called('POST', '/api/v1/sandboxes/bases')).toHaveLength(1)
@@ -166,7 +174,7 @@ describe('the Sandboxes page', () => {
       }),
     )
     on('POST', '/api/v1/sandboxes/bases/2/delete', null)
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     expect(text('sandboxes-base-3')).toContain(t('appStore.sandboxes.newest'))
     expect(text('sandboxes-base-3')).toContain('6.12.57+deb13-cloud-amd64')
     expect(text('sandboxes-base-1')).toContain(t('appStore.sandboxes.usedBy', { names: 'website' }))
@@ -182,7 +190,7 @@ describe('the Sandboxes page', () => {
     expect(called('POST', '/api/v1/sandboxes/bases/2/delete')).toHaveLength(1)
   })
 
-  it('opens the Sandboxes app once a base image is ready', async () => {
+  it('leads to its settings once installed, and to the Sandboxes app once a base image is ready', async () => {
     const openApp = vi.fn()
     const mountIn = () =>
       mountApp(SandboxesSection, {
@@ -195,6 +203,8 @@ describe('the Sandboxes page', () => {
     on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, storage: tank }))
     const before = await mountIn()
     expect(document.querySelector('[data-testid="sandboxes-open"]')).toBeNull()
+    await click(t('appStore.plugins.configure'))
+    expect(openApp).toHaveBeenCalledWith('settings', 'service-sandboxes')
     before.wrapper.unmount()
     on(
       'GET',
@@ -227,7 +237,7 @@ describe('the Sandboxes page', () => {
       '/api/v1/sandboxes/plugin',
       sandboxPlugin({ ...installed, storage: tank, unused_storage: ['cold'] }),
     )
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     expect(text('sandboxes-unused-storage')).toContain(
       i18n.global.t('appStore.sandboxes.unusedStorage', { pools: 'cold' }, 1),
     )
@@ -240,7 +250,7 @@ describe('the Sandboxes page', () => {
       '/api/v1/sandboxes/plugin/storage/delete',
       problem(409, 'sandboxes_storage_in_use', 'base-1'),
     )
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-storage-remove"]')?.click()
     await settle()
     expect(page()).toContain(t('appStore.sandboxes.storageRemoveTitle', { pool: 'tank' }))
@@ -259,7 +269,7 @@ describe('the Sandboxes page', () => {
     const path = '/api/v1/sandboxes/plugin/storage/delete'
     on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, storage: tank }))
     on('POST', path, problem(409, 'sandbox_storage_missing', 'tank'))
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-storage-remove"]')?.click()
     await settle()
     const confirm = () =>
@@ -294,7 +304,7 @@ describe('the Sandboxes page', () => {
       '/api/v1/sandboxes/plugin',
       sandboxPlugin({ ...installed, storage: tank, bases: [base] }),
     )
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     expect(document.querySelector('[data-testid="sandboxes-storage-remove"]')).toBeNull()
   })
 
@@ -320,7 +330,7 @@ describe('the Sandboxes page', () => {
       '/api/v1/sandboxes/bases/2/delete',
       problem(409, 'refused', 'a disk is cloned from it'),
     )
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-remove-2"]')?.click()
     await settle()
     document.querySelector<HTMLButtonElement>('[data-testid="sandboxes-remove-confirm"]')?.click()
@@ -332,7 +342,7 @@ describe('the Sandboxes page', () => {
   it('says why a build is refused, in the server’s words', async () => {
     on('GET', '/api/v1/sandboxes/plugin', sandboxPlugin({ ...installed, storage: tank }))
     on('POST', '/api/v1/sandboxes/bases', problem(409, 'sandbox_base_building'))
-    await mountApp(SandboxesSection)
+    await mountApp(SandboxesSection, { props: { settings: true } })
     await click(t('appStore.sandboxes.build'))
     expect(page()).toContain(t('errors.sandbox_base_building'))
   })
