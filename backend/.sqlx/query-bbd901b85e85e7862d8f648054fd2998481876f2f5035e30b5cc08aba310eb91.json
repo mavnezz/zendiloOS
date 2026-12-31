@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT expires_at, told FROM tailscale_key WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "expires_at",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tailscale_key",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "told",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tailscale_key",
+            "name": "told"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "bbd901b85e85e7862d8f648054fd2998481876f2f5035e30b5cc08aba310eb91"
+}

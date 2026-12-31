@@ -106,6 +106,7 @@ impl FakeHost {
             zfs_ready: true,
             interrupted: *self.interrupted.lock().unwrap(),
             boot: Some(BootChoice { kernel: Some(KERNEL.into()), reason: BootReason::Newest, detail: None }),
+            skipped_archives: Vec::new(),
         }
     }
 }

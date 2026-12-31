@@ -51,6 +51,7 @@ pub const API_V1: &str = "/api/v1";
         (name = "sandboxes", description = "Sandboxes, small VMs for coding agents: the plugin, its storage, the base images and the sandboxes themselves"),
         (name = "backup", description = "Backup tasks: the plugin, tasks to places on the NAS and rsync servers, their log, restores"),
         (name = "ups", description = "A UPS through Network UPS Tools: where it is, when the NAS shuts down on battery, the devices that follow it"),
+        (name = "tailscale", description = "The Tailscale plugin: the NAS signed in to its owner's network, connected, and that network's devices"),
     ),
     components(schemas(
         routes::live::LiveRequest,

@@ -118,6 +118,8 @@ esac
             upsd: "/bin/false".into(),
             upsmon: "/bin/false".into(),
             nut_scanner: "/bin/false".into(),
+            tailscale: "/bin/false".into(),
+            tailscaled: "/bin/false".into(),
             rclone: "/bin/false".into(),
             dockerd: any,
         };

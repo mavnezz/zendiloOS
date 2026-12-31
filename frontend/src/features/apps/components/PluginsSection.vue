@@ -5,6 +5,7 @@ import {
   HardDriveDownload,
   MonitorCog,
   SquareTerminal,
+  Waypoints,
 } from 'lucide-vue-next'
 import { type Component, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -16,9 +17,10 @@ import { useAcmePlugin, useCertificates } from '../acme'
 import { useDocker } from '../api'
 import { useBackupPlugin } from '../backup'
 import { sandboxesStage, useSandboxPlugin } from '../sandboxes'
+import { tailscaleBadge, useTailscale } from '../tailscale'
 import { useVmPlugin, vmsReady } from '../vms'
 
-type PluginId = 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup'
+type PluginId = 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup' | 'tailscale'
 /** A plugin's state in a word, and how it is shown. */
 interface State {
   text: string
@@ -103,6 +105,18 @@ const backupState = computed<State>(() => {
     : { text: t('appStore.backup.notInstalled'), variant: 'secondary' }
 })
 
+const { data: tailscale } = useTailscale()
+/** The Tailscale plugin in a word: where the NAS stands in its network. */
+const tailscaleState = computed<State>(() => {
+  if (running('tailscale.install'))
+    return { text: t('appStore.plugins.installing'), variant: 'warning' }
+  if (!tailscale.value) return { text: '–', variant: 'secondary' }
+  const node = tailscale.value.node
+  return node
+    ? { text: t(`appStore.tailscale.states.${node.state}`), variant: tailscaleBadge(node) }
+    : { text: t('appStore.tailscale.notInstalled'), variant: 'secondary' }
+})
+
 interface Plugin {
   id: PluginId
   name: string
@@ -158,6 +172,14 @@ const plugins = computed<Plugin[]>(() => [
     icon: HardDriveDownload,
     colours: 'from-amber-400 to-orange-600',
     state: backupState.value,
+  },
+  {
+    id: 'tailscale',
+    name: t('appStore.tailscale.name'),
+    subtitle: t('appStore.tailscale.subtitle'),
+    icon: Waypoints,
+    colours: 'from-slate-500 to-slate-800',
+    state: tailscaleState.value,
   },
 ])
 </script>

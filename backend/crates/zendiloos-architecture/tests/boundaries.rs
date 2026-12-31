@@ -35,6 +35,7 @@ const CONTEXTS: &[&str] = &[
     "zendiloos-backup",
     "zendiloos-recovery",
     "zendiloos-ups",
+    "zendiloos-tailscale",
 ];
 
 /// What the contexts share: the kernel, jobs and notifications.
@@ -140,7 +141,9 @@ fn allowed(name: &str, members: &BTreeSet<String>) -> Option<BTreeSet<String>> {
         "zendiloos-firewall" => set(&["zendiloos-kernel", "zendiloos-notify"]),
         "zendiloos-vms" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
         "zendiloos-sandboxes" => set(&["zendiloos-kernel", "zendiloos-jobs"]),
-        "zendiloos-ups" => set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"]),
+        "zendiloos-ups" | "zendiloos-tailscale" => {
+            set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"])
+        }
         "zendiloos-backup" | "zendiloos-recovery" => {
             set(&["zendiloos-kernel", "zendiloos-jobs", "zendiloos-notify"])
         }

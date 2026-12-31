@@ -55,6 +55,7 @@ checks and how to run it.
 | `vm-web-server-test` | the web interface's ports and certificates (a new port confirmed after signing in again there), ACME, HSTS with an issued certificate and turned off again |
 | `vm-notify-test` | notifications by e-mail and webhook |
 | `vm-ups-test` | a UPS: Network UPS Tools installed from its page, NUT's simulated UPS followed, a power cut and its end told, its state passed on to other devices with their account, the VM powered off below the charge set and, following a second NUT server as another device's, after its minutes on battery, its shutdown told by the clock; started again, a UPS gone silent told |
+| `vm-tailscale-test` | Tailscale's plugin: installed from its own archive and nothing else taken from there, the page to sign in at, a dead and a wrongly signed archive that do not stop a check for updates, a refusal of the firewall that stands against Tailscale's accept, nothing left after the removal; no sign-in, which takes an account |
 | `vm-network-test` | changing a card's addresses, a change that cuts the VM off going back |
 | `vm-network-takeover-test` | taking the network over from ifupdown, confirmed and not (VM 3) |
 | `vm-network-bridge-test` | bridges, bonds and VLANs, frames bridged past Docker's FORWARD chain (VM 3, with spare cards) |
@@ -119,7 +120,7 @@ shell has no pipefail. `just check` refuses such pipes
 |---|---|---|---|
 | storage | the pool tank on the NVMe disk | storage, pool-delete, enclosure, removable, notify | 17 min |
 | sharing | the pools apps (NVMe) and tank (a SATA disk), Docker on apps, NFS on | sharing, permissions, services, accounts, two-factor, backup | 14 min |
-| security | set up only | security, ssh, hostname, web-server, ups | 20 min |
+| security | set up only | security, ssh, hostname, web-server, ups, tailscale | 25 min |
 | docker | the pool apps (NVMe), Docker on it, Uptime Kuma from the App Center as a project | docker-install, docker, app-center, project-pins, docker-volumes, firewall | 19 min |
 | vms | the pools apps and tank; Debian's kernel instead of the cloud one, for a USB controller | network, vms, vm-backup | 15 min |
 | sandboxes | the pools apps (NVMe) and tank; 8 GiB and 4 CPUs (`ZENDILOOS_VM_MEMORY`, `ZENDILOOS_VM_CPUS`), for a sandbox of 2 GiB beside the NAS's reserve; `ZENDILOOS_SANDBOXES_REBOOT=1`, so the test restarts it for the start with the NAS | sandboxes | 30 min |

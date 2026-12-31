@@ -61,6 +61,8 @@ impl Host {
             upsd: if installed { script("upsd", "") } else { missing.clone() },
             upsmon: if installed { script("upsmon", "") } else { missing.clone() },
             nut_scanner: if installed { script("nut-scanner", "") } else { missing.clone() },
+            tailscale: missing.clone(),
+            tailscaled: missing.clone(),
             ..Tools::default()
         };
         let snmp_driver = root.join("snmp-ups");

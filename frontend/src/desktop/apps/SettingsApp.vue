@@ -6,6 +6,7 @@ import UsersPage from '@/features/accounts/components/UsersPage.vue'
 import AcmeSection from '@/features/apps/components/AcmeSection.vue'
 import DockerSection from '@/features/apps/components/DockerSection.vue'
 import SandboxesPluginSection from '@/features/apps/components/SandboxesSection.vue'
+import TailscalePage from '@/features/apps/components/TailscalePage.vue'
 import VmsSection from '@/features/apps/components/VmsSection.vue'
 import { useSessionStore } from '@/features/auth/store'
 import ChannelsSection from '@/features/channels/components/ChannelsSection.vue'
@@ -164,6 +165,7 @@ const { data: pools } = useQuery({
     <AcmeSection v-else-if="section === 'service-acme'" settings />
     <VmsSection v-else-if="section === 'service-vms'" settings />
     <SandboxesPluginSection v-else-if="section === 'service-sandboxes'" settings />
+    <TailscalePage v-else-if="section === 'service-tailscale'" />
     <SecurityPage v-else-if="section === 'security'" />
     <div v-else-if="section === 'notifications'">
       <PageHeader

@@ -125,7 +125,13 @@ pub struct Network {
     /// `tap`). Docker's hold only containers, whatever they are named; the
     /// firewall keeps connections from outside off every bridge but these.
     pub own_bridges: Vec<String>,
+    /// The NAS's ends of private networks (Tailscale's), not shown among
+    /// its connections: the firewall's rules can name them.
+    pub private_networks: Vec<Interface>,
 }
+
+/// The interface Tailscale makes, always the same.
+const TAILSCALE: &str = "tailscale0";
 
 impl Network {
     pub fn new(
@@ -151,6 +157,7 @@ impl Network {
             .map(|i| i.name.clone())
             .collect();
         own_bridges.sort_unstable();
+        let private_networks = interfaces.iter().filter(|i| i.name == TAILSCALE).cloned().collect();
         let mut interfaces: Vec<Interface> = interfaces.into_iter().filter(Interface::matters).collect();
         interfaces.sort_by(|a, b| a.name.cmp(&b.name));
         for interface in &mut interfaces {
@@ -158,7 +165,7 @@ impl Network {
             interface.addresses.sort_by_key(|a| (a.scope != AddressScope::Global, a.ip.is_ipv6()));
         }
         default_routes.sort_by_key(|route| (route.metric, route.gateway.is_ipv6()));
-        Self { interfaces, default_routes, name_servers, docker_bridges, own_bridges }
+        Self { interfaces, default_routes, name_servers, docker_bridges, own_bridges, private_networks }
     }
 }
 
@@ -265,6 +272,25 @@ mod tests {
             vec![],
         );
         assert_eq!(network.own_bridges, ["br-lan", "virbr0"]);
+    }
+
+    /// Tailscale's end is a `tun` like a VM's: not shown, but the
+    /// firewall's rules can name it.
+    #[test]
+    fn a_private_networks_end_is_kept_apart_from_the_connections() {
+        let tun = || InterfaceKind::Other("tun".into());
+        let network = Network::new(
+            vec![
+                interface("enp1s0", InterfaceKind::Ethernet),
+                interface("tailscale0", tun()),
+                interface("vnet0", tun()),
+            ],
+            vec![],
+            vec![],
+        );
+        let names = |of: &[Interface]| of.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&network.interfaces), ["enp1s0"]);
+        assert_eq!(names(&network.private_networks), ["tailscale0"]);
     }
 
     #[test]

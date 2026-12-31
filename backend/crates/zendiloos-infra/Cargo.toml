@@ -15,6 +15,7 @@ zendiloos-firewall.workspace = true
 zendiloos-containers.workspace = true
 zendiloos-updates.workspace = true
 zendiloos-ups.workspace = true
+zendiloos-tailscale.workspace = true
 zendiloos-catalog.workspace = true
 zendiloos-exec.workspace = true
 zendiloos-identity.workspace = true
@@ -66,6 +67,7 @@ zendiloos-apps = { workspace = true, features = ["testing"] }
 zendiloos-containers = { workspace = true, features = ["testing"] }
 zendiloos-updates = { workspace = true, features = ["testing"] }
 zendiloos-ups = { workspace = true, features = ["testing"] }
+zendiloos-tailscale = { workspace = true, features = ["testing"] }
 zendiloos-identity = { workspace = true, features = ["testing"] }
 zendiloos-sharing = { workspace = true, features = ["testing"] }
 zendiloos-storage = { workspace = true, features = ["testing"] }

@@ -41,6 +41,7 @@ import {
   Store,
   Terminal,
   UserRound,
+  Waypoints,
 } from 'lucide-vue-next'
 import { type AsyncComponentLoader, type Component, defineAsyncComponent } from 'vue'
 
@@ -60,7 +61,7 @@ export type AppId =
   | 'backup'
 
 /** What the App Center installs beside its apps. */
-export type PluginId = 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup'
+export type PluginId = 'docker' | 'acme' | 'vms' | 'sandboxes' | 'backup' | 'tailscale'
 
 /** A page inside an app: found by the launcher's search, opened directly. */
 export interface AppSection {
@@ -223,6 +224,14 @@ const SETTINGS_PAGES: AppSection[] = [
     group: 'controlPanel.groupPlugins',
     permission: 'sandboxes.manage',
     requires: 'sandboxes',
+  },
+  {
+    id: 'service-tailscale',
+    label: 'appStore.tailscale.name',
+    icon: Waypoints,
+    group: 'controlPanel.groupPlugins',
+    permission: 'system.manage',
+    requires: 'tailscale',
   },
   {
     id: MONITOR_SECTION,

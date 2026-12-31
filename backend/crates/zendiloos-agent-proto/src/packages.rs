@@ -36,6 +36,13 @@ pub enum PackageTask {
     /// SSH server to vsock is masked, and the relay's unit, which the
     /// package brings, enabled.
     InstallSandboxes,
+    /// `tailscale` from Tailscale's own archive, which Debian does not
+    /// have: the archive is added with its key (which zendiloOS's package
+    /// brings), and nothing but this package is ever taken from it.
+    InstallTailscale,
+    /// Tailscale signed out and removed, with its archive, its settings and
+    /// its key for the network.
+    RemoveTailscale,
     /// `systemd-resolved` from Debian, for taking the network over from
     /// ifupdown (systemd-networkd comes with `systemd`). The network stays
     /// as it was: installing it switches `/etc/resolv.conf` to it, which
@@ -53,13 +60,15 @@ pub enum PackageTask {
 }
 
 impl PackageTask {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::InstallDocker,
         Self::InstallAcme,
         Self::InstallVms,
         Self::InstallBackup,
         Self::InstallUps,
         Self::InstallSandboxes,
+        Self::InstallTailscale,
+        Self::RemoveTailscale,
         Self::InstallNetworkd,
         Self::Check,
         Self::Update,
@@ -75,6 +84,8 @@ impl PackageTask {
             Self::InstallBackup => "install-backup",
             Self::InstallUps => "install-ups",
             Self::InstallSandboxes => "install-sandboxes",
+            Self::InstallTailscale => "install-tailscale",
+            Self::RemoveTailscale => "remove-tailscale",
             Self::InstallNetworkd => "install-networkd",
             Self::Check => "check",
             Self::Update => "update",
@@ -250,6 +261,11 @@ pub struct PackageReport {
     /// runner before zendiloOS chose.
     #[serde(default)]
     pub boot: Option<BootKernel>,
+    /// The archives beside Debian's that apt could not read and which the
+    /// run therefore went without, by host: their packages were not looked
+    /// at, Debian's were.
+    #[serde(default)]
+    pub skipped_archives: Vec<String>,
 }
 
 /// Which kernel GRUB starts next, and why (docs/architecture.md, 4.10):
@@ -373,6 +389,8 @@ mod tests {
         assert_eq!(PackageTask::parse("install-vms"), Some(PackageTask::InstallVms));
         assert_eq!(PackageTask::parse("install-networkd"), Some(PackageTask::InstallNetworkd));
         assert_eq!(PackageTask::parse("install-sandboxes"), Some(PackageTask::InstallSandboxes));
+        assert_eq!(PackageTask::parse("install-tailscale"), Some(PackageTask::InstallTailscale));
+        assert_eq!(PackageTask::parse("remove-tailscale"), Some(PackageTask::RemoveTailscale));
         assert_eq!(PackageTask::parse("finish"), Some(PackageTask::Finish));
         assert!(PackageTask::Update.updates() && PackageTask::Finish.updates());
         assert!(!PackageTask::Check.updates() && !PackageTask::InstallDocker.updates());

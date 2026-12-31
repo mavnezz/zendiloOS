@@ -50,6 +50,7 @@ mod server;
 mod sharing;
 mod sign_ins;
 mod ssh;
+mod tailscale;
 mod time;
 mod ups;
 mod vm_backup_unit;

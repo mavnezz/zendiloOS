@@ -207,6 +207,10 @@ ExecStart=/usr/libexec/zendiloos/zendiloos-agent
 #   unit: this sandbox has no USB devices; that unit has those alone, an
 #   allow-list of the file system as the backup units have, no
 #   capabilities, no IP network and no connect();
+# - Tailscale: its command line is run here and speaks to tailscaled over
+#   its socket in /run; tailscaled itself is a unit of its package. That and
+#   its archive are added and removed by the package runner, outside this
+#   sandbox;
 # The contents of volumes are the files agent's (zendiloos-files.service).
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_READ_SEARCH

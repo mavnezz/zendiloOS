@@ -35,8 +35,8 @@ use zendiloos_agent_proto::{
     AgentTransport, BootKernel, BootReason, CheckpointWhy, DiskName, ErrorCode, FileLocation, FileRoot,
     Layout, PROTOCOL_VERSION, PackageReport, PackageRun, PackageRunState, PackageTask, Report, Request,
     RequestId, Response, SandboxChange, SandboxChangeKind, SandboxCheckpointFacts, SandboxId, ShareName,
-    SmbClientRanges, SmbSignInFile, SmbSignInPosition, SmbWrongPasswords, SnapshotLabel, TerminalSize,
-    TransportError, UpgradablePackage,
+    SmbClientRanges, SmbSignInFile, SmbSignInPosition, SmbWrongPasswords, SnapshotLabel, TailscaleDevice,
+    TailscaleState, TailscaleStatus, TerminalSize, TransportError, UpgradablePackage,
 };
 use zendiloos_fileops::{FileError, ShareRoot};
 
@@ -62,6 +62,65 @@ pub type SimClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 struct SimUps {
     installed: bool,
     config: Option<zendiloos_agent_proto::UpsConfig>,
+}
+
+/// Tailscale as the simulated machine has it. Asked to sign in, it is
+/// signed in a few seconds later, as if someone had done it at the page.
+#[derive(Debug, Default)]
+struct SimTailscale {
+    installed: bool,
+    signed_in: bool,
+    connected: bool,
+    asked: Option<std::time::Instant>,
+}
+
+impl SimTailscale {
+    /// Long enough to look at the page, short enough to wait for.
+    const SIGN_IN: std::time::Duration = std::time::Duration::from_secs(8);
+
+    fn node(&mut self) -> TailscaleStatus {
+        if self.asked.is_some_and(|asked| asked.elapsed() >= Self::SIGN_IN) {
+            (self.signed_in, self.connected, self.asked) = (true, true, None);
+        }
+        let state = match (self.signed_in, self.connected) {
+            (false, _) => TailscaleState::NeedsLogin,
+            (true, false) => TailscaleState::Stopped,
+            (true, true) => TailscaleState::Connected,
+        };
+        if !self.signed_in {
+            return TailscaleStatus {
+                sign_in_url: self.asked.map(|_| "https://login.tailscale.com/a/simulated".into()),
+                ..TailscaleStatus::only(state)
+            };
+        }
+        let at = |days: i64| {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_secs());
+            let now = i64::try_from(now).unwrap_or(0);
+            jiff::Timestamp::from_second(now + days * 24 * 3600).map(|at| at.to_string()).ok()
+        };
+        let device = |name: &str, os: &str, last: u8, online: bool| TailscaleDevice {
+            name: format!("{name}.tail1234.ts.net"),
+            os: os.into(),
+            addresses: vec![std::net::IpAddr::from([100, 64, 0, last])],
+            online,
+            last_seen: if online { None } else { at(-3) },
+            account: Some("someone@example.org".into()),
+        };
+        TailscaleStatus {
+            name: Some("zendiloos.tail1234.ts.net".into()),
+            addresses: vec![std::net::IpAddr::from([100, 64, 0, 1])],
+            network: Some("someone@example.org".into()),
+            account: Some("someone@example.org".into()),
+            key_expires_at: at(180),
+            devices: vec![device("phone", "iOS", 2, true), device("laptop", "linux", 3, false)],
+            ..TailscaleStatus::only(state)
+        }
+    }
+
+    fn answer(&mut self) -> Response {
+        let node = self.installed.then(|| self.node());
+        Response::Tailscale { installed: self.installed, node }
+    }
 }
 
 /// SMB as the simulated machine has it: whom it refuses, and the wrong
@@ -111,6 +170,7 @@ pub struct SimulatedAgent {
     sandboxes: Mutex<sandboxes::SimSandboxes>,
     backup: Mutex<backup::SimBackup>,
     ups: Mutex<SimUps>,
+    tailscale: Mutex<SimTailscale>,
     smb: Mutex<SimSmb>,
 }
 
@@ -236,8 +296,10 @@ impl SimPackages {
             | PackageTask::InstallVms
             | PackageTask::InstallBackup
             | PackageTask::InstallUps
+            | PackageTask::InstallTailscale
             | PackageTask::InstallNetworkd => &[(0, "lists"), (1, "install"), (3, "")],
             PackageTask::InstallSandboxes => &[(0, "lists"), (1, "install"), (3, "host"), (4, "")],
+            PackageTask::RemoveTailscale => &[(0, "remove"), (2, "")],
             PackageTask::Check => &[(0, "lists"), (2, "")],
             PackageTask::Update if run.release.is_some() => {
                 &[(0, "lists"), (1, "debian"), (3, "zendiloos"), (4, "modules"), (5, "")]
@@ -260,6 +322,8 @@ impl SimPackages {
                         | PackageTask::InstallVms
                         | PackageTask::InstallBackup
                         | PackageTask::InstallUps
+                        | PackageTask::InstallTailscale
+                        | PackageTask::RemoveTailscale
                         | PackageTask::InstallSandboxes
                         | PackageTask::InstallNetworkd
                 ) {
@@ -298,6 +362,7 @@ impl SimPackages {
             zfs_ready: true,
             interrupted: false,
             // GRUB starts the newest kernel, which has its ZFS module.
+            skipped_archives: Vec::new(),
             boot: Some(BootKernel {
                 kernel: Some(if updated { "6.12.57+deb13-amd64" } else { SIM_KERNEL }.into()),
                 reason: BootReason::Newest,
@@ -446,6 +511,7 @@ impl SimulatedAgent {
             sandboxes: Mutex::default(),
             backup: Mutex::default(),
             ups: Mutex::default(),
+            tailscale: Mutex::default(),
             smb: Mutex::default(),
         }
     }
@@ -857,6 +923,14 @@ impl AgentTransport for SimulatedAgent {
                     run.state == PackageRunState::Succeeded && run.task == PackageTask::InstallUps
                 }) {
                     self.ups.lock().unwrap_or_else(PoisonError::into_inner).installed = true;
+                }
+                if let Some(run) = run.as_ref().filter(|run| run.state == PackageRunState::Succeeded) {
+                    let mut tailscale = self.tailscale.lock().unwrap_or_else(PoisonError::into_inner);
+                    match run.task {
+                        PackageTask::InstallTailscale => tailscale.installed = true,
+                        PackageTask::RemoveTailscale => *tailscale = SimTailscale::default(),
+                        _ => {}
+                    }
                 }
                 if run.as_ref().is_some_and(|run| {
                     run.state == PackageRunState::Succeeded && run.task == PackageTask::InstallNetworkd
@@ -1352,6 +1426,24 @@ impl AgentTransport for SimulatedAgent {
                     Some(_) => Response::Done,
                     None => error(ErrorCode::Forbidden, "no change waits for confirmation"),
                 }
+            }
+            Request::TailscaleState {} => {
+                self.tailscale.lock().unwrap_or_else(PoisonError::into_inner).answer()
+            }
+            Request::ConnectTailscale {} | Request::DisconnectTailscale {} | Request::SignOutTailscale {} => {
+                let mut tailscale = self.tailscale.lock().unwrap_or_else(PoisonError::into_inner);
+                if !tailscale.installed {
+                    return Ok(error(ErrorCode::Failed, "Tailscale is not installed"));
+                }
+                match request {
+                    Request::ConnectTailscale {} if tailscale.signed_in => tailscale.connected = true,
+                    Request::ConnectTailscale {} => tailscale.asked = Some(std::time::Instant::now()),
+                    Request::DisconnectTailscale {} => {
+                        (tailscale.connected, tailscale.asked) = (false, None);
+                    }
+                    _ => *tailscale = SimTailscale { installed: true, ..SimTailscale::default() },
+                }
+                tailscale.answer()
             }
             Request::UpsFacts {} => {
                 let installed = self.ups.lock().unwrap_or_else(PoisonError::into_inner).installed;

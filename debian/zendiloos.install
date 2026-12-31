@@ -1,5 +1,6 @@
 packaging/etc/zendiloosd.toml etc/zendiloos/
 packaging/etc/agent.toml etc/zendiloos/
+packaging/tailscale/tailscale-archive-keyring.gpg usr/share/zendiloos/
 packaging/nginx/zendiloos.conf etc/nginx/conf.d/
 packaging/libexec/make-certificate usr/libexec/zendiloos/
 packaging/tmpfiles/swtpm-localca.conf usr/share/zendiloos/

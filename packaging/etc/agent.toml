@@ -34,6 +34,9 @@
 #upsd = "/usr/sbin/upsd"
 #upsmon = "/usr/sbin/upsmon"
 #nut_scanner = "/usr/bin/nut-scanner"
+# Tailscale, once the App Center's plugin installed it:
+#tailscale = "/usr/bin/tailscale"
+#tailscaled = "/usr/sbin/tailscaled"
 #systemd_run = "/usr/bin/systemd-run"
 # Virtual machines, once the App Center's plugin installed them:
 #virsh = "/usr/bin/virsh"

@@ -57,6 +57,7 @@ hardened service that checks every request.
 - **Updates**: Debian and zendiloOS in one place, signed releases from three channels (stable, test, development)
 - **Configuration backup**: accounts, shares, settings and certificates in one file encrypted with a passphrase, downloaded or written on a schedule into a share or onto a USB drive, and restored on a fresh installation instead of its first setup; the old machine's pools imported there when you ask, their shares mounted again, and its network settings and firewall rules applied one by one, each confirmed
 - **UPS**: an uninterruptible power supply on USB, on the network (SNMP) or on another device, followed with Network UPS Tools; the NAS shuts down when the battery is low, below a charge or after some minutes on battery, tells you when the power fails and returns, and passes the UPS's state on to other devices fed by it
+- **Tailscale**: a plugin of the App Center; the NAS in your own Tailscale network, reached from your phone and computers anywhere without a port opened on the router; signed in with a link or a QR code; what your devices reach is up to the firewall; nothing is forwarded into the home network
 - **Security**: two-factor sign-in, a firewall that covers Docker's published ports too, limits on failed logins and blocked addresses, for SMB as well, sessions to end, SSH that switches itself off
 - **Notifications**: in the browser, by e-mail through one mail server and by webhook, chosen per kind
 

@@ -13,6 +13,7 @@ use zendiloos_sandboxes::application::Sandboxes;
 use zendiloos_sharing::application::{FilesUseCases, SharingUseCases};
 use zendiloos_storage::application::StorageUseCases;
 use zendiloos_system::application::SystemUseCases;
+use zendiloos_tailscale::application::Tailscale;
 use zendiloos_updates::application::Updates;
 use zendiloos_ups::application::Ups;
 use zendiloos_vms::application::Vms;
@@ -43,6 +44,7 @@ pub struct ApiState {
     pub(crate) backup: Backups,
     pub(crate) recovery: Recovery,
     pub(crate) ups: Ups,
+    pub(crate) tailscale: Tailscale,
     /// Session cookies get `Secure` and the `__Host-` prefix. Only turn
     /// this off where the interface is reached over plain HTTP.
     pub(crate) secure_cookies: bool,
@@ -75,6 +77,7 @@ pub struct UseCases {
     pub backup: Backups,
     pub recovery: Recovery,
     pub ups: Ups,
+    pub tailscale: Tailscale,
 }
 
 impl ApiState {
@@ -102,6 +105,7 @@ impl ApiState {
             backup,
             recovery,
             ups,
+            tailscale,
         } = use_cases;
         Self {
             system,
@@ -126,6 +130,7 @@ impl ApiState {
             backup,
             recovery,
             ups,
+            tailscale,
             secure_cookies,
             recovery_mode: false,
         }

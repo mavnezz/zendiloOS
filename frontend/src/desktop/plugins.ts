@@ -37,7 +37,12 @@ export function usePlugins() {
     queryFn: () => unwrap(api.GET('/api/v1/backup/plugin')),
     enabled: computed(() => session.can('backup.manage')),
   })
-  const all = { docker, acme, vms, sandboxes, backup }
+  const tailscale = useQuery({
+    queryKey: ['tailscale'],
+    queryFn: () => unwrap(api.GET('/api/v1/tailscale')),
+    enabled: computed(() => session.can('system.manage')),
+  })
+  const all = { docker, acme, vms, sandboxes, backup, tailscale }
 
   /** Installed: its page among the services is there. */
   const installed = (id: PluginId) => Boolean(all[id].data.value?.installed)

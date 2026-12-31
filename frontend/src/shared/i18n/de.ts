@@ -215,6 +215,105 @@ const de: Messages = {
     website: 'Website',
     sourceCode: 'Quellcode',
     compose: 'Compose-Datei',
+    tailscale: {
+      name: 'Tailscale',
+      subtitle:
+        'Das NAS mit eigenen Geräten von überall erreichen, ohne einen Port am Router zu öffnen',
+      notInstalled: 'Nicht installiert',
+      installed: 'Installiert',
+      installing: 'Tailscale wird installiert…',
+      removing: 'Tailscale wird entfernt…',
+      installFailed: 'Tailscale konnte nicht installiert werden.',
+      removeFailed: 'Tailscale konnte nicht entfernt werden.',
+      remove: 'Entfernen',
+      removeTitle: 'Tailscale entfernen?',
+      removeText:
+        'Das NAS wird abgemeldet; Tailscale, seine Paketquelle und der Schlüssel des NAS werden gelöscht. Wer über Tailscale verbunden ist, vielleicht Sie selbst, verliert sofort die Verbindung.',
+      about:
+        'Tailscale verbindet Ihre Geräte zu einem privaten, verschlüsselten Netz. Ist das NAS darin, erreichen Handy und Computer seine Weboberfläche, seine Freigaben und seine Apps von überall, auch hinter einem Router, der nichts hereinlässt. Sie brauchen ein Konto bei Tailscale und dessen App auf jedem Gerät.',
+      aboutPrivacy:
+        'Die Vermittlung betreibt Tailscale Inc.: Die Firma kennt die Geräte, ihre Namen und Adressen und wer mit wem sprechen darf, aber nicht den Inhalt. Das NAS schickt ihr keine Protokolle. Der kostenlose Tarif gilt für private Nutzung.',
+      aboutLimits:
+        'Erreichbar ist nur das NAS selbst. Es leitet nichts in Ihr Heimnetz weiter, übernimmt von Tailscale weder Routen noch Nameserver, und Tailscales eigener SSH-Zugang bleibt aus.',
+      needsAccount: 'Ein Konto bei Tailscale (tailscale.com).',
+      needsPackages:
+        'Das Paket tailscale aus Tailscales eigener Quelle, mit dem Plugin installiert. Nur dieses Paket kommt von dort, und es wird mit dem System aktualisiert.',
+      states: {
+        not_running: 'Läuft nicht',
+        signed_out: 'Nicht angemeldet',
+        needs_approval: 'Wartet auf Freigabe',
+        disconnected: 'Getrennt',
+        connecting: 'Verbindet',
+        connected: 'Verbunden',
+      },
+      hints: {
+        not_running: 'Der Dienst von Tailscale antwortet nicht. Verbinden startet ihn.',
+        signed_out:
+          'Melden Sie das NAS bei Ihrem Tailscale-Konto an, um es von Ihren Geräten aus zu erreichen.',
+        needs_approval:
+          'Das NAS ist angemeldet, aber Ihr Netz nimmt neue Geräte erst nach einer Freigabe auf. Geben Sie es in der Verwaltung von Tailscale frei.',
+        disconnected: 'Das NAS ist angemeldet, über Tailscale aber nicht erreichbar.',
+        connecting: 'Das NAS verbindet sich mit Ihrem Netz.',
+        connected: 'Ihre Geräte erreichen das NAS über Tailscale.',
+      },
+      expiredHint:
+        'Der Schlüssel des NAS ist abgelaufen, deshalb ist es über Tailscale nicht mehr erreichbar. Melden Sie es neu an.',
+      restoredHint:
+        'Eine Konfigurationssicherung enthält den Schlüssel nicht: Nach einer Wiederherstellung wird das NAS neu angemeldet.',
+      signIn: 'Anmelden',
+      connect: 'Verbinden',
+      disconnect: 'Trennen',
+      signOut: 'Abmelden',
+      working: 'Tailscale wird gefragt…',
+      signInTitle: 'Das NAS anmelden',
+      signInText:
+        'Öffnen Sie diese Seite von Tailscale und melden Sie sich dort an, hier oder am Handy. zendiloOS sieht Ihr Passwort nie. Diese Seite merkt von selbst, wenn es erledigt ist.',
+      signInOpen: 'Anmeldeseite öffnen',
+      signInCode: 'QR-Code der Anmeldeseite',
+      console: 'Tailscale-Verwaltung öffnen',
+      thisNas: 'Dieses NAS',
+      nameInNetwork: 'Name im Netz',
+      addresses: 'Adressen',
+      network: 'Netz',
+      account: 'Angemeldet als',
+      key: 'Schlüssel',
+      keyUntil: 'Gültig bis {date}',
+      keyExpired: 'Abgelaufen',
+      keyForever: 'Läuft nicht ab',
+      keyHint:
+        'Danach ist das NAS über Tailscale nicht mehr erreichbar, bis es neu angemeldet wird. In der Tailscale-Verwaltung verhindert das „Disable key expiry“ im Menü des NAS.',
+      reachAt: 'Weboberfläche: {url}',
+      problems: 'Tailscale meldet',
+      devices: 'Geräte im Netz',
+      noDevices:
+        'Noch kein anderes Gerät. Installieren Sie die App von Tailscale auf Handy oder Computer.',
+      online: 'Online',
+      offline: 'Offline',
+      lastSeen: 'Zuletzt gesehen {date}',
+      disconnectTitle: 'Das NAS von Tailscale trennen?',
+      disconnectText:
+        'Es bleibt angemeldet und verbindet sich wieder, wenn Sie es hier verlangen. Wer über Tailscale verbunden ist, vielleicht Sie selbst, verliert sofort die Verbindung.',
+      signOutTitle: 'Das NAS bei Tailscale abmelden?',
+      signOutText:
+        'Sein Schlüssel wird ungültig; zum Verbinden melden Sie es neu an. Wer über Tailscale verbunden ist, vielleicht Sie selbst, verliert sofort die Verbindung.',
+      access: {
+        title: 'Was Ihre Geräte erreichen',
+        open: 'Jedes Gerät in Ihrem Tailscale-Netz erreicht jeden Dienst des NAS, auch SSH und die Ports der Docker-Container.',
+        ruled:
+          'Die Firewall hat Regeln für Tailscale (Verbindung {name}): Sie bestimmen, was Ihre Geräte erreichen.',
+        denied:
+          'Die Firewall verweigert, was keine Regel erlaubt. Ihre Geräte erreichen, was eine Regel für alle Verbindungen oder für {name} erlaubt.',
+        limit: 'Nur Weboberfläche und Dateien',
+        rules: 'Firewall-Regeln',
+        limitConfirm: 'Übernehmen',
+        limitTitle: 'Nur Weboberfläche und Dateien erlauben?',
+        limitText:
+          'Vier Regeln für {name} kommen an den Anfang der Firewall-Liste: Weboberfläche, SMB und NFS werden erlaubt, alles andere verweigert. Regeln für das Heimnetz bleiben, wie sie sind.',
+        turnsOn: 'Die Firewall ist aus: Sie wird eingeschaltet.',
+        turnsOnRules:
+          'Die Firewall ist aus: Sie wird eingeschaltet, und ihre Regeln und was sie tut, wenn keine passt, gelten wieder für alle Verbindungen. Sehen Sie sie vorher durch.',
+      },
+    },
     plugins: {
       title: 'Plugins',
       description: 'Was das NAS über seine eigenen Funktionen hinaus erweitert. Weitere folgen.',
@@ -222,7 +321,7 @@ const de: Messages = {
       needsSetUp: 'Nicht eingerichtet',
       configure: 'In der Systemsteuerung einrichten',
       keywords:
-        "Plugin Docker Let's Encrypt ACME Zertifikate virtuelle Maschinen VM KVM Sandboxen Agenten Sicherung Backup rsync installieren",
+        "Plugin Docker Let's Encrypt ACME Zertifikate virtuelle Maschinen VM KVM Sandboxen Agenten Sicherung Backup rsync installieren Tailscale VPN",
       certificates: 'Keine Zertifikate | Ein Zertifikat | {n} Zertifikate',
     },
     vms: {
@@ -761,6 +860,7 @@ const de: Messages = {
         'Plugin ACME acme.sh Zertifikat TLS SSL HTTPS Domain DNS Challenge Konto erneuern',
       'service-vms': 'Plugin VM KVM QEMU libvirt Speicherort Platten Pool',
       'service-sandboxes': 'Plugin Agent Claude Codex Basis-Image Speicher Pool',
+      'service-tailscale': 'Plugin Tailscale VPN WireGuard Tailnet Fernzugriff unterwegs von außen',
       monitor:
         'CPU Prozessor Last Arbeitsspeicher RAM Swap Netzwerk Temperatur Datenträger Auslastung Leistung',
       journal: 'Systemprotokoll Journal Log Kernel Fehler Warnungen',
@@ -1888,6 +1988,8 @@ const de: Messages = {
         ups_on_mains: 'Strom ist zurück',
         ups_unreachable: 'USV antwortet nicht',
         ups_replace_battery: 'USV verlangt einen neuen Akku',
+        tailscale_key_expires: 'Tailscale-Schlüssel läuft bald ab',
+        tailscale_key_expired: 'Tailscale-Schlüssel abgelaufen',
         certificate_renewed: 'Zertifikat erneuert',
         certificate_renewal_failed: 'Zertifikat nicht erneuert',
         certificate_not_taken: 'Neues Zertifikat nicht übernommen',
@@ -3167,6 +3269,11 @@ const de: Messages = {
       backup_cloud_delete: 'Cloud-Konto entfernt',
       ups_install: 'Network UPS Tools installiert',
       ups_update: 'USV-Einstellungen geändert',
+      tailscale_install: 'Tailscale installiert',
+      tailscale_remove: 'Tailscale entfernt',
+      tailscale_connect: 'Mit Tailscale verbunden',
+      tailscale_disconnect: 'Von Tailscale getrennt',
+      tailscale_sign_out: 'Bei Tailscale abgemeldet',
     },
   },
   jobs: {
@@ -3209,6 +3316,8 @@ const de: Messages = {
       certificates_acme_install: 'Let’s Encrypt installieren',
       network_take_over: 'zendiloOS das Netz verwalten lassen',
       ups_install: 'Network UPS Tools installieren',
+      tailscale_install: 'Tailscale installieren',
+      tailscale_remove: 'Tailscale entfernen',
       certificates_issue: 'Zertifikat ausstellen',
       vms_install: 'libvirt und QEMU installieren',
       sandboxes_install: 'Pakete der Sandboxen installieren',
@@ -4770,6 +4879,8 @@ const de: Messages = {
     upToDate: 'Alles ist aktuell',
     upToDateHint: 'Für zendiloOS und die Debian-Pakete gibt es nichts Neues.',
     releaseError: 'Die Releases von zendiloOS waren nicht abrufbar: {reason}',
+    skippedArchives:
+      'Diese Paketquellen haben nicht geantwortet oder waren nicht gültig, deshalb wurde dort nichts nachgesehen: {hosts}. Die Updates von Debian selbst sind davon nicht betroffen.',
     packagesError: 'apt konnte nicht nach Updates suchen: {reason}',
     kernelWaits: 'Der neue Kernel {kernel} wartet auf einen Neustart des NAS.',
     zfsMissing:
@@ -5067,6 +5178,15 @@ const de: Messages = {
     ups_replace_battery: {
       title: 'Die USV verlangt einen neuen Akku',
       body: 'Bis er ersetzt ist, hält die USV einen Stromausfall womöglich nicht mehr durch.',
+    },
+    tailscale_key_expires: {
+      title: 'Der Tailscale-Schlüssel des NAS läuft in {days} Tagen ab',
+      titleDay: 'Der Tailscale-Schlüssel des NAS läuft bis morgen ab',
+      body: 'Danach ist das NAS über Tailscale nicht mehr erreichbar, bis es neu angemeldet wird. In der Tailscale-Verwaltung lässt sich der Schlüssel verlängern oder sein Ablauf für das NAS abschalten.',
+    },
+    tailscale_key_expired: {
+      title: 'Der Tailscale-Schlüssel des NAS ist abgelaufen',
+      body: 'Das NAS ist über Tailscale nicht mehr erreichbar. Unter Systemsteuerung → Dienste → Tailscale melden Sie es neu an.',
     },
     snapshot_failed: {
       title: 'Kein Snapshot von {share}',
@@ -5693,6 +5813,8 @@ const de: Messages = {
     ups_snmp_missing: 'Der SNMP-Treiber von NUT ist nicht installiert (das Paket nut-snmp).',
     ups_password_needed: 'Geben Sie das Passwort ein.',
     ups_community_needed: 'Geben Sie die Community ein.',
+    tailscale_not_installed: 'Installieren Sie zuerst Tailscale.',
+    tailscale_installed: 'Tailscale ist bereits installiert.',
     folder_taken: 'Eine andere Aufgabe sichert in diesen Ordner',
     task_running: 'Die Aufgabe läuft; warten Sie, bis sie fertig ist, oder stoppen Sie sie.',
     task_not_running: 'Die Aufgabe läuft nicht.',

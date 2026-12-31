@@ -34,6 +34,7 @@ use crate::sandboxes::{SandboxPaths, SandboxTools, Sandboxes};
 use crate::sharing::Sharing;
 use crate::sign_ins::SignIns;
 use crate::ssh::{Ssh, SshPaths};
+use crate::tailscale::Tailscale;
 use crate::time::{Time, TimePaths};
 use crate::ups::{Ups, UpsPaths};
 use crate::vms::{VmPaths, VmTools, Vms};
@@ -94,6 +95,7 @@ pub struct Operations {
     configuration: Configuration,
     ssh: Ssh,
     ups: Ups,
+    tailscale: Tailscale,
     web: Web,
     acme: Acme,
     web_server: std::sync::Arc<WebServer>,
@@ -171,6 +173,7 @@ impl Operations {
             host_names: HostNames::new(tools, paths.host_name, etc.clone())?,
             ssh: Ssh::new(tools, paths.ssh)?,
             ups: Ups::new(tools, paths.ups)?,
+            tailscale: Tailscale::new(tools)?,
             web: Web::new(tools, paths.web)?,
             acme: Acme::new(tools, paths.acme)?,
             web_server: std::sync::Arc::new(WebServer::new(tools, paths.web_server)?),
@@ -500,6 +503,10 @@ impl Operations {
             Request::UpsFacts {} => Ok(self.ups.facts()),
             Request::ScanUps {} => self.ups.scan().await,
             Request::SetUps { config, put_back } => self.ups.set(config.as_ref(), *put_back).await,
+            Request::TailscaleState {} => self.tailscale.state().await,
+            Request::ConnectTailscale {} => self.tailscale.connect().await,
+            Request::DisconnectTailscale {} => self.tailscale.disconnect().await,
+            Request::SignOutTailscale {} => self.tailscale.sign_out().await,
             Request::WebTlsState {} => self.web.state(),
             Request::DockerContainers {} => self.docker.containers().await,
             Request::DockerStats {} => self.docker.stats().await,

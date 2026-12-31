@@ -190,6 +190,12 @@ describe('the wording of UPS notices', () => {
     for (const code of ['ups_on_mains', 'ups_unreachable', 'ups_replace_battery'])
       expect(wording(notice(code, {})).body).toBeTruthy()
   })
+
+  it('counts the days until the Tailscale key expires', () => {
+    expect(wording(notice('tailscale_key_expires', { days: '14' })).title).toContain('in 14 days')
+    expect(wording(notice('tailscale_key_expires', { days: '1' })).title).toContain('within a day')
+    expect(wording(notice('tailscale_key_expired', {})).body).toBeTruthy()
+  })
 })
 
 describe('the wording of firewall notices', () => {
