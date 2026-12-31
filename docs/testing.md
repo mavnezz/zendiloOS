@@ -55,7 +55,7 @@ checks and how to run it.
 | `vm-web-server-test` | the web interface's ports and certificates (a new port confirmed after signing in again there), ACME, HSTS with an issued certificate and turned off again |
 | `vm-notify-test` | notifications by e-mail and webhook |
 | `vm-ups-test` | a UPS: Network UPS Tools installed from its page, NUT's simulated UPS followed, a power cut and its end told, its state passed on to other devices with their account, the VM powered off below the charge set and, following a second NUT server as another device's, after its minutes on battery, its shutdown told by the clock; started again, a UPS gone silent told |
-| `vm-tailscale-test` | Tailscale's plugin: installed from its own archive and nothing else taken from there, the page to sign in at, a dead and a wrongly signed archive that do not stop a check for updates, a refusal of the firewall that stands against Tailscale's accept, nothing left after the removal; no sign-in, which takes an account |
+| `vm-tailscale-test` | Tailscale's plugin: installed from its own archive and nothing else taken from there, the page to sign in at, a dead and a wrongly signed archive that do not stop a check for updates, a refusal of the firewall that stands against Tailscale's accept, nothing left after the removal; no sign-in, which takes an account (tried by hand on 2026-12-31: signed in, the web interface opened from a phone through Tailscale) |
 | `vm-network-test` | changing a card's addresses, a change that cuts the VM off going back |
 | `vm-network-takeover-test` | taking the network over from ifupdown, confirmed and not (VM 3) |
 | `vm-network-bridge-test` | bridges, bonds and VLANs, frames bridged past Docker's FORWARD chain (VM 3, with spare cards) |
