@@ -215,8 +215,12 @@ else
 fi
 
 say "3. A VM with a TPM and Secure Boot"
+# Its disk on virtio, though Windows' preset has SATA: under nested KVM the
+# firmware's reading from QEMU's AHCI controller never ends in up to half
+# the starts (seen with QEMU 10.0 and 10.2; on virtio never), and then
+# neither the boot loader's start nor its refusal below tells anything.
 body=$(jq -n --arg n "$secure" '{name: $n, os: "windows", cpus: 1, memory_mib: 512, firmware: "uefi",
-    disks: [{slot: 0, size_gib: 1, bus: "sata"}], nics: [], drives: [], boot: [{kind: "disk", slot: 0}],
+    disks: [{slot: 0, size_gib: 1, bus: "virtio"}], nics: [], drives: [], boot: [{kind: "disk", slot: 0}],
     tpm: true, secure_boot: true}')
 [[ $(status POST /vms "$(jq '.firmware = "bios"' <<<"$body")") == 422 ]] || fail "Secure Boot with BIOS: $(cat "$work/last")"
 [[ $(status POST /vms "$body") == 202 ]] || fail "create: $(cat "$work/last")"
