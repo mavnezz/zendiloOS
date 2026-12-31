@@ -1920,6 +1920,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tailscale_is_installed_signed_in_disconnected_and_removed() {
+        let agent = SimulatedAgent::new();
+        let ask = async |request| match agent.call(request, None).await.unwrap() {
+            Response::Tailscale { node, .. } => node,
+            other => panic!("not Tailscale's state: {other:?}"),
+        };
+        // A run of apt, over at once.
+        let run = async |task| {
+            agent.call(Request::StartPackages { task, release: None }, None).await.unwrap();
+            let long_ago = std::time::Duration::from_mins(2);
+            agent.packages.lock().unwrap().run.as_mut().unwrap().1 -= long_ago;
+            agent.call(Request::PackagesState {}, None).await.unwrap();
+        };
+        assert_eq!(ask(Request::TailscaleState {}).await, None);
+        let early = agent.call(Request::ConnectTailscale {}, None).await.unwrap();
+        assert!(matches!(early, Response::Error { .. }));
+
+        run(PackageTask::InstallTailscale).await;
+        let node = ask(Request::TailscaleState {}).await.unwrap();
+        assert_eq!((node.state, node.sign_in_url), (TailscaleState::NeedsLogin, None));
+        let node = ask(Request::ConnectTailscale {}).await.unwrap();
+        assert!(node.sign_in_url.unwrap().starts_with("https://"));
+        // Someone signs in.
+        *agent.tailscale.lock().unwrap().asked.as_mut().unwrap() -= SimTailscale::SIGN_IN;
+        let node = ask(Request::TailscaleState {}).await.unwrap();
+        assert_eq!(node.state, TailscaleState::Connected);
+        assert!(
+            node.key_expires_at.is_some() && node.devices.iter().any(|device| device.last_seen.is_some())
+        );
+
+        assert_eq!(ask(Request::DisconnectTailscale {}).await.unwrap().state, TailscaleState::Stopped);
+        assert_eq!(ask(Request::ConnectTailscale {}).await.unwrap().state, TailscaleState::Connected);
+        assert_eq!(ask(Request::SignOutTailscale {}).await.unwrap().state, TailscaleState::NeedsLogin);
+        run(PackageTask::RemoveTailscale).await;
+        assert_eq!(ask(Request::TailscaleState {}).await, None);
+    }
+
+    #[tokio::test]
     async fn one_container_is_shown_its_processes_listed_and_a_terminal_answers() {
         use zendiloos_agent_proto::{ContainerId, ExecCommand};
 
